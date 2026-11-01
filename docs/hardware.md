@@ -145,9 +145,13 @@ Photos are in `work/photos/` (not committed). Some had to be rotated to read the
 
 ### USB/power daughterboard (in the case, behind the USB-C port)
 
-- `USB1`: USB-C receptacle. `ESD1`: ESD protection. `CON1`: FPC to the main PCB.
-- `U5` (SOT-23-6), `U6` (SOP-8), `U7` (larger package with a tab, likely an LDO/regulator) and `EC5` (100 µF 6.3 V).
-  Probably charging and power path (hypothesis). Markings not readable yet.
+- `USB1`: USB-C receptacle. `ESD1`: ESD protection (marked `A7`). `CON1`: FPC to the main PCB.
+- **`U7`: `LD1117AG` 3.3 V LDO** (marked `LD1117AG 33ACSLT-S`, SOT-223). Produces the 3.3 V rail, which is also the `3V3` pin on `JP1`.
+- **`U6`: `TC118S`** (SOP-8, marked `TC118S CSC41T1`). This is most likely a single-channel brushed **DC motor
+  driver** (H-bridge) for the tilt mechanism (`M1`/`M2`). Not checked against a datasheet. The two direction inputs
+  must come from the SoC over the FPC.
+- `U5` (SOT-23-6, marking only partly readable, something like `?P9214`): probably battery charge or protection (hypothesis).
+- `D7` (marked `K14`): diode. `EC5`: 100 µF 6.3 V bulk capacitor.
 - `M1`, `M2`: 2/3-pin connectors to the **two tilt motors**.
 - `PH1`, `PH2`: 3-pin battery connectors labelled `B-`, `N`, `B+`. `N` is probably an NTC thermistor.
   There are **two battery packs**.
@@ -164,4 +168,4 @@ normally and log at 115200 baud (then other common rates). Both a ROM loader and
 print a banner. The app has `printf` strings such as `cpu freq=%d`, `Keybaord Demo App: %s` and
 `CPU Exception`. This sends nothing to the chip.
 
-Photos still useful (lower priority): a sharp close-up of the daughterboard chips `U5`, `U6`, `U7`.
+Photo coverage is now sufficient for the firmware work.
