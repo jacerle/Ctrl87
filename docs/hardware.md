@@ -106,3 +106,26 @@ Main PCB, top side, partial view. The SoC is not visible. Observations:
   headers, but it may just be the display or board-to-board connector.
 - A row of **four small round gold pads** below the lower FPC connector. These are candidate test points (programming/UART?). Unverified.
 - Small power parts nearby: transistors `Q5`/`Q6`, inductor `L7`, tantalum capacitors.
+
+## PCB (user's own photos, 2026-11-01, bottom side of the main PCB)
+
+The photos show the hot-swap side of the main PCB, so the layout is mirrored. The resolution is too
+low (1152×768) to read IC markings or silkscreen labels.
+
+- PCB marking along the top edge: something like `C87-SMARGBKC-8K-RDR-XDW-2025061x-V02`, mirrored and only partly readable.
+- **Candidate programming header:** a row of **6 plated through-holes** with a short silkscreen label
+  above each hole, next to a **QFN package (~5×5 mm)** near the top edge, roughly above the nav cluster.
+  A 1×6 footprint with labels next to an MCU is a typical SWD/JTAG/UART programming footprint.
+  **Labels and chip marking not yet readable.**
+- **SOP-8 package** next to a power inductor near the right-hand FPC connector. It is probably a DC-DC or motor
+  driver (hypothesis), but it could also be an SPI NOR flash.
+- **Two FPC connectors.** The cable from one leads off the board, probably to a second board with USB-C,
+  the battery and possibly the SoC and antenna. No antenna was seen on this side.
+- **Bare copper test pads:** a group of 5 next to the right-hand FPC connector, and a group of about 7 next to the
+  lower FPC connector.
+
+Next photos needed (sharp close-ups, light from the side to make laser markings readable):
+1. the QFN chip and the 6-hole row, including the labels;
+2. the SOP-8 package;
+3. the board or boards at the other end of the FPC cables, especially the one with USB-C;
+4. any labels next to the test pads.
