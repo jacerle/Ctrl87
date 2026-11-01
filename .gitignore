@@ -1,0 +1,5 @@
+# Scratch area: vendor firmware, Ghidra projects, script output (not redistributable)
+/work/
+*.bin
+*.gpr
+*.rep/

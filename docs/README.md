@@ -1,0 +1,15 @@
+# CTRL87 documentation
+
+What we know about the Focus Lab CTRL87 and its vendor firmware.
+
+| Document | Contents |
+|---|---|
+| [safety.md](safety.md) | Risks, recovery paths, and rules before any write to the keyboard. **Read first.** |
+| [hardware.md](hardware.md) | SoC, CPU core, memory map, peripherals, USB controller. |
+| [firmware-image.md](firmware-image.md) | Vendor firmware files and the `ABIN` image format. |
+| [update-protocol.md](update-protocol.md) | How the vendor web driver updates the keyboard over WebHID. |
+| [layout.md](layout.md) | Key matrix and layout, taken from the vendor web driver. |
+| [analysis-log.md](analysis-log.md) | Dated log of findings, and the list of open questions. |
+
+Conventions: **Confirmed** means checked against the firmware or the device, with the
+evidence named. **Hypothesis** means a likely explanation that is not yet verified.
