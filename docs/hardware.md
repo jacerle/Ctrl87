@@ -150,7 +150,8 @@ Photos are in `work/photos/` (not committed). Some had to be rotated to read the
 - **`U6`: `TC118S`** (SOP-8, marked `TC118S CSC41T1`). This is most likely a single-channel brushed **DC motor
   driver** (H-bridge) for the tilt mechanism (`M1`/`M2`). Not checked against a datasheet. The two direction inputs
   must come from the SoC over the FPC.
-- `U5` (SOT-23-6, marking only partly readable, something like `?P9214`): probably battery charge or protection (hypothesis).
+- `U5` (SOT-23-6, marked **`LP5314`**, confirmed from a close-up photo by the user): function not verified.
+  It probably handles battery charging or protection (hypothesis).
 - `D7` (marked `K14`): diode. `EC5`: 100 µF 6.3 V bulk capacitor.
 - `M1`, `M2`: 2/3-pin connectors to the **two tilt motors**.
 - `PH1`, `PH2`: 3-pin battery connectors labelled `B-`, `N`, `B+`. `N` is probably an NTC thermistor.
