@@ -109,23 +109,44 @@ Main PCB, top side, partial view. The SoC is not visible. Observations:
 
 ## PCB (user's own photos, 2026-11-01, bottom side of the main PCB)
 
-The photos show the hot-swap side of the main PCB, so the layout is mirrored. The resolution is too
-low (1152×768) to read IC markings or silkscreen labels.
+The photos show the hot-swap side of the main PCB. The silkscreen is upside down in the photos, so the
+crops were rotated 180° to read it. Photos are in `work/photos/` (not committed).
 
-- PCB marking along the top edge: something like `C87-SMARGBKC-8K-RDR-XDW-2025061x-V02`, mirrored and only partly readable.
-- **Candidate programming header:** a row of **6 plated through-holes** with a short silkscreen label
-  above each hole, next to a **QFN package (~5×5 mm)** near the top edge, roughly above the nav cluster.
-  A 1×6 footprint with labels next to an MCU is a typical SWD/JTAG/UART programming footprint.
-  **Labels and chip marking not yet readable.**
-- **SOP-8 package** next to a power inductor near the right-hand FPC connector. It is probably a DC-DC or motor
-  driver (hypothesis), but it could also be an SPI NOR flash.
-- **Two FPC connectors.** The cable from one leads off the board, probably to a second board with USB-C,
-  the battery and possibly the SoC and antenna. No antenna was seen on this side.
-- **Bare copper test pads:** a group of 5 next to the right-hand FPC connector, and a group of about 7 next to the
-  lower FPC connector.
+- PCB marking along the top edge: something like `C87-SMARGBKC-8K-RDR-XDW-2025061x-V02`, only partly readable.
+- **Programming header (1×6 plated through-holes, unpopulated), next to a QFN package near the top edge:**
 
-Next photos needed (sharp close-ups, light from the side to make laser markings readable):
-1. the QFN chip and the 6-hole row, including the labels;
-2. the SOP-8 package;
-3. the board or boards at the other end of the FPC cables, especially the one with USB-C;
-4. any labels next to the test pads.
+  | Pin (in silkscreen order) | Label | Confidence |
+  |---|---|---|
+  | 1 | `3V3` | high |
+  | 2 | `GND` | high |
+  | 3 | `RST` (or `NRST`) | medium |
+  | 4 | `BOOT` | medium |
+  | 5 | `RX` | high |
+  | 6 | `TX` | high |
+
+  This is a typical **UART in-system-programming header**: hold `BOOT` while toggling `RST` to enter a
+  ROM serial bootloader, then talk over `RX`/`TX`. It is **not** SWD/JTAG. Whether the ROM loader can
+  *read* flash, and what protocol it uses, is unknown. NationalChip's set-top-box SoCs use a serial
+  ROM boot protocol ("gxdl"; open reimplementation:
+  [matu6968/libre-gxdl](https://github.com/matu6968/libre-gxdl)) that can dump flash. Whether the
+  CTRL87's chip uses the same protocol is **unverified**.
+- **QFN (~5×5 mm) next to the header:** probably the main SoC, since the header is next to it. The marking is
+  not readable in the current photos (too dark/soft). No crystal or antenna has been identified next to it yet.
+- **SOP-8 `U4`:** **not flash.** It sits with a 3.3 µH inductor (`L5`, marked `3R3`), a feedback
+  divider (`RA7`–`RA10`), `CA1`/`CA2` and a diode, so it is a **DC-DC converter**, e.g. a boost for the LEDs (hypothesis).
+- **Two FPC connectors.** The cable from one leads off the board, probably to a second board with USB-C and the battery.
+- **Bare copper test pads:** a group of 5 next to the right-hand FPC connector, and about 7 next to the lower FPC connector.
+
+### Low-risk first probe of the header (not done yet; needs the user's approval)
+
+Listen only. Connect **GND** and the board's **TX** to the RX pin of a **3.3 V** USB-UART adapter.
+**Do not connect 3V3, RST or BOOT, and do not drive the board's RX.** Then power the keyboard
+normally and log at 115200 baud (then other common rates). Both a ROM loader and the vendor app may
+print a banner. The app has `printf` strings such as `cpu freq=%d`, `Keybaord Demo App: %s` and
+`CPU Exception`. This sends nothing to the chip.
+
+Photos still needed:
+1. the QFN marking, sharp, with light at a low angle from the side;
+2. the header labels 3 and 4, sharper;
+3. the PCB edge around the QFN (looking for an antenna and a crystal);
+4. the board(s) at the other end of the FPC cables, especially the one with USB-C.

@@ -64,6 +64,14 @@ back to stock therefore needs a **hardware flash dump before any custom flashing
   [hardware.md](hardware.md). The frame is not stored in the repo, for copyright reasons.
 - The case is not open yet. The user needs a Phillips screwdriver of about size PH0–PH2.
 
+## 2026-11-01 (cont.) – full-resolution PCB photos
+
+- Read the 1×6 header next to the QFN: `3V3 GND RST BOOT RX TX` (RST/BOOT medium confidence). It is a
+  UART ISP header, not SWD/JTAG.
+- The SOP-8 `U4` is a DC-DC converter (3.3 µH inductor `L5`), not flash.
+- QFN marking is still unreadable. Retakes requested.
+- Planned next probe (read-only): passive UART listen on the board's TX at power-on.
+
 ## Open questions
 
 Highest priority first:
