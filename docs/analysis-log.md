@@ -30,16 +30,42 @@
 - `lui` survey: frequent bases at `0xA02…`, `0xB0…`–`0xB5…`, `0xE000…`/`0xE080…`, `0xF000…`, and rodata at `0x1304…`–`0x1305…`.
 - **USB controller is Synopsys DWC2** (`GSNPSID` checks `0x4F54300A`/`0x4F54430A`, `GRSTCTL` soft-reset sequence).
 
+## 2026-11-01 (cont.) – step 1: where does an update get written?
+
+Goal: find where the vendor app writes a new image, and what the boot stage checks.
+
+- Decompiled the flash driver. The low-level NOR primitives are at image offset `0x3B98`
+  (erase+program) and `0x39F6` (read). The wrappers are `FUN_10024cde`/`FUN_1001a656`
+  (program) and `FUN_10023b22` (read).
+- **Exhaustively xref'd the erase/program primitive. Every resolved caller writes only to the
+  config region `0xEE000`–`0xFD000`:**
+  - `0xEE000`–`0xF0000`: EasyFlash KV store (settings).
+  - `0xF0000+`: 64-byte append-log records (keymap/per-key config).
+  - `0xFA000`: `AA 55` config block. `0xFD000`: lighting/profile records.
+- **No caller programs the ~334 KiB image region.** So the app does not stage/write the image
+  with a primitive reachable by direct xref.
+- **The app never validates the ABIN image.** The `"ABIN"` magic constant `0x4E494241` is
+  absent from the image, and no header-CRC code was found. The boot stage must do that check.
+- **No flash read-out command exists** in the vendor HID protocol (version query returns small
+  fixed buffers only).
+- Documented the flash map in [flash-map.md](flash-map.md).
+
+**Conclusion (important):** the recovery behaviour lives in the **boot stage** (flash
+`0x00000`–`0x02000`), which is in no file we have and cannot be read over USB. A guaranteed way
+back to stock therefore needs a **hardware flash dump before any custom flashing**. Updated
+[safety.md](safety.md) accordingly.
+
 ## Open questions
 
 Highest priority first:
 
-1. **OTA receiver:** where does the vendor app write a new image, and how does the boot stage take it over? (Safety.)
-2. **Boot stage recovery:** is there a recovery mode, e.g. a key at power-on, or bad CRC → wait for download? Which ABIN header fields does it check (`0x14`, `0x1C`, `0x24`, `0x34`)?
-3. **Flash:** size, and the flash controller registers used to erase and program it.
+1. **Boot stage:** dump flash `0x00000`–`0x02000` via hardware (debug port or NOR chip) to learn
+   the recovery path and the exact ABIN header checks. This is now the top blocker for reversibility.
+2. **Debug port:** is JTAG/cJTAG/SWD exposed on the PCB? (Needs the case opened.) Which probe?
+3. **Flash:** total size and the exact low-level NOR erase/program register sequence (the
+   primitives call into code we mapped at image offset `0x3B98`/`0x39F6`; trace their register use).
 4. **USB:** DWC2 base address, high speed vs full speed, PHY, FIFO configuration.
-5. **Key matrix:** GPIO block, and which pins are rows and columns. Is the matrix scanned directly, or through shift registers or an IO expander?
-6. **Peripherals:** GPIO, pinmux, clocks/reset, timers, UART (for a debug console), SPI/I2C for the dot-matrix display and LEDs, and the motor driver for the tilt mechanism.
-7. **Debug port:** is JTAG/cJTAG exposed on the PCB? (Needs the case opened.)
-8. **Chip identity:** the exact NationalChip part. Read the package marking.
-9. **Ghidra:** add a SLEIGH language for the T-Head XThead extensions. They now decode as `custom0*`, which breaks some decompilation.
+5. **Key matrix:** GPIO block, and which pins are rows and columns.
+6. **Peripherals:** GPIO, pinmux, clocks/reset, timers, UART console, SPI/I2C for the display and LEDs, tilt-motor driver.
+7. **Chip identity:** the exact NationalChip part. Read the package marking.
+8. **Ghidra:** add a SLEIGH language for the T-Head XThead custom-0 instructions (now `custom0*`).

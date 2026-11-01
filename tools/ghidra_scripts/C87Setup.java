@@ -21,6 +21,13 @@ public class C87Setup extends GhidraScript {
                 toAddr(0x10002000L), flash.getSize(), false);
         alias.setPermissions(true, false, true);
 
+        // Read-only data (strings, tables) is addressed through a third window at 0x13000000.
+        // That window still contains the 64-byte ABIN header, so 0x13002040 == 0x10002000
+        // (found statistically with C87RodataOffset.java: 84 string hits vs. ~25 for any other offset).
+        MemoryBlock ro = mem.createByteMappedBlock("flash_app_ro", toAddr(0x13002040L),
+                toAddr(0x10002000L), flash.getSize(), false);
+        ro.setPermissions(true, false, true);
+
         MemoryBlock ram = mem.createUninitializedBlock("ram", toAddr(0x20000000L), 0x40000, false);
         ram.setPermissions(true, true, false);
 
