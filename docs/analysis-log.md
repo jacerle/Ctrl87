@@ -55,6 +55,15 @@ Goal: find where the vendor app writes a new image, and what the boot stage chec
 back to stock therefore needs a **hardware flash dump before any custom flashing**. Updated
 [safety.md](safety.md) accordingly.
 
+## 2026-11-01 (cont.) – quick-start card and a PCB photo
+
+- Quick-start card: Fn+Shift+I opens the web driver. Fn+(marked key) toggles "key input
+  mapping". There is no bootloader or recovery combo. The URL is referenced from the key handler `FUN_10007fca`.
+- A frame from a third-party review video shows a diode matrix, per-key LEDs, an FPC cable to
+  another board, a 2×5 pin header, and four round pads that may be test points. See
+  [hardware.md](hardware.md). The frame is not stored in the repo, for copyright reasons.
+- The case is not open yet. The user needs a Phillips screwdriver of about size PH0–PH2.
+
 ## Open questions
 
 Highest priority first:

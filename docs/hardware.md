@@ -75,3 +75,34 @@ Still unknown:
 - the register base address;
 - whether the core runs in high speed (needed for 8 kHz polling) and with which PHY;
 - the FIFO sizes.
+
+## Key combinations (printed quick-start card)
+
+The card in the box (Korean text) lists:
+
+| Combo | Card text | Meaning |
+|---|---|---|
+| Fn + Shift + I | 원클릭 웹 드라이버 실행 | "One-click web driver launch". Opens the vendor web driver. |
+| Fn + (key drawn with a red mark) | 키 입력 맵핑 기능 ON / OFF | "Key input mapping ON/OFF". Exact key and function unclear from the drawing. |
+
+The power switch (slide type) is under the magnetic cover next to the display.
+
+Firmware cross-check: the web-driver URL `https://focuslab.rdmctmzt.com/` is referenced from the
+main key-event handler `FUN_10007fca` (`0x10008178`). That fits a shortcut that opens or types the
+URL. **Neither combo is a bootloader or recovery mode.** The firmware also logs
+`"ESC Switch_Mode USB"` in its power-up mode selection, which suggests that holding Esc at power-on
+forces wired mode (hypothesis). That logic is in the application, so a custom firmware would replace it too.
+
+## PCB (from a third-party video screenshot, low resolution)
+
+Main PCB, top side, partial view. The SoC is not visible. Observations:
+
+- White solder mask. Hot-swap sockets.
+- One diode per key (`D4`, `D6`, `D7`, …), so a **diode key matrix**, which RMK supports directly.
+- One 4-pad SMD LED per key (`LED19`, `LED38`, …). Probably addressable RGB (hypothesis).
+- A **flat flex cable** between two FPC connectors, labelled something like `CON2`/`CON3`. The
+  main PCB is probably connected to a second board, such as the display module or a board with the SoC, USB and battery. Unverified.
+- A **2×5 pin header** in a cutout near the FPC connector. Same form factor as common JTAG/SWD
+  headers, but it may just be the display or board-to-board connector.
+- A row of **four small round gold pads** below the lower FPC connector. These are candidate test points (programming/UART?). Unverified.
+- Small power parts nearby: transistors `Q5`/`Q6`, inductor `L7`, tantalum capacitors.
