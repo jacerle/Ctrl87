@@ -9,7 +9,7 @@ Open firmware for the Focus Lab CTRL 87.
 
 ## What we know so far
 
-- SoC: probably a NationalChip "Apus" BLE SoC with a T-Head XuanTie RV32 core (E906/E907 class) and CLIC.
+- SoC: `RDM8312B4` (vendor-branded; die probably a NationalChip BLE SoC) with a T-Head XuanTie RV32 core (E906/E907 class) and CLIC.
 - USB: Synopsys DWC2 controller (confirmed in the vendor firmware).
 - Vendor firmware: RT-Thread with NimBLE (BLE) and a proprietary 2.4 GHz stack. Images are CRC-32 checked, not signed.
 - Updates happen in-application over a vendor WebHID protocol.

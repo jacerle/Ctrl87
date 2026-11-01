@@ -72,6 +72,14 @@ back to stock therefore needs a **hardware flash dump before any custom flashing
 - QFN marking is still unreadable. Retakes requested.
 - Planned next probe (read-only): passive UART listen on the board's TX at power-on.
 
+## 2026-11-01 (cont.) – phone photos: chip identified
+
+- **SoC marking: `RDM8312B4`** (`U2`), lot `N26MAY26`. It matches the firmware path `apps/RDM8312B4_C87`.
+- 24.000 MHz crystal `Y1`, and an `RF1` label at the board edge (antenna feed?).
+- Header `JP1` labels confirmed: `3V3 GND RST BOOT RX TX`. There is also an **unpopulated `BOOT` button footprint**.
+- USB/power daughterboard: USB-C, FPC `CON1`, motor connectors `M1`/`M2`, and two battery connectors
+  `PH1`/`PH2` (`B- N B+`). Battery: 2 × 4000 mAh.
+
 ## Open questions
 
 Highest priority first:

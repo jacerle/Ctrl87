@@ -23,12 +23,12 @@ the vendor web driver, and static analysis of the vendor firmware v1.13.
 
 ## SoC
 
-- **Hypothesis: a NationalChip (国芯) "Apus" BLE SoC.** Evidence:
-  - The firmware strings `Apus NimBLE`, `gx_nor_sync()` and `gxbb_transport_pool`. `gx` is NationalChip's prefix.
-  - The vendor project path `apps/RDM8312B4_C87/...`.
-  - No public datasheet or SDK has been found.
-
-  Confirm by reading the chip marking when the case is opened.
+- **Main SoC: `RDM8312B4` (confirmed by package marking, 2026-11-01).** QFN/LQFP with about 48 pins, reference
+  `U2`, vendor logo "R" in a circle (the RDM solution house, rdmctmzt.com). Second line `N26MAY26`
+  (lot/date code). This matches the firmware project path `apps/RDM8312B4_C87/...`.
+  - The part is branded by the vendor. The die underneath is **unknown**. The firmware strings `Apus NimBLE`,
+    `gx_nor_sync()` and `gxbb_transport_pool` point to a NationalChip (国芯) BLE SoC (hypothesis).
+  - No public datasheet or SDK has been found for `RDM8312B4`.
 - **CPU core: T-Head XuanTie RV32, most likely E906/E907 (hypothesis, strong).** Evidence:
   - The reset code executes `0x0100000B`, the T-Head `th.icache.iall` encoding.
   - There are thousands of instructions in the custom-0 opcode space, i.e. XThead extensions. Ghidra's stock RISC-V language shows them as `custom0*`.
@@ -107,35 +107,54 @@ Main PCB, top side, partial view. The SoC is not visible. Observations:
 - A row of **four small round gold pads** below the lower FPC connector. These are candidate test points (programming/UART?). Unverified.
 - Small power parts nearby: transistors `Q5`/`Q6`, inductor `L7`, tantalum capacitors.
 
-## PCB (user's own photos, 2026-11-01, bottom side of the main PCB)
+## PCB (user's own photos, 2026-11-01)
 
-The photos show the hot-swap side of the main PCB. The silkscreen is upside down in the photos, so the
-crops were rotated 180° to read it. Photos are in `work/photos/` (not committed).
+Photos are in `work/photos/` (not committed). Some had to be rotated to read the silkscreen.
 
-- PCB marking along the top edge: something like `C87-SMARGBKC-8K-RDR-XDW-2025061x-V02`, only partly readable.
-- **Programming header (1×6 plated through-holes, unpopulated), next to a QFN package near the top edge:**
+### Main PCB (bottom/hot-swap side)
 
-  | Pin (in silkscreen order) | Label | Confidence |
-  |---|---|---|
-  | 1 | `3V3` | high |
-  | 2 | `GND` | high |
-  | 3 | `RST` (or `NRST`) | medium |
-  | 4 | `BOOT` | medium |
-  | 5 | `RX` | high |
-  | 6 | `TX` | high |
+- PCB marking: `C87-SMARGBKC-8K-RDR-XDW-20260513-V02`, partly readable.
+- **SoC `U2` = `RDM8312B4`**, near the top edge (see [SoC](#soc)).
+- **Crystal `Y1`: 24.000 MHz** (marked `RJH 24.000M`), next to the SoC. Load capacitors `C13`/`C14`.
+- **`RF1`** label at the board edge next to the SoC. Probably the antenna feed or matching network (hypothesis).
+- **Programming header `JP1` (1×6 plated through-holes, unpopulated). Labels confirmed:**
 
-  This is a typical **UART in-system-programming header**: hold `BOOT` while toggling `RST` to enter a
-  ROM serial bootloader, then talk over `RX`/`TX`. It is **not** SWD/JTAG. Whether the ROM loader can
+  | Pin | Label |
+  |---|---|
+  | 1 | `3V3` |
+  | 2 | `GND` |
+  | 3 | `RST` |
+  | 4 | `BOOT` |
+  | 5 | `RX` |
+  | 6 | `TX` |
+
+- **Unpopulated push-button footprint labelled `BOOT`**, a 2-pad SMD switch next to `JP1`, with
+  resistors `R13`–`R15` nearby. So the board was designed for a "hold BOOT at reset" entry. **Which**
+  boot path it selects is unknown: the SoC's ROM loader, or the vendor boot stage in flash `0x0000`–`0x2000`.
+- Together, this is a typical **UART in-system-programming interface**: hold `BOOT` while
+  toggling `RST`, then talk over `RX`/`TX` (3.3 V logic). It is **not** SWD/JTAG. Whether the loader can
   *read* flash, and what protocol it uses, is unknown. NationalChip's set-top-box SoCs use a serial
   ROM boot protocol ("gxdl"; open reimplementation:
-  [matu6968/libre-gxdl](https://github.com/matu6968/libre-gxdl)) that can dump flash. Whether the
-  CTRL87's chip uses the same protocol is **unverified**.
-- **QFN (~5×5 mm) next to the header:** probably the main SoC, since the header is next to it. The marking is
-  not readable in the current photos (too dark/soft). No crystal or antenna has been identified next to it yet.
+  [matu6968/libre-gxdl](https://github.com/matu6968/libre-gxdl)) that can dump flash. Whether
+  `RDM8312B4` uses the same protocol is **unverified**.
 - **SOP-8 `U4`:** **not flash.** It sits with a 3.3 µH inductor (`L5`, marked `3R3`), a feedback
   divider (`RA7`–`RA10`), `CA1`/`CA2` and a diode, so it is a **DC-DC converter**, e.g. a boost for the LEDs (hypothesis).
-- **Two FPC connectors.** The cable from one leads off the board, probably to a second board with USB-C and the battery.
+- No separate SPI flash chip has been seen. The flash is probably inside the SoC package (hypothesis).
+- **Two FPC connectors.** One goes to the USB/power daughterboard (`CON1` there).
 - **Bare copper test pads:** a group of 5 next to the right-hand FPC connector, and about 7 next to the lower FPC connector.
+
+### USB/power daughterboard (in the case, behind the USB-C port)
+
+- `USB1`: USB-C receptacle. `ESD1`: ESD protection. `CON1`: FPC to the main PCB.
+- `U5` (SOT-23-6), `U6` (SOP-8), `U7` (larger package with a tab, likely an LDO/regulator) and `EC5` (100 µF 6.3 V).
+  Probably charging and power path (hypothesis). Markings not readable yet.
+- `M1`, `M2`: 2/3-pin connectors to the **two tilt motors**.
+- `PH1`, `PH2`: 3-pin battery connectors labelled `B-`, `N`, `B+`. `N` is probably an NTC thermistor.
+  There are **two battery packs**.
+
+### Battery
+
+- Two Li-po packs, each printed **4000 mAh** (2 × 4000 = the advertised 8000 mAh), date `202606`.
 
 ### Low-risk first probe of the header (not done yet; needs the user's approval)
 
@@ -145,8 +164,4 @@ normally and log at 115200 baud (then other common rates). Both a ROM loader and
 print a banner. The app has `printf` strings such as `cpu freq=%d`, `Keybaord Demo App: %s` and
 `CPU Exception`. This sends nothing to the chip.
 
-Photos still needed:
-1. the QFN marking, sharp, with light at a low angle from the side;
-2. the header labels 3 and 4, sharper;
-3. the PCB edge around the QFN (looking for an antenna and a crystal);
-4. the board(s) at the other end of the FPC cables, especially the one with USB-C.
+Photos still useful (lower priority): a sharp close-up of the daughterboard chips `U5`, `U6`, `U7`.

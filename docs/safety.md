@@ -28,7 +28,8 @@ keyboard:
    download when the application CRC is bad. **Unknown, and not determinable from software**,
    because the boot stage is not in any file we have.
 3. A hardware path. **Promising (2026-11-01):** the main PCB has an unpopulated 1×6 header labelled
-   `3V3 GND RST BOOT RX TX` next to the probable SoC (see [hardware.md](hardware.md)). That points
+   `3V3 GND RST BOOT RX TX` next to the SoC `RDM8312B4`, plus an unpopulated `BOOT` push-button
+   footprint (see [hardware.md](hardware.md)). That points
    to a ROM UART bootloader. If that loader can read flash, we can dump the whole flash,
    including the boot stage, before flashing anything. **Not yet verified**: the protocol is unknown,
    and it is not known whether reading is allowed.
