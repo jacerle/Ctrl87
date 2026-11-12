@@ -1,0 +1,81 @@
+# Feature wishlist
+
+Features we want in the open firmware. This is not a commitment. Some items may come for free
+from [RMK](https://github.com/rmk-rs/rmk), some need our own code, and some may turn out to be
+impossible on this hardware. The list exists so that we look for the right things while we
+research the keyboard (see [hardware.md](hardware.md)), and so that we remember them when we
+design the firmware.
+
+Each item has an ID so that other documents and commits can refer to it. The notes follow the
+usual convention: anything not marked **confirmed** is a hypothesis or an open question.
+
+## A general caveat about wireless
+
+RMK's BLE support depends on a BLE controller that exists as open code or as a vendor blob it can
+link against. Today that means nRF52/nRF54, ESP32, Pi Pico W and SF32LB52. The `RDM8312B4` is not on
+that list. The vendor firmware uses NimBLE (host) on top of a proprietary controller, plus a
+proprietary "SmartRF" 2.4 GHz stack for the dongle (see [hardware.md](hardware.md#soc)). So every
+wireless item below (BLE and 2.4 GHz) depends on solving the radio first. A wired-only first
+version is likely.
+
+## Battery and charging
+
+| ID | Feature | Notes |
+|---|---|---|
+| B1 | Show the battery level when the keyboard is switched on in wireless mode. | Needs battery voltage sensing: which ADC channel, and the divider ratio. Could be shown on the display, the Esc LED, or the backlight. |
+| B2 | Show the battery level on a hotkey that is configurable in the configuration tool. | Same sensing as B1. A custom keycode, which RMK and Vial can handle. |
+| B3 | Report the battery level to the OS, so that software can show it (for example in the system tray). | Over BLE: the standard Battery Service, which RMK implements on its BLE targets. Over USB: the HID "Battery Strength" usage (Generic Device Controls page `0x06`, usage `0x20`). Linux shows it via UPower; Windows support for wired HID batteries is limited (to verify). Over 2.4 GHz: the dongle has to forward it. |
+| B4 | Battery care: stop charging at about 80 %. | Depends on the charger. The firmware can only limit charging if the SoC controls the charger (for example a charge-enable pin) or can switch the charge path. The charger IC is not identified yet; `U5` (`LP5314`) is a candidate. A hardware change may be needed. |
+| B5 | Keep the battery safe even with a powerful PC/laptop charger (USB-C PD). Can the USB port negotiate a safe charging mode? | No USB-PD controller has been seen on the USB/power daughterboard. A USB-C sink without PD only presents `Rd` pull-downs on CC, and a compliant charger then supplies 5 V only. Charge current is set by the charger IC, not by the power source. So a strong charger should be harmless (hypothesis). To check: the CC resistors on the daughterboard, and the charger IC. |
+| B6 | *(proposed)* Low-battery warning, and an indication for "charging" and "fully charged". | Same sensing as B1, plus a charger status pin, if one is wired to the SoC. |
+| B7 | *(proposed)* Stop charging when the battery is too hot or too cold. | The battery connectors `PH1`/`PH2` have an `N` pin, probably an NTC. It may be wired to the charger IC rather than the SoC. |
+
+## Tilt mechanism
+
+| ID | Feature | Notes |
+|---|---|---|
+| T1 | Protect the tilt mechanism, so that it cannot be damaged by holding the buttons too long. | Motor driver `U6` (`TC118S`) for motors `M1`/`M2`. To find out: are there end-stop switches, a position sensor, or a current-sense resistor to an ADC? If not, the firmware has to limit motor run time. Study how the vendor firmware stops the motors. |
+| T2 | *(proposed)* Hotkeys and preset positions for the tilt (for example flat / mid / max). | Needs a way to know the position, see T1. |
+
+## Lighting and display
+
+| ID | Feature | Notes |
+|---|---|---|
+| L1 | Configurable LED display (16×12 dot matrix), including the animations the keyboard shipped with. | Display driver and bus are unknown. The vendor's own graphics are copyrighted, so we cannot commit them. We can make similar effects of our own, or let users load content themselves. |
+| L2 | Configurable backlight (per-key RGB). | One LED per key. The LED type or driver is unknown; the DC-DC converter `U4` may power the LEDs. RMK has little built-in RGB matrix support (to verify), so this is probably our own code. |
+| L3 | Configurable LED at the Esc key. | Find out how it is driven: part of the key LED chain, or a separate pin. |
+| L4 | *(proposed)* Lock indicators (Caps Lock and similar) on the display or the Esc LED. | The host sends the LED state over HID; RMK receives it. |
+| L5 | *(proposed)* Dim or switch off the lighting and the display on battery, after an idle time. | See P1. |
+
+## Connectivity
+
+| ID | Feature | Notes |
+|---|---|---|
+| C1 | Hotkeys to pair with the 2.4 GHz dongle. | Needs the dongle's proprietary protocol, or our own firmware for the dongle (USB PID `0x2002`, see [firmware-image.md](firmware-image.md)). Large task. |
+| C2 | Hotkeys to switch the wireless connection on and off. | |
+| C3 | Switch off wireless mode automatically when USB is connected. | RMK prefers USB when it is connected (to verify against the RMK docs). Decide what should happen when USB is unplugged again (see C4). |
+| C4 | *(proposed)* Explicit mode switching between USB, 2.4 GHz and Bluetooth, and a defined behaviour when USB is unplugged. | |
+| C5 | *(proposed)* Several Bluetooth hosts (for example 3 slots), with hotkeys to switch between them and to clear pairings. | RMK provides this on its supported BLE chips. |
+| C6 | *(proposed)* 8 kHz polling and NKRO in wired mode. | 8 kHz needs USB high speed. Whether the DWC2 core runs at high speed, and with which PHY, is still unknown (see [hardware.md](hardware.md#usb-controller-synopsys-dwc2-confirmed)). |
+
+## Power management
+
+| ID | Feature | Notes |
+|---|---|---|
+| P1 | *(proposed)* Configurable sleep timeout, and reliable wake on any key press. | The vendor firmware had a wake bug (see [analysis-log.md](analysis-log.md)). |
+
+## Keymap and configuration
+
+| ID | Feature | Notes |
+|---|---|---|
+| K1 | *(proposed)* Keymap, layers, macros, tap-hold and combos, configurable at run time. | RMK provides this, with Vial (or RMK's own Rynk protocol) as the configuration tool. Vial runs on Linux, Windows and macOS. Display, lighting, tilt and battery settings (B2, L1–L3, T2) need extensions beyond stock Vial. |
+| K2 | *(proposed)* Windows/macOS layout modes and a "game mode" that disables the Windows key. | Layers in RMK. |
+| K3 | *(proposed)* Settings survive power cycles and battery drain. | RMK has flash storage. We need a flash region and a working flash driver (see [flash-map.md](flash-map.md)). |
+
+## Updates and recovery
+
+| ID | Feature | Notes |
+|---|---|---|
+| U1 | *(proposed)* Update the firmware without opening the case, with a key combo to enter update mode. | See [safety.md](safety.md) and [update-protocol.md](update-protocol.md). |
+| U2 | *(proposed)* A documented way back to the vendor firmware. | A hard requirement before any flashing, see [safety.md](safety.md). |
+| U3 | *(proposed)* A key combo for a factory reset of the settings. | |

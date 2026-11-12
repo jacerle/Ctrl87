@@ -80,6 +80,15 @@ back to stock therefore needs a **hardware flash dump before any custom flashing
 - USB/power daughterboard: USB-C, FPC `CON1`, motor connectors `M1`/`M2`, and two battery connectors
   `PH1`/`PH2` (`B- N B+`). Battery: 2 × 4000 mAh.
 
+## 2026-11-12 – feature wishlist
+
+- Wrote down the features we want in [wishlist.md](wishlist.md). These include battery reporting and charge
+  limiting, tilt protection, display and lighting, and the wireless modes. Each item notes the hardware facts it depends on.
+- Hypothesis: no USB-PD controller has been seen on the daughterboard, so the port should draw only
+  5 V from any compliant USB-C charger. Not checked yet (CC resistors).
+- Many wishlist items depend on the radio. RMK supports BLE only on chips with a usable BLE
+  controller, and the `RDM8312B4` is not one of them. A wired-only first version is likely.
+
 ## Open questions
 
 Highest priority first:
@@ -94,3 +103,10 @@ Highest priority first:
 6. **Peripherals:** GPIO, pinmux, clocks/reset, timers, UART console, SPI/I2C for the display and LEDs, tilt-motor driver.
 7. **Chip identity:** the exact NationalChip part. Read the package marking.
 8. **Ghidra:** add a SLEIGH language for the T-Head XThead custom-0 instructions (now `custom0*`).
+9. **Wishlist-driven hardware questions** (see [wishlist.md](wishlist.md)):
+   - Charger IC (is `U5` `LP5314` the charger?). Can the SoC enable or disable charging, and read a charge-status pin?
+   - Battery voltage sensing: which ADC channel, and the divider ratio. Is the NTC (`N` pin) wired to the SoC or only to the charger?
+   - CC pull-down resistors on the USB-C port.
+   - Tilt mechanism: end-stop switches, a position sensor, or motor current sensing?
+   - The display driver and bus, the per-key LED type, and how the Esc LED is driven.
+   - Radio: can BLE and 2.4 GHz be driven without the vendor's proprietary stacks?
