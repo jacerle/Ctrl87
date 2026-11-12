@@ -17,6 +17,11 @@ public class C87Decompile extends GhidraScript {
             for (int i = 1; i < a.length; i++) {
                 Function f = getFunctionContaining(toAddr(Long.decode(a[i])));
                 if (f == null) {
+                    // Not found by auto-analysis: try to define one here (not saved in -readOnly runs).
+                    disassemble(toAddr(Long.decode(a[i])));
+                    f = createFunction(toAddr(Long.decode(a[i])), null);
+                }
+                if (f == null) {
                     w.printf("// no function at %s%n%n", a[i]);
                     continue;
                 }

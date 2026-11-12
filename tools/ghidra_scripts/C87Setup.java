@@ -28,6 +28,13 @@ public class C87Setup extends GhidraScript {
                 toAddr(0x10002000L), flash.getSize(), false);
         ro.setPermissions(true, false, true);
 
+        // ~650 auipc+jalr calls land in 0x4D002000-0x4D00C000. Their targets are function entries
+        // when 0x1D000000 is subtracted (e.g. 0x4D003BF4 -> 0x30003BF4), so this is another
+        // view of the same flash (hypothesis: a second XIP window).
+        MemoryBlock alias2 = mem.createByteMappedBlock("flash_app_x2", toAddr(0x4D002000L),
+                toAddr(0x10002000L), flash.getSize(), false);
+        alias2.setPermissions(true, false, true);
+
         MemoryBlock ram = mem.createUninitializedBlock("ram", toAddr(0x20000000L), 0x40000, false);
         ram.setPermissions(true, true, false);
 

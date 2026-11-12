@@ -50,6 +50,7 @@ the vendor web driver, and static analysis of the vendor firmware v1.13.
 | `0x10002140` | Reset handler | Confirmed (sets `gp`, `mtvec`, `mtvt`, `sp`) |
 | `0x30000000`+ | Flash alias used for instruction fetch. Function pointers and vector entries point here (e.g. `0x300023C0`). | Strongly supported |
 | `0x13000000`+ | Flash alias used for read-only data (strings at `0x1304xxxx`) | Strongly supported |
+| `0x4D000000`+ | Another view of the same flash as `0x30000000`: ~650 `auipc`+`jalr` calls land in `0x4D002000`–`0x4D00C000`, and each checked target is a function entry once `0x1D000000` is subtracted (e.g. `0x4D003BF4` → `0x30003BF4`). | Supported (several targets checked); purpose unknown |
 | `0x20000000`–`~0x20028000` | SRAM. `gp = 0x2000E1A0`, initial `sp = 0x20027EC0`. | Confirmed (reset code), size is a hypothesis |
 | `0xE0004000`, `0xE000BFF8` | CLINT `mtimecmp` / `mtime` | Strongly supported |
 | `0xE0800000` | CLIC | Hypothesis (constant present) |
@@ -168,5 +169,19 @@ Listen only. Connect **GND** and the board's **TX** to the RX pin of a **3.3 V**
 normally and log at 115200 baud (then other common rates). Both a ROM loader and the vendor app may
 print a banner. The app has `printf` strings such as `cpu freq=%d`, `Keybaord Demo App: %s` and
 `CPU Exception`. This sends nothing to the chip.
+
+Equipment (arrived 2026-11-12): a CP2102 USB-UART module (3.3 V logic) and a spring-loaded pogo-pin
+PCB clip, so nothing has to be soldered into `JP1`. Use [tools/uart-listen.py](../tools/uart-listen.py)
+for logging. If the `TX` pin stays silent, try the `RX` pin: the silkscreen may describe the
+adapter's side. Connecting only the adapter's RXD there is still listen-only.
+
+**Result (2026-11-12): the vendor application prints nothing (confirmed statically).** Its printf
+`FUN_3002f102` is an empty stub: it spills `a1`–`a7` to the stack and returns 0. It is the only
+function that receives format strings, with 70 call sites (`C87FormatCallees.java`). `main`
+(`0x3002c602`) sends `Keybaord Demo App`, `cpu freq=`, `xip freq=` and the exception dump all through
+it. No standard baud-rate constant (9600–2000000) appears as a 32-bit word or as a `lui`+`addi` pair for
+115200. So no UART output is expected while the app runs. That matches the measured silence. Any
+output on `JP1` can only come from the boot stage or a ROM loader, e.g. with `BOOT` held at reset.
+That is not tested. The app never reads `BOOT`; only the boot stage or ROM can.
 
 Photo coverage is now sufficient for the firmware work.

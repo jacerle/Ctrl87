@@ -46,6 +46,10 @@ Option 1 does not help then. Only options 2 or 3 do.
   - keep the battery charged;
   - do not touch the keyboard during the transfer.
 - Keep `bcdDevice`/version reporting honest in our own images, so the web driver behaves predictably.
+- **The power switch may not cut the battery** (observed 2026-11-12: key presses still arrived through the
+  2.4 GHz dongle with the switch off and the case open). With the case open, treat the board as live. For
+  work on `JP1`, and for a true cold boot, unplug the battery connectors `PH1`/`PH2`: pull on the connector
+  body, not the wires, and keep the loose plugs apart and insulated.
 
 ## Proposed path to a verified way back
 

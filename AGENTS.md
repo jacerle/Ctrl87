@@ -43,6 +43,13 @@ The keyboard is the user's daily driver, and recovery paths are not yet proven.
 - Add new findings to the relevant doc, and add a dated entry to [docs/analysis-log.md](docs/analysis-log.md).
 - Keep the open questions in [docs/analysis-log.md](docs/analysis-log.md) up to date.
 
+## Tooling notes (Linux host)
+
+- Ghidra 12.2 + Temurin JDK 25 live in `~/.local/share/ghidra-tools`. Use `tools/run-ghidra.sh`
+  and `tools/fetch-vendor-firmware.sh` (see [tools/README.md](tools/README.md)).
+- Python 3 is available (standard library only on the host; use a venv for extra packages).
+- Serial access (`/dev/ttyUSB*`) needs the `dialout` group; see `tools/uart-listen.py`.
+
 ## Tooling notes (Windows ARM64 host)
 
 - Ghidra 12.2 lives in `%LOCALAPPDATA%\ghidra-tools\ghidra_12.2_PUBLIC`. It needs **JDK 25**.
