@@ -13,7 +13,7 @@ The protocol was reconstructed from NationalChip's bootx v1.13.9 ("nt" path) and
            "download <offset> <length> 8192" -> (erase) READY, {START, host data, FINSH}..., host CRC-32, SUCC
 
 Both stages come from NationalChip's own loader (tools/fetch-sagitta-boot.py) and run from RAM.
-The only stage-2 commands this tool sends are dump and download. download erases every 4 KiB
+The stage-2 commands this tool sends are dump, download and (with --reboot) reboot. download erases every 4 KiB
 sector that the range touches before it programs, so write and restore only accept 4 KiB-aligned
 ranges. Both modes read the range back afterwards and compare it.
 
@@ -23,11 +23,14 @@ Usage:
   tools/xloader.py write 0xD0000 data.bin         # erase + program, then read back and compare
   tools/xloader.py restore flash.bin              # rewrite only the 4 KiB sectors that differ, then verify
   tools/xloader.py restore flash.bin --range 0xD0000:0xD1000
+  tools/xloader.py write 0x2000 fw.bin --yes --reboot   # afterwards stage 2 resets the chip (no RST tap)
 
 write and restore refuse the boot area (0x0-0x2000: BINH and BENV) without --allow-boot-area,
 and ask for confirmation unless --yes is given.
 
-Afterwards, release BOOT and tap RST to return to the keyboard firmware.
+Afterwards, release BOOT and tap RST to return to the keyboard firmware, or use --reboot. If the loader was entered
+through boot mode 3 (our firmware's `loader` command, docs/hardware.md) rather than BOOT, a successful download has
+already cleared the boot mode, so the reset starts the firmware.
 Every step is logged to work/xloader/<time>-<mode>.txt. Standard library only (Linux usbfs).
 """
 
@@ -145,6 +148,9 @@ class Usb:
     def close(self):
         try:
             fcntl.ioctl(self.fd, USBDEVFS_RELEASEINTERFACE, struct.pack("I", INTERFACE))
+        except OSError as e:
+            if e.errno != errno.ENODEV:  # gone after a reboot
+                raise
         finally:
             os.close(self.fd)
 
@@ -382,6 +388,16 @@ def download(u, log, offset, data):
     log(f"download OK: {offset:#x}+{len(data):#x}, CRC-32 0x{crc:08X}")
 
 
+def reboot(u, log):
+    """Stage-2 `reboot` (handler 0x1000AB28, a watchdog reset). The chip resets before it answers."""
+    log("reboot: stage-2 watchdog reset")
+    stage2_command(u, "reboot")
+    try:
+        log(f"reboot answer: {u.read(4, 1000, quiet=True)!r}")
+    except (ProtocolError, OSError) as e:
+        log(f"no answer ({e}); expected, the chip resets")
+
+
 def check_write_range(offset, length, allow_boot_area=True):
     if offset % SECTOR or length % SECTOR or length <= 0:
         raise ValueError(f"{offset:#x}+{length:#x} is not 4 KiB-aligned; download would erase whole sectors")
@@ -474,6 +490,7 @@ def main():
     for p in (w, r):
         p.add_argument("--allow-boot-area", action="store_true", help="allow writing 0x0-0x2000 (BINH, BENV)")
         p.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+        p.add_argument("--reboot", action="store_true", help="reset the chip through stage 2 when done")
     args = ap.parse_args()
 
     try:
@@ -519,6 +536,10 @@ def main():
             write_session(u, log, args.offset, data, ask(args.yes))
         elif args.mode == "restore":
             restore_session(u, log, image, start, end, ask(args.yes), args.allow_boot_area)
+        if getattr(args, "reboot", False):
+            reboot(u, log)
+            log("Done; the chip was reset (release BOOT first if it is held).")
+            return
     except (ProtocolError, OSError, ValueError) as e:
         log(f"STOPPED: {e}")
         log("Release BOOT and tap RST to return to the keyboard firmware.")

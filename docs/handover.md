@@ -1,56 +1,80 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-13, 20:30 (end of session). This is a snapshot for picking the work up again. The underlying evidence is
-in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in [safety.md](safety.md).
+Last updated 2026-11-14, 00:25 (M4: RMK with Vial runs on the keyboard; wake-up, Esc loader entry and Vial editing tested). This is a snapshot for picking the work up
+again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
+[safety.md](safety.md).
 
 ## Goal of this phase
 
-The previous phase, a **verified way back to the vendor firmware**, is done (2026-11-13). The whole flash is backed up,
-writes and restores through the mask-ROM loader are tested, and an image we built has booted from bank A.
+Done: a **verified way back to the vendor firmware**, the static analysis, and the first milestones of **our own firmware**
+([firmware-plan.md](firmware-plan.md)): M1 (USB), M1b (160 MHz, high speed) and M2 (matrix) all work on the keyboard. M3, a
+usable daily keyboard (full keymap with the Fn layer, NKRO, media keys, remote wake-up), **works on the keyboard** (0.4).
+**M4, RMK 0.9 with Vial, runs on the keyboard** (0.1). Next: the remaining checks under RMK, then flash storage for Vial.
 
-The current phase: understand enough of the hardware, by static analysis of the vendor app, to **plan a first minimal own
-firmware**: a USB keyboard only, with no wireless, lighting, display or tilt motor.
+## Results of the 2026-11-13 night (details in [analysis-log.md](analysis-log.md))
+
+- **M2 diag firmware ran on the keyboard.** Measured results:
+  - pad pull mode 3 = pull-up;
+  - diode direction: drive columns, read rows;
+  - `mtime` = system clock;
+  - chip ID `0xD2138312`.
+- **M1b works:** the vendor's voltage and PLL sequence to 160 MHz, then USB high speed.
+- **The DWC2 core has one-way endpoints** (1–6 IN, 7–12 OUT). Our USB wrapper picks endpoint numbers to match; any USB stack
+  (RMK) must too.
+- **Clip-free flashing:**
+  - The ROM reads boot mode `0xB0700008 & 15`; 3 = USB loader. Our firmware's `loader` command uses it, and
+    `xloader.py --reboot` resets through stage 2.
+  - Our image in and vendor 1.13 back again both ran without `JP1`.
+- **Mask ROM dumped** (`work/rom/`, not committed), with its boot decision decoded
+  ([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)).
+- **Later that night: M3 on the keyboard.**
+  - The vendor's HID `0xF0` reboots into the loader from the host (`tools/vendor-loader.py`), so `JP1` is no longer needed in
+    either direction.
+  - M3 0.1 showed that the column pads 8–15 were wrong (we had applied the vendor's column reordering to the pads); 0.2 fixed
+    it.
+  - M3 0.2 types correctly, with the Fn layer, media keys and NKRO, at high speed.
+- **Even later: remote wake-up.** It woke the PC, but two hangs in `embassy-usb-synopsys-otg` 0.4.0 showed up after the
+  host's bus resets on resume (a queued IN transfer and a control transfer that survive a reset). Both are fixed upstream but
+  not released; M3 0.4 back-ports them in `firmware/src/usb.rs` and works.
+- **2026-11-14, M4:** the firmware is now a board-support library with two binaries (M3, RMK). RMK 0.9 runs on our scan,
+  USB wrapper and console in the same polling loop; Vial reads the keymap. It fits into SRAM with `opt-level = "z"` and the
+  log ring in the bootloader's 8 KiB. Holding Esc at start-up enters the ROM loader in both builds.
 
 ## Next session: plan
 
-Start here. Everything below is offline (static analysis), so nothing is sent to the keyboard. The keyboard runs vendor
-1.13 from bank B; the flash matches the backup except the app's own settings records.
+**Where the keyboard is now:** M4 0.1 (RMK) in bank A (boots, because `bin_boot_ver` 2 beats bank B's 1); vendor 1.13 is untouched
+in bank B. Whether it stays there between sessions is the user's decision.
 
 **Quick start:**
-- `git status`: at the end of 2026-11-13 the session's changes were **staged but not committed**. Review and commit first.
-- Check that the Ghidra language is installed: `ls ~/.local/share/ghidra-tools/ghidra_*_PUBLIC/Ghidra/Processors/RISCV/data/languages/riscv.thead.sla`.
-  If it is missing, run `tools/ghidra-thead/install.sh`, then `python3 tools/ghidra-thead/test_lang.py` (it must end with `fail=0`).
-- The project `work/ghidra` is already imported with that language. Only re-import (`tools/run-ghidra.sh --import`, ~30 s)
-  after changing `C87Setup.java`, `C87PostAnalysis.java` or the language.
-- Decompile: `tools/run-ghidra.sh C87Decompile.java $PWD/work/out/x.c 0x<addr> …`. Strings to code:
-  `C87StringRefs.java`. Callers: `C87Xrefs.java`. objdump as a second opinion: `tools/rv-disasm.sh`.
+- Build: `tools/build-firmware.sh rmk` (or `m3`).
+- Into the loader without `JP1`:
+  - while our firmware runs: `tools/c87-console.py loader`, or unplug, hold Esc and plug in (tested 2026-11-14; then
+    write an image to clear boot mode 3);
+  - while vendor 1.13 runs: `sudo tools/vendor-loader.py` (its HID command `0xF0`, tested 2026-11-13).
+- Write our image: `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-rmk-abin.bin --yes --reboot`.
+- Way back to vendor 1.13: enter the loader, then
+  `tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000 --yes --reboot`.
+- `JP1` (`BOOT` + `RST`) is only needed if neither firmware runs.
 
-**Tasks, in order:**
+**Tasks:**
 
-1. **Scan code → logical key.** `kscan` reports scan code = row × 16 + column (7 × 16) to the callback `0x30007C6A`. Decode the
-   table it uses and compare it with the vendor's logical 6 × 21 `index` in [layout.md](layout.md). Result: a key table
-   for our firmware (and RMK's `matrix` / keymap). The configuration structure is at `0x130490D0` and the init function is
-   `0x13032176`; see [hardware.md](hardware.md#key-matrix-from-the-apps-kscan-configuration-fw-113).
-2. **GPIO data registers.** Pinmux is known (`0xB0900000`/`0xB0910000`, pad configuration at `0xB0730100`). Find the GPIO
-   output, input and direction registers. Entry points:
-   - the pin functions next to the pinmux code (`0x1301091C`, `0x13010AB4`, and the other `0x13010xxx` functions with a
-     `pin > 0x2C` check);
-   - the string `"pin%d wakeup unsupported!"` (`0x1301AA26`);
-   - the frequent `lui` bases `0xB4000000`–`0xB4060000` and `0xA0200000`.
+1. **Checks under RMK (M4 0.1)** (typing, the Fn layer, Vial, remote wake-up and the Esc loader entry are done):
+   - the boot protocol: type in the BIOS/UEFI set-up;
+   - whether the battery still charges under our firmware, since the firmware does not touch the charger and never sleeps.
+     There is no charge indicator yet; and a replug restarted the chip once, so first find out what the power switch does;
+   - optional: the full-speed fallback behind a USB 1.1 hub (this PC has none).
+2. **M4 next steps:**
+   - flash storage for Vial changes: a `NorFlash` driver for the SPI flash controller (code that runs from SRAM, which
+     ours does) and a free region outside the vendor's settings (`0xEE000`–`0xFD000`) and both banks;
+   - NKRO and consumer usage `0x183` are missing in RMK 0.9 (RMK's `MediaSelect` sends `0xB2`); candidates for upstream
+     changes;
+   - the full-speed fallback (RMK's USB stack is built once; a reboot into full speed would need a flag that survives
+     the soft reset).
+3. Ideas: a low-power mode while suspended or unplugged; decoding the vendor functions in layer 1; upstreaming the two
+   DWC2 fixes is not needed (already on embassy's main branch), but a released `embassy-usb-synopsys-otg` would let us drop
+   them.
 
-   Then: which pins drive the per-key LEDs, the display and the tilt motor (`TC118S`). See [wishlist.md](wishlist.md).
-3. **USB beyond the base.** DWC2 is at `0xB2000000`. Still needed:
-   - the interrupt number: look for the handler in the vector table at `0x10002040`, and for `0x30003354(irq, handler, …)` calls
-     like the one `kscan` uses (irq 45);
-   - the FIFO sizes: writes to GRXFSIZ `+0x24`, GNPTXFSIZ `+0x28` and DIEPTXFn `+0x104`…;
-   - what `0xB2100000` does (PHY/wrapper);
-   - the clock and reset enable before USB start-up: the functions called from the start-up paths `0x13011122` and `0x13028854`.
-4. **Clocks and reset.** `0x30003CCE(id, on)`, `0x30003842`, `0x30003A4E` and `0x30003F54(id)` (which returns a frequency)
-   look like a clock/reset API with peripheral IDs (`0x17` for `kscan`, `0x28`, `0x29`). Map the IDs and the register base.
-5. **Plan the minimal firmware.** With 1–4, decide between a C bring-up based on the Sagitta SDK layout and RMK/Embassy
-   (Rust: `riscv32imac` target plus XThead as plain RV32; USB through `embassy-usb-synopsys-otg`). Write the plan to a new
-   doc. The image must be an `ABIN` in bank A with a higher `bin_boot_ver` (`tools/abin.py`), so vendor 1.13 stays in bank B
-   as a fallback. Every write needs approval and the ROM loader.
+Optional, independent: the `kscan` register layout, the LED data format on the IODMA stream, the display interface.
 
 Record findings in [hardware.md](hardware.md) and [analysis-log.md](analysis-log.md) as usual, confirmed versus hypothesis.
 
@@ -111,7 +135,11 @@ Record findings in [hardware.md](hardware.md) and [analysis-log.md](analysis-log
 2. **Enter:** twist red (`BOOT`) with green (`GND`), then tap brown (`RST`) against them for ~0.3 s. The LEDs go off, and
    `lsusb` shows `a700:0002 X X-Loader`.
 3. Run a tool (each run needs the user's approval). For a new session with the ROM, tap `RST` again with `BOOT` still held.
-4. **Leave:** untwist red, then tap brown against green. The keyboard comes back as `36b0:2009` with its settings.
+4. **Leave:** untwist red, then tap brown against green. The keyboard comes back as `36b0:2009` with its settings. Or add
+   `--reboot` to the `xloader.py write`/`restore` run (after untwisting red).
+
+**Without the clip** (only while our firmware runs): `tools/c87-console.py loader` starts the same loader; leave with
+`--reboot` as above. If nothing was written, the boot mode is still 3: see [safety.md](safety.md).
 
 ## Options
 
@@ -233,4 +261,6 @@ The battery plugs `PH1`/`PH2` were too tight to pull safely (2026-11-13). C repl
 4. ~~Re-import the app in Ghidra; trace the bank remap.~~ Done.
 5. ~~**I** (first own image in bank A).~~ Done; it boots.
 6. ~~SLEIGH extension for XThead; USB base; key-matrix pins.~~ Done (2026-11-13).
-7. Next: see [Next session: plan](#next-session-plan) at the top.
+7. ~~Keymap, GPIO, USB init, clocks; firmware plan.~~ Done (2026-11-13 evening).
+8. ~~M2 diag firmware (M2, M1b command, reset/boot-mode test).~~ Done and tested on the keyboard 2026-11-13.
+9. Next: see [Next session: plan](#next-session-plan) at the top.

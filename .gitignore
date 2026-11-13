@@ -4,3 +4,4 @@
 *.gpr
 *.rep/
 __pycache__/
+/firmware/target/

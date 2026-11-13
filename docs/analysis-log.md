@@ -473,21 +473,311 @@ Approved by the user. The USB cable was secured, and the keyboard was in the ROM
 - **USB:** the DWC2 register base is **`0xB2000000`**; both USB start-up paths pass it in their configuration structure.
   `0xB2100000` is a USB-related control block (`+4` = `0x102`/`0x103` around suspend and resume).
 
+## 2026-11-13 (cont.) – keymap, GPIO, board pins, USB init, clocks; firmware plan
+
+All offline (static analysis of 1.13). Nothing was sent to the keyboard.
+
+- **Scan code → key index** ([layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)):
+  - The `kscan` callback `0x30007C6A` maps scan codes through a 128-byte table at `0x2000C204`. The table only swaps columns
+    8–15 (8→15, 9→14, 10→13, 11→12, 12→8, 13→9, 14→10, 15→11), so the firmware's key index is again row × 16 + column.
+  - The vendor's 6 × 21 `index` is not used for the keymap. The web driver's `row`/`col` match the firmware's key index for 66
+    of the 84 keys.
+  - Debounce `0x130223BA` (eager press, delayed release) and the key handler `0x3000800A`: 4 layers of 128 × 3-byte entries,
+    pointer table `0x130452FC`; entry types `0x10` keyboard, `0x30` consumer, `0x50` vendor function.
+  - Default layers at `0x2000A2DC`; the live layers in flash `0xF1000`–`0xF4000` equal them in the backup. All 84 keys appear
+    once in layer 0. Row 6 is empty. Fn+Esc is vendor function `0x33`, which logs `KYE_RESET`.
+  - New tool [`tools/c87-keymap.py`](../tools/c87-keymap.py) prints the matrix and the layers from the vendor file and a dump.
+- **Settings records** ([flash-map.md](flash-map.md#settings-records-0xf00000xfd000-fw-113-confirmed-2026-11-13)): loader
+  `0x13024AD6`, one 4 KiB sector per record type from `0xF0000` to `0xFC000`, with a per-type end-offset counter.
+- **GPIO** ([hardware.md](hardware.md#gpio-and-board-pins-fw-113-2026-11-13)): ports at `0xB0200000`/`0xB0201000`, registers for
+  direction, set/clear output, input level and interrupts; GPIO = pinmux function 3; interrupt 23; clock ID `0x0D`.
+- **Board pins:** LED data on pin 3 through an IODMA block (`0xB0D00000`), LED power on 4 and 17 (hypothesis), tilt motor
+  PWM on 36/41 with enables on 40/43 (vendor functions `0x50`/`0x4F` at key index (3,14)/(3,15), probably the tilt
+  buttons), USB D+/D− probably on 22/23, an input with wake-up on 2. PWM channels at `0xB0101000`–`0xB0108000`.
+- **USB init** ([hardware.md](hardware.md#usb-controller-synopsys-dwc2-confirmed)): `0x1301040E` follows ST's DWC2 HAL;
+  internal high-speed UTMI+ PHY (type 3), DMA on, no VBUS sensing, RX FIFO `0x200` words, 7 TX FIFOs of 256 words,
+  interrupt 22, handler `0x3000664C`. `0x13010E90` (clock ID `0x10`, pins 22/23, `0xB220000C`) runs before every start.
+- **Clocks** ([hardware.md](hardware.md#clock-controller-fw-113-2026-11-13)): controller at `0xB0600000`; API for source,
+  divider, gate and frequency with a 37-entry ID table; IDs mapped for GPIO, USB, IODMA, `kscan`, PWM and others.
+  Interrupt numbers of all registered handlers listed. `0xB0720000` is a sleep timer (interrupt 63), not a watchdog; the
+  bootloader enables no watchdog.
+- **Toolchain check:** the GNOME SDK's clang has no RISC-V backend; its `rustc` knows `riscv32imafc-unknown-none-elf` but has
+  no prebuilt `core`. The vendor code uses the A and F extensions.
+- **New Ghidra scripts:** `C87PeriphRefs.java` (peripheral addresses per function) and `C87CallArgs.java` (call sites with the
+  instructions before them).
+- **Plan** for a first own firmware: [firmware-plan.md](firmware-plan.md).
+
+## 2026-11-13 (cont.) – clock frequencies, PMU, eFuse; toolchain and M1 firmware (offline)
+
+Nothing was sent to the keyboard.
+
+- **Clocks** ([hardware.md](hardware.md#clock-frequencies-and-the-start-up-sequence-fw-113-2026-11-13-late)):
+  - PLL at `0xB0600014`: f = 24 MHz × N / M / (P1·P2). The frequency switch `0x300024C2` supports 24–240 MHz from a table.
+  - The vendor starts at 24 MHz and switches to **160 MHz** (N 20, M 1, P 3) at the end of its early init. `mtime` counts at
+    the system clock (1 kHz OS tick = `sysclk / 1000`).
+  - Above 96 MHz the vendor checks a chip ID from eFuse first (`0x831x`).
+- **PMU** at `0xB0700000`/`0xB0710000`: core voltage levels 6 (24 MHz), 8 (32–160 MHz) and 11 (220/240 MHz), with eFuse trims;
+  a regulator mode change through `0xB07100B8` completes during a `wfi`. Raised before the clock, lowered after it.
+- **eFuse/OTP** reader at `0xB0C00000` (clock ID `0x0C`): chip ID in word 0, PMU trims at bytes 15–24.
+- **Toolchain:** `tools/rust-env.sh` (podman, Rust 1.100, `riscv32imafc-unknown-none-elf`), `tools/build-firmware.sh`.
+- **`tools/abin.py wrap`** (with tests): ABIN header for a raw binary that runs entirely from SRAM.
+- **Firmware M1** ([firmware/](../firmware/README.md)): Rust, `embassy-usb` with `embassy-usb-synopsys-otg` behind a small
+  wrapper that does the Sagitta USB prelude, core reset and PHY set-up. 24 MHz, no interrupts (busy polling), full speed on the
+  internal HS PHY, pins 4/17/40/43 driven low. 16 KiB image, reproducible build.
+- **Emulator smoke test** `tools/emu-firmware.py` (Unicorn): the image starts, writes the expected register sequence and settles
+  in its USB polling loop. Not a test of USB itself.
+
+## 2026-11-13 (cont.) – M1: our own firmware enumerates over USB
+
+Approved by the user. USB cable secured, keyboard in the ROM loader.
+
+- 21:13:23: `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-fw-abin.bin --yes` (SHA-256 `23c8a486…2fa608`, commit
+  `78442dd` + the HID protocol handler). Erase and program in 0.17 s; read-back verified.
+- After `RST` (21:13:47): `new full-speed USB device`, `1209:0001`, `Product: CTRL87 M1 (test)`, `Manufacturer: ctrl87 open
+  firmware`, and `hid-generic … USB HID v1.10 Keyboard`. The descriptors (`lsusb -v`) are as built: boot keyboard, EP 1 IN,
+  8 bytes, 1 ms. No disconnects or resets during about a minute.
+- **Confirmed by this:**
+  - An image linked with our own layout boots: entry through the `0x1000` view, code at `0x3000`, data at `0x2000` (all SRAM
+    views of the same memory), `.bss` and stack at `0x2000xxxx` up to `0x20027F00`.
+  - The USB prelude (clock ID `0x10`, pins 22/23 function 1, `0xB220000C`, PHY bits, `0xB2100004`) plus a generic DWC2 driver
+    (`embassy-usb-synopsys-otg`, slave mode, no DMA) works on this core with the internal PHY in full-speed mode at a 24 MHz
+    system clock.
+  - `mcycle` counts (the start-up delay ends). Nothing (watchdog or otherwise) reset the chip within a minute.
+- **Way back, 21:15:03:** `tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000 --yes` rewrote the 4
+  differing sectors; bank A verified equal to the backup (SHA-256 `75602b08…392d79`). At 21:15:26 the keyboard enumerated as
+  `Ctrl 87`, `bcdDevice 1.13`, high speed, from bank B.
+
+## 2026-11-13 (cont., night) – reset and boot mode, the 160 MHz sequence, M2 diag firmware (offline)
+
+Nothing was sent to the keyboard.
+
+- **Soft reset found** ([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)):
+  - The vendor HID OTA handler `0x1302739A` (EP 8 OUT, interface 1) treats a report starting with `0xF0` as "reboot". It writes
+    3 to `0xB0700008` and sets bits 1:0 of the T-Head CSR `0x7E1` to `10`. The decompiler dropped the store; the disassembly at
+    `0x13027420` shows it.
+  - A second reset path (`0x1301AC4C`, RF test) writes 2 to `0xB0710000`.
+- **`0xB0700008` survives the reset:**
+  - The app reads bits 31:8 for its RF test flag (`0x1234`).
+  - NationalChip's stage 2 writes 0 there after programming.
+  - The `bootx` changelog, decoded from UTF-8 in `bootx.exe`, says "Sagitta: clear the boot_mode flag after programming"
+    (v1.12.10) and "fix the reset button not working after programming" (v1.12.11).
+  - Hypothesis: boot mode 3 makes the mask ROM start the USB loader without `BOOT`. If true, the flash loop needs no clip.
+- **The 160 MHz sequence decoded in full** ([hardware.md](hardware.md#the-switch-to-160-mhz-in-detail-fw-113-2026-11-13-night)):
+  - clock-ID descriptors and flags;
+  - glitch-free source switching with gate bits 28/29;
+  - the divider strobes and the PLL programming;
+  - the PMU voltage functions with their eFuse trims;
+  - the regulator change in `wfi` with only interrupt 11 enabled, running from the `0x1000` view;
+  - the CLIC enable bytes;
+  - the eFuse read sequence.
+- **Pads:** the pad set-up clears bit 3 on every pad and gates clock ID `0x12` on; GPIO input modes 3/4 write pull bits `11`/`01`.
+- **M2 diag firmware** ([firmware/README.md](../firmware/README.md)), built and passing the emulator smoke test (40 KiB):
+  - GPIO matrix scan in both directions with pull calibration, layer-0 HID reports and a CDC-ACM console;
+  - console commands: register dumps, eFuse, mask-ROM read with fault recovery, `hs` (M1b at run time), `reboot`, `loader`;
+  - host tool `tools/c87-console.py`.
+
+## 2026-11-13 (cont., 21:57–22:20) – M2 diag on the keyboard: matrix, high speed, soft reset, clip-free flashing
+
+Approved by the user (all steps of the handover plan); cable secured.
+
+- **21:57, M2 diag 0.2 into bank A** (`JP1` loader): it enumerated as `1209:0001` with a HID keyboard and `ttyACM0`, and the
+  keys typed the right letters. The console sent its start-up line but never received anything.
+- **Cause: one-way USB endpoints.** GHWCFG1 = `0x02AA9554`: endpoints 1–6 are IN only, 7–12 OUT only. `embassy-usb` had put the
+  CDC OUT endpoint on EP 1. The vendor (OUT 7–9) and the ROM (OUT `0x07`) avoid this. Our USB wrapper now picks endpoint numbers
+  from GHWCFG1 (CDC OUT is EP 7). It also re-arms OUT endpoints with EPENA after each packet, which `embassy-usb-synopsys-otg`
+  0.4.0 omits (fixed upstream later). Two more `JP1` writes (0.3 at 22:06 and 22:12) got the console working.
+- **Read-only results:**
+  - eFuse chip ID `0xD2138312`;
+  - `mtime` = system clock (24.0008 MHz);
+  - DWC2 core 4.30a, FIFO `0x9C8` words;
+  - the PLL is already on at start (`0xD0411055`);
+  - mask ROM dump `0x0`–`0x10000` → `work/rom/` (code up to `0xC000`; SHA-256 `c2b759bb…`).
+- **M2:**
+  - pull mode 3 is a pull-up;
+  - all 29 test presses were seen only when the columns drive (diode direction: drive columns, read rows);
+  - key indices match the layout.
+
+  F7 and comma read as held, probably pressed by the table while the keyboard lay upside down with the clip on; both
+  released at times during the test.
+- **ROM boot decision** (`0x4B70`): `0xB0700008 & 15`:
+  - 0 = `BOOT` pin / flash;
+  - 1 = flash with retry;
+  - 2 = UART loader;
+  - 3 = USB loader;
+  - 10 = both loaders.
+- **22:16:50 `reboot`:** CSR `0x7E1` = `…10` resets the whole chip; re-enumeration after ~1 s.
+- **22:17:01 `loader`:** `a700:0002` appeared without `BOOT`. The 0.3 image with the M1b fix (PLL off first) was written from
+  there. After `RST`, `0xB0700008` read 0, cleared by the `download`.
+- **22:18:34 `hs` (M1b):**
+  - Linux logged `new high-speed USB device`;
+  - `sysclk` 160 MHz and `mtime` 160.0008 MHz;
+  - `0xB07100B8` = `0x3043`; both regulator changes finished inside the `wfi`.
+- **Console echo:** right after the port opens, the host tty echoes the firmware's output back until raw mode is set (about 100
+  one-byte packets). The firmware (0.4) now holds output until DTR has been up for 100 ms; the tool no longer clears HUPCL.
+- **22:19:53, first flash cycle without `JP1`:** `loader`, then `xloader.py write … --yes --reboot` (new: stage 2's `reboot`).
+- **22:20:31, way back without `JP1`:** `loader`, then `restore --range 0x2000:0x78000 --yes --reboot`. 11 sectors rewritten;
+  bank A verified equal to the backup (SHA-256 `75602b08…`). Vendor 1.13 boots (`Ctrl 87`, `bcdDevice 1.13`, high speed).
+
+## 2026-11-13 (cont., 22:35–) – M3 firmware (offline) and the vendor debounce
+
+Nothing was sent to the keyboard.
+
+- **Vendor debounce, from the disassembly** ([layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)):
+  - `0x130223BA` reports a press at once.
+  - On the first closed scan it sets the release countdown from the setting `0x2000C1EE` (`0x28`/`0x30`/`0x38`/`0x40`; the
+    backup has 1 = `0x30`). On every later closed scan it reloads `0x38`, so the setting only matters for one-tick presses.
+  - The main loop `0x1302C7AE` runs it when its time function `0x30006EF4` has advanced by more than `0x7C`. Hypothesis: the
+    unit is microseconds, so the tick is 125 µs and the release delay 7 ms.
+- **Default Fn layer transcribed** ([layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)): consumer usages on
+  F1–F12, PrtSc/ScrLk/Pause on `, . /`, and 34 vendor-function entries (not decoded).
+- **M3 firmware** ([firmware/README.md](../firmware/README.md#behaviour-of-m3)), built (48 KiB) and passing the emulator smoke
+  test. The emulator has no eFuse, so it only covers the full-speed fallback.
+  - Scan: columns drive, rows read; press at once, release after 7 ms.
+  - Keymap: layers 0 and 1, with the action chosen at press time.
+  - USB: a boot keyboard (interface 0); NKRO bitmap and consumer control with report IDs (interface 1); the CDC console.
+    NKRO is used unless the host selects the boot protocol or the console says `nkro off`.
+  - Start-up: 160 MHz and high speed, with a full-speed fallback.
+  - Remote wake-up offered.
+  - Interrupt `bInterval` clamped to 1–16, valid at both speeds (the CDC notification endpoint asked for 255). HID polls every
+    125 µs at high speed.
+  - If the host enumerates at full speed although high speed was offered, the session is rebuilt with full-speed descriptors
+    (found in review: the descriptors are built before the speed is known).
+  - Console lines up to 512 bytes; the key event log is off by default; the `hs` command is gone.
+- The layer and report logic was checked on the host with a throwaway harness: Fn layer, the layer kept per key, consumer
+  fallback, 6-key rollover against NKRO. The report descriptor was checked with `hid-tools`: report 1 is 30 bytes, report 2
+  is 3 bytes.
+
+## 2026-11-13 (cont., 22:50–23:20) – M3 on the keyboard; vendor `0xF0` confirmed; column pads corrected
+
+Approved by the user; cable secured. The keyboard was assembled; `JP1` was not used.
+
+- **22:55, vendor `0xF0` from the host:** `sudo tools/vendor-loader.py` (new) sent the 64-byte report `F0 00 …` to interface 1
+  of fw 1.13. `a700:0002` appeared within a second. So the vendor → loader step needs no clip either.
+- **22:55:35, M3 0.1 into bank A** (`xloader.py write … --yes --reboot`, SHA-256 `9856c7f5…`):
+  - Linux: `new high-speed USB device`, two HID keyboards (interfaces 0 and 1), `ttyACM0`, no descriptor warnings;
+  - `lsusb -v`: EP 1 IN (8 bytes) and EP 2 IN (32 bytes) with bInterval 1, CDC EP 3 IN bInterval 16, bulk EP 7 OUT / EP 4 IN
+    with 512 bytes, Remote Wakeup;
+  - console: the 160 MHz switch at start-up worked; HID in report protocol with NKRO; rows idle `0x7f`; boot mode 0 after the
+    `download`.
+- **Wrong column pads for key-index columns 8–15:** the user's key test, with the key event log, showed I, O, P, [, ], \ as
+  columns 15, 14, 13, 12, 8, 9 (likewise on every row), and Fn landed on Left. Key-index column *c* is the *c*-th pad of the
+  vendor's `kscan` pin list (16, 11, 10, 14, 15, 26, 27, 28, **18, 19, 20, 21, 13, 12, 1, 0**). The column reordering table at
+  `0x2000C204` must not be applied to the pads (hypothesis: it undoes the order in which the `kscan` block reports columns
+  8–15). The M2 test had only covered columns 0–7. Fixed in the firmware, `tools/c87-keymap.py`,
+  [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13) and [hardware.md](hardware.md).
+- **23:13, M3 0.2 written without `JP1`:** `c87-console.py loader`, then `xloader.py write … --yes --reboot` (SHA-256
+  `d8b8ea70…`). The whole cycle took about 3 s.
+- **M3 0.2 key test (user, with a 5-minute key log):**
+  - all keys tried typed correctly: 335 presses on 76 positions, none on an empty or vendor-function entry;
+  - Fn+F10/F11/F12 (mute, volume) showed the GNOME OSD; Fn+, (PrtSc) opened the screenshot tool;
+  - 8 keys held at once (`a s d f j k l ;`) all appeared, so NKRO works;
+  - the user found it responsive, with no double or lost presses.
+
+  Not covered yet: F5–F9 (no press in either log after the fix), the other Fn functions, the boot protocol (BIOS), remote
+  wake-up, the full-speed fallback, and battery charging.
+- **Remote wake-up, first attempt (about 23:20): inconclusive.** The PC did not wake on a key press, but the kernel log has no
+  `PM: suspend entry` at all, so the system probably never suspended. The root hub `usb3` still had `power/wakeup` =
+  `disabled` afterwards (the device `3-3` and the xHCI controller `0000:0b:00.0` are `enabled`). Repeat with the root hub
+  enabled and a confirmed suspend.
+
+## 2026-11-13 (cont., 23:25–23:55) – M3 checks; two DWC2 driver hangs after a resume, fixed in M3 0.4
+
+Approved by the user, cable secured. Every flash went through the console's `loader` command; `JP1` was not used.
+
+- **F5–F9 (M3 0.2, key log):** usages `0x3E`–`0x42`, correct. Every other key was tried again; all correct.
+- **Fn+F1–F12 (key log):** consumer usages `0x070`, `0x06F`, `0x223`, `0x18A`, `0x192`, `0x183`, `0x0B6`, `0x0CD`, `0x0B5`,
+  `0x0E2`, `0x0EA`, `0x0E9`, as in the vendor's layer 1. The user saw the browser and the calculator open, and found the rest
+  as intended. Fn+`.` and Fn+`/` were not pressed.
+- **Remote wake-up with M3 0.2 (23:33):** `usb3/power/wakeup` = `enabled`, `systemctl suspend` (S3, "deep"). A key on the
+  CTRL87 woke the PC, but **the keyboard then sent no more key reports**. The kernel log shows `xHC error in resume, USBSTS
+  0x401, Reinit` / `root hub lost power or was reset`, so the host reset every device (`reset high-speed USB device`). The
+  console still worked and the matrix still counted presses. `DIEPCTL2` read `0x808E8020`: EPENA and NAKSTS set, one packet
+  pending in `DIEPTSIZ2`. A report written while the bus was suspended stayed queued through the host's reset, the endpoint
+  NAKed for ever, and every later write waited for EPENA to clear.
+  - Cause: `embassy-usb-synopsys-otg` 0.4.0 stops an IN transfer by setting SNAK and EPDIS together. The core obeys EPDIS
+    only once the NAK is effective (DIEPINT INEPNE), so EPENA stays set; a bus reset does not clear it either. Upstream fixed
+    this after 0.4.0 (`abort_in_endpoint`, not released yet).
+  - Fix in M3 0.3 (`firmware/src/usb.rs`): before the driver handles a bus reset, and when an endpoint is disabled or stalled,
+    stop any queued IN transfer with SNAK → INEPNE → EPDIS → EPDISD, and flush its FIFO; clear a suspend that is still
+    pending at the reset (also from upstream).
+- **Remote wake-up with M3 0.3 (23:41):** it woke the PC, but the keyboard then **did not enumerate at all**
+  (`device descriptor read/64, error -110`, `Device not responding to setup address`, also after the host's port power
+  cycle), and the PC's resume took 66 s. Replugging the cable brought it back.
+  - Cause (matches upstream's fix `b2021e017`, 2026-11-06, not released): `embassy-usb` does not poll the bus during a
+    control transfer. When the host resets the bus in the middle of one (it reset 4 times during `GET_DESCRIPTOR` here), a
+    stage that waits for EPENA or for an OUT packet waits for ever, so the reset is never handled and the device keeps its
+    old address.
+  - Fix in M3 0.4: our wrapper ends the control stages (`data_in`, `data_out`, `accept`, `accept_set_address`) when USBRST
+    is pending. Upstream also ends them on a new SETUP; that flag is private in 0.4.0.
+  - M3 0.4 also logs bus events with a millisecond time stamp in the console, and only aborts endpoints the core has
+    (GHWCFG2 NUMDEVEPS = 12).
+- **Remote wake-up with M3 0.4 (23:52): works.** The PC woke on a key press, the host again reinitialised the xHCI and reset
+  the bus, and the keyboard kept working. Console log: `suspend` → `remote wake-up` → `suspend` → `reset: stopped the transfer
+  queued on IN 2` → `bus reset, high speed` (twice).
+- **Replugging restarted the chip (observation, 23:47):** after the replug, the console showed the start-up lines again and
+  the scan counter matched 19 s of uptime, so the SoC lost power when the cable was out. So, at least in the switch position
+  of that moment (unknown to the user), the SoC runs from USB power only. `AON` (`0xB0710000`) `+04`/`+78`/`+88` read
+  `0x1`/`0x2`/`0x17F` after that start, against `0x0`/`0x0`/`0x40` after a soft reset; they may record the reset or wake-up
+  cause (hypothesis).
+- **Full-speed fallback:** not testable; the PC has no USB 1.1 hub (every port is on an xHCI root hub).
+- **Battery charging:** not checked; there is no charge indicator without our own display driver.
+
+## 2026-11-14 (00:00–00:25) – M4: RMK 0.9 with Vial on the keyboard
+
+- **Code structure:** the firmware crate is now a board-support library (`rt`, `soc`, `clock`, `matrix`, `keymap`, `usb`,
+  `console`) with two binaries: M3 (`src/bin/m3`) and M4 (`src/bin/rmk`, feature `rmk`). `tools/build-firmware.sh m3|rmk`.
+- **M4 0.1:** RMK 0.9.0 from crates.io (`vial`, `host_lock`; no storage, no defmt), driven by `embassy_futures::block_on` in
+  the same busy-polling loop as M3; no executor and no interrupts. M3's scan and debounce publish RMK `KeyboardEvent`s. The
+  vendor's layers 0 and 1 are converted to RMK actions; layers 2 and 3 are transparent. RMK's `UsbTransport::builder`
+  takes our CDC console as an extra class, so `loader` still works. RMK 0.9 has no NKRO and no consumer usage `0x183`.
+- **SRAM end confirmed (00:00, console `peek`, read only):** `0x20027F00`–`0x20027FFF` holds random RAM contents,
+  `0x20028000`–`0x2002FFEF` repeats `0x40024421`, `0x2002FFF0` faults, `0x20030000`+ repeats other words. So SRAM is
+  `0x20000000`–`0x20028000` (160 KiB). The first 8 KiB still held the bootloader (`BINH` vector table at `0x20000000`, its
+  stack remnants up to `0x20001FFF`).
+- **Fitting RMK into SRAM:** the first build left only 6 KB of stack at the deepest point of the emulated start-up (the RMK
+  future is 17.6 KB, all on the stack). Fixed with a separate cargo profile `release-rmk` (`opt-level = "z"`, M3 keeps
+  `"s"`) and by moving the 8 KiB log ring into the bootloader's 8 KiB (`.lowram`, zeroed by `_start`). Now 22 KB are left.
+  The emulator reports the keyboard's GHWCFG1–4, idle-high rows and the deepest stack pointer.
+- **Esc at start-up → ROM loader** (both builds): a recovery path that does not need the console. Checked in the emulator:
+  with every key closed, the firmware writes 3 to `0xB0700008` and resets.
+- **00:08:25, M4 0.1 written** (approved; `c87-console.py loader` from M3 0.4, then `xloader.py write … --yes --reboot`,
+  SHA-256 `4741cbbd…`). It enumerated at high speed as "CTRL87 RMK (test)", serial `vial:f64c2b3c;rmk:0.9.0`, with the
+  boot keyboard, the mouse/consumer/system-control interface, the Vial interface and the CDC console. The console worked.
+- **Typing (user):** normal text, modifiers and the Fn-layer media keys work.
+- **Vial (00:15, `tools/vial-probe.py`, read only, after the user installed `tools/udev/70-ctrl87-vial.rules`):** VIA protocol
+  `0x0009`, Vial protocol 6, our keyboard ID, the downloaded definition equals `vial.json`, unlock keys Esc and Enter, 4
+  layers, and layers 0 and 1 match the vendor's (Fn = `MO(1)`, `0x5221`).
+- **Remote wake-up under RMK (00:19):** the PC woke on a key press and the keyboard kept working. Console log: `suspend` →
+  `remote wake-up` → `suspend` → `reset: stopped the transfer queued on IN 1` (RMK's keyboard endpoint) → two bus resets.
+  So the EPENA fix is needed for RMK too.
+- **Esc at start-up (00:20):** the user unplugged the cable, held Esc and plugged it in: `a700:0002` appeared, so the chip
+  restarted on the replug and our start-up code chose the loader. Then the same RMK image was written again (approved,
+  `xloader.py write … --yes --reboot`, verified) to clear boot mode 3; it booted with `b0700008` = 0.
+- **Vial editing (00:25, user):** vial.rocks in Chromium (a Flatpak) found "CTRL87 RMK (test)", showed the layout, and a
+  changed key worked at once.
+
 ## Open questions
 
 Highest priority first:
 
-1. **Key matrix, the rest:** decode the scan-code → logical-key mapping (callback `0x30007C6A`), check the 7 × 16 pins against
-   the PCB, and confirm which side drives.
-2. **Flash:** the JEDEC ID and the original write-protect state (`download` clears the protect bits, non-volatile). The total size
+1. **M3 works as a daily keyboard over USB** (2026-11-13), including F5–F9, the Fn layer and remote wake-up (0.4). **M4
+   (RMK 0.9 with Vial) runs on the keyboard** (2026-11-14), with remote wake-up, the Esc loader entry and Vial editing
+   tested. Still to test: the boot protocol in a BIOS, the full-speed fallback (needs a USB 1.1 hub), and whether the battery charges under our
+   firmware. Next for M4: flash storage for Vial changes (needs a flash driver and a free region). Open: whether boot mode
+   survives `RST`; what powers the SoC in each position of the power switch (a replug restarted it on 2026-11-13).
+2. **Key matrix, the rest:** the `kscan` register layout; whether row 6 and key indices 112–114 are used; the unit of the
+   vendor's time function `0x30006EF4` (the debounce tick). The vendor functions in layer 1 (`0x50` entries) are not decoded.
+3. **Flash:** the JEDEC ID and the original write-protect state (`download` clears the protect bits, non-volatile). The total size
    is at least 1 MiB.
-3. **USB:** base `0xB2000000` found. Still open: the PHY and `0xB2100000`, the FIFO configuration, and the interrupt number.
-4. **Peripherals:** GPIO (pinmux found), clocks/reset, timers, UART console, SPI/I2C for the display and LEDs, tilt-motor driver.
-5. **Chip identity:** the exact NationalChip part. Read the package marking.
-6. **Wishlist-driven hardware questions** (see [wishlist.md](wishlist.md)):
+4. **USB:** the meaning of `0xB220000C` = `0x47` and of GCCFG bit 23 on this core; the FIFO RAM size (`GHWCFG3`).
+5. **Peripherals:** the per-key LED data format on the IODMA stream, the display interface (maybe the same LED stream), the
+   UARTs (clock IDs 8/9?) and their pads, the blocks at `0xB0C00000` and `0xB5000000`.
+6. **Chip identity:** the exact NationalChip part. Read the package marking.
+7. **Wishlist-driven hardware questions** (see [wishlist.md](wishlist.md)):
    - Charger IC (is `U5` `LP5314` the charger?). Can the SoC enable or disable charging, and read a charge-status pin?
    - Battery voltage sensing: which ADC channel, and the divider ratio. Is the NTC (`N` pin) wired to the SoC or only to the charger?
    - CC pull-down resistors on the USB-C port.
-   - Tilt mechanism: end-stop switches, a position sensor, or motor current sensing?
+   - Tilt mechanism: end-stop switches, a position sensor, or motor current sensing? The vendor runs the motor only while a
+     button is held and has no time limit in that handler.
    - The display driver and bus, the per-key LED type, and how the Esc LED is driven.
    - Radio: can BLE and 2.4 GHz be driven without the vendor's proprietary stacks?

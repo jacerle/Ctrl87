@@ -74,6 +74,9 @@ Run scripts against the analysed project without re-analysing:
 | `C87StringRefs.java` | Finds strings and the code that references them, in all views, including `lui`/`addi` pairs Ghidra missed | `<out> <substring>...` |
 | `C87FormatCallees.java` | Histogram of functions called with a format string in `a0` (finds printf-like helpers) | `<out>` |
 | `C87FlowsInto.java` | Lists call/jump targets inside an address range (e.g. calls into the boot stage or ROM) | `<out> <loHex> <hiHex>` |
+| `C87PeriphRefs.java` | Per function, the peripheral addresses it references (only where Ghidra resolved a constant address) | `<out> [<loHex> <hiHex>]` |
+| `C87CallArgs.java` | Every call site of the given functions, with the instructions just before the call (constant arguments) | `<out> <ctx> <funcHex>...` |
+| `C87Xrefs.java` | References to an address in all views of the image | `<out> <addrHex>...` |
 
 The project opens in the Ghidra GUI too (`ghidraRun.bat`). Then you can browse it interactively.
 
@@ -111,6 +114,68 @@ For access to `/dev/ttyUSB0`, your user must be in the `dialout` group. On Fedor
 group to `/etc/group`: `grep '^dialout:' /usr/lib/group | sudo tee -a /etc/group`, then run
 `sudo usermod -aG dialout $USER` and log in again.
 
+## Key matrix and keymap
+
+`c87-keymap.py` prints the firmware's 7 × 16 key matrix (pads per column and row) and the four default keymap layers from the
+vendor update file. With `--dump`, it also compares the live layers in a flash dump (`0xF1000`–`0xF4000`) with the defaults.
+It only reads files. See [docs/layout.md](../docs/layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13).
+
+```sh
+tools/c87-keymap.py work/fw/c87_keyboard_0113.bin --dump work/xloader/flash-1.bin
+```
+
+## Open firmware: build and offline smoke test (Linux)
+
+The firmware in [`firmware/`](../firmware/README.md) is Rust for `riscv32imafc-unknown-none-elf`. The host and the GNOME SDK
+have no usable RISC-V toolchain, so `rust-env.sh` runs cargo in a podman image (`localhost/ctrl87-rust`, built on first use
+from `docker.io/library/rust:1-slim` plus the target and `llvm-tools`). The cargo registry cache is `work/cargo`.
+
+```sh
+tools/rust-env.sh cargo build --release      # any command, run in firmware/
+tools/build-firmware.sh m3                   # M3 -> work/fwbuild/ctrl87-m3-abin.bin, check the bank choice, smoke test
+tools/build-firmware.sh rmk                  # M4 (RMK) -> work/fwbuild/ctrl87-rmk-abin.bin
+python3 -m venv work/venv && work/venv/bin/pip install unicorn   # once, for the smoke test
+```
+
+`build-firmware.sh` runs `cargo build` (profile `release` for M3, `release-rmk` with `opt-level = "z"` for RMK),
+`llvm-objcopy`, `abin.py wrap` (entry = `_entry` in the `0x1000` view), `abin.py select` against the flash backup, and
+`emu-firmware.py`. It prints the section sizes. The build is reproducible (the header has no time stamp).
+
+`emu-firmware.py` runs the ABIN image in Unicorn (RV32) with SRAM mapped at all three views, reports the keyboard's GHWCFG1–4
+and idle-high matrix rows, fakes the DWC2 reset/flush and device-mode bits, and prints every peripheral register write in order
+(`work/fwbuild/emu-<app>.txt`). It fails if the code traps, touches unmapped memory or never settles into its USB polling
+loop. With `--bss-end` it reports the deepest stack pointer, i.e. how much of the stack the start-up path left unused. It
+does not emulate USB itself, so it proves the start-up path and the register sequence, not enumeration.
+
+## Console of our own firmware (Linux)
+
+`c87-console.py` talks to the CDC-ACM console of our firmware (`1209:0001`, see
+[firmware/README.md](../firmware/README.md#console-commands)). It finds the `ttyACM` device by VID:PID and needs the `dialout` group.
+Everything it receives is appended to `work/console/<date>.txt`. Standard library only.
+
+```sh
+tools/c87-console.py                                   # interactive
+tools/c87-console.py info efuse scan                   # run commands, print the answers
+tools/c87-console.py --dump work/rom/rom.bin rom       # mask-ROM dump as a binary file (stops at the first fault)
+tools/c87-console.py "log on" --log 30                 # key event log (off by default) for 30 s
+```
+
+`reboot` and `loader` change the keyboard's state (as did `hs` in the M2 diag build); send them only with approval ([docs/safety.md](../docs/safety.md)).
+The ROM dump is NationalChip code: keep it in `work/` (git-ignored).
+
+## Vial queries (Linux)
+
+`vial-probe.py` sends only read commands to the Vial interface (usage page `0xFF60`) of the RMK build (`1209:0001`): the VIA
+and Vial protocol versions, the keyboard ID, the compressed keyboard definition (checked against
+`firmware/src/bin/rmk/vial.json`), the unlock state and keys, and the keymap of layers 0 and 1 as VIA keycodes. It needs
+access to the hidraw node; install Vial's standard rule once (it also lets the Vial app and vial.rocks work):
+
+```sh
+sudo cp tools/udev/70-ctrl87-vial.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+sudo udevadm trigger
+```
+
 ## ABIN images: check, build, predict the boot bank
 
 `abin.py` mirrors the bootloader's checks ([docs/flash-map.md](../docs/flash-map.md#boot-flow-bootloader-binh-confirmed-by-disassembly-2026-11-13)).
@@ -121,8 +186,12 @@ tools/abin.py info work/fw/c87_keyboard_0113.bin                  # header field
 tools/abin.py select work/xloader/flash-1.bin                     # which bank boots from a flash dump
 tools/abin.py build work/fw/c87_keyboard_0113.bin out.bin --boot-ver 2 --replace "Ctrl 87=C87-dev" --pad 0x1000
 tools/abin.py select work/xloader/flash-1.bin --bank-a out.bin    # the same, with out.bin placed in bank A
+tools/abin.py wrap fw.bin fw-abin.bin --entry 0x10002040          # our own firmware: header + raw binary
 python3 tools/test_abin.py                                        # offline tests
 ```
+
+`wrap` puts a header in front of a raw binary that is linked for the load address + `0x40` (default load `0x10002000`), with
+copy length = the whole image, so the bootloader copies everything into SRAM. Defaults: `bin_boot_ver` 2, padding to 4 KiB.
 
 `--replace` changes one whole C string in the payload to another of the same length. `build` then recomputes the payload
 and header CRCs. `--pad 0x1000` pads with `0xFF` so `xloader.py write` accepts the file.
@@ -143,6 +212,22 @@ tools/xloader.py write 0xD0000 data.bin           # WRITES: erase + program, the
 tools/xloader.py restore work/xloader/flash-1.bin # WRITES: only the 4 KiB sectors that differ, then verify
 tools/xloader.py restore work/xloader/flash-1.bin --range 0xD0000:0xD1000
 ```
+
+`--reboot` (with `write` or `restore`) sends stage 2's `reboot` at the end, so the chip resets without an `RST` tap. Together
+with our firmware's `loader` command this is a flash cycle without `JP1` ([docs/safety.md](../docs/safety.md)):
+
+```sh
+tools/c87-console.py loader                                       # our firmware -> ROM loader (boot mode 3)
+sudo tools/vendor-loader.py                                       # or: vendor fw 1.13 -> ROM loader (its HID command 0xF0)
+tools/xloader.py write 0x2000 work/fwbuild/ctrl87-rmk-abin.bin --yes --reboot
+```
+
+Holding Esc while our firmware starts (from 0.5 of M3 and M4 0.1 on) also reboots into the ROM loader, like QMK's "bootmagic
+lite"; this does not need the console.
+
+`vendor-loader.py` finds the hidraw node of interface 1 of `36b0:2009`, refuses to send anything unless its report descriptor
+is exactly fw 1.13's, asks for confirmation unless `--yes` is given, sends the 64-byte report `F0 00 …` and waits up to 5 s for
+`a700:0002`. It needs root because the hidraw nodes are root-only. Tested 2026-11-13.
 
 `write` and `restore` erase whole 4 KiB sectors, so they accept only 4 KiB-aligned ranges. They refuse the boot area
 `0x0`–`0x2000` (`BINH`, `BENV`) unless `--allow-boot-area` is given, and they ask for confirmation unless `--yes` is given.

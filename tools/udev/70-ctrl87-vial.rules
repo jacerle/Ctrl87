@@ -1,0 +1,4 @@
+# Vial's standard rule: access to the hidraw device of any Vial keyboard (its USB serial contains "vial:f64c2b3c"),
+# including the RMK build of our firmware. Lets the Vial app, vial.rocks in a Chromium browser and tools/vial-probe.py
+# run without sudo.
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{serial}=="*vial:f64c2b3c*", MODE="0660", TAG+="uaccess"

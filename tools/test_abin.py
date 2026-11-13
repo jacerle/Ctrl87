@@ -60,6 +60,21 @@ class AbinTest(unittest.TestCase):
         flash[0x1000] = 0
         self.assertIsNone(abin.select(flash)[0])
 
+    def test_wrap_builds_sram_image_that_boots_in_bank_a(self):
+        img = abin.wrap(b"\x13\x00\x00\x00" * 5, 0x10002040, 0x10002000, 2, 0x1000)
+        self.assertEqual(abin.check_abin(img), [])
+        self.assertEqual(len(img), 0x1000)
+        self.assertEqual(abin.word(img, 0x0C), 0x20)  # payload padded to 16 bytes
+        self.assertEqual(abin.word(img, 0x1C), 0x60)  # copy = header + payload
+        self.assertEqual((abin.word(img, 0x14), abin.word(img, 0x18), abin.word(img, 0x20)), (0x10002040, 0, 0x10002000))
+        self.assertEqual(abin.select(make_flash(img, make_abin(self.payload, 1)))[0], "A")
+
+    def test_wrap_rejects_bad_entry_and_oversize(self):
+        with self.assertRaises(ValueError):
+            abin.wrap(b"\0" * 16, 0x10002000 + 0x60, 0x10002000, 2, 0)
+        with self.assertRaises(ValueError):
+            abin.wrap(b"\0" * 0x30000, 0x10002040, 0x10002000, 2, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

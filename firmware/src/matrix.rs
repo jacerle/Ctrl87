@@ -1,0 +1,147 @@
+//! Key-matrix scan by GPIO polling (docs/firmware-plan.md, M3).
+//!
+//! Confirmed on the keyboard with the M2 diag build (2026-11-13): every line is pulled up (pad pull mode 3), a column
+//! driven low pulls the rows of its pressed keys low through the diodes. So each scan drives one column low at a
+//! time and reads the rows. Only one line is ever an output, and it drives against pulled-up inputs.
+//!
+//! Debounce like the vendor (`0x130223BA`, docs/layout.md): a press is reported at the first scan that sees it; a
+//! release only after the key has been seen open for `RELEASE_US`.
+
+use core::cell::RefCell;
+use core::fmt::Write;
+
+use critical_section::Mutex;
+
+use crate::console::Line;
+use crate::rt;
+use crate::soc::{self, Pull};
+
+pub const ROWS: usize = 7;
+pub const COLS: usize = 16;
+pub const KEYS: usize = ROWS * COLS;
+/// Row pads, row 0 first (`kscan` configuration, docs/hardware.md).
+pub const ROW_PINS: [usize; ROWS] = [38, 37, 34, 32, 31, 30, 29];
+/// Column pads in key-index column order, so that key index = row × 16 + column. This is the order of the vendor's
+/// `kscan` pin list (confirmed with the M3 key test, 2026-11-13; docs/layout.md).
+pub const COL_PINS: [usize; COLS] = [16, 11, 10, 14, 15, 26, 27, 28, 18, 19, 20, 21, 13, 12, 1, 0];
+
+/// Time a driven column gets before the rows are read; it also lets the rows recover through their pull-ups
+/// before the next column. The M2 diag build used the same value.
+const SETTLE_US: u32 = 15;
+pub const SCAN_PERIOD_US: u32 = 1000;
+/// The vendor reloads its release countdown with `0x38` ticks on every tick a key is seen closed. The tick is
+/// probably 125 µs (the debounce runs when its microsecond clock has advanced by more than `0x7C`), so 7 ms.
+pub const RELEASE_US: u32 = 7000;
+const RELEASE_SCANS: u8 = (RELEASE_US / SCAN_PERIOD_US) as u8;
+
+pub struct Matrix {
+    /// Row inputs with no column driven, read at start-up (bit set = high; all set is expected).
+    pub idle_rows: u8,
+    /// Debounced state, one bit per column, per row.
+    pub state: [u16; ROWS],
+    release: [[u8; COLS]; ROWS],
+    pub scans: u32,
+    pub presses: u32,
+}
+
+pub static MATRIX: Mutex<RefCell<Matrix>> = Mutex::new(RefCell::new(Matrix {
+    idle_rows: 0,
+    state: [0; ROWS],
+    release: [[0; COLS]; ROWS],
+    scans: 0,
+    presses: 0,
+}));
+
+fn row_mask(inputs: u64) -> u8 {
+    ROW_PINS.iter().enumerate().fold(0, |m, (i, &p)| m | (((inputs >> p) & 1) as u8) << i)
+}
+
+/// Make every matrix line a pulled-up GPIO input, preset the columns' output level to low, and check that the rows
+/// idle high. Appends to `log`.
+pub fn init(log: &mut Line) {
+    soc::clock_on(soc::CLK_PAD);
+    for pin in ROW_PINS.into_iter().chain(COL_PINS) {
+        soc::gpio_make_input(pin);
+        soc::pinmux(pin, 3);
+        soc::pad_config(pin, Pull::Mode3);
+    }
+    for pin in COL_PINS {
+        soc::gpio_set_level(pin, false);
+    }
+    rt::delay_us(500);
+    let idle = row_mask(soc::gpio_inputs());
+    let all = (1u8 << ROWS) - 1;
+    let _ = write!(log, "matrix: rows idle {idle:#04x}{}", if idle == all { "" } else { " (expected 0x7f: a row is held low)" });
+    critical_section::with(|cs| MATRIX.borrow_ref_mut(cs).idle_rows = idle);
+}
+
+/// Drive each column low in turn and return, per column, the rows that followed it (bit set = key closed).
+fn scan_raw() -> [u8; COLS] {
+    let mut hits = [0u8; COLS];
+    for (c, &pin) in COL_PINS.iter().enumerate() {
+        soc::gpio_make_output(pin);
+        rt::delay_us(SETTLE_US);
+        let inputs = soc::gpio_inputs();
+        soc::gpio_make_input(pin);
+        hits[c] = !row_mask(inputs) & ((1 << ROWS) - 1);
+    }
+    hits
+}
+
+pub struct Event {
+    pub row: u8,
+    pub col: u8,
+    pub down: bool,
+}
+
+/// Whether a key is closed right now (one scan, no debounce).
+pub fn key_closed(row: usize, col: usize) -> bool {
+    scan_raw()[col] >> row & 1 != 0
+}
+
+/// Esc held while the firmware starts: reboot into the ROM USB loader, like QMK's "bootmagic lite". A way to flash
+/// without `JP1` that does not depend on the USB console. Call after `init`.
+pub fn loader_if_esc_held() {
+    if key_closed(0, 0) {
+        soc::system_reset(Some(3));
+    }
+}
+
+impl Event {
+    pub fn index(&self) -> usize {
+        self.row as usize * COLS + self.col as usize
+    }
+}
+
+/// One scan with debouncing. Calls `on_event` for every debounced change and returns the number of keys down.
+pub fn scan(mut on_event: impl FnMut(Event)) -> u32 {
+    let raw = scan_raw();
+    critical_section::with(|cs| {
+        let mut m = MATRIX.borrow_ref_mut(cs);
+        m.scans = m.scans.wrapping_add(1);
+        let mut down = 0;
+        for r in 0..ROWS {
+            for c in 0..COLS {
+                let closed = raw[c] >> r & 1 != 0;
+                let was = m.state[r] >> c & 1 != 0;
+                if closed {
+                    m.release[r][c] = 0;
+                    if !was {
+                        m.state[r] |= 1 << c;
+                        m.presses = m.presses.wrapping_add(1);
+                        on_event(Event { row: r as u8, col: c as u8, down: true });
+                    }
+                } else if was {
+                    m.release[r][c] += 1;
+                    if m.release[r][c] >= RELEASE_SCANS {
+                        m.release[r][c] = 0;
+                        m.state[r] &= !(1 << c);
+                        on_event(Event { row: r as u8, col: c as u8, down: false });
+                    }
+                }
+                down += (m.state[r] >> c & 1) as u32;
+            }
+        }
+        down
+    })
+}

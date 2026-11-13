@@ -2,6 +2,21 @@
 
 ## Current status: verified way back through the ROM loader (sector-level write and restore tested 2026-11-13)
 
+**Clip-free loop (tested 2026-11-13 22:17–22:20):** while **our** firmware runs, its console command `loader` starts the ROM USB
+loader without `BOOT` (boot mode 3). Then `tools/xloader.py write … --reboot` or `restore … --reboot` writes, verifies, and
+resets the chip through stage 2. The `download` clears the boot mode, so the chip boots normally. A full cycle (our image in,
+vendor 1.13 back) ran without touching `JP1`.
+
+**From the vendor firmware too (tested 2026-11-13 22:55):** `sudo tools/vendor-loader.py` sends the vendor's own HID command
+`0xF0` (interface 1, EP 8 OUT), which writes boot mode 3 and resets the chip. `a700:0002` appeared within a second. So `JP1` is
+now only needed if neither firmware runs (for example a hung image).
+
+**Esc at start-up (our firmware from M3 0.5 and M4 0.1 on; tested with M4 0.1 on 2026-11-14):** if Esc is
+held when our firmware starts, it writes boot mode 3 and resets into the ROM loader, before USB starts. This does not need
+the console. A replug restarted the chip once (2026-11-13), so with the power switch in that position, "hold Esc, replug"
+reaches the loader even from an image whose USB or console hangs, as long as its start-up code runs. Boot mode 3 stays set
+until a `download` clears it, so write something afterwards (the same image will do).
+
 **2026-11-13:** the whole 1 MiB flash, including the bootloader, was read twice through the mask-ROM USB loader
 (`JP1` `BOOT` + `RST`, [xloader-protocol.md](xloader-protocol.md)). The two dumps are identical (SHA-256
 `a569e3d7…4f9969`). The loader is in mask ROM, so flash content cannot break it. The same NationalChip RAM loader also
@@ -53,6 +68,22 @@ keyboard:
 
 The worst case is an image that passes the CRC check but crashes before USB comes up.
 Option 1 does not help then. Only option 3 does.
+
+### Boot mode `0xB0700008` (confirmed 2026-11-13)
+
+Our firmware's `loader` command writes 3 to `0xB0700008` and resets the chip, as the vendor's HID command `0xF0` does
+([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night); both confirmed). The mask ROM then starts its USB loader. The register
+survives a soft reset, and per the `bootx` changelog probably also the `RST` button, until something clears it. **Stage 2
+clears it after every successful `download`.** If the loader was entered this way and nothing is written:
+
+- run a `tools/xloader.py write` or `restore` that actually writes. `restore` skips identical sectors, so when nothing
+  differs, rewrite the erased sector `0xD0000` with `0xFF` instead:
+  `python3 -c "import sys; sys.stdout.buffer.write(b'\xff' * 4096)" > work/xloader/ff-4k.bin`, then
+  `tools/xloader.py write 0xD0000 work/xloader/ff-4k.bin --yes`;
+- then tap `RST`, and check that the app (or our firmware) starts.
+
+Use only the values the vendor uses: 3 (app) and 0 (stage 2). The ROM also knows 1, 2 and 10
+([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)); 2 (UART only) would need the `JP1` UART pins to get out.
 
 ## Rules
 

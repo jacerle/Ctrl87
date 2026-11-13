@@ -11,6 +11,7 @@ Usage:
   tools/abin.py select work/xloader/flash-1.bin
   tools/abin.py build work/fw/c87_keyboard_0113.bin out.bin --boot-ver 2 --replace "Ctrl 87=C87-dev" --pad 0x1000
   tools/abin.py select work/xloader/flash-1.bin --bank-a out.bin     # flash image with out.bin in bank A
+  tools/abin.py wrap fw.bin fw-abin.bin --entry 0x10002040 --boot-ver 2 --pad 0x1000   # our own firmware
 
 Standard library only. All CRCs are zlib CRC-32.
 """
@@ -90,6 +91,28 @@ def build(src, boot_ver, replacements, pad):
     return img, changes
 
 
+SRAM_END = 0x10028000  # instruction-alias view of the end of SRAM (vendor sp = 0x20027F00)
+
+
+def wrap(payload, entry, load, boot_ver, pad):
+    """Put an ABIN header in front of a raw binary linked to run from load + 0x40, and make the bootloader copy all of it
+    into SRAM (copy source 0, copy length = header + payload)."""
+    payload = bytes(payload) + b"\0" * (-len(payload) % 16)
+    copy = HDR + len(payload)
+    if not load <= entry < load + copy:
+        raise ValueError(f"entry {entry:#x} is outside the copied image {load:#x}..{load + copy:#x}")
+    if load + copy > SRAM_END:
+        raise ValueError(f"image ends at {load + copy:#x}, past the end of SRAM {SRAM_END:#x}")
+    hdr = bytearray(HDR)
+    hdr[:4] = ABIN_MAGIC
+    struct.pack_into("<IIIIIIIII", hdr, 0x04, 1, 0, len(payload), 0, entry, 0, copy, load, boot_ver)
+    img = seal(hdr + payload)
+    if pad:
+        img += b"\xff" * (-len(img) % pad)
+    assert not check_abin(img)
+    return img
+
+
 def benv_banks(flash):
     benv = flash[0x1000:0x2000]
     if benv[:4] != BENV_MAGIC or zlib.crc32(benv[:0xFFC]) != word(benv, 0xFFC):
@@ -132,6 +155,13 @@ def main():
     b.add_argument("--replace", action="append", default=[], metavar="OLD=NEW",
                    help="replace a whole C string in the payload with one of the same length (exactly one match)")
     b.add_argument("--pad", type=lambda v: int(v, 0), default=0, help="pad with 0xFF to a multiple of this size")
+    w = sub.add_parser("wrap", help="build an ABIN image around a raw binary that runs entirely from SRAM")
+    w.add_argument("input", help="raw binary, linked for load address + 0x40")
+    w.add_argument("output")
+    w.add_argument("--entry", type=lambda v: int(v, 0), required=True, help="entry point (hdr[0x14])")
+    w.add_argument("--load", type=lambda v: int(v, 0), default=0x10002000, help="load address (hdr[0x20])")
+    w.add_argument("--boot-ver", type=lambda v: int(v, 0), default=2, help="bin_boot_ver (hdr[0x24])")
+    w.add_argument("--pad", type=lambda v: int(v, 0), default=0x1000, help="pad with 0xFF to a multiple of this size")
     args = ap.parse_args()
 
     try:
@@ -168,6 +198,12 @@ def main():
                 print(f"replaced {old!r} -> {new!r} at image offset {off:#x}")
             print(f"wrote {args.output}: {len(img):#x} bytes, bin_boot_ver {word(img, 0x24)}, "
                   f"payload CRC {word(img, 0x10):#010x}, header CRC {word(img, 0x3C):#010x}")
+        elif args.mode == "wrap":
+            img = wrap(open(args.input, "rb").read(), args.entry, args.load, args.boot_ver, args.pad)
+            with open(args.output, "wb") as f:
+                f.write(img)
+            print(f"wrote {args.output}: {len(img):#x} bytes, entry {args.entry:#x}, copy {word(img, 0x1C):#x} bytes "
+                  f"to {args.load:#x}, bin_boot_ver {args.boot_ver}")
     except ValueError as e:
         sys.exit(str(e))
 
