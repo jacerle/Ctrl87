@@ -56,7 +56,9 @@ the vendor web driver, and static analysis of the vendor firmware v1.13.
 | `0xE0004000`, `0xE000BFF8` | CLINT `mtimecmp` / `mtime` | Strongly supported |
 | `0xE0800000` | CLIC | Hypothesis (constant present) |
 | `0xA1000000`, `0xA1000100` | SPI flash controller and its XIP configuration (used by the bootloader) | Confirmed (bootloader) |
-| `0xB0700000` | Boot/system block: `+4` holds the ROM's boot source and UART number | Supported (stage-2 loader) |
+| `0xB0700000` | Boot/system block and PMU: `+4` holds the ROM's boot source and UART number; `+0x14`, `+0x20`, `+0x24` hold core-voltage settings | Supported (stage-2 loader, app PMU code) |
+| `0xB0710000` | Always-on PMU block: reset/wake reasons (`+0x04`–`+0x0C`), regulator mode `+0xB8` (changed around a `wfi`), handshake `+0x90` | Supported (app `0x3000730C`) |
+| `0xB0C00000` | **eFuse/OTP** reader, 32 bytes: chip ID in word 0, PMU trims at bytes 15–24. Clock ID `0x0C`. | Supported (app `0x3000B308`) |
 | `0xB0600000` | **Clock controller**: one register per clock ID (source select, dividers, gates), PLL at `+0x14`. See [Clocks](#clock-controller-fw-113-2026-11-13). | Supported (app clock API, 2026-11-13) |
 | `0xB0730100` | Pad configuration, one word per pin (`+4·pin`). The kscan setup clears bit 15 on matrix pins. Bits 9:8 select the pull for GPIO inputs (`0x300` or `0x100`, see [GPIO](#gpio-and-board-pins-fw-113-2026-11-13)). | Supported (app); exact bit meaning unknown |
 | `0xB0200000`, `0xB0201000` | **GPIO** ports for pins 0–31 and 32–44 (port = pin >> 5, bit = pin & 31). Interrupt 23, clock ID `0x0D`. | Confirmed (app GPIO driver, 2026-11-13) |
@@ -69,7 +71,7 @@ the vendor web driver, and static analysis of the vendor firmware v1.13.
 | `0xB0900000`, `0xB0910000` | **Pinmux**, one word per pin (`+4·pin`, pins 0–44). `0xB0910000`: function in bits 2:0; value 4 selects an extended function, which is then in bits 7:0 of `0xB0900000`. Driver function codes ≥ 8 mean extended function (code − 8). | Confirmed (app pinmux function `0x1301091C`) |
 | `0xB2000000` | **USB device controller, Synopsys DWC2 (DesignWare HS OTG)**. The driver uses DCTL `+0x804`, DSTS `+0x808`, PCGCCTL `+0xE00`, and compares GSNPSID `+0x40` with `0x4F54300A`–`0x4F54430A`. | Confirmed (app USB driver) |
 | `0xB2100000` | USB wrapper/PHY control: `+4` is written `0x102`/`0x103` around suspend and resume | Supported; meaning unknown |
-| `0xB0300000`–`0xB0600000`, `0xB0A00000`–`0xB0C00000`, `0xB4000000`–`0xB4230000`, `0xF0000000` | Peripheral register blocks (frequent `lui` bases). Not yet identified. | Hypothesis |
+| `0xB0300000`–`0xB0500000`, `0xB0A00000`–`0xB0B00000`, `0xB4000000`–`0xB4230000`, `0xF0000000` | Peripheral register blocks (frequent `lui` bases). Not yet identified. | Hypothesis |
 
 So the image is linked for two places at once: the first `hdr[0x1C]` bytes for SRAM at `0x30002000` (and `0x1000`/`0x2000`
 aliases), the rest for flash at `0x13002000`. Calls between the two use `auipc` with a `0x1D000000` distance.
@@ -203,10 +205,10 @@ A 37-entry table at RAM `0x2000D5C4` (image offset `0xB5C4`) gives, per ID, the 
 | ID | User | Status |
 |---|---|---|
 | `0x00` | system / CPU clock (`0x30003F54(0)`) | Supported |
-| `0x06`, `0x07` | set up in the system clock init `0x300040F4` | Unknown block |
+| `0x06`, `0x07` | switched to the PLL with the system clock (`0x300040F4`); ID 6 also feeds the flash controller timing (`0x30003430`) | Supported for 6; 7 unknown |
 | `0x08`, `0x09` | two instances configured with a baud-rate divisor (`0x13010DF4`), probably UARTs | Hypothesis |
 | `0x0A` | input clock of the PWM channels | Supported |
-| `0x0C` | block at `0xB0C00000` (`0x3000B1FA`, `0x3000B308`) | Unknown block |
+| `0x0C` | eFuse/OTP reader at `0xB0C00000` (`0x3000B1FA`, `0x3000B308`) | Supported |
 | `0x0D` | GPIO | Confirmed |
 | `0x0E` | block at `0xB0720000` (switched off in `0x130286EE`) | Unknown block |
 | `0x10` | USB | Supported |
@@ -216,6 +218,47 @@ A 37-entry table at RAM `0x2000D5C4` (image offset `0xB5C4`) gives, per ID, the 
 | `0x28` | gate bit 20 of `+0x2C`, switched on in the reset path `0x3000269A` | Unknown |
 
 No separate reset API was found: the drivers reset their blocks themselves (e.g. DWC2 `GRSTCTL`).
+
+### Clock frequencies and the start-up sequence (fw 1.13, 2026-11-13 late)
+
+**PLL** (`+0x14`): bits 11:0 = N, bits 25:20 = M, bits 14:12 and 18:16 = two post-dividers P1, P2; bit 27 = PLL off, bit 26 =
+bypass/update, bit 31 = locked. f = 24 MHz × N / M / (P1·P2) (getter `0x30003526`, setter `0x30003698`). The system clock
+(ID 0) is either the 24 MHz crystal or the PLL divided by `+0x1C` bits 13:8 and the ID's own divider.
+
+**Frequency switch** `0x300024C2(MHz)` → `0x3000742E` (core voltage) and `0x300040F4` (PLL and dividers). Supported values:
+
+| MHz | N / M / P | ID 0 divider | Voltage level |
+|---|---|---|---|
+| 24 | crystal | – | 6 |
+| 32, 48, 64, 96 | 20/1/15, 18/1/9, 24/1/9, 20/1/5 | 1 | 8 |
+| 128, 144, 160 | 32/1/6, 18/1/3, 20/1/3 | 1 | 8 |
+| 220, 240 | 55/3/1, 40/2/1 | 2 | 11 |
+
+**The vendor runs at 160 MHz**: early init (`0x30002604`) first sets 24 MHz and then ends with `0x30007CAE`, which switches to
+`0xA0` = 160 MHz. The low-power path (`0x13020668`) drops back to 24 MHz. Above 96 MHz, `0x300040F4` first checks a chip ID read from eFuse
+(`(word0 & 0xFFFF) >> 4` must be `0x831`, and the low byte `0x10`–`0x13` or `0x15`); otherwise it limits the clock to 96 MHz.
+
+**`mtime`** counts at the system clock: the OS tick (`0x30002568`, interrupt 7 = machine timer) adds `sysclk / 1000` to
+`mtimecmp` (`0xE0004000`) for a 1 kHz tick. Supported (vendor computation), not measured.
+
+**PMU / always-on block** (`0x3000730C`, run first in the reset path): `0xB0700000` and `0xB0710000` (`+0x04`…`+0x0C` reset/wake
+reasons, `+0x2C`, `+0x78`…`+0x8C`). It reads 10 trim bytes from eFuse offset 15 (`0x3000B1FA`) and sets the core voltage to
+level 6. A voltage level is three values from a table at RAM `0x2000BB4C` (level 6: `0x0C`, `0x2052`; level 8: `0x0C`, `0x3043`;
+level 11: `0x0F`, `0x3043`), each adjusted by a trim:
+- `0xB0700024` bits 16:12 (with a handshake on `0xB0710090`);
+- `0xB0700020` bits 15:12 = level + trim;
+- `0xB07100B8` = value | `0x10000`, written by `0x100021E0` right before a `wfi`, with only interrupt 11 enabled. This looks
+  like a regulator mode change that completes during the `wfi`.
+
+When raising the clock the vendor raises the voltage first; when lowering, it lowers the clock first.
+
+**eFuse/OTP** at `0xB0C00000` (clock ID `0x0C`): `0x3000B308(offset, buf, len)` reads up to 32 bytes, one byte per command
+(`+0x00` address in bits 8:4 and start bit 0, `+0x08` status, `+0x0C` data). Word 0 = chip ID, bytes 15–24 = PMU trims.
+
+**Start-up order in the vendor reset path** (`0x3000269A`): FPU on (`mstatus.FS`), T-Head CSR `0x7E1` bit 2, CLIC set-up →
+PMU init `0x3000730C` → clock init `0x30002604` (clock base, `+0x10` divider 2, `+0x08` bit 0 = 1 after a ready bit, OS tick) →
+zero `.bss` (`0x2000E1E0`–`0x20015360`, `0x20018000`–`0x2001F238`) → gate `0x28` → remap → `0x30003430` (ID 6 source and divider,
+then the flash controller `0xA1000000` timing) → drivers → `main`. The switch to 160 MHz happens in `0x30007CAE`.
 
 **Interrupt numbers** (from the calls to `0x30003354(irq, handler, arg)`, which fills a 64-entry handler table at `0x2000DDF0`):
 7 (early init `0x30002568`), 22 USB, 23 GPIO, 45 `kscan`, 47 IODMA, 53 (`0x130111EA`), 55 (`0x1301A97C`), 60 (radio,

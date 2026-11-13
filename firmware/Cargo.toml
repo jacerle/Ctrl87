@@ -1,0 +1,31 @@
+[package]
+name = "ctrl87-fw"
+version = "0.1.0"
+edition = "2024"
+description = "Open firmware for the Focus Lab CTRL87 keyboard (NationalChip Sagitta SoC)"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[[bin]]
+name = "ctrl87-fw"
+test = false
+bench = false
+
+[dependencies]
+critical-section = { version = "1.2.0", features = ["restore-state-bool"] }
+embassy-futures = "0.1.2"
+embassy-time-driver = "0.2.2"
+embassy-usb = "0.6.0"
+embassy-usb-synopsys-otg = "0.4.0"
+usbd-hid = "0.10.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = true
+panic = "abort"
+
+[profile.dev]
+panic = "abort"
+opt-level = 1

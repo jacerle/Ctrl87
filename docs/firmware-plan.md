@@ -58,7 +58,8 @@ image, so the bootloader copies everything and the code never depends on XIP or 
      layout is only partly decoded.
 
    Start with GPIO polling.
-5. **USB** ([hardware.md](hardware.md#usb-controller-synopsys-dwc2-confirmed)): clock ID `0x10` on, pins 22/23 to pinmux
+5. **USB** ([hardware.md](hardware.md#usb-controller-synopsys-dwc2-confirmed)): clock ID `0x10` on (its register cleared first,
+   like the vendor), pins 22/23 to pinmux
    function 1, `0xB220000C` low byte = `0x47`, then the DWC2 core init with the internal high-speed PHY (GUSBCFG bit 3, GCCFG
    bit 23, `0xB2100004 |= 3`), no VBUS sensing (B-valid override), interrupt 22. Read the FIFO depth from `GHWCFG3` at run
    time; the vendor uses `0x900` words.
@@ -81,9 +82,10 @@ vendor's `36b0:2009`.
 - A C bring-up would follow the vendor's HAL structure more directly, and TinyUSB's `dwc2` driver is an alternative there. It
   is a detour if the goal is RMK.
 
-**Toolchain.** The GNOME SDK's clang has no RISC-V backend. Its `rustc` 1.98 knows `riscv32imafc-unknown-none-elf` and ships
-`rust-src`, but has no prebuilt `core` for it, so it needs `-Zbuild-std=core` (nightly, or `RUSTC_BOOTSTRAP=1`). The cleaner
-option is a podman image with `rustup` (like `tools/rv-disasm.sh` does for binutils).
+**Toolchain (set up 2026-11-13).** The GNOME SDK's clang has no RISC-V backend and its `rustc` has no prebuilt `core` for
+the target, so the build runs in a podman image with `rustup` ([tools/rust-env.sh](../tools/rust-env.sh),
+[tools/build-firmware.sh](../tools/build-firmware.sh)). `tools/emu-firmware.py` runs the finished image in an emulator as a
+smoke test. The code is in [firmware/](../firmware/README.md).
 
 ## Milestones
 
@@ -92,7 +94,8 @@ Each step is one image in bank A, written in the ROM loader after the user's app
 | # | Image | Success looks like | If it fails |
 |---|---|---|---|
 | M0 | Our boot stub: safe pin states, then an endless `wfi` loop | The keyboard stops enumerating (expected), and the motor and LEDs stay off | Restore bank A from the backup in the ROM loader |
-| M1 | USB enumeration with an empty HID keyboard | `lsusb` shows `1209:0001`, the kernel log shows a high-speed device | Restore bank A |
+| M1 | USB enumeration with an empty HID keyboard, **full speed** at 24 MHz (built 2026-11-13, `firmware/`) | `lsusb` shows `1209:0001` "CTRL87 M1 (test)", the kernel log shows a full-speed device | Restore bank A |
+| M1b | The vendor's clock sequence to 160 MHz (PMU voltage first), then high speed | The kernel log shows a high-speed device | Restore bank A |
 | M2 | Matrix scan by GPIO polling, both diode directions | Keys produce reports; the log tells which direction works | Restore bank A |
 | M3 | Full keymap layer 0 from [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13), Fn layer | Usable as a daily keyboard over USB | Restore bank A |
 | M4 | RMK on top (if M1–M3 were done outside RMK) | Vial or RMK configuration works | Restore bank A |
@@ -106,7 +109,9 @@ into bank A, so bank B (vendor 1.13) boots.
 
 ## Open questions that affect the plan
 
-1. CPU and `mtime` frequencies after the vendor clock init (needed for USB timing and delays).
+1. ~~CPU and `mtime` frequencies.~~ The vendor runs at 160 MHz (PLL 24 × 20 / 3), and `mtime` counts at the system clock
+   ([hardware.md](hardware.md#clock-frequencies-and-the-start-up-sequence-fw-113-2026-11-13-late)). Getting there needs the
+   PMU voltage change, which M1 avoids by staying at 24 MHz; DWC2 needs an AHB clock of about 30 MHz or more for high speed.
 2. Whether the mask ROM leaves anything enabled that our image must handle (a watchdog was not found in the bootloader).
 3. The `kscan` register layout (only needed for low power).
 4. Which GUSBCFG/GCCFG bits `embassy-usb-synopsys-otg` writes, and whether its non-DMA FIFO mode works on this core (the

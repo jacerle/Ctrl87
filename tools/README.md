@@ -124,6 +124,26 @@ It only reads files. See [docs/layout.md](../docs/layout.md#firmware-key-matrix-
 tools/c87-keymap.py work/fw/c87_keyboard_0113.bin --dump work/xloader/flash-1.bin
 ```
 
+## Open firmware: build and offline smoke test (Linux)
+
+The firmware in [`firmware/`](../firmware/README.md) is Rust for `riscv32imafc-unknown-none-elf`. The host and the GNOME SDK
+have no usable RISC-V toolchain, so `rust-env.sh` runs cargo in a podman image (`localhost/ctrl87-rust`, built on first use
+from `docker.io/library/rust:1-slim` plus the target and `llvm-tools`). The cargo registry cache is `work/cargo`.
+
+```sh
+tools/rust-env.sh cargo build --release      # any command, run in firmware/
+tools/build-firmware.sh                      # build -> work/fwbuild/ctrl87-fw-abin.bin, check the bank choice, smoke test
+python3 -m venv work/venv && work/venv/bin/pip install unicorn   # once, for the smoke test
+```
+
+`build-firmware.sh` runs `cargo build --release`, `llvm-objcopy`, `abin.py wrap` (entry = `_entry` in the `0x1000` view),
+`abin.py select` against the flash backup, and `emu-firmware.py`. The build is reproducible (the header has no time stamp).
+
+`emu-firmware.py` runs the ABIN image in Unicorn (RV32) with SRAM mapped at all three views, fakes the DWC2 reset/flush and
+device-mode bits, and prints every peripheral register write in order (`work/fwbuild/emu.txt`). It fails if the code traps,
+touches unmapped memory or never settles into its USB polling loop. It does not emulate USB itself, so it proves the start-up
+path and the register sequence, not enumeration.
+
 ## ABIN images: check, build, predict the boot bank
 
 `abin.py` mirrors the bootloader's checks ([docs/flash-map.md](../docs/flash-map.md#boot-flow-bootloader-binh-confirmed-by-disassembly-2026-11-13)).
@@ -134,8 +154,12 @@ tools/abin.py info work/fw/c87_keyboard_0113.bin                  # header field
 tools/abin.py select work/xloader/flash-1.bin                     # which bank boots from a flash dump
 tools/abin.py build work/fw/c87_keyboard_0113.bin out.bin --boot-ver 2 --replace "Ctrl 87=C87-dev" --pad 0x1000
 tools/abin.py select work/xloader/flash-1.bin --bank-a out.bin    # the same, with out.bin placed in bank A
+tools/abin.py wrap fw.bin fw-abin.bin --entry 0x10002040          # our own firmware: header + raw binary
 python3 tools/test_abin.py                                        # offline tests
 ```
+
+`wrap` puts a header in front of a raw binary that is linked for the load address + `0x40` (default load `0x10002000`), with
+copy length = the whole image, so the bootloader copies everything into SRAM. Defaults: `bin_boot_ver` 2, padding to 4 KiB.
 
 `--replace` changes one whole C string in the payload to another of the same length. `build` then recomputes the payload
 and header CRCs. `--pad 0x1000` pads with `0xFF` so `xloader.py write` accepts the file.

@@ -507,12 +507,32 @@ All offline (static analysis of 1.13). Nothing was sent to the keyboard.
   instructions before them).
 - **Plan** for a first own firmware: [firmware-plan.md](firmware-plan.md).
 
+## 2026-11-13 (cont.) – clock frequencies, PMU, eFuse; toolchain and M1 firmware (offline)
+
+Nothing was sent to the keyboard.
+
+- **Clocks** ([hardware.md](hardware.md#clock-frequencies-and-the-start-up-sequence-fw-113-2026-11-13-late)):
+  - PLL at `0xB0600014`: f = 24 MHz × N / M / (P1·P2). The frequency switch `0x300024C2` supports 24–240 MHz from a table.
+  - The vendor starts at 24 MHz and switches to **160 MHz** (N 20, M 1, P 3) at the end of its early init. `mtime` counts at
+    the system clock (1 kHz OS tick = `sysclk / 1000`).
+  - Above 96 MHz the vendor checks a chip ID from eFuse first (`0x831x`).
+- **PMU** at `0xB0700000`/`0xB0710000`: core voltage levels 6 (24 MHz), 8 (32–160 MHz) and 11 (220/240 MHz), with eFuse trims;
+  a regulator mode change through `0xB07100B8` completes during a `wfi`. Raised before the clock, lowered after it.
+- **eFuse/OTP** reader at `0xB0C00000` (clock ID `0x0C`): chip ID in word 0, PMU trims at bytes 15–24.
+- **Toolchain:** `tools/rust-env.sh` (podman, Rust 1.100, `riscv32imafc-unknown-none-elf`), `tools/build-firmware.sh`.
+- **`tools/abin.py wrap`** (with tests): ABIN header for a raw binary that runs entirely from SRAM.
+- **Firmware M1** ([firmware/](../firmware/README.md)): Rust, `embassy-usb` with `embassy-usb-synopsys-otg` behind a small
+  wrapper that does the Sagitta USB prelude, core reset and PHY set-up. 24 MHz, no interrupts (busy polling), full speed on the
+  internal HS PHY, pins 4/17/40/43 driven low. 16 KiB image, reproducible build.
+- **Emulator smoke test** `tools/emu-firmware.py` (Unicorn): the image starts, writes the expected register sequence and settles
+  in its USB polling loop. Not a test of USB itself.
+
 ## Open questions
 
 Highest priority first:
 
-1. **Clock frequencies:** the PLL setting, the CPU clock and the CLINT `mtime` rate after the vendor's clock init
-   (`0x30002604`, `0x30003430`, `0x300040F4`). Needed for a USB bring-up and for delays.
+1. **First run of our own firmware (M1):** does it enumerate at full speed? Then M1b: the PMU voltage change and 160 MHz for
+   high speed. Unknown: what the mask ROM leaves enabled, and whether `mtime` really counts at the system clock.
 2. **Key matrix, the rest:** which side drives and the diode direction (can be tested by our own firmware, see the plan);
    the `kscan` register layout; whether row 6 and key indices 112–114 are used.
 3. **Flash:** the JEDEC ID and the original write-protect state (`download` clears the protect bits, non-volatile). The total size

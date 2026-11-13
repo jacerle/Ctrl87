@@ -32,19 +32,22 @@ app's own settings records.
 `riscv.thead.sla` is missing), then use `tools/run-ghidra.sh` with `C87Decompile.java`, `C87Xrefs.java`, `C87CallArgs.java`
 (constant arguments at call sites) and `C87PeriphRefs.java` (peripheral addresses per function).
 
+**Done offline (2026-11-13, late):** clock frequencies and the PMU/eFuse (vendor runs at 160 MHz), the Rust toolchain in
+podman, `tools/abin.py wrap`, and the **M1 firmware** in [firmware/](../firmware/README.md). `tools/build-firmware.sh` builds
+`work/fwbuild/ctrl87-fw-abin.bin` (16 KiB, reproducible), checks that the bootloader would boot it from bank A, and runs an
+emulator smoke test. An independent review found nothing blocking.
+
 **Tasks, in order:**
 
-1. **Clock frequencies.** Decompile the system clock init (`0x30003430`, `0x300040F4`) and the PLL getter `0x30003526` to get
-   the CPU clock and the CLINT `mtime` rate after the vendor init. Check what `0x30003640(2)`/`0x30003658(1)` in `0x30002604` do.
-2. **Toolchain.** Build a podman image with `rustup` and the `riscv32imafc-unknown-none-elf` target (the GNOME SDK lacks a
-   RISC-V clang and a prebuilt `core`), similar to `tools/rv-disasm.sh`.
-3. **`tools/abin.py`:** add a mode that wraps a raw binary into an `ABIN` image (entry, load address `0x10002000`, copy
-   length = whole image, `bin_boot_ver` 2), with tests.
-4. **M0/M1 image** ([firmware-plan.md](firmware-plan.md#milestones)): reset stub, safe pin states (motor enables 40/43 low,
-   LED power 4/17 low), clocks, then the DWC2 init with the internal HS PHY and an empty HID keyboard on test VID:PID
-   `1209:0001`. Check the image with `tools/abin.py select work/xloader/flash-1.bin --bank-a <image>`.
-5. **Only then, with the user's approval:** write it to bank A in the ROM loader, observe `lsusb`/the kernel log, and restore
-   bank A from the backup if it does not enumerate.
+1. **Flash M1, with the user's approval for that write.** Keyboard in the ROM loader, USB cable secured, then
+   `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-fw-abin.bin`. Leave the loader (release `BOOT`, tap `RST`).
+   - Success: `lsusb` shows `1209:0001`, the kernel log a full-speed device "CTRL87 M1 (test)". The keys do nothing yet.
+   - Either way, go back with `tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000 --yes` in the ROM
+     loader, so the user has a working keyboard (vendor 1.13 from bank B).
+2. If it does not enumerate: compare with the vendor init (PMU init `0x3000730C`, the clock registers the vendor clears in
+   `0x30002604`), and consider a GPIO-only image as a sign of life (but there is no visible output without LEDs or the motor).
+3. **M1b:** the vendor's clock sequence to 160 MHz (eFuse ID check, PMU voltage level 8, PLL), then high speed.
+4. **M2:** matrix scan by GPIO polling with a diagnostic report, testing both diode directions and both pad pull settings.
 
 Optional, independent: the `kscan` register layout, the LED data format on the IODMA stream, the display interface.
 
