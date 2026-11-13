@@ -60,6 +60,7 @@ Run scripts against the analysed project without re-analysing:
 | `C87Decompile.java` | Decompiles the functions that contain the given addresses (creates a function if none exists) | `<out> <addrHex>...` |
 | `C87StringRefs.java` | Finds strings and the code that references them, across all flash aliases | `<out> <substring>...` |
 | `C87FormatCallees.java` | Histogram of functions called with a format string in `a0` (finds printf-like helpers) | `<out>` |
+| `C87FlowsInto.java` | Lists call/jump targets inside an address range (e.g. calls into the boot stage or ROM) | `<out> <loHex> <hiHex>` |
 
 The project opens in the Ghidra GUI too (`ghidraRun.bat`). Then you can browse it interactively.
 
@@ -81,3 +82,28 @@ script prints the driver's framing/break counters, so line activity shows up eve
 For access to `/dev/ttyUSB0`, your user must be in the `dialout` group. On Fedora Atomic, first copy the
 group to `/etc/group`: `grep '^dialout:' /usr/lib/group | sudo tee -a /etc/group`, then run
 `sudo usermod -aG dialout $USER` and log in again.
+
+## USB loader: flash dump (Linux)
+
+`xloader-dump.py` talks to the NationalChip Sagitta USB boot ROM ("X-Loader", `a700:0002`). The ROM starts when `JP1`
+`BOOT` is held at `GND` while `RST` is tapped (see [docs/hardware.md](../docs/hardware.md)). The protocol is in
+[docs/xloader-protocol.md](../docs/xloader-protocol.md). The tool **sends** commands and, for `dump`, uploads NationalChip's RAM
+loader, so each run needs the user's approval. It never sends download, erase, flash, otp or reboot commands.
+Standard library only (usbfs).
+
+```sh
+tools/fetch-sagitta-boot.py                       # once: download bootx v1.13.9, extract the loader into work/nationalchip/
+tools/xloader-dump.py probe                       # ROM handshake, INFO and ID only; nothing is uploaded
+tools/xloader-dump.py dump 0 0x100000 work/xloader/flash.bin
+```
+
+`fetch-sagitta-boot.py` pins both the zip and the extracted loader by SHA-256. Every step is logged to
+`work/xloader/<time>-<mode>.txt`. When done, or if a step fails, release `BOOT` and tap `RST` to return to the keyboard
+firmware. For access without sudo, install the udev rule once:
+
+```sh
+sudo cp tools/udev/70-ctrl87-xloader.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+```
+
+The rule applies the next time the loader enumerates.

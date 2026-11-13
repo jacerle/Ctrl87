@@ -74,8 +74,11 @@ Consequence: Rust's `embassy-usb-synopsys-otg` (used by STM32 and ESP32-S2/S3), 
 
 Still unknown:
 - the register base address;
-- whether the core runs in high speed (needed for 8 kHz polling) and with which PHY;
+- the PHY;
 - the FIFO sizes.
+
+The core runs at **high speed** (confirmed 2026-11-13: Linux logs `new high-speed USB device` for `36b0:2009`).
+That is needed for 8 kHz polling.
 
 ## Key combinations (printed quick-start card)
 
@@ -130,19 +133,76 @@ Photos are in `work/photos/` (not committed). Some had to be rotated to read the
   | 6 | `TX` |
 
 - **Unpopulated push-button footprint labelled `BOOT`**, a 2-pad SMD switch next to `JP1`, with
-  resistors `R13`–`R15` nearby. So the board was designed for a "hold BOOT at reset" entry. **Which**
-  boot path it selects is unknown: the SoC's ROM loader, or the vendor boot stage in flash `0x0000`–`0x2000`.
-- Together, this is a typical **UART in-system-programming interface**: hold `BOOT` while
-  toggling `RST`, then talk over `RX`/`TX` (3.3 V logic). It is **not** SWD/JTAG. Whether the loader can
-  *read* flash, and what protocol it uses, is unknown. NationalChip's set-top-box SoCs use a serial
-  ROM boot protocol ("gxdl"; open reimplementation:
-  [matu6968/libre-gxdl](https://github.com/matu6968/libre-gxdl)) that can dump flash. Whether
-  `RDM8312B4` uses the same protocol is **unverified**.
+  resistors `R13`–`R15` nearby. So the board was designed for a "hold BOOT at reset" entry. It starts a USB loader
+  (see [`JP1` behaviour](#jp1-behaviour-confirmed-2026-11-13)).
+- Together, this is an **in-system-programming interface**: hold `BOOT` while toggling `RST`. It is
+  **not** SWD/JTAG. The loader it starts talks **USB**, not UART (see below).
+
 - **SOP-8 `U4`:** **not flash.** It sits with a 3.3 µH inductor (`L5`, marked `3R3`), a feedback
   divider (`RA7`–`RA10`), `CA1`/`CA2` and a diode, so it is a **DC-DC converter**, e.g. a boost for the LEDs (hypothesis).
 - No separate SPI flash chip has been seen. The flash is probably inside the SoC package (hypothesis).
 - **Two FPC connectors.** One goes to the USB/power daughterboard (`CON1` there).
 - **Bare copper test pads:** a group of 5 next to the right-hand FPC connector, and about 7 next to the lower FPC connector.
+
+### `JP1` behaviour (confirmed 2026-11-13)
+
+- **`RST` (pin 3) is active low.** Shorting it to `GND` (pin 2) for ~0.3 s resets the SoC: USB disconnects and the
+  keyboard re-enumerates about 1 s later. This is the way to reboot the chip without unplugging the batteries.
+- **`BOOT` (pin 4) held at `GND` during the reset starts a USB loader** instead of the app. The LEDs stay off, and the
+  host sees:
+  - VID:PID `a700:0002`, `bcdDevice` `0x0110`, manufacturer `X`, product **`X-Loader`**, serial `0001`;
+  - high speed, one vendor-specific interface (`0xFF/0x00/0x00`) with bulk OUT `0x07` and bulk IN `0x81` (512 bytes).
+- Releasing `BOOT` and tapping `RST` again returns to the vendor app (`36b0:2009`, firmware 1.13).
+- The UART pins stayed silent (0 bytes on pin 5 and pin 6 at 115200) on a normal reset and in loader mode.
+- Neither the loader strings nor its VID/PID occur in the vendor images. The loader is therefore in mask ROM or in the
+  boot stage (flash `0x0000`–`0x2000`). Its protocol, and whether it can read flash, are **unknown**.
+- **VID `0xA700` is NationalChip's boot-ROM USB VID (confirmed).** NationalChip's USB download tool `bootx`, published
+  as Apache-2.0 source in Rokid's YodaOS
+  ([`framework/libs/ota/bootx/usb_slave.hpp`](https://github.com/yodaos-project/yodaos/blob/v9.x/framework/libs/ota/bootx/usb_slave.hpp)),
+  defines `LEO_VID 0xa700` / `LEO_PID 0x0001` for the LEO chips (GX8008/GX8010/GX8012). They enter USB boot by holding a BOOT
+  button at power-on. Our PID `0x0002` and the "X-Loader" string appear in no public source. A newer ROM generation
+  of the same loader family is likely (hypothesis). This supports both the NationalChip-die hypothesis and a **mask-ROM** loader.
+- The `0x0001` protocol, as `bootx` implements it (summary in our own words; untested on `0x0002`):
+  - Framing: USB mass-storage "bulk-only" wrappers on a vendor-class interface. A 31-byte command wrapper
+    (`USBC` signature, fixed tag, data length, direction, up to 16 command bytes, first byte = opcode) goes out, and
+    a 13-byte status wrapper (`USBS`) comes back.
+  - ROM opcodes: `0xE0` get info (an 8-byte header with version and length, then that many bytes), `0xE1` get
+    status (32-bit word), `0x2A` write (used to upload stage 1), `0xE3` run, `0xE2` exit.
+  - Stage 1 is a 32 KiB RAM image whose last 8 bytes hold a CRC-32 of the rest. After run, the device re-enumerates.
+    Stage 1 then loads a vendor stage-2 blob (`0xF1`/`0xF2`), and stage 2 takes text commands (`0xF0`) such as a flash
+    dump, erase and download.
+  - **The ROM itself has no flash-read command.** A dump needs code uploaded to RAM. The vendor stage-1/stage-2 blobs are not
+    public. Code of our own would also work, if the ROM checks only the CRC (unknown: whether it requires a signature).
+- libre-gxdl ([matu6968/libre-gxdl](https://github.com/matu6968/libre-gxdl)) is UART-only, for set-top-box chips.
+  It does not apply here.
+- **Tested 2026-11-13:** our loader accepts the 31-byte `USBC` frames for GET_STATUS (`0xE1`) and GET_INFO (`0xE0`) on bulk
+  OUT, but sends nothing back on bulk IN (2 s timeout). It stays enumerated.
+- **The chip family is NationalChip "Sagitta" (GX831X), and NationalChip's current `bootx` targets exactly our loader
+  (confirmed by static analysis, 2026-11-13).**
+  - NationalChip's Sagitta keyboard/mouse SDK docs
+    ([DFU page](https://document.nationalchip.com/software/sagitta/private/键鼠方案应用开发手册/doc/ota/dfu/)) describe our
+    image format exactly. The 64-byte `ABIN` app header has magic, header version, build time, payload size, payload CRC, jump entry,
+    load offset/size/address, `bin_boot_ver`, reserved words and a header CRC. The flash layout is: 4 KiB bootloader at
+    `0x0`, 4 KiB `bootenv` at `0x1000`, app bank A at `0x2000`, app bank B in the upper half, and a kv area at the end. The ROM loads
+    the flash bootloader into SRAM. The bootloader reads `bootenv` and boots the valid bank with the higher `bin_boot_ver`.
+    The Sagitta OTA frames (`FF 64` start, `FF 68` data, `FF 70` status, 4096-byte chunks) match
+    [update-protocol.md](update-protocol.md).
+  - `bootx` v1.13.9 (2026-08-31, Windows x64, `bootx_v1.13.9.zip`, SHA-256
+    `f7343264fbb5406f9e54a88c43f62c52efc64ddbbb48720e8ffd100bd5a54ca9`) is published on NationalChip's public share
+    `http://yun.nationalchip.com:10000/l/IF2mba`, next to `GXDownloader_v4.4.2.zip`. It keeps its symbols. Its device filter
+    `is_interesting()` matches **VID `0xA700`, PID `0x0002`**. A separate HID transport looks for `a700:0003`.
+    Its changelog lists Sagitta UART and USB download support (e.g. v1.12.9, 2025-11-04: "fix Sagitta USB download failure").
+    Machine list: `leo`, `leo_mini`, `grus`, `fornax`, `gx8303b`, `lynx`, plus `auto` (Aquila, Apus, Sagitta).
+  - Its `PosixUsbSlave::GetStatus` builds the same 31-byte frame we sent, byte for byte. It waits for the 4-byte answer with
+    no timeout, and then for the 13-byte CSW.
+  - That CBW path (`Boot::SendBoot`) serves only the LEO/Grus chips. The Sagitta uses a separate, unframed ASCII protocol on the same
+    bulk endpoints ([xloader-protocol.md](xloader-protocol.md)). That explains why our CBW frames got no answer.
+  - The embedded `sagitta_boot` blob (73,168 bytes, header magic `toob`) is NationalChip's RAM-resident flash tool. Its strings
+    include `GET_VERSION`, `GET_CHIPID`, `SPL_CONFIG`, `DOWNLOAD_STAGE2[_XIP]`, a NOR flash part table (P25Q, GD25, W25Q,
+    MX25, ZB25, …), and the bootx commands `dump <addr> <len> <file>`, `download`, `flash erase`. A full flash dump is
+    therefore a supported, vendor-designed operation on this loader. It runs from RAM. Static analysis of stage 2 shows that the `dump`
+    handler does not unlock, erase or program ([xloader-protocol.md](xloader-protocol.md)).
+  - We keep vendor binaries in `work/nationalchip/` only (git-ignored).
 
 ### USB/power daughterboard (in the case, behind the USB-C port)
 
@@ -156,13 +216,14 @@ Photos are in `work/photos/` (not committed). Some had to be rotated to read the
 - `D7` (marked `K14`): diode. `EC5`: 100 µF 6.3 V bulk capacitor.
 - `M1`, `M2`: 2/3-pin connectors to the **two tilt motors**.
 - `PH1`, `PH2`: 3-pin battery connectors labelled `B-`, `N`, `B+`. `N` is probably an NTC thermistor.
-  There are **two battery packs**.
+  There are **two battery packs**. The plugs sit very tightly; the user could not pull them without risking the
+  board-side receptacles (2026-11-13). Use `JP1` `RST` to reboot instead.
 
 ### Battery
 
 - Two Li-po packs, each printed **4000 mAh** (2 × 4000 = the advertised 8000 mAh), date `202606`.
 
-### Low-risk first probe of the header (not done yet; needs the user's approval)
+### Low-risk first probe of the header (done 2026-11-12)
 
 Listen only. Connect **GND** and the board's **TX** to the RX pin of a **3.3 V** USB-UART adapter.
 **Do not connect 3V3, RST or BOOT, and do not drive the board's RX.** Then power the keyboard
@@ -180,8 +241,8 @@ adapter's side. Connecting only the adapter's RXD there is still listen-only.
 function that receives format strings, with 70 call sites (`C87FormatCallees.java`). `main`
 (`0x3002c602`) sends `Keybaord Demo App`, `cpu freq=`, `xip freq=` and the exception dump all through
 it. No standard baud-rate constant (9600–2000000) appears as a 32-bit word or as a `lui`+`addi` pair for
-115200. So no UART output is expected while the app runs. That matches the measured silence. Any
-output on `JP1` can only come from the boot stage or a ROM loader, e.g. with `BOOT` held at reset.
-That is not tested. The app never reads `BOOT`; only the boot stage or ROM can.
+115200. So no UART output is expected while the app runs. That matches the measured silence. Any output on `JP1` could only come from the boot stage or a ROM loader.
+**Tested 2026-11-13:** there is none on a reset, and none with `BOOT` held. With `BOOT` held, the chip starts a
+**USB** loader instead (see [`JP1` behaviour](#jp1-behaviour-confirmed-2026-11-13)).
 
 Photo coverage is now sufficient for the firmware work.

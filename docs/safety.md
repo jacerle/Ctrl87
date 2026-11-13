@@ -1,9 +1,14 @@
 # Safety and recovery
 
-## Current status: no verified recovery path
+## Current status: full flash backup exists; write-back not yet tested
 
-**Do not flash anything except official vendor firmware through the official web driver**
-until this document lists a verified way back.
+**2026-11-13:** the whole 1 MiB flash, including the bootloader, was read twice through the mask-ROM USB loader
+(`JP1` `BOOT` + `RST`, [xloader-protocol.md](xloader-protocol.md)). The two dumps are identical (SHA-256
+`a569e3d7…4f9969`). The loader is in mask ROM, so flash content cannot break it. The same NationalChip RAM loader can also
+write flash (`download`), so a full restore is very likely possible. **It is not yet tested by us.**
+
+**Until a restore has been tested, do not flash anything except official vendor firmware through the official web driver.**
+Keep copies of `work/xloader/flash-1.bin` outside the repo (it contains vendor code, so it must not be committed).
 
 ### What we know
 
@@ -27,12 +32,13 @@ keyboard:
 2. The boot stage has its own recovery mode, e.g. a key held at power-on, or waiting for a
    download when the application CRC is bad. **Unknown, and not determinable from software**,
    because the boot stage is not in any file we have.
-3. A hardware path. **Promising (2026-11-01):** the main PCB has an unpopulated 1×6 header labelled
-   `3V3 GND RST BOOT RX TX` next to the SoC `RDM8312B4`, plus an unpopulated `BOOT` push-button
-   footprint (see [hardware.md](hardware.md)). That points
-   to a ROM UART bootloader. If that loader can read flash, we can dump the whole flash,
-   including the boot stage, before flashing anything. **Not yet verified**: the protocol is unknown,
-   and it is not known whether reading is allowed.
+3. A hardware path. **Read path verified (2026-11-13):** the unpopulated header `JP1`
+   (`3V3 GND RST BOOT RX TX`) next to the SoC `RDM8312B4` (see [hardware.md](hardware.md)) works as follows.
+   Holding `BOOT` at `GND` while tapping `RST` to `GND` starts a **USB loader** ("X-Loader", `a700:0002`, vendor-specific
+   bulk interface). Releasing `BOOT` and tapping `RST` again returns to the vendor app unchanged. It is in mask ROM or the
+   boot stage. VID `0xA700` is NationalChip's boot-ROM VID, so it is very likely in **mask ROM**. It then survives any flash
+   content, and it is the recovery path we need. **Not yet verified:** that our chip speaks the known `bootx` protocol,
+   and that it accepts an uploaded RAM program (needed for both dumping and rewriting flash).
 
 The worst case is an image that passes the CRC check but crashes before USB comes up.
 Option 1 does not help then. Only options 2 or 3 do.
@@ -47,16 +53,17 @@ Option 1 does not help then. Only options 2 or 3 do.
   - do not touch the keyboard during the transfer.
 - Keep `bcdDevice`/version reporting honest in our own images, so the web driver behaves predictably.
 - **The power switch may not cut the battery** (observed 2026-11-12: key presses still arrived through the
-  2.4 GHz dongle with the switch off and the case open). With the case open, treat the board as live. For
-  work on `JP1`, and for a true cold boot, unplug the battery connectors `PH1`/`PH2`: pull on the connector
-  body, not the wires, and keep the loose plugs apart and insulated.
+  2.4 GHz dongle with the switch off and the case open). With the case open, treat the board as live. The
+  battery plugs `PH1`/`PH2` are very tight, so do not force them. To reboot the chip, short `JP1` `RST` (pin 3) to
+  `GND` (pin 2) briefly instead (confirmed 2026-11-13). Make the contact between loose lead ends away from the board,
+  so nothing can slip onto `3V3` (pin 1). A ~1 kΩ series resistor is preferable.
 
 ## Proposed path to a verified way back
 
 1. **Confirmed open:** the recovery behaviour lives in the boot stage, which no file contains
-   and no USB command can read. A guaranteed way back therefore needs a **hardware flash dump**
-   (SWD/JTAG/cJTAG on the T-Head core, or reading the NOR chip directly) **before** any custom
-   flash. This requires opening the case and finding the debug port.
+   and no USB command to the app can read. A guaranteed way back therefore needs a **flash dump**
+   **before** any custom flash. The best candidate is now the `JP1` USB loader (point 3 above). Next, identify
+   its protocol, offline first. Any transfer to it needs the user's approval for that specific action.
 2. Static analysis of how the vendor app enters the boot stage, if it ever does, and whether
    the boot stage looks at a RAM/flash flag or a GPIO (key) at reset. (Limited: the boot stage
    itself is not available, so this can only find hints from the app side.)

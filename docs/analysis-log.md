@@ -154,19 +154,178 @@ back to stock therefore needs a **hardware flash dump before any custom flashing
 - Found a fourth flash view at `0x4D000000` (calls `0x4D00xxxx` = function entries at `0x3000xxxx`).
   Added it to `C87Setup.java`; `main`'s clock-query calls now decompile.
 
+## 2026-11-13 – looking for a software reboot
+
+- Goal: restart the SoC without unplugging the batteries. Candidate from the user: hold Fn+Esc for about 5 s
+  (factory reset).
+- Static search was **inconclusive**. The main key handler (`0x30007fca`) dispatches through XThead
+  indexed loads and jump tables that Ghidra decodes as `custom0`, so the long-press path is not readable.
+  The OTA "dfu finish, reboot..." path (`0x3002712a`) sends an `FF 70` report and then calls a 200-tick
+  delay; the actual reset mechanism was not found. No self-loop after a reset-register write was found
+  either (10 `j .` sites checked: all are fatal-error halts).
+- Plan: test empirically. With the USB cable in and wired mode on, a chip reboot shows up in the host kernel log as a USB
+  disconnect followed by a new enumeration.
+- **Result: Fn+Esc (held ~5 s, 16:22–16:23) does not reboot the SoC.** The keyboard looked as if it restarted,
+  but the kernel log shows no USB disconnect or re-enumeration, and the device kept USB device number 7 (enumerated at 16:21:21).
+  A chip reset would drop the DWC2 controller and the D+ pull-up, which the host always detects. Fn+Esc is a
+  settings reset inside the running app.
+
+## 2026-11-13 (cont.) – `JP1` RST works; `BOOT` low at reset starts a USB loader
+
+- The battery plugs `PH1`/`PH2` are too tight to pull without risking the board-side receptacles, so we reset
+  through `JP1` instead (handover options C and D, approved by the user step by step). Setup: pogo clip on `JP1`,
+  CTRL87 on USB in wired mode, CP2102 `RXD` on one `JP1` pin with no adapter `GND` wire (the common ground runs through
+  the PC). Monitoring: `journalctl -kf` plus `tools/uart-listen.py` at 115200.
+  No resistor was at hand, so the pins were shorted to `GND` directly.
+- **`RST` (pin 3) is an active-low reset input (confirmed).** A ~0.3 s tap to `GND` (pin 2) resets the SoC. The kernel log
+  shows `USB disconnect` (17:36:11.74) and re-enumeration as `36b0:2009` about 1.0 s later; the LEDs blink. Repeated at
+  17:39:54 with the same result. Nothing else is lost; the app comes back with its settings.
+- **No UART output at reset**, at 115200 on pin 6 (`TX`) and on pin 5 (`RX`): 0 bytes, not even framing errors
+  or breaks. That means no line activity at any baud rate, unless the pin had no contact; contact on these pins
+  cannot be verified without a meter. The normal boot path (ROM → boot stage → app) therefore prints nothing.
+- **Holding `BOOT` (pin 4) at `GND` while tapping `RST` starts a USB loader (confirmed, 17:53:53).** The LEDs stay off,
+  and the host sees a new device. Values read passively from the descriptors the kernel had cached in sysfs:
+
+  | Field | Value |
+  |---|---|
+  | VID:PID | `a700:0002` |
+  | `bcdDevice` | `0x0110` |
+  | Strings | manufacturer `X`, product `X-Loader`, serial `0001` |
+  | Speed | high speed (480 Mbit/s), `bMaxPacketSize0` 64 |
+  | Configuration | 1 configuration, self-powered (`0xC0`), 100 mA |
+  | Interface | 1 interface, class `0xFF/0x00/0x00` (vendor-specific), no kernel driver bound |
+  | Endpoints | bulk OUT `0x07` and bulk IN `0x81`, 512 bytes each |
+
+  UART pin 6 stayed silent in this mode as well.
+- **The way back works:** release `BOOT`, tap `RST` again, and the keyboard re-enumerates as `36b0:2009`, firmware 1.13
+  (17:55:29). Nothing was sent to the loader.
+- Neither "X-Loader" nor the VID/PID pair occurs in the vendor keyboard or dongle images. The loader is therefore in the boot
+  stage (flash `0x0000`–`0x2000`) or in mask ROM. Which one is unknown.
+- Side finding: the vendor app also enumerates at **high speed** (`new high-speed USB device`). That answers the
+  open HS/FS question for the DWC2 core.
+
+## 2026-11-13 (cont.) – who makes "X-Loader"?
+
+- The vendor web driver (`focuslab.rdmctmzt.com`, main bundle and 36 chunks, fetched into `work/webdriver/`) uses only
+  WebHID (`navigator.hid`), never WebUSB. It contains no `a700` and no "X-Loader", so it cannot talk to the loader.
+- **VID `0xA700` belongs to NationalChip's boot ROM (confirmed).** Their USB download tool `bootx`, published as source in Rokid's
+  YodaOS (`framework/libs/ota/bootx/usb_slave.hpp`, Apache-2.0), defines `LEO_VID 0xa700`, `LEO_PID 0x0001` for
+  GX8008/GX8010/GX8012. The udev rule in `help.txt` uses the same IDs. `0xA700` is not in the public `usb.ids`.
+- So the die is very likely NationalChip, and the loader is very likely in mask ROM, not in the boot stage. PID `0x0002` and
+  "X-Loader" are found nowhere public: probably a newer ROM generation (hypothesis).
+- The `0x0001` protocol is summarised in [hardware.md](hardware.md#jp1-behaviour-confirmed-2026-11-13). Key point:
+  the ROM can report info and status and can load and run a 32 KiB RAM image (CRC-32 trailer). It **cannot read flash
+  by itself**; NationalChip's dump command runs in a closed stage-2 blob.
+- Not effectively searched: CSDN, 51CTO and gitee (the search engines blocked automated queries).
+
+## 2026-11-13 (cont.) – first query to the loader: no answer
+
+- New tool `tools/xloader-probe.py` (usbfs, standard library; later replaced by `tools/xloader-dump.py`). It could send only the `bootx` query opcodes
+  `0xE1` GET_STATUS and `0xE0` GET_INFO, in the 31-byte `USBC` wrapper with the fixed tag and an IN data stage. Access comes from
+  the udev rule `tools/udev/70-ctrl87-xloader.rules` (`TAG+="uaccess"`). On Bazzite, `/etc/udev/rules.d` is writable as root.
+- Approved by the user. In loader mode (`a700:0002`, freshly reset each time):
+  - 18:13:46: GET_STATUS. The 31-byte frame was accepted on bulk OUT `0x07`, but bulk IN `0x81` returned nothing
+    within 2 s (`ETIMEDOUT`).
+  - 18:14:40, after a new reset into the loader: GET_INFO. Same result: frame accepted, no answer.
+  - The loader did not reset or disconnect. Releasing `BOOT` and tapping `RST` returned to firmware 1.13 (18:15:18).
+- **Conclusion: the `a700:0002` loader does not answer `bootx`'s `USBC` query frames.** Either the framing or the
+  opcodes differ in this ROM generation, or it waits for something else first (e.g. a control request on EP0, or a data
+  upload). No further transfers until there is a better protocol hypothesis.
+
+## 2026-11-13 (cont.) – app calls into the boot stage
+
+- New Ghidra script `C87FlowsInto.java` lists call/jump targets in an address range. Run over `0x0`–`0x10002000`
+  (`work/out/flows-low.txt`), it finds:
+  - **One real jump into the boot stage:** `FUN_300451a2` clears `mstatus.MIE` (`FUN_30011158`), calls a stub
+    that returns `-1`, and then jumps to the fixed address **`0x10000180`**. Its only caller is
+    `FUN_300449b4`, a three-pool memory allocator, which calls it with `0xf2f2f2f2` when allocation fails. So `0x10000180` is a
+    boot-stage entry point (probably its reset path) that the app uses as a fatal-error restart. It is not a jump into the loader.
+  - Six calls to `0x00004AC0` come only from the `0x13xxxxxx` read-only-data alias, i.e. data disassembled as code.
+    They are not real ROM calls.
+- No call from the app into a mask-ROM address was found. The app gives no hint of the loader's protocol, which is
+  only in the boot stage or the ROM, and neither is in any file.
+
+## 2026-11-13 (cont.) – chip family Sagitta; NationalChip's bootx targets `a700:0002`
+
+- A second web search (research agent) found NationalChip's **Sagitta (GX831X) keyboard/mouse SDK docs**.
+  - They describe our `ABIN` header field by field.
+  - They describe our flash layout: a 4 KiB bootloader, 4 KiB `bootenv`, and A/B app banks from `0x2000`.
+  - They describe our OTA frames (`FF 64/68/70`).
+  - Sagitta USB is HS-capable OTG.
+
+  So `RDM8312B4` is very likely a Sagitta part (strong hypothesis; no Sagitta datasheet is public).
+- NationalChip's public share (`yun.nationalchip.com`) has **`bootx` v1.13.9** (Windows x64, with symbols). Static analysis with `objdump`:
+  - `is_interesting()` matches `a700:0002`.
+  - `GetStatus` sends exactly our 31-byte frame, then waits for the answer with no timeout.
+  - `Boot::SendBoot` (USB path): it uploads 32 KiB with `WRITE10` (CRC-32 at `+0x7FF8`), checks `GetStatus == 1`, then runs. So the ROM probably stays silent
+    to queries before an upload. That fits our timeouts.
+  - The embedded `sagitta_boot` (73,168 bytes) is the RAM flash tool. It has a NOR part table and supports `dump`.
+  - Details are in [hardware.md](hardware.md#jp1-behaviour-confirmed-2026-11-13).
+- **Consequence:** the vendor's own tool can most likely dump the whole flash, including the boot stage, from RAM through the `JP1` loader.
+  Paths: run `bootx.exe -m auto -t u -c "dump 0 <size> flash.bin"` on Windows (WinUSB driver for `a700:0002`), or
+  reimplement the USB sequence on Linux from the static analysis. Both send code to the chip and need explicit approval.
+- Open: whether `dump` writes anything (the changelog mentions clearing a `boot_mode` flag after programming), and the
+  flash size.
+
+## 2026-11-13 (cont.) – the Sagitta ROM protocol, reconstructed from bootx
+
+- Imported `bootx.exe` v1.13.9 into Ghidra (`work/ghidra-bootx`). It has COFF symbols and DWARF.
+- `Boot::SendBoot` (the CBW path) handles only LEO/Grus boot files (chip IDs `0x8008`/`0x8010`/`0x8002`). The Sagitta goes through
+  `bootcommand_nt` and `dev_process_*`. That protocol is unframed ASCII over the raw bulk endpoints (`HELLO`/`HI`/`GO`, `INFO`, `ID`,
+  `START`/`HEAD`/`BODY`, `BOOT`, `SPL`, `GET_VERSION`, `SPL_CONFIG`, `DOWNLOAD_STAGE2`/`GOON`, `SUCC`/`FAIL`). So our `USBC` frames
+  were never valid for this ROM. Full description: [xloader-protocol.md](xloader-protocol.md).
+- `sagitta_boot` is a `toob` container: stage 1 (`0x2800` bytes at `0x20000000`, zlib CRC-32) and stage 2 (`0xF5B0` bytes at
+  `0x20002800`, byte sum). Both checksums verified against the header. Name in bootx's chip table: `Sagitta`.
+- Stage 2 (Ghidra, base `0x10002800` with an SRAM alias at `0x20002800`):
+  - The `dump` handler `0x1000AC96` only probes and reads.
+  - The unlock/erase/program calls are only in the download handlers `0x1000A5C0`/`0x1000A77A`.
+  - The flash probe sends `0x9F` and reads SR2 (`0x35`). The rest is not decoded because of XThead instructions.
+- New tools:
+  - `tools/fetch-sagitta-boot.py` downloads the zip, pins it by SHA-256, and extracts the loader by container search plus its SHA-256.
+  - `tools/xloader-dump.py` has `probe` and `dump` modes. It passed a simulated-device test; it is not yet run on the keyboard.
+  - `tools/xloader-probe.py` is removed (its LEO framing does not apply).
+- **Probe on the keyboard (approved, 18:47:26): the protocol is confirmed.** Steps and results:
+  - `HELLO` → `HI`, then `GO`.
+  - `INFO` → `ACK`, `04`, `01 00 FF FF`, `SUCC`.
+  - `ID` → `ACK`, `07`, **`Sagitta`**, `SUCC`.
+
+  Nothing was uploaded. The RDM8312B4 is a NationalChip **Sagitta** (confirmed by its own boot ROM).
+
+## 2026-11-13 (cont.) – first full flash dump
+
+- Approved by the user: `tools/xloader-dump.py dump 0 0x100000` at 18:48:56. Repeated at 18:50:14 after a new reset into the ROM.
+  - The full upload sequence ran as described in [xloader-protocol.md](xloader-protocol.md). Stage 1 reported version `02 00 00 00`.
+  - 1 MiB read in about 0.36 s; the device confirmed the CRC-32 (`SUCC`).
+  - **Both dumps are identical**: SHA-256 `a569e3d76299732ab596aa2806f75627b0f2f226431dc750a504be640a4f9969`, CRC-32 `0x5CF38C65`.
+  - Stored in `work/xloader/flash-1.bin` and `flash-2.bin` (git-ignored; vendor code).
+- Released `BOOT` and tapped `RST`. The keyboard came back as `36b0:2009`, firmware 1.13 (18:50:44). The user confirmed
+  that keys and settings work as before.
+- **Content (confirmed from the dump):**
+  - `0x00000`: bootloader, magic `BINH` (4 KiB). Boot-stage SHA-256 over `0x0`–`0x1000`:
+    `c42b59d6c098068369aa9cf657ffc0f58014b27f12328d08ba8b6b9ff6408948`.
+  - `0x01000`: `bootenv`, magic `BENV`, version 1, bank A `0x2000`, bank B `0x78000`.
+  - `0x02000`: **bank A**, `ABIN`. It holds the factory firmware: build time 2026-06-16, payload `0x4FD90` bytes, valid
+    payload CRC, `bin_boot_ver` 0.
+  - `0x78000`: **bank B**, `ABIN`. It holds firmware 1.13: payload byte-identical to the vendor file, `bin_boot_ver` 1.
+    The OTA rewrote `bin_boot_ver` (the file has `0x0A9925C3`) and the header CRC.
+  - Erased (`0xFF`) areas: `0x51DD0`–`0x78000`, `0xC99A4`–`0xEE000`, `0xF9180`–`0xFB000`, `0xFD180`–`0x100000`.
+  - Config/KV regions as already known from `0xEE000`.
+- Consequences:
+  - The earlier "8 KiB boot stage" is really a 4 KiB bootloader plus 4 KiB `bootenv`.
+  - The OTA writes the inactive bank, as the Sagitta SDK describes. The factory firmware is still present in bank A.
+
 ## Open questions
 
 Highest priority first:
 
-1. **Boot stage:** dump flash `0x00000`–`0x02000` via hardware (debug port or NOR chip) to learn
-   the recovery path and the exact ABIN header checks. This is now the top blocker for reversibility.
-2. **Debug port:** is JTAG/cJTAG/SWD exposed on the PCB? (Needs the case opened.) Which probe?
-   `JP1` is a UART header (`3V3 GND RST BOOT RX TX`), and the app prints nothing on it. Next: does the
-   chip talk on `JP1` with `BOOT` held at reset? First measure `BOOT`'s idle level (multimeter), then
-   wire the pin; that is an active experiment that needs approval.
+1. **Restore path:** the full flash is dumped and verified. Writing it back uses the same ROM and loader (stage-2 `download`).
+   That path is implemented in bootx but not yet by us, and it is untested. Next: reconstruct `dev_process_stage2_cmd_download`, and decide
+   how to test a write safely (e.g. rewrite an erased sector only, with approval).
+2. **Bootloader analysis:** dumped (2026-11-13). Analyse `BINH` at `0x0` for the bank selection and the exact `ABIN` checks
+   (CRC only? chip ID?).
 3. **Flash:** total size and the exact low-level NOR erase/program register sequence (the
    primitives call into code we mapped at image offset `0x3B98`/`0x39F6`; trace their register use).
-4. **USB:** DWC2 base address, high speed vs full speed, PHY, FIFO configuration.
+4. **USB:** DWC2 base address, PHY, FIFO configuration. (The app runs at high speed, confirmed 2026-11-13.)
 5. **Key matrix:** GPIO block, and which pins are rows and columns.
 6. **Peripherals:** GPIO, pinmux, clocks/reset, timers, UART console, SPI/I2C for the display and LEDs, tilt-motor driver.
 7. **Chip identity:** the exact NationalChip part. Read the package marking.

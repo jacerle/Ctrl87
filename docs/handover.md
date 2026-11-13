@@ -1,89 +1,132 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-12. This is a snapshot for picking the work up again. The underlying evidence is
+Last updated 2026-11-13 (evening). This is a snapshot for picking the work up again. The underlying evidence is
 in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in [safety.md](safety.md).
 
 ## Goal of this phase
 
-Get a **verified way back to the vendor firmware** before any custom flashing. That means reading the
-boot stage (flash `0x00000`–`0x02000`), or the whole flash, out of the chip. No file and no USB command
-contains it ([flash-map.md](flash-map.md)). The most promising route is the unpopulated UART header `JP1`
-(`3V3 GND RST BOOT RX TX`) next to the SoC `RDM8312B4`.
+Get a **verified way back to the vendor firmware** before any custom flashing. The first half is done: the whole
+flash, including the bootloader, has been read out through the chip's mask-ROM USB loader (2026-11-13). The second half
+is to prove that a dump can be **written back** through the same loader.
 
-## State (2026-11-12)
+## State (2026-11-13, evening)
 
-- **Equipment:** a CP2102 USB-UART module (3.3 V logic, possibly a clone without event-insertion mode) and a
-  pogo-pin PCB clip. The clip is mechanically unstable in the open case: the internal cable is tight, and the
-  tilt pistons are detached.
-- **Adapter verified:** a loopback test (`TXD`↔`RXD`) echoed every byte. The logger is
-  [`tools/uart-listen.py`](../tools/uart-listen.py). It is read-only, writes timestamped markers, and
-  can sweep baud rates.
-- **Passive listen on `JP1` pin 6 (`TX`):** nothing readable at 9600–115200. Only short bursts at USB
-  unplug, which are electrical transients.
-- **Confirmed statically:** the vendor application never prints. Its printf `FUN_3002f102` is an empty stub,
-  and it is the only function that receives format strings. So the silence above is expected.
-- **Not yet tested: a true cold boot.** In every run the keyboard kept running on battery; key presses arrived
-  through the 2.4 GHz dongle. Plugging USB in did not restart it. Only the boot stage or a ROM loader could
-  print at boot, and we have never listened at that moment.
-- **The power switch may not cut the battery.** With the case open, treat the board as live (see [safety.md](safety.md)).
-- **Tooling:** Ghidra 12.2 with JDK 25 runs on the Linux host ([tools/README.md](../tools/README.md)), via
-  `tools/fetch-vendor-firmware.sh` and `tools/run-ghidra.sh --import` (about 20 s).
+- **Chip:** NationalChip **Sagitta** (confirmed: the boot ROM's `ID` command returns `Sagitta`). The vendor marking is `RDM8312B4`.
+- **Full flash backup:** two identical 1 MiB dumps, `work/xloader/flash-1.bin` and `flash-2.bin` (git-ignored, vendor code).
+  SHA-256 `a569e3d76299732ab596aa2806f75627b0f2f226431dc750a504be640a4f9969`. **Keep a copy outside the repo.**
+- **Flash layout (from the dump):**
+  - `0x0`: bootloader (`BINH`).
+  - `0x1000`: `BENV`.
+  - `0x2000`: bank A, the factory firmware.
+  - `0x78000`: bank B, firmware 1.13 (active).
+  - `0xEE000`+: settings.
+
+  See [flash-map.md](flash-map.md).
+- **Restore (write-back): not implemented or tested yet.** Until it is, only official firmware via the vendor web driver
+  ([safety.md](safety.md)).
+- **Tools:**
+  - [`tools/xloader-dump.py`](../tools/xloader-dump.py) (`probe`, `dump`; read-only commands only).
+  - [`tools/fetch-sagitta-boot.py`](../tools/fetch-sagitta-boot.py) downloads NationalChip's `bootx` v1.13.9 and extracts the RAM loader.
+  - The udev rule [`tools/udev/70-ctrl87-xloader.rules`](../tools/udev/70-ctrl87-xloader.rules) is installed on the Linux host.
+  - The protocol is in [xloader-protocol.md](xloader-protocol.md).
+- **Equipment:** a pogo-pin clip on `JP1` with loose leads: green = `GND` (pin 2), brown = `RST` (pin 3), red = `BOOT`
+  (pin 4), white = `TX` (pin 6) to the CP2102 `RXD`. The CP2102 and UART are no longer needed: the app and ROM never print.
+  The clip is mechanically unstable in the open case.
+- **Battery plugs:** too tight to pull safely. Not needed, because `RST` resets the chip.
+- **The power switch may not cut the battery.** With the case open, treat the board as live.
+- **Static analysis:**
+  - The vendor app: Ghidra project `work/ghidra` (`tools/run-ghidra.sh`).
+  - `bootx.exe` and the Sagitta stage 2: `work/ghidra-bootx` (projects `bootx` and `sagitta_s2`). The scratch scripts are in `work/ghidra_scratch/`.
+
+## How to enter and leave the ROM loader
+
+1. Keyboard on USB, case open, clip on `JP1`. Secure the USB cable.
+2. **Enter:** twist red (`BOOT`) with green (`GND`), then tap brown (`RST`) against them for ~0.3 s. The LEDs go off, and
+   `lsusb` shows `a700:0002 X X-Loader`.
+3. Run a tool (each run needs the user's approval). For a new session with the ROM, tap `RST` again with `BOOT` still held.
+4. **Leave:** untwist red, then tap brown against green. The keyboard comes back as `36b0:2009` with its settings.
 
 ## Options
 
 They are ordered by risk. "Active" means we drive a signal into the keyboard. Per [AGENTS.md](../AGENTS.md),
 that needs the user's explicit approval for that specific action.
 
-### A. Cold-boot listen with the batteries unplugged (passive)
+### A0. Reboot through the factory-reset combo (tested 2026-11-13: does **not** reboot the chip)
 
-- **Steps:** turn the switch off. Unplug the battery connectors `PH1` and `PH2`: pull on the plug body, not
-  the wires, and keep the loose plugs apart and insulated. Connect adapter `GND`→`JP1` pin 2 and
-  adapter `RXD`→`JP1` pin 6. Start `tools/uart-listen.py`, enter the marker `usb in`, and plug in the USB cable.
-  Repeat with `--sweep`. If the line stays silent, also try pin 5.
-- **Tells us:** whether the boot stage or ROM prints anything at power-on, and at which baud rate.
-- **Risk:** low and mechanical only: the small battery plugs and their wires. Nothing is sent to the chip.
-- **Expectation:** it may well be silent. The app is silent, and the boot stage is unknown.
+- **Steps:** with the keyboard assembled, the USB cable in and wired mode on, hold Fn+Esc for about 5 s. The host kernel log
+  (`journalctl -k`) shows whether USB disconnects and re-enumerates, i.e. whether the chip rebooted. If it does,
+  repeat with the case open and `tools/uart-listen.py` running.
+- **Tells us:** whether a reboot without unplugging the batteries is possible; then the same as A.
+- **Risk:** erases the user settings (keymap, lighting, possibly the dongle/Bluetooth pairing). The firmware is
+  not touched. A software reset may not run the same path as a power-on (ROM → boot stage), so silence here is
+  weaker evidence than A.
 
-### B. Measure idle levels (passive; needs a multimeter)
+### A. Cold-boot listen with the batteries unplugged (skipped)
+
+The battery plugs `PH1`/`PH2` were too tight to pull safely (2026-11-13). C replaces this test.
+
+### B. Measure idle levels (optional now; needs a multimeter)
 
 - **Steps:** with the keyboard running, measure against `GND` (pin 2): `3V3` (pin 1), `RST` (pin 3),
   `BOOT` (pin 4), `RX` (pin 5), `TX` (pin 6).
-- **Tells us:** whether `RST` and `BOOT` are pulled up or down, i.e. which level asserts them, and whether `TX`/`RX`
-  are driven or floating. This is a prerequisite for C and D.
+- **Tells us:** whether `TX`/`RX` are driven or floating, and that the clip makes contact. C and D already showed
+  that `RST` is active low and that `BOOT` is asserted by pulling it low.
 - **Risk:** negligible. Keep the probe tips from bridging two neighbouring pins, especially pins 1 and 2.
 
-### C. Reset through `RST` instead of unplugging the batteries (active)
+### C. Reset through `RST` (done 2026-11-13: works)
 
-- **Steps:** only if B shows `RST` ≈ 3.3 V at idle. Then connect `RST` (pin 3) to `GND` (pin 2) for about 0.5 s
-  through a **~1 kΩ series resistor**, with the logger running.
-- **Tells us:** the same as A, without touching the battery plugs.
-- **Risks:** slipping and shorting pin 1 (`3V3`) to pin 2 (`GND`); the LDO `LD1117` is current-limited and
-  probably survives a brief short. If the silkscreen is wrong and pin 3 is a driven output, the resistor
-  limits the current to ≈ 3 mA. A reset during a settings write could corrupt the settings (not the firmware);
-  keep the keyboard idle. **Needs approval.**
+- Shorting `RST` (pin 3) to `GND` (pin 2) for ~0.3 s reboots the SoC. The host sees a USB disconnect and
+  re-enumeration about 1 s later. No UART output on pin 5 or pin 6.
+- How we did it: a lead on clip pin 2 and a lead on clip pin 3, with free stripped ends. Their ends were tapped together
+  away from the board, so nothing could slip onto pin 1. No resistor was at hand; ~1 kΩ in series is still preferable.
+  Keep the keyboard idle (a reset during a settings write could corrupt the settings, not the firmware).
 
-### D. Boot with `BOOT` asserted (active; this is the real goal)
+### D. Boot with `BOOT` asserted (done 2026-11-13: USB loader)
 
-- **Steps:** use the polarity found in B. Hold `BOOT` at its active level, through a ~1 kΩ resistor, while doing A or C.
-  Listen on `TX`. If the chip answers or prints a prompt, identify the loader. A candidate is a NationalChip
-  "gxdl"-style serial loader ([hardware.md](hardware.md)). Any **transmit** to the chip is a further,
-  separate approval step.
-- **Tells us:** whether a ROM UART loader exists, what protocol it speaks, and whether it can read flash. If it can read flash,
-  this is the way to dump the boot stage.
-- **Risk:** low for listening only. Transmitting is unknown until the protocol is understood. **Needs approval.**
+- `BOOT` (pin 4) twisted to `GND`, then `RST` tapped. The chip enumerates as `a700:0002` "X-Loader" (see
+  [hardware.md](hardware.md)). The UART stays silent. Releasing `BOOT` and tapping `RST` returns to the app.
+- Nothing has been sent to the loader.
+
+### E. Identify the X-Loader protocol (done 2026-11-13: NationalChip boot ROM)
+
+- `0xA700` is NationalChip's boot-ROM VID. Their tool `bootx` (open source in YodaOS) speaks a bulk-only protocol to
+  `a700:0001`. Details and sources are in [hardware.md](hardware.md#jp1-behaviour-confirmed-2026-11-13).
+- The vendor web driver uses WebHID only, so it does not use the loader.
+- The ROM cannot read flash by itself. A dump needs a RAM program uploaded through the loader.
+- Not yet searched: Chinese sites (CSDN, gitee) for `a700:0002` / "X-Loader" and NationalChip's newer documentation.
+
+### F. First contact with the loader (done 2026-11-13: no answer to the LEO framing)
+
+- We sent `bootx`'s old LEO-style `USBC` queries (`0xE0`/`0xE1`) with a first tool, now replaced. The frames were
+  accepted, but nothing came back. The Sagitta ROM speaks a different, unframed protocol (see G).
+
+### G. Read the flash through the ROM (done 2026-11-13)
+
+- **G1 `probe`** (18:47): `HELLO`→`HI`, `INFO` = `01 00 FF FF`, `ID` = `Sagitta`. Nothing uploaded.
+- **G2 `dump 0 0x100000`** (18:48 and 18:50): NationalChip's RAM loader uploaded; 1 MiB read in ~0.36 s, and the device confirmed
+  the CRC. The two runs are identical. Bank B's payload equals the vendor 1.13 file. The keyboard works as before.
+
+### H. Write-back (restore) path (next; offline first)
+
+1. Offline: reconstruct `bootx`'s `dev_process_stage2_cmd_download` (stage-2 `download <offset> <length> …`) and the device side
+   (stage 2 `0x1000A5C0`/`0x1000A77A`: probe, unlock, erase, program, CRC check). Add a `restore` mode to `xloader-dump.py`
+   with a mandatory read-back verify.
+2. Offline: analyse the bootloader (`BINH`, dump `0x0`–`0x1000`) for the bank selection and the `ABIN` checks.
+3. With approval: a minimal write test on an erased sector (e.g. inside `0xC99A4`–`0xEE000`), then read back.
+4. With approval: a full restore of `flash-1.bin`, then a read-back compare.
+- **Risk:** a failed write can leave the app unbootable. The mask-ROM loader is unaffected, so the restore can be retried.
 
 ## Recommended equipment
 
-- **Multimeter** (needed for B, and before C/D).
-- **USB logic analyser** (8 ch, 24 MHz, sigrok/PulseView). It shows the real waveform and baud rate on all
-  `JP1` pins at once, so we no longer have to guess with the CP2102.
+- **~1 kΩ resistors** for `RST`/`BOOT` (preferable to the direct short used so far).
 - **1×6 male pin header, 2.54 mm**, pressed (angled) or soldered into `JP1`, for a stable connection without the clip.
-- A few **1 kΩ resistors** for C/D.
+  An SMD tactile switch on the `BOOT` footprint is another option.
+- **Multimeter** (B; confirms clip contact).
+- **USB logic analyser** (8 ch, 24 MHz, sigrok/PulseView): no longer needed for the UART, but useful later (display, LEDs).
 
 ## Recommended order
 
-1. **A** now, if you are comfortable unplugging the battery plugs. Otherwise wait for the multimeter and do **B** first.
-2. **B** once a multimeter is available.
-3. **C** if useful, then **D**. Each needs explicit approval.
-4. In parallel, with no hardware: continue the static analysis in Ghidra (open questions in
-   [analysis-log.md](analysis-log.md): flash driver, USB base, key-matrix GPIO).
+1. Back up `work/xloader/flash-1.bin` outside the repo.
+2. **H1/H2** offline.
+3. **H3**, then **H4**, each with approval. After H4 passes, update [safety.md](safety.md) to "verified way back".
+4. In parallel: continue the static analysis (flash driver, USB base, key-matrix GPIO).

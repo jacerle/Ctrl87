@@ -9,6 +9,7 @@ What we know about the Focus Lab CTRL87 and its vendor firmware.
 | [hardware.md](hardware.md) | SoC, CPU core, memory map, peripherals, USB controller. |
 | [firmware-image.md](firmware-image.md) | Vendor firmware files and the `ABIN` image format. |
 | [flash-map.md](flash-map.md) | Flash layout, flash driver, and where the firmware update is (not) written. |
+| [xloader-protocol.md](xloader-protocol.md) | NationalChip Sagitta USB boot ROM protocol (`JP1` BOOT mode) and flash dump. |
 | [update-protocol.md](update-protocol.md) | How the vendor web driver updates the keyboard over WebHID. |
 | [layout.md](layout.md) | Key matrix and layout, taken from the vendor web driver. |
 | [wishlist.md](wishlist.md) | Features we want in the open firmware, with notes on what they depend on. |
