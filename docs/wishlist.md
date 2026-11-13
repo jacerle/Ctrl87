@@ -34,7 +34,7 @@ version is likely.
 
 | ID | Feature | Notes |
 |---|---|---|
-| T1 | Protect the tilt mechanism, so that it cannot be damaged by holding the buttons too long. | Motor driver `U6` (`TC118S`) for motors `M1`/`M2`. To find out: are there end-stop switches, a position sensor, or a current-sense resistor to an ADC? If not, the firmware has to limit motor run time. Study how the vendor firmware stops the motors. |
+| T1 | Protect the tilt mechanism, so that it cannot be damaged by holding the buttons too long. | Motor driver `U6` (`TC118S`) for motors `M1`/`M2`. To find out: are there end-stop switches, a position sensor, or a current-sense resistor to an ADC? If not, the firmware has to limit motor run time. The vendor firmware runs the motor only while a tilt button is held (PWM on pin 41 or 36, enables on 40/43) and stops it on release; we found no time limit in that handler ([hardware.md](hardware.md#gpio-and-board-pins-fw-113-2026-11-13)). |
 | T2 | *(proposed)* Hotkeys and preset positions for the tilt (for example flat / mid / max). | Needs a way to know the position, see T1. |
 
 ## Lighting and display

@@ -473,21 +473,59 @@ Approved by the user. The USB cable was secured, and the keyboard was in the ROM
 - **USB:** the DWC2 register base is **`0xB2000000`**; both USB start-up paths pass it in their configuration structure.
   `0xB2100000` is a USB-related control block (`+4` = `0x102`/`0x103` around suspend and resume).
 
+## 2026-11-13 (cont.) – keymap, GPIO, board pins, USB init, clocks; firmware plan
+
+All offline (static analysis of 1.13). Nothing was sent to the keyboard.
+
+- **Scan code → key index** ([layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)):
+  - The `kscan` callback `0x30007C6A` maps scan codes through a 128-byte table at `0x2000C204`. The table only swaps columns
+    8–15 (8→15, 9→14, 10→13, 11→12, 12→8, 13→9, 14→10, 15→11), so the firmware's key index is again row × 16 + column.
+  - The vendor's 6 × 21 `index` is not used for the keymap. The web driver's `row`/`col` match the firmware's key index for 66
+    of the 84 keys.
+  - Debounce `0x130223BA` (eager press, delayed release) and the key handler `0x3000800A`: 4 layers of 128 × 3-byte entries,
+    pointer table `0x130452FC`; entry types `0x10` keyboard, `0x30` consumer, `0x50` vendor function.
+  - Default layers at `0x2000A2DC`; the live layers in flash `0xF1000`–`0xF4000` equal them in the backup. All 84 keys appear
+    once in layer 0. Row 6 is empty. Fn+Esc is vendor function `0x33`, which logs `KYE_RESET`.
+  - New tool [`tools/c87-keymap.py`](../tools/c87-keymap.py) prints the matrix and the layers from the vendor file and a dump.
+- **Settings records** ([flash-map.md](flash-map.md#settings-records-0xf00000xfd000-fw-113-confirmed-2026-11-13)): loader
+  `0x13024AD6`, one 4 KiB sector per record type from `0xF0000` to `0xFC000`, with a per-type end-offset counter.
+- **GPIO** ([hardware.md](hardware.md#gpio-and-board-pins-fw-113-2026-11-13)): ports at `0xB0200000`/`0xB0201000`, registers for
+  direction, set/clear output, input level and interrupts; GPIO = pinmux function 3; interrupt 23; clock ID `0x0D`.
+- **Board pins:** LED data on pin 3 through an IODMA block (`0xB0D00000`), LED power on 4 and 17 (hypothesis), tilt motor
+  PWM on 36/41 with enables on 40/43 (vendor functions `0x50`/`0x4F` at key index (3,14)/(3,15), probably the tilt
+  buttons), USB D+/D− probably on 22/23, an input with wake-up on 2. PWM channels at `0xB0101000`–`0xB0108000`.
+- **USB init** ([hardware.md](hardware.md#usb-controller-synopsys-dwc2-confirmed)): `0x1301040E` follows ST's DWC2 HAL;
+  internal high-speed UTMI+ PHY (type 3), DMA on, no VBUS sensing, RX FIFO `0x200` words, 7 TX FIFOs of 256 words,
+  interrupt 22, handler `0x3000664C`. `0x13010E90` (clock ID `0x10`, pins 22/23, `0xB220000C`) runs before every start.
+- **Clocks** ([hardware.md](hardware.md#clock-controller-fw-113-2026-11-13)): controller at `0xB0600000`; API for source,
+  divider, gate and frequency with a 37-entry ID table; IDs mapped for GPIO, USB, IODMA, `kscan`, PWM and others.
+  Interrupt numbers of all registered handlers listed. `0xB0720000` is a sleep timer (interrupt 63), not a watchdog; the
+  bootloader enables no watchdog.
+- **Toolchain check:** the GNOME SDK's clang has no RISC-V backend; its `rustc` knows `riscv32imafc-unknown-none-elf` but has
+  no prebuilt `core`. The vendor code uses the A and F extensions.
+- **New Ghidra scripts:** `C87PeriphRefs.java` (peripheral addresses per function) and `C87CallArgs.java` (call sites with the
+  instructions before them).
+- **Plan** for a first own firmware: [firmware-plan.md](firmware-plan.md).
+
 ## Open questions
 
 Highest priority first:
 
-1. **Key matrix, the rest:** decode the scan-code → logical-key mapping (callback `0x30007C6A`), check the 7 × 16 pins against
-   the PCB, and confirm which side drives.
-2. **Flash:** the JEDEC ID and the original write-protect state (`download` clears the protect bits, non-volatile). The total size
+1. **Clock frequencies:** the PLL setting, the CPU clock and the CLINT `mtime` rate after the vendor's clock init
+   (`0x30002604`, `0x30003430`, `0x300040F4`). Needed for a USB bring-up and for delays.
+2. **Key matrix, the rest:** which side drives and the diode direction (can be tested by our own firmware, see the plan);
+   the `kscan` register layout; whether row 6 and key indices 112–114 are used.
+3. **Flash:** the JEDEC ID and the original write-protect state (`download` clears the protect bits, non-volatile). The total size
    is at least 1 MiB.
-3. **USB:** base `0xB2000000` found. Still open: the PHY and `0xB2100000`, the FIFO configuration, and the interrupt number.
-4. **Peripherals:** GPIO (pinmux found), clocks/reset, timers, UART console, SPI/I2C for the display and LEDs, tilt-motor driver.
-5. **Chip identity:** the exact NationalChip part. Read the package marking.
-6. **Wishlist-driven hardware questions** (see [wishlist.md](wishlist.md)):
+4. **USB:** the meaning of `0xB220000C` = `0x47` and of GCCFG bit 23 on this core; the FIFO RAM size (`GHWCFG3`).
+5. **Peripherals:** the per-key LED data format on the IODMA stream, the display interface (maybe the same LED stream), the
+   UARTs (clock IDs 8/9?) and their pads, the blocks at `0xB0C00000` and `0xB5000000`.
+6. **Chip identity:** the exact NationalChip part. Read the package marking.
+7. **Wishlist-driven hardware questions** (see [wishlist.md](wishlist.md)):
    - Charger IC (is `U5` `LP5314` the charger?). Can the SoC enable or disable charging, and read a charge-status pin?
    - Battery voltage sensing: which ADC channel, and the divider ratio. Is the NTC (`N` pin) wired to the SoC or only to the charger?
    - CC pull-down resistors on the USB-C port.
-   - Tilt mechanism: end-stop switches, a position sensor, or motor current sensing?
+   - Tilt mechanism: end-stop switches, a position sensor, or motor current sensing? The vendor runs the motor only while a
+     button is held and has no time limit in that handler.
    - The display driver and bus, the per-key LED type, and how the Esc LED is driven.
    - Radio: can BLE and 2.4 GHz be driven without the vendor's proprietary stacks?

@@ -16,11 +16,25 @@ flash offsets. The CPU sees raw flash at `0x13000000` + offset; the app remaps i
 | `0x78000`–`0xC99A4` | ~327 KiB | **Bank B**: firmware 1.13 (`ABIN`, payload identical to the vendor file, `bin_boot_ver` 1, active) | Confirmed (dump) |
 | `0xC99A4`–`0xEE000` | | Erased | Confirmed (dump) |
 | `0xEE000`–`0xF0000` | 8 KiB | **EasyFlash KV store** (settings/NVS), RAM-cached at `0x20018D00` | Confirmed (`ef_port_load`/`sync`, address `0xEE000`, cache size `0x2000`) |
-| `0xF0000`–`0xFA000` | 40 KiB | Append-log of 64-byte records; write offset counter in `DAT_20010 9A0`. Likely keymap / per-key config. | Strong |
-| `0xFA000` | 0x400 | Config block, magic `AA 55` | Strong |
+| `0xF0000`–`0xFD000` | 13 × 4 KiB | **Settings records, one sector per record type**, see below. | Confirmed (loader `0x13024AD6`, dump) |
+| `0xFA000` | 0x400 | Config block, magic `AA 55` (older note; the sector is erased in the 2026-11-13 dump) | Weak |
 | `0xFD000` | 0x180 records | Lighting / profile config | Strong |
 
 Flash total size is at least `0x100000` (1 MiB). The JEDEC ID has not been read yet.
+
+### Settings records `0xF0000`–`0xFD000` (fw 1.13, confirmed 2026-11-13)
+
+The load function `0x13024AD6(type)` reads one record type per 4 KiB sector. Each sector is an append log of fixed-size records.
+A 16-bit counter per type (`0x200109A0` + 2·index) holds the end offset of the last record; the function reads the record that
+ends there, or the first one if the counter is below one record size.
+
+| Sector | Type | Record size | RAM copy | Content |
+|---|---|---|---|---|
+| `0xF0000` | default | `0x40` | `0x2000C1C4` | General settings (`0x2000C1EB` = media-key mode for F1–F12, `0x2000C1EE` = debounce setting, …) |
+| `0xF1000`–`0xF4000` | 2–5 | `0x180` | `0x200105A0`, `0x200109C0`, `0x20010B40`, `0x20010CC0` | **Keymap layers 0–3**, format in [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13). In the backup they equal the firmware defaults. |
+| `0xF5000`–`0xF9000` | 6–10 | `0x180` | `0x20010260`, `0x20010E40`, `0x20010FC0`, `0x20011140`, `0x200112C0` | 128 × 3 bytes per table, indexed like the keymap. Default = `0x2000A8DC` (mostly zero, `FF FF FF` on 8 entries). Hypothesis: per-key RGB colours of five custom lighting profiles. |
+| `0xFB000` | 11 | 4 | `0x2000E12C` | A 32-bit value, appended many times (`0x32`, `0x33`, … in the backup). Meaning unknown. |
+| `0xFC000` | 12 | `0x180` | `0x20010420` | Looks like RGB565 pixels (`F8 00` = red). Hypothesis: a custom image for the dot-matrix display. |
 
 ## Boot flow (bootloader `BINH`, confirmed by disassembly 2026-11-13)
 

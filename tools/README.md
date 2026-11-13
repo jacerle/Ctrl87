@@ -74,6 +74,9 @@ Run scripts against the analysed project without re-analysing:
 | `C87StringRefs.java` | Finds strings and the code that references them, in all views, including `lui`/`addi` pairs Ghidra missed | `<out> <substring>...` |
 | `C87FormatCallees.java` | Histogram of functions called with a format string in `a0` (finds printf-like helpers) | `<out>` |
 | `C87FlowsInto.java` | Lists call/jump targets inside an address range (e.g. calls into the boot stage or ROM) | `<out> <loHex> <hiHex>` |
+| `C87PeriphRefs.java` | Per function, the peripheral addresses it references (only where Ghidra resolved a constant address) | `<out> [<loHex> <hiHex>]` |
+| `C87CallArgs.java` | Every call site of the given functions, with the instructions just before the call (constant arguments) | `<out> <ctx> <funcHex>...` |
+| `C87Xrefs.java` | References to an address in all views of the image | `<out> <addrHex>...` |
 
 The project opens in the Ghidra GUI too (`ghidraRun.bat`). Then you can browse it interactively.
 
@@ -110,6 +113,16 @@ script prints the driver's framing/break counters, so line activity shows up eve
 For access to `/dev/ttyUSB0`, your user must be in the `dialout` group. On Fedora Atomic, first copy the
 group to `/etc/group`: `grep '^dialout:' /usr/lib/group | sudo tee -a /etc/group`, then run
 `sudo usermod -aG dialout $USER` and log in again.
+
+## Key matrix and keymap
+
+`c87-keymap.py` prints the firmware's 7 × 16 key matrix (pads per column and row) and the four default keymap layers from the
+vendor update file. With `--dump`, it also compares the live layers in a flash dump (`0xF1000`–`0xF4000`) with the defaults.
+It only reads files. See [docs/layout.md](../docs/layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13).
+
+```sh
+tools/c87-keymap.py work/fw/c87_keyboard_0113.bin --dump work/xloader/flash-1.bin
+```
 
 ## ABIN images: check, build, predict the boot bank
 

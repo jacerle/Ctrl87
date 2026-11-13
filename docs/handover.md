@@ -1,56 +1,52 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-13, 20:30 (end of session). This is a snapshot for picking the work up again. The underlying evidence is
-in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in [safety.md](safety.md).
+Last updated 2026-11-13, late evening (end of the second session that day). This is a snapshot for picking the work up
+again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
+[safety.md](safety.md).
 
 ## Goal of this phase
 
-The previous phase, a **verified way back to the vendor firmware**, is done (2026-11-13). The whole flash is backed up,
-writes and restores through the mask-ROM loader are tested, and an image we built has booted from bank A.
+Done: a **verified way back to the vendor firmware** (the whole flash is backed up, writes and restores through the mask-ROM
+loader are tested, and an image we built has booted from bank A), and the static analysis needed to **plan a first minimal own
+firmware**. The plan is in [firmware-plan.md](firmware-plan.md): a wired USB keyboard only, in bank A, with vendor 1.13 kept in
+bank B as the fallback.
 
-The current phase: understand enough of the hardware, by static analysis of the vendor app, to **plan a first minimal own
-firmware**: a USB keyboard only, with no wireless, lighting, display or tilt motor.
+The current phase: **build that firmware offline** up to milestone M1 (USB enumeration), then ask the user before writing it.
+
+## Results of the 2026-11-13 evening session (all offline)
+
+- Key matrix decoded: firmware key index = row × 16 + column after a column swap; full table and default keymap in
+  [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13); `tools/c87-keymap.py` reproduces it.
+- GPIO registers, pin roles (LED data/power, tilt motor, USB pads), PWM, IODMA:
+  [hardware.md](hardware.md#gpio-and-board-pins-fw-113-2026-11-13).
+- USB init (internal HS PHY, FIFOs, interrupt 22) and the clock controller (`0xB0600000`, clock IDs, interrupt numbers):
+  [hardware.md](hardware.md#usb-controller-synopsys-dwc2-confirmed), [hardware.md](hardware.md#clock-controller-fw-113-2026-11-13).
+- Settings records per sector: [flash-map.md](flash-map.md#settings-records-0xf00000xfd000-fw-113-confirmed-2026-11-13).
 
 ## Next session: plan
 
-Start here. Everything below is offline (static analysis), so nothing is sent to the keyboard. The keyboard runs vendor
-1.13 from bank B; the flash matches the backup except the app's own settings records.
+Everything up to the last step is offline. The keyboard runs vendor 1.13 from bank B; the flash matches the backup except the
+app's own settings records.
 
-**Quick start:**
-- `git status`: at the end of 2026-11-13 the session's changes were **staged but not committed**. Review and commit first.
-- Check that the Ghidra language is installed: `ls ~/.local/share/ghidra-tools/ghidra_*_PUBLIC/Ghidra/Processors/RISCV/data/languages/riscv.thead.sla`.
-  If it is missing, run `tools/ghidra-thead/install.sh`, then `python3 tools/ghidra-thead/test_lang.py` (it must end with `fail=0`).
-- The project `work/ghidra` is already imported with that language. Only re-import (`tools/run-ghidra.sh --import`, ~30 s)
-  after changing `C87Setup.java`, `C87PostAnalysis.java` or the language.
-- Decompile: `tools/run-ghidra.sh C87Decompile.java $PWD/work/out/x.c 0x<addr> …`. Strings to code:
-  `C87StringRefs.java`. Callers: `C87Xrefs.java`. objdump as a second opinion: `tools/rv-disasm.sh`.
+**Quick start:** as before. Check the Ghidra language (`tools/ghidra-thead/install.sh` if
+`riscv.thead.sla` is missing), then use `tools/run-ghidra.sh` with `C87Decompile.java`, `C87Xrefs.java`, `C87CallArgs.java`
+(constant arguments at call sites) and `C87PeriphRefs.java` (peripheral addresses per function).
 
 **Tasks, in order:**
 
-1. **Scan code → logical key.** `kscan` reports scan code = row × 16 + column (7 × 16) to the callback `0x30007C6A`. Decode the
-   table it uses and compare it with the vendor's logical 6 × 21 `index` in [layout.md](layout.md). Result: a key table
-   for our firmware (and RMK's `matrix` / keymap). The configuration structure is at `0x130490D0` and the init function is
-   `0x13032176`; see [hardware.md](hardware.md#key-matrix-from-the-apps-kscan-configuration-fw-113).
-2. **GPIO data registers.** Pinmux is known (`0xB0900000`/`0xB0910000`, pad configuration at `0xB0730100`). Find the GPIO
-   output, input and direction registers. Entry points:
-   - the pin functions next to the pinmux code (`0x1301091C`, `0x13010AB4`, and the other `0x13010xxx` functions with a
-     `pin > 0x2C` check);
-   - the string `"pin%d wakeup unsupported!"` (`0x1301AA26`);
-   - the frequent `lui` bases `0xB4000000`–`0xB4060000` and `0xA0200000`.
+1. **Clock frequencies.** Decompile the system clock init (`0x30003430`, `0x300040F4`) and the PLL getter `0x30003526` to get
+   the CPU clock and the CLINT `mtime` rate after the vendor init. Check what `0x30003640(2)`/`0x30003658(1)` in `0x30002604` do.
+2. **Toolchain.** Build a podman image with `rustup` and the `riscv32imafc-unknown-none-elf` target (the GNOME SDK lacks a
+   RISC-V clang and a prebuilt `core`), similar to `tools/rv-disasm.sh`.
+3. **`tools/abin.py`:** add a mode that wraps a raw binary into an `ABIN` image (entry, load address `0x10002000`, copy
+   length = whole image, `bin_boot_ver` 2), with tests.
+4. **M0/M1 image** ([firmware-plan.md](firmware-plan.md#milestones)): reset stub, safe pin states (motor enables 40/43 low,
+   LED power 4/17 low), clocks, then the DWC2 init with the internal HS PHY and an empty HID keyboard on test VID:PID
+   `1209:0001`. Check the image with `tools/abin.py select work/xloader/flash-1.bin --bank-a <image>`.
+5. **Only then, with the user's approval:** write it to bank A in the ROM loader, observe `lsusb`/the kernel log, and restore
+   bank A from the backup if it does not enumerate.
 
-   Then: which pins drive the per-key LEDs, the display and the tilt motor (`TC118S`). See [wishlist.md](wishlist.md).
-3. **USB beyond the base.** DWC2 is at `0xB2000000`. Still needed:
-   - the interrupt number: look for the handler in the vector table at `0x10002040`, and for `0x30003354(irq, handler, …)` calls
-     like the one `kscan` uses (irq 45);
-   - the FIFO sizes: writes to GRXFSIZ `+0x24`, GNPTXFSIZ `+0x28` and DIEPTXFn `+0x104`…;
-   - what `0xB2100000` does (PHY/wrapper);
-   - the clock and reset enable before USB start-up: the functions called from the start-up paths `0x13011122` and `0x13028854`.
-4. **Clocks and reset.** `0x30003CCE(id, on)`, `0x30003842`, `0x30003A4E` and `0x30003F54(id)` (which returns a frequency)
-   look like a clock/reset API with peripheral IDs (`0x17` for `kscan`, `0x28`, `0x29`). Map the IDs and the register base.
-5. **Plan the minimal firmware.** With 1–4, decide between a C bring-up based on the Sagitta SDK layout and RMK/Embassy
-   (Rust: `riscv32imac` target plus XThead as plain RV32; USB through `embassy-usb-synopsys-otg`). Write the plan to a new
-   doc. The image must be an `ABIN` in bank A with a higher `bin_boot_ver` (`tools/abin.py`), so vendor 1.13 stays in bank B
-   as a fallback. Every write needs approval and the ROM loader.
+Optional, independent: the `kscan` register layout, the LED data format on the IODMA stream, the display interface.
 
 Record findings in [hardware.md](hardware.md) and [analysis-log.md](analysis-log.md) as usual, confirmed versus hypothesis.
 
@@ -233,4 +229,5 @@ The battery plugs `PH1`/`PH2` were too tight to pull safely (2026-11-13). C repl
 4. ~~Re-import the app in Ghidra; trace the bank remap.~~ Done.
 5. ~~**I** (first own image in bank A).~~ Done; it boots.
 6. ~~SLEIGH extension for XThead; USB base; key-matrix pins.~~ Done (2026-11-13).
-7. Next: see [Next session: plan](#next-session-plan) at the top.
+7. ~~Keymap, GPIO, USB init, clocks; firmware plan.~~ Done (2026-11-13 evening).
+8. Next: see [Next session: plan](#next-session-plan) at the top.

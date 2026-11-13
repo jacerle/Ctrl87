@@ -57,12 +57,19 @@ the vendor web driver, and static analysis of the vendor firmware v1.13.
 | `0xE0800000` | CLIC | Hypothesis (constant present) |
 | `0xA1000000`, `0xA1000100` | SPI flash controller and its XIP configuration (used by the bootloader) | Confirmed (bootloader) |
 | `0xB0700000` | Boot/system block: `+4` holds the ROM's boot source and UART number | Supported (stage-2 loader) |
-| `0xB0730100` | Pad configuration, one word per pin (`+4·pin`). The kscan setup clears bit 15 on matrix pins. | Supported (app); bit meaning unknown |
+| `0xB0600000` | **Clock controller**: one register per clock ID (source select, dividers, gates), PLL at `+0x14`. See [Clocks](#clock-controller-fw-113-2026-11-13). | Supported (app clock API, 2026-11-13) |
+| `0xB0730100` | Pad configuration, one word per pin (`+4·pin`). The kscan setup clears bit 15 on matrix pins. Bits 9:8 select the pull for GPIO inputs (`0x300` or `0x100`, see [GPIO](#gpio-and-board-pins-fw-113-2026-11-13)). | Supported (app); exact bit meaning unknown |
+| `0xB0200000`, `0xB0201000` | **GPIO** ports for pins 0–31 and 32–44 (port = pin >> 5, bit = pin & 31). Interrupt 23, clock ID `0x0D`. | Confirmed (app GPIO driver, 2026-11-13) |
+| `0xB0101000`–`0xB0108000` | Eight identical blocks, 4 KiB apart, used as **PWM** channels (the motor code sets a period and a 90 % duty). Pinmux code `0x18` + channel. | Supported (app, 2026-11-13) |
+| `0xB0D00000` | **IODMA** (named in its error strings): streams a word buffer from RAM to a pin with a programmable delay. Drives the per-key LEDs (pin 3). Interrupt 47, clock ID `0x16`. | Supported (app, 2026-11-13) |
+| `0xB2200000` | USB PHY/pad configuration (hypothesis): before each USB start, `0x13010E90` enables clock ID `0x10`, sets pins 22/23 to function 1 and writes `0x47` to the low byte of `+0x0C`. | Supported (both USB start-up paths call it) |
+| `0xB5000000` | Unknown, possibly analog (ADC/charger): shut down together with pin 25 and clock ID `0x19` (`0x13028E48`). | Hypothesis |
+| `0xA0200000`, `0xA0208000` | Radio baseband (2.4 GHz / BLE) and its timer: many small status/control accessors in the SRAM code. | Hypothesis |
 | `0xB0800000` | **Key-scan controller (`kscan`)**: configuration at `+0x04`–`+0x38`, enable bit 0 of `+0x28`, row status words from `+0x3C`, a second block at `+0x1004`–`+0x103C`. Interrupt 45. | Confirmed (app `kscan` driver) |
 | `0xB0900000`, `0xB0910000` | **Pinmux**, one word per pin (`+4·pin`, pins 0–44). `0xB0910000`: function in bits 2:0; value 4 selects an extended function, which is then in bits 7:0 of `0xB0900000`. Driver function codes ≥ 8 mean extended function (code − 8). | Confirmed (app pinmux function `0x1301091C`) |
 | `0xB2000000` | **USB device controller, Synopsys DWC2 (DesignWare HS OTG)**. The driver uses DCTL `+0x804`, DSTS `+0x808`, PCGCCTL `+0xE00`, and compares GSNPSID `+0x40` with `0x4F54300A`–`0x4F54430A`. | Confirmed (app USB driver) |
 | `0xB2100000` | USB wrapper/PHY control: `+4` is written `0x102`/`0x103` around suspend and resume | Supported; meaning unknown |
-| `0xA0200000`, `0xB0300000`–`0xB0600000`, `0xB0A00000`–`0xB0D00000`, `0xB2200000`, `0xB4000000`–`0xB4230000`, `0xB5000000`, `0xF0000000` | Peripheral register blocks (frequent `lui` bases). Not yet identified. | Hypothesis |
+| `0xB0300000`–`0xB0600000`, `0xB0A00000`–`0xB0C00000`, `0xB4000000`–`0xB4230000`, `0xF0000000` | Peripheral register blocks (frequent `lui` bases). Not yet identified. | Hypothesis |
 
 So the image is linked for two places at once: the first `hdr[0x1C]` bytes for SRAM at `0x30002000` (and `0x1000`/`0x2000`
 aliases), the rest for flash at `0x13002000`. Calls between the two use `auipc` with a `0x1D000000` distance.
@@ -88,9 +95,58 @@ flash `0x130490D0` (image offset `0x470D0`), passed to the `kscan` init function
 - **16 columns** on pins **16, 11, 10, 14, 15, 26, 27, 28, 18, 19, 20, 21, 13, 12, 1, 0** (column 0 first). Columns 0–7 get pinmux
   codes `0x26`–`0x2D`; columns 8–15 get function 2.
 - The interrupt handler (`0x13032020`) reads one status word per row (bit = column), and reports **scan code = row × 16 + column**
-  to a callback (`0x30007C6A`), which maps it to the vendor's logical 6 × 21 key table ([layout.md](layout.md)).
+  to a callback (`0x30007C6A`). The callback reorders columns 8–15 into the firmware's 7 × 16 **key index**, which indexes the
+  keymap directly. The full key table and the keymap format are in [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)
+  (confirmed 2026-11-13). Row 6 (pad 29) carries no key.
 - Pin numbers are the SoC's pad numbers as used by the pinmux (0–44). They are not yet matched to the PCB, and the row/column
   roles (which side drives) are inferred from the driver's names and loops only.
+
+### GPIO and board pins (fw 1.13, 2026-11-13)
+
+**GPIO registers (confirmed).** Two ports, `0xB0200000` (pins 0–31) and `0xB0201000` (pins 32–44); the driver keeps the bases in
+a table at RAM `0x2000BBC0`. One bit per pin (`1 << (pin & 31)`):
+
+| Offset | Access | Use | Evidence |
+|---|---|---|---|
+| `+0x08` | R | direction, 1 = output | interrupt setup only configures pins whose bit is 0 |
+| `+0x0C` | W1 | make output | `gpio_mode(pin, 1)` (`0x13028B28`) |
+| `+0x10` | W1 | make input | `gpio_mode(pin, 2/3/4)` |
+| `+0x18` | W1 | drive high | `gpio_write(pin, 1)` (`0x13028722`) |
+| `+0x1C` | W1 | drive low | `gpio_write(pin, 0)` |
+| `+0x20` | R | input level | `gpio_read(pin)` (`0x13010904`) |
+| `+0x24` | RW | interrupt enable | GPIO init `0x1300E964` |
+| `+0x28` | R, W1C | interrupt status | GPIO interrupt handler `0x1300E434` |
+| `+0x44`, `+0x48`, `+0x4C`, `+0x50` | RW | interrupt trigger type (edge/level, polarity; exact mapping open) | GPIO init |
+
+To use a pin as GPIO, the driver sets pinmux function 3 (`0x1301091C(pin, 3)`). Input modes 3 and 4 also set pad bits 9:8
+(`0xB0730100` + 4·pin) to `11` or `01`, most likely pull-up and pull-down (which is which is open). Mode 0 restores pinmux code 8
+(extended function 0). Pin 33 is refused by both GPIO functions. The GPIO clock is enabled with `0x30003CCE(0x0D, 1)`, and the
+handler is registered on interrupt 23 (`0x30003354(0x17, handler, 0)`).
+
+**Pin roles found so far** (static analysis; the function names are ours):
+
+| Pin | Use | Evidence | Status |
+|---|---|---|---|
+| 2 | Input without pull, with a GPIO interrupt that enables wake-up on this pin (`0x13029DCA`) | main init `0x1302C7AE`, which also sets pad bit 15 | Supported; meaning open (USB VBUS detect or the mode switch?) |
+| 3 | **Per-key LED data**, pinmux code `0x2E` (IODMA output) | LED init `0x13028C02`: IODMA at `0xB0D00000`, clock `0x16`, interrupt 47, a buffer of `0x696` words at `0x3001C7E0` | Supported; LED type (probably WS2812-style serial RGB) and data format open |
+| 4 | LED power enable, active high (hypothesis) | set high in LED init; set low after the LEDs are blanked (`0x13029C0E`) and before sleep | Hypothesis |
+| 17 | Second enable, active high, used with the LEDs | set high in LED init; low on "enter sleep" (`0x1301DB16`) | Hypothesis |
+| 22, 23 | Probably **USB D+/D−** (pinmux function 1); wake-up is refused on them | `0x13010E90`, called right before both USB start-ups | Supported |
+| 25 | Input with pull (mode 3) in main init; returned to mode 0 when the block at `0xB5000000` is shut down (`0x13028E48`) | | Hypothesis: related to the analog block (battery or charger?) |
+| 36, 41 | **Tilt motor**, PWM: one pin per direction | vendor key functions `0x4F`/`0x50` start PWM on 41 or 36 while held, and stop it on release (`0x13020B40`, cases `0x46`/`0x47`) | Supported |
+| 40, 43 | Tilt motor enables, active high, both set while the motor runs | same code | Supported |
+| 0–1, 10–16, 18–21, 26–32, 34, 37, 38 | Key matrix | `kscan` configuration above | Confirmed |
+
+The keymap places functions `0x50` and `0x4F` at key index (3,14) and (3,15), where the layout has no key. They are probably the
+two tilt buttons (up/down). In the vendor code the motor runs only while the button is held; we found no timer or end-stop
+check in that handler (relevant for [wishlist](wishlist.md) T1).
+
+**PWM.** `0x13029D0A(pin)` takes a free one of 8 channels (table at RAM `0x2000BBFC`, base `0xB0101000` + 0x1000·channel), sets
+pinmux code `0x18` + channel, and reads the input clock with `0x30003F54(10)`. `0x13029080(pin, freq)` sets a period and a 90 %
+compare value (from 1000 and 900 × clock / 10⁹). `0x13028F80`/`0x13028FF4` stop or free the channel.
+
+**Not found yet:** the dot-matrix display interface (`0xFC000` holds a 16 × 12 RGB565 image, so the display may be a second
+chain of RGB LEDs on the same IODMA stream), the Esc/side/logo lights, and the charger status.
 
 ## USB controller: Synopsys DWC2 (confirmed)
 
@@ -105,17 +161,65 @@ The functions are at `0x3000664C`, `0x300091D0` and `0x1300E2CC` (vendor v1.13, 
 Consequence: Rust's `embassy-usb-synopsys-otg` (used by STM32 and ESP32-S2/S3), Zephyr's
 `udc_dwc2`, and TinyUSB/CherryUSB DWC2 ports are all candidate drivers.
 
-**Register base `0xB2000000`** (confirmed 2026-11-13): both USB start-up paths (`0x13011122`, `0x13028854`) pass a
+**Register base `0xB2000000`** (confirmed 2026-11-13): both USB start-up paths (`0x13011122`, `0x130107C4`) pass a
 configuration structure that starts with `0xB2000000`. The suspend recovery (`0x130299A6`) then clears PCGCCTL bit 0, pulses
 DCTL bit 0 (remote wakeup) while DSTS bit 0 (suspended) is set, and writes `0x103` to `0xB2100004`.
 
-Still unknown:
-- the PHY, and what `0xB2100000` controls;
-- the FIFO sizes;
-- the interrupt number.
+**Initialisation (2026-11-13).** The start-up paths (`0x13011122` and `0x130107C4`, the latter called from `0x1302881C`) first call
+`0x13010E90` (USB clock ID `0x10` on, pins 22/23 to function 1, `0xB220000C` low byte = `0x47`), build the handle (`0x13026BC4`,
+endpoint counts `6`/`6` from the bytes `06 06`), and run a core and device init (`0x1301040E`) that follows the structure of ST's
+`USB_CoreInit`/`USB_DevInit` HAL code register for register:
+
+- **PHY: interface type 3, as ST's "embedded HS PHY"** (UTMI+): GCCFG (`+0x38`) bit 16 cleared, GUSBCFG (`+0x0C`) PHY-select and
+  ULPI bits cleared, bit 3 (16-bit UTMI+) set, GCCFG bit 23 set, then `0xB2100004 |= 3`. So the chip has an internal high-speed
+  PHY, and `0xB2100000` is its wrapper (bits 0–1 enable it; `0x102`/`0x103` around suspend).
+- **DMA on**: GAHBCFG (`+0x08`) `|= 0x26` (burst length and `DMAEN`).
+- **High speed** (DCFG speed 0). No VBUS sensing: B-valid is overridden in GOTGCTL (bits 6, 7) and GCCFG bit 21 is cleared.
+- Device interrupt mask GINTMSK (`+0x18`) = `0x803C3800` (RXFLVL `0x10` only without DMA, SOF `0x08` if enabled).
+- **FIFOs** (`0x13026C88`): GRXFSIZ (`+0x24`) = `0x200` words; GNPTXFSIZ (`+0x28`) = 256 words at `0x200`; DIEPTXF1–6
+  (`+0x104`…) = 256 words each, packed after it. That is `0x900` words (9 KiB) in total.
+- Then the core is connected: GAHBCFG bit 0 (global interrupt) on, PCGCCTL bits 0–1 off, DCTL bit 1 (soft disconnect) off
+  (`0x13028772`).
+- **Interrupt 22** (`0x16`): `0x30003354(0x16, 0x3000664C, 0)`. The handler `0x3000664C` is the DWC2 interrupt handler.
 
 The core runs at **high speed** (confirmed 2026-11-13: Linux logs `new high-speed USB device` for `36b0:2009`).
 That is needed for 8 kHz polling.
+
+## Clock controller (fw 1.13, 2026-11-13)
+
+The early init (`0x30002604`) passes `0xB0600000` to `0x30003634`, which stores it as the clock-controller base. The API (names are
+ours) takes a **clock ID**:
+
+| Function | Use |
+|---|---|
+| `0x30003842(id, src)` | select the source in bit 0 of the ID's register (0 = 24 MHz crystal, 1 = PLL). For `kscan` (`0x17`), bit 0 = 0 gives a ~65 kHz low-power clock and 1 gives 24 MHz, and the argument is inverted (`src` 0 → bit 1, 2 → bit 0) |
+| `0x30003A4E(id, div)` | set a divider (bits 13:8 or 21:16, each with an update-strobe pair of bits above it) |
+| `0x30003CCE(id, on)` | gate the clock: bits 28–31 of the ID's register; IDs `0x25`–`0x2B` are single bits in `+0x28`, `+0x2C` or `+0x200` |
+| `0x30003F54(id)` | return the frequency in Hz (24 MHz, or the PLL from `+0x14` divided by `+0x1C` and the ID's dividers) |
+
+A 37-entry table at RAM `0x2000D5C4` (image offset `0xB5C4`) gives, per ID, the register offset (bits 19:8) and which fields exist
+(bits 31:20). Examples: ID `0x00` → `+0x0C`, `0x0D` → `+0xAC`, `0x10` → `+0xC4`, `0x16` → `+0xE4`, `0x17` → `+0xE8`.
+
+| ID | User | Status |
+|---|---|---|
+| `0x00` | system / CPU clock (`0x30003F54(0)`) | Supported |
+| `0x06`, `0x07` | set up in the system clock init `0x300040F4` | Unknown block |
+| `0x08`, `0x09` | two instances configured with a baud-rate divisor (`0x13010DF4`), probably UARTs | Hypothesis |
+| `0x0A` | input clock of the PWM channels | Supported |
+| `0x0C` | block at `0xB0C00000` (`0x3000B1FA`, `0x3000B308`) | Unknown block |
+| `0x0D` | GPIO | Confirmed |
+| `0x0E` | block at `0xB0720000` (switched off in `0x130286EE`) | Unknown block |
+| `0x10` | USB | Supported |
+| `0x16` | IODMA (per-key LEDs) | Supported |
+| `0x17` | `kscan` | Confirmed |
+| `0x19` | block at `0xB5000000` | Unknown block |
+| `0x28` | gate bit 20 of `+0x2C`, switched on in the reset path `0x3000269A` | Unknown |
+
+No separate reset API was found: the drivers reset their blocks themselves (e.g. DWC2 `GRSTCTL`).
+
+**Interrupt numbers** (from the calls to `0x30003354(irq, handler, arg)`, which fills a 64-entry handler table at `0x2000DDF0`):
+7 (early init `0x30002568`), 22 USB, 23 GPIO, 45 `kscan`, 47 IODMA, 53 (`0x130111EA`), 55 (`0x1301A97C`), 60 (radio,
+`0x130326A8`), 63 (`0x1301A704`, block `0xB0720000`).
 
 ## Key combinations (printed quick-start card)
 
