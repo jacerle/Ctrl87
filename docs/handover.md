@@ -53,7 +53,9 @@ in bank B. Whether it stays there between sessions is the user's decision.
 
 1. **Finish the M3 checks:**
    - F5–F9 and the other Fn-layer consumer keys (brightness, home, mail, calculator, media player, previous/play/next);
-   - remote wake-up: suspend the PC, wake it with a key;
+   - remote wake-up: suspend the PC, wake it with a key. The first try was inconclusive (no suspend in the kernel log). First
+     run `echo enabled | sudo tee /sys/bus/usb/devices/usb3/power/wakeup` (the root hub is `disabled`), then
+     `systemctl suspend`, and check `journalctl -k` for `PM: suspend entry`;
    - the boot protocol: type in the BIOS/UEFI set-up;
    - whether the battery still charges under our firmware, since the firmware does not touch the charger and never sleeps.
      Also: unplugged, it busy-polls on battery.

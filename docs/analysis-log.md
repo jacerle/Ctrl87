@@ -675,6 +675,10 @@ Approved by the user; cable secured. The keyboard was assembled; `JP1` was not u
 
   Not covered yet: F5–F9 (no press in either log after the fix), the other Fn functions, the boot protocol (BIOS), remote
   wake-up, the full-speed fallback, and battery charging.
+- **Remote wake-up, first attempt (about 23:20): inconclusive.** The PC did not wake on a key press, but the kernel log has no
+  `PM: suspend entry` at all, so the system probably never suspended. The root hub `usb3` still had `power/wakeup` =
+  `disabled` afterwards (the device `3-3` and the xHCI controller `0000:0b:00.0` are `enabled`). Repeat with the root hub
+  enabled and a confirmed suspend.
 
 ## Open questions
 
