@@ -6,10 +6,27 @@ description = "Open firmware for the Focus Lab CTRL87 keyboard (NationalChip Sag
 license = "MIT OR Apache-2.0"
 publish = false
 
-[[bin]]
-name = "ctrl87-fw"
+[lib]
 test = false
 bench = false
+
+# M3: our own keyboard logic (NKRO, boot keyboard, consumer keys).
+[[bin]]
+name = "ctrl87-m3"
+path = "src/bin/m3/main.rs"
+test = false
+bench = false
+
+# M4: RMK (keymap, Vial) on the same board support.
+[[bin]]
+name = "ctrl87-rmk"
+path = "src/bin/rmk/main.rs"
+required-features = ["rmk"]
+test = false
+bench = false
+
+[features]
+rmk = ["dep:rmk", "dep:static_cell", "dep:xz2"]
 
 [dependencies]
 critical-section = { version = "1.2.0", features = ["restore-state-bool"] }
@@ -18,6 +35,11 @@ embassy-time-driver = "0.2.2"
 embassy-usb = "0.6.0"
 embassy-usb-synopsys-otg = "0.4.0"
 usbd-hid = "0.10.2"
+rmk = { version = "0.9.0", default-features = false, features = ["vial", "host_lock"], optional = true }
+static_cell = { version = "2", optional = true }
+
+[build-dependencies]
+xz2 = { version = "0.1", optional = true }
 
 [profile.release]
 opt-level = "s"
@@ -25,6 +47,11 @@ lto = true
 codegen-units = 1
 debug = true
 panic = "abort"
+
+# RMK makes the image about 2.5 times as large as M3; it has to fit into SRAM with its stack.
+[profile.release-rmk]
+inherits = "release"
+opt-level = "z"
 
 [profile.dev]
 panic = "abort"

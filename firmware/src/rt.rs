@@ -43,9 +43,15 @@ _start:
     sw zero, 0(t0)
     addi t0, t0, 4
     j 1b
-2:  call main
-3:  wfi
+2:  la t0, __lowram_start
+    la t1, __lowram_end
+3:  bgeu t0, t1, 4f
+    sw zero, 0(t0)
+    addi t0, t0, 4
     j 3b
+4:  call main
+5:  wfi
+    j 5b
 
     .section .text._trap, "ax"
     .balign 64

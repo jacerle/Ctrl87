@@ -11,8 +11,8 @@
 //! While the host keeps interface 0 in report protocol and NKRO is on, keys go to the bitmap and the boot report
 //! stays empty; otherwise keys go to the boot report and the bitmap stays empty.
 
-use crate::keymap::{Action, LAYERS};
-use crate::matrix::{COLS, Event, KEYS};
+use ctrl87_fw::keymap::{Action, LAYERS};
+use ctrl87_fw::matrix::{COLS, Event, KEYS};
 
 /// Highest keyboard usage in the NKRO bitmap; the modifiers 0xE0–0xE7 have their own byte.
 const NKRO_MAX_USAGE: usize = 0xDF;

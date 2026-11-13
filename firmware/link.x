@@ -49,7 +49,18 @@ SECTIONS
     __bss_end = .;
   } :NONE
 
+  /* The bootloader runs from the first 8 KiB of SRAM and leaves it unused once it has jumped to us. Not loaded;
+   * `_start` zeroes it like .bss. */
+  .lowram 0x20000000 (NOLOAD) :
+  {
+    __lowram_start = .;
+    *(.lowram .lowram.*)
+    . = ALIGN(4);
+    __lowram_end = .;
+  } :NONE
+
   /DISCARD/ : { *(.eh_frame .eh_frame_hdr .riscv.attributes) }
 }
 
 ASSERT(__bss_end < _stack_top - 0x4000, "RAM full: less than 16 KiB left for the stack")
+ASSERT(__lowram_end <= 0x20002000, ".lowram is larger than the bootloader's 8 KiB")

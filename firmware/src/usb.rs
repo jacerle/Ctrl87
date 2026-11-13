@@ -6,7 +6,11 @@ use embassy_usb::driver::{
     Direction, EndpointType, Event, Unsupported,
 };
 use embassy_usb_synopsys_otg::otg_v1::{Otg, vals};
-use embassy_usb_synopsys_otg::{Bus as OtgBus, Driver as OtgDriver};
+use embassy_usb_synopsys_otg::{
+    Bus as OtgBus, Config as OtgConfig, Driver as OtgDriver, OtgInstance, PhyType, StateStorage, on_interrupt,
+};
+
+use crate::{USB_ENDPOINTS, soc};
 
 use core::future::{Future, poll_fn};
 use core::pin::pin;
@@ -26,11 +30,40 @@ pub struct Driver<'d> {
     high_speed: bool,
 }
 
+/// The DWC2 register block.
+pub fn regs() -> Otg {
+    // SAFETY: the DWC2 register block of this SoC.
+    unsafe { Otg::from_ptr(soc::USB_OTG as *mut ()) }
+}
+
+/// No interrupts are enabled: run the driver's interrupt handler on every pass of the polling loop. Runs for ever.
+pub async fn poll_interrupts(state: &StateStorage<USB_ENDPOINTS>) {
+    let regs = regs();
+    poll_fn(|cx| {
+        // SAFETY: the only caller; the driver expects this to run whenever the core may have pending interrupts.
+        unsafe { on_interrupt(regs, &state.as_state()) };
+        cx.waker().wake_by_ref();
+        Poll::<()>::Pending
+    })
+    .await
+}
+
 impl<'d> Driver<'d> {
-    /// With `high_speed` false the bus is forced to full speed through the high-speed PHY. High speed needs the AHB
-    /// clock at 30 MHz or more, so it is only offered after the switch to 160 MHz.
-    pub fn new(inner: OtgDriver<'d>, regs: Otg, high_speed: bool) -> Self {
-        Self { inner, regs, high_speed }
+    /// Run the USB prelude (clock, pins, PHY wrapper) and create the driver. `state` must not have been used by an
+    /// earlier driver. With `high_speed` false the bus is forced to full speed through the high-speed PHY. High speed
+    /// needs the AHB clock at 30 MHz or more, so it is only offered after the switch to 160 MHz.
+    pub fn new(state: &'d StateStorage<USB_ENDPOINTS>, ep_out_buffer: &'d mut [u8], high_speed: bool) -> Self {
+        soc::usb_prelude();
+        let regs = regs();
+        let instance = OtgInstance {
+            regs,
+            state: state.as_state(),
+            fifo_depth_words: soc::usb_fifo_words(),
+            phy_type: PhyType::InternalHighSpeed,
+            extra_rx_fifo_words: 30,
+            calculate_trdt_fn: trdt,
+        };
+        Self { inner: OtgDriver::new(ep_out_buffer, instance, OtgConfig::default()), regs, high_speed }
     }
 
     /// `embassy-usb` writes the interval it is given into bInterval unchanged, which is right for full speed only.
@@ -265,7 +298,7 @@ fn flush_tx_fifo(regs: Otg, txfnum: u8) {
 fn endpoint_candidates(regs: Otg, dir: Direction) -> impl Iterator<Item = usize> {
     let hwcfg1 = regs.hwcfg1().read();
     let last = (regs.hwcfg2().read().0 >> 10 & 0xF) as usize;
-    (1..=last.min(crate::USB_ENDPOINTS - 1)).filter(move |&i| match (hwcfg1 >> (2 * i)) & 3 {
+    (1..=last.min(USB_ENDPOINTS - 1)).filter(move |&i| match (hwcfg1 >> (2 * i)) & 3 {
         0 => true,
         1 => dir == Direction::In,
         2 => dir == Direction::Out,

@@ -722,14 +722,41 @@ Approved by the user, cable secured. Every flash went through the console's `loa
 - **Full-speed fallback:** not testable; the PC has no USB 1.1 hub (every port is on an xHCI root hub).
 - **Battery charging:** not checked; there is no charge indicator without our own display driver.
 
+## 2026-11-14 (00:00–00:20) – M4: RMK 0.9 with Vial on the keyboard
+
+- **Code structure:** the firmware crate is now a board-support library (`rt`, `soc`, `clock`, `matrix`, `keymap`, `usb`,
+  `console`) with two binaries: M3 (`src/bin/m3`) and M4 (`src/bin/rmk`, feature `rmk`). `tools/build-firmware.sh m3|rmk`.
+- **M4 0.1:** RMK 0.9.0 from crates.io (`vial`, `host_lock`; no storage, no defmt), driven by `embassy_futures::block_on` in
+  the same busy-polling loop as M3; no executor and no interrupts. M3's scan and debounce publish RMK `KeyboardEvent`s. The
+  vendor's layers 0 and 1 are converted to RMK actions; layers 2 and 3 are transparent. RMK's `UsbTransport::builder`
+  takes our CDC console as an extra class, so `loader` still works. RMK 0.9 has no NKRO and no consumer usage `0x183`.
+- **SRAM end confirmed (00:00, console `peek`, read only):** `0x20027F00`–`0x20027FFF` holds random RAM contents,
+  `0x20028000`–`0x2002FFEF` repeats `0x40024421`, `0x2002FFF0` faults, `0x20030000`+ repeats other words. So SRAM is
+  `0x20000000`–`0x20028000` (160 KiB). The first 8 KiB still held the bootloader (`BINH` vector table at `0x20000000`, its
+  stack remnants up to `0x20001FFF`).
+- **Fitting RMK into SRAM:** the first build left only 6 KB of stack at the deepest point of the emulated start-up (the RMK
+  future is 17.6 KB, all on the stack). Fixed with a separate cargo profile `release-rmk` (`opt-level = "z"`, M3 keeps
+  `"s"`) and by moving the 8 KiB log ring into the bootloader's 8 KiB (`.lowram`, zeroed by `_start`). Now 22 KB are left.
+  The emulator reports the keyboard's GHWCFG1–4, idle-high rows and the deepest stack pointer.
+- **Esc at start-up → ROM loader** (both builds): a recovery path that does not need the console. Checked in the emulator:
+  with every key closed, the firmware writes 3 to `0xB0700008` and resets.
+- **00:08:25, M4 0.1 written** (approved; `c87-console.py loader` from M3 0.4, then `xloader.py write … --yes --reboot`,
+  SHA-256 `4741cbbd…`). It enumerated at high speed as "CTRL87 RMK (test)", serial `vial:f64c2b3c;rmk:0.9.0`, with the
+  boot keyboard, the mouse/consumer/system-control interface, the Vial interface and the CDC console. The console worked.
+- **Typing (user):** normal text, modifiers and the Fn-layer media keys work.
+- **Vial (00:15, `tools/vial-probe.py`, read only, after the user installed `tools/udev/70-ctrl87-vial.rules`):** VIA protocol
+  `0x0009`, Vial protocol 6, our keyboard ID, the downloaded definition equals `vial.json`, unlock keys Esc and Enter, 4
+  layers, and layers 0 and 1 match the vendor's (Fn = `MO(1)`, `0x5221`).
+
 ## Open questions
 
 Highest priority first:
 
-1. **M3 works as a daily keyboard over USB** (2026-11-13), including F5–F9, the Fn layer and remote wake-up (0.4). Still to
-   test: the boot protocol in a BIOS, the full-speed fallback (needs a USB 1.1 hub), and whether the battery charges under
-   our firmware. Then RMK (M4). Open: whether boot mode survives `RST`; what powers the SoC in each position of the power
-   switch (a replug restarted it on 2026-11-13).
+1. **M3 works as a daily keyboard over USB** (2026-11-13), including F5–F9, the Fn layer and remote wake-up (0.4). **M4
+   (RMK 0.9 with Vial) runs on the keyboard** (2026-11-14). Still to test: remote wake-up under RMK, the Esc loader entry,
+   the boot protocol in a BIOS, the full-speed fallback (needs a USB 1.1 hub), and whether the battery charges under our
+   firmware. Next for M4: flash storage for Vial changes (needs a flash driver and a free region). Open: whether boot mode
+   survives `RST`; what powers the SoC in each position of the power switch (a replug restarted it on 2026-11-13).
 2. **Key matrix, the rest:** the `kscan` register layout; whether row 6 and key indices 112–114 are used; the unit of the
    vendor's time function `0x30006EF4` (the debounce tick). The vendor functions in layer 1 (`0x50` entries) are not decoded.
 3. **Flash:** the JEDEC ID and the original write-protect state (`download` clears the protect bits, non-volatile). The total size

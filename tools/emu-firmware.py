@@ -6,7 +6,7 @@ at the entry point, fakes the few peripheral behaviours the start-up waits for (
 and prints every peripheral register write in order. It fails if the code reaches the trap handler, runs into an
 unmapped address, or never settles into its polling loop.
 
-  work/venv/bin/python tools/emu-firmware.py work/fwbuild/ctrl87-fw-abin.bin --trap 0x300020a4
+  work/venv/bin/python tools/emu-firmware.py work/fwbuild/ctrl87-m3-abin.bin --trap 0x300020a4
 Needs `pip install unicorn` (use a venv, e.g. work/venv).
 """
 import argparse
@@ -16,7 +16,7 @@ import sys
 
 from unicorn import (UC_ARCH_RISCV, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_WRITE,
                      UC_MODE_RISCV32, UC_PROT_ALL, Uc, UcError)
-from unicorn.riscv_const import UC_RISCV_REG_MCYCLE, UC_RISCV_REG_PC
+from unicorn.riscv_const import UC_RISCV_REG_MCYCLE, UC_RISCV_REG_PC, UC_RISCV_REG_SP
 
 SRAM_SIZE = 0x40000
 PERIPH = [(0xA0000000, 0x01000000), (0xB0000000, 0x06000000), (0xE0000000, 0x01000000)]
@@ -30,6 +30,8 @@ def main():
     ap.add_argument("image")
     ap.add_argument("--trap", type=lambda v: int(v, 0), required=True, help="address of the trap handler (_trap)")
     ap.add_argument("--max-insns", type=int, default=20_000_000)
+    ap.add_argument("--bss-end", type=lambda v: int(v, 0),
+                    help="end of .bss (__bss_end): report how much stack was left at the deepest point")
     ap.add_argument("--ghwcfg1", type=lambda v: int(v, 0), default=0x02AA9554,
                     help="endpoint directions to report (default: the keyboard's, IN 1-6, OUT 7-12)")
     ap.add_argument("--ghwcfg2", type=lambda v: int(v, 0), default=0x228F7152,
@@ -47,12 +49,16 @@ def main():
     for base, size in PERIPH:
         uc.mem_map(base, size)
     uc.mem_write(load, img[:copy])
+    # GPIO inputs: every line idles high (pulled up), so the matrix sees no key.
+    uc.mem_write(0xB0200020, struct.pack("<I", 0xFFFFFFFF))
+    uc.mem_write(0xB0201020, struct.pack("<I", 0xFFFFFFFF))
     uc.mem_write(GHWCFG1, struct.pack("<I", args.ghwcfg1))
     uc.mem_write(GHWCFG2, struct.pack("<I", args.ghwcfg2))
-    uc.mem_write(GHWCFG3, struct.pack("<I", 0x0F00 << 16))
-    uc.mem_write(GHWCFG4, struct.pack("<I", 1 << 14))
+    # The keyboard's values (console `info`, 2026-11-13): 0x9C8 words of FIFO RAM.
+    uc.mem_write(GHWCFG3, struct.pack("<I", 0x09C806E8))
+    uc.mem_write(GHWCFG4, struct.pack("<I", 0xDA10BA20))
 
-    writes, stats = [], {"gintsts_reads": 0, "insns": 0}
+    writes, stats = [], {"gintsts_reads": 0, "insns": 0, "min_sp": 0xFFFFFFFF}
 
     def on_write(uc, access, addr, size, value, _):
         pc = uc.reg_read(UC_RISCV_REG_PC)
@@ -69,6 +75,9 @@ def main():
 
     def on_code(uc, addr, size, _):
         stats["insns"] += 1
+        sp = uc.reg_read(UC_RISCV_REG_SP)
+        if sp >= 0x20000000:  # once `_start` has set it
+            stats["min_sp"] = min(stats["min_sp"], sp)
         if stats["insns"] % 64 == 0:  # let mcycle advance for the busy-wait delays
             uc.reg_write(UC_RISCV_REG_MCYCLE, uc.reg_read(UC_RISCV_REG_MCYCLE) + 64 * 50)
         if addr == args.trap:
@@ -100,6 +109,8 @@ def main():
         if key != last:
             print(f"  pc {pc:#010x}  write {addr:#010x} = {value:#010x}")
         last = key
+    if args.bss_end is not None:
+        print(f"deepest stack pointer {stats['min_sp']:#010x}: {stats['min_sp'] - args.bss_end} bytes above the end of .bss")
     settled = stats["gintsts_reads"] > 2000
     print(f"{stats['insns']} instructions, {len(writes)} peripheral writes, "
           f"{'settled in the USB polling loop' if settled else 'did NOT settle'}")

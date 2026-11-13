@@ -7,11 +7,32 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use critical_section::Mutex;
+use embassy_futures::join::join;
 use embassy_futures::yield_now;
+use embassy_usb::class::cdc_acm::CdcAcmClass;
+use embassy_usb::driver::Driver;
 
 use crate::{matrix, rt, soc};
 
-pub const VERSION: &str = "M3 0.4";
+/// What a firmware application adds to the console.
+#[allow(async_fn_in_trait)]
+pub trait App {
+    /// Shown by `info` and at start-up.
+    fn version(&self) -> &'static str;
+
+    /// Extra lines for `info`.
+    async fn info(&self) {}
+
+    /// Handle an application command; returns false if `cmd` is not one.
+    async fn command(&self, _cmd: &str, _arg: Option<&str>) -> bool {
+        false
+    }
+
+    /// Help lines for the application commands.
+    fn help(&self) -> &'static [u8] {
+        b""
+    }
+}
 
 /// A formatted line on the stack; output beyond its capacity is cut off.
 pub struct Line {
@@ -38,14 +59,20 @@ impl Write for Line {
     }
 }
 
+/// Ring buffer size: what fits into `.lowram` (8 KiB) with the ring's other fields.
+const RING_BYTES: usize = 0x1F00;
+
 struct Ring {
-    buf: [u8; 8192],
+    buf: [u8; RING_BYTES],
     head: usize,
     len: usize,
     dropped: u32,
 }
 
-static RING: Mutex<RefCell<Ring>> = Mutex::new(RefCell::new(Ring { buf: [0; 8192], head: 0, len: 0, dropped: 0 }));
+// In the SRAM the bootloader leaves behind (link.x), so that it does not take space from the stack.
+#[unsafe(link_section = ".lowram")]
+static RING: Mutex<RefCell<Ring>> =
+    Mutex::new(RefCell::new(Ring { buf: [0; RING_BYTES], head: 0, len: 0, dropped: 0 }));
 
 /// Append as much as fits; returns the number of bytes taken.
 fn push_some(data: &[u8]) -> usize {
@@ -111,8 +138,11 @@ pub async fn out_line(line: &Line) {
     out(b"\r\n").await;
 }
 
+/// Format a line and send it on the console, waiting for room.
+#[macro_export]
 macro_rules! outln {
     ($($arg:tt)*) => {{
+        use core::fmt::Write as _;
         let mut l = $crate::console::Line::new();
         let _ = core::write!(l, $($arg)*);
         $crate::console::out_line(&l).await;
@@ -133,8 +163,6 @@ pub enum Request {
 static REQUEST: AtomicU8 = AtomicU8::new(Request::None as u8);
 /// Key event log. Off by default: anyone who can open the console could read what is typed.
 pub static LOG_KEYS: AtomicBool = AtomicBool::new(false);
-pub static HID_ON: AtomicBool = AtomicBool::new(true);
-pub static NKRO_ON: AtomicBool = AtomicBool::new(true);
 
 pub fn request() -> Request {
     match REQUEST.load(Ordering::SeqCst) {
@@ -146,6 +174,19 @@ pub fn request() -> Request {
 
 pub fn clear_request() {
     REQUEST.store(Request::None as u8, Ordering::SeqCst);
+}
+
+/// Wait until the console requests a reboot, or until a high-speed session finds itself on a full-speed link.
+pub async fn wait_request() -> Request {
+    core::future::poll_fn(|cx| match request() {
+        Request::None if crate::usb::FULL_SPEED_LINK.load(Ordering::Relaxed) => core::task::Poll::Ready(Request::FullSpeed),
+        Request::None => {
+            cx.waker().wake_by_ref();
+            core::task::Poll::Pending
+        }
+        r => core::task::Poll::Ready(r),
+    })
+    .await
 }
 
 /// Let the CDC writer send what is queued (up to about 1 s), then ask the main loop to end the session.
@@ -191,11 +232,12 @@ async fn hexdump(addr: usize, len: usize) {
     }
 }
 
-async fn cmd_info() {
+async fn cmd_info(app: &impl App) {
     use soc::{AON_BASE, CLOCK_BASE, SYS_BASE, USB_OTG, read};
     let (dt, dc) = rt::calibrate_mtime();
     outln!(
-        "{VERSION}; sysclk {} Hz; mtime {dt} per {dc} cycles -> {} Hz; {} OUT packets",
+        "{}; sysclk {} Hz; mtime {dt} per {dc} cycles -> {} Hz; {} OUT packets",
+        app.version(),
         rt::sysclk_hz(),
         rt::mtime_hz(),
         crate::usb::RX_PACKETS.load(Ordering::Relaxed)
@@ -214,12 +256,7 @@ async fn cmd_info() {
         read(USB_OTG + 0x4C),
         read(USB_OTG + 0x50)
     );
-    outln!(
-        "hid: {} protocol, nkro {}, {}",
-        if crate::BOOT_PROTOCOL.load(Ordering::Relaxed) { "boot" } else { "report" },
-        if NKRO_ON.load(Ordering::Relaxed) { "on" } else { "off" },
-        if crate::SUSPENDED.load(Ordering::Relaxed) { "suspended" } else { "not suspended" }
-    );
+    app.info().await;
     outln!("boot: b0700004 {:#010x} b0700008 {:#010x}", read(SYS_BASE + 4), read(SYS_BASE + 8));
     outln!(
         "sys: +14 {:#010x} +18 {:#010x} +20 {:#010x} +24 {:#010x}",
@@ -290,7 +327,7 @@ async fn cmd_scan() {
     out_line(&l).await;
 }
 
-async fn cmd_help() {
+async fn cmd_help(app: &impl App) {
     out(b"commands:\r\n\
   info             clocks, PMU, boot-mode and USB registers; measures mtime\r\n\
   efuse            the 32 eFuse bytes (read only)\r\n\
@@ -298,22 +335,23 @@ async fn cmd_help() {
   reg ADDR         read one 32-bit register at any address\r\n\
   rom              peek 0 10000 (the mask ROM)\r\n\
   scan             matrix statistics and keys down\r\n\
-  log on|off       key event log (default off)\r\n\
-  hid on|off       HID reports (default on)\r\n\
-  nkro on|off      NKRO bitmap instead of the 6-key boot report (default on)\r\n\
+  log on|off       key event log (default off)\r\n")
+        .await;
+    out(app.help()).await;
+    out(b"\
   reboot           soft reset (CSR 0x7e1), boot-mode register unchanged\r\n\
   loader           boot-mode register = 3, then soft reset: the ROM USB loader\r\n")
         .await;
 }
 
-pub async fn run_command(line: &str) {
+pub async fn run_command(line: &str, app: &impl App) {
     let mut words = line.split_ascii_whitespace();
     let Some(cmd) = words.next() else { return };
     let a1 = words.next();
     let a2 = words.next();
     match cmd {
-        "help" | "?" => cmd_help().await,
-        "info" => cmd_info().await,
+        "help" | "?" => cmd_help(app).await,
+        "info" => cmd_info(app).await,
         "efuse" => cmd_efuse().await,
         "scan" => cmd_scan().await,
         "rom" => hexdump(0, 0x10000).await,
@@ -328,18 +366,13 @@ pub async fn run_command(line: &str) {
             },
             _ => outln!("usage: reg ADDR (hex, word aligned)"),
         },
-        "log" | "hid" | "nkro" => {
-            let flag = match cmd {
-                "log" => &LOG_KEYS,
-                "hid" => &HID_ON,
-                _ => &NKRO_ON,
-            };
+        "log" => {
             match a1 {
-                Some("on") => flag.store(true, Ordering::SeqCst),
-                Some("off") => flag.store(false, Ordering::SeqCst),
+                Some("on") => LOG_KEYS.store(true, Ordering::SeqCst),
+                Some("off") => LOG_KEYS.store(false, Ordering::SeqCst),
                 _ => {}
             }
-            outln!("{cmd} {}", if flag.load(Ordering::SeqCst) { "on" } else { "off" });
+            outln!("log {}", if LOG_KEYS.load(Ordering::SeqCst) { "on" } else { "off" });
         }
         "reboot" => {
             outln!("rebooting");
@@ -349,6 +382,77 @@ pub async fn run_command(line: &str) {
             outln!("boot mode 3, rebooting");
             finish_and_request(Request::Loader).await;
         }
-        _ => outln!("unknown command (try help)"),
+        _ => {
+            if !app.command(cmd, a1).await {
+                outln!("unknown command (try help)");
+            }
+        }
     }
+}
+
+/// Serve the console on a CDC-ACM interface: output from the log ring, input as command lines with echo.
+pub async fn serve<'d, D: Driver<'d>>(class: CdcAcmClass<'d, D>, app: &impl App) {
+    let (mut tx, mut rx) = class.split();
+
+    let output = async {
+        let mut pkt = [0u8; 64];
+        // The host ends a bulk transfer only on a short packet: after a full one, send a zero-length packet once idle.
+        let mut need_zlp = false;
+        // Output waits until the port has been open (DTR) for 100 ms: right after opening, the host's tty may still
+        // echo what it receives, which would come back to us as input.
+        let mut dtr_since: Option<u64> = None;
+        loop {
+            tx.wait_connection().await;
+            dtr_since = match (tx.dtr(), dtr_since) {
+                (false, _) => None,
+                (true, None) => Some(rt::mtime()),
+                (true, t) => t,
+            };
+            let settled = dtr_since.is_some_and(|t| rt::mtime().wrapping_sub(t) > rt::mtime_hz() as u64 / 10);
+            let n = if settled { pop(&mut pkt) } else { 0 };
+            if n == 0 {
+                if need_zlp {
+                    need_zlp = false;
+                    let _ = tx.write_packet(&[]).await;
+                }
+                yield_now().await;
+                continue;
+            }
+            need_zlp = n == tx.max_packet_size() as usize;
+            let _ = tx.write_packet(&pkt[..n]).await;
+        }
+    };
+
+    let input = async {
+        let mut pkt = [0u8; 512];
+        let mut line = [0u8; 80];
+        let mut len = 0;
+        loop {
+            rx.wait_connection().await;
+            let Ok(n) = rx.read_packet(&mut pkt).await else { continue };
+            for &b in &pkt[..n] {
+                match b {
+                    b'\r' | b'\n' => {
+                        out(b"\r\n").await;
+                        if let Ok(s) = core::str::from_utf8(&line[..len]) {
+                            run_command(s, app).await;
+                        }
+                        len = 0;
+                    }
+                    0x08 | 0x7F if len > 0 => {
+                        len -= 1;
+                        out(b"\x08 \x08").await;
+                    }
+                    0x20..=0x7E if len < line.len() => {
+                        line[len] = b;
+                        len += 1;
+                        out(&[b]).await;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    };
+
+    join(output, input).await;
 }

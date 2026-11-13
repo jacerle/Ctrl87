@@ -8,23 +8,30 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
 - **M1** was tested on the keyboard on 2026-11-13: it enumerates at full speed with the pid.codes test ID `1209:0001`.
 - **M2 diag** (0.4) ran on the keyboard on 2026-11-13: the matrix scan, the 160 MHz + high-speed switch and the clip-free
   flash loop all worked. Bank A was then restored to the vendor image.
-- The current code is **M3** (0.4), a keyboard for daily use over USB. **It runs on the keyboard since 2026-11-13**: high
-  speed at 160 MHz, all keys tried, the Fn layer (F1–F12 consumer keys, PrtSc), NKRO and remote wake-up from S3 work.
-  (0.1 had wrong pads for columns 8–15; 0.2 and 0.3 hung after a resume, see `src/usb.rs`.) It has no lighting, display,
-  motor, wireless or settings storage.
+- **M3** (`src/bin/m3`), a keyboard for daily use over USB with our own keyboard logic. **0.4 ran on the keyboard on
+  2026-11-13**: high speed at 160 MHz, all keys tried, the Fn layer (F1–F12 consumer keys, PrtSc), NKRO and remote wake-up
+  from S3 work. (0.1 had wrong pads for columns 8–15; 0.2 and 0.3 hung after a resume, see `src/usb.rs`.) 0.5 adds the
+  Esc-at-start-up loader entry and moves the log ring to `.lowram`; it has not run on the keyboard yet.
+- **M4** (`src/bin/rmk`), the same board support under [RMK](https://github.com/rmk-rs/rmk) 0.9 with Vial. **0.1 runs on
+  the keyboard since 2026-11-14** (bank A): typing, the Fn layer and the Vial protocol work (see [below](#behaviour-of-m4-rmk)).
+- Neither has lighting, display, motor, wireless or settings storage.
+
+The board support is a library (`src/lib.rs`); each application is a binary on top of it.
 
 | File | Contents |
 |---|---|
-| `link.x` | Runs everything from SRAM: code linked for the `0x3000` view, data for the `0x2000` view, loaded through the `0x1000` view |
+| `link.x` | Runs everything from SRAM: code linked for the `0x3000` view, data for the `0x2000` view, loaded through the `0x1000` view; `.lowram` in the bootloader's 8 KiB below the image |
 | `src/rt.rs` | Entry stub, `.bss`, trap handler (recovers from faults in `probe_read` only), critical section, clock bookkeeping, `embassy-time` driver on `mtime`, panic handler |
 | `src/soc.rs` | Clock gates, pinmux, pads, GPIO, eFuse read, the safe pin states, the USB prelude, soft reset |
 | `src/clock.rs` | Core voltage (PMU, eFuse trims, the regulator change in `wfi`), PLL and clock selectors for 160 MHz |
 | `src/matrix.rs` | Matrix scan (columns drive, rows read) with the vendor's debounce |
 | `src/keymap.rs` | The vendor's default layers 0 and 1 (Fn) as actions: key, consumer usage, Fn, vendor function |
-| `src/keyboard.rs` | Layer choice per key at press time; the boot, NKRO and consumer reports; the NKRO/consumer report descriptor |
-| `src/console.rs` | Log ring buffer and the console commands |
+| `src/console.rs` | Log ring buffer (in `.lowram`), the console commands, the CDC-ACM console task; applications add commands through `console::App` |
 | `src/usb.rs` | Wraps `embassy-usb-synopsys-otg` 0.4.0: DWC2 core reset and PHY set-up, endpoint numbers from GHWCFG1/2 (this core has IN-only endpoints 1–6 and OUT-only 7–12), OUT endpoints re-armed with EPENA, high-speed `bInterval` encoding, full speed unless the clock switch succeeded. Back-ports two upstream fixes made after 0.4.0: queued IN transfers are stopped properly on a bus reset (and when an endpoint is disabled or stalled), and control-transfer stages end on a bus reset. Logs bus events to the console |
-| `src/main.rs` | Start-up, then the USB session: HID interfaces, console, scan and report tasks, remote wake-up, in a busy-polling loop without interrupts |
+| `src/bin/m3/main.rs` | M3: start-up, then the USB session: HID interfaces, console, scan and report tasks, remote wake-up, in a busy-polling loop without interrupts |
+| `src/bin/m3/keyboard.rs` | M3: layer choice per key at press time; the boot, NKRO and consumer reports; the NKRO/consumer report descriptor |
+| `src/bin/rmk/main.rs` | M4: the vendor keymap converted to RMK actions, the matrix scan as an RMK input device, RMK's USB transport plus our console, all in the same busy-polling loop |
+| `src/bin/rmk/vial.json` | Vial keyboard definition (layout from [docs/layout.md](../docs/layout.md)); `build.rs` compresses it into the image |
 
 ## Behaviour of M3
 
@@ -34,7 +41,9 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   - the CPU switches to 160 MHz like the vendor (core voltage first). If the switch is refused (wrong chip ID in eFuse,
     or a clock already on the PLL), it stays at 24 MHz and USB runs at full speed.
 
-  Both results are the first console lines.
+  Both results are the first console lines. If Esc is held at that point (0.5 on), the firmware reboots into the ROM USB
+  loader instead, like QMK's "bootmagic lite": a way to flash that does not need the console. A replug restarts the chip
+  when it runs from USB power only (see Battery below).
 - **Scan:** every millisecond, each column in turn is driven low for 15 µs and the rows are read. A press counts at the first
   scan that sees it; a release after 7 ms without contact (the vendor's `0x38` ticks, see
   [docs/layout.md](../docs/layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)).
@@ -77,16 +86,38 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
 | `peek ADDR [LEN]`, `rom` | hex dump below `0x40000000`, faults shown as `--------`; `rom` = `peek 0 10000` | no |
 | `reg ADDR` | one 32-bit read at any address (may have side effects on FIFO registers) | maybe |
 | `scan` | idle row levels, scan and press counts, keys down | no |
-| `log on/off`, `hid on/off`, `nkro on/off` | key event log (default off), HID reports, NKRO bitmap vs. the 6-key boot report | no |
+| `log on/off` | key event log (default off) | no |
+| `hid on/off`, `nkro on/off` | M3 only: HID reports, NKRO bitmap vs. the 6-key boot report | no |
 | `reboot` | soft reset through CSR `0x7E1`; boot-mode register untouched | **yes** |
 | `loader` | `0xB0700008` = 3, then the soft reset: the ROM USB loader starts (confirmed 2026-11-13) | **yes** |
+
+## Behaviour of M4 (RMK)
+
+The same start-up (including Esc for the loader), scan, debounce and console as M3; RMK does the rest.
+
+- **Keymap:** 4 layers. Layers 0 and 1 are the vendor's (as in M3), converted to RMK actions: Fn is `MO(1)`, consumer
+  usages become RMK's consumer keys, vendor functions do nothing. RMK has no consumer usage `0x183` (AL Consumer Control
+  Configuration), so Fn+F6 does nothing. Layers 2 and 3 are transparent, for the user.
+- **Vial:** keyboard ID `a54b8e308e0715be`, definition `src/bin/rmk/vial.json` (the ANSI keys only). Unlock: hold Esc and
+  Enter. Changes are kept in RAM only: there is no flash storage yet, so a restart returns to the defaults. Linux needs
+  [tools/udev/70-ctrl87-vial.rules](../tools/udev/70-ctrl87-vial.rules) for the Vial app or vial.rocks;
+  `tools/vial-probe.py` reads the protocol versions, the definition and the keymap (checked on the keyboard, 2026-11-14).
+- **USB (`1209:0001`, "CTRL87 RMK (test)", serial `vial:f64c2b3c;rmk:0.9.0`):** RMK's boot keyboard (interface 0, 6-key
+  report, LED output), its composite report (interface 1: mouse, consumer, system control), the Vial interface (2), and our
+  CDC-ACM console (3, 4). **No NKRO** (RMK 0.9 has none), and no full-speed fallback: RMK's USB stack is built once, so on a
+  full-speed link the high-speed descriptors stay and the console logs it.
+- **Remote wake-up:** RMK requests it when a report is due while the bus is suspended (not tested on the keyboard yet).
+- **Size:** about 113 KB of code and data, built with `opt-level = "z"`. The emulator's start-up path leaves about 22 KB of the
+  stack unused; the RMK future (about 17.6 KB) lives on the stack.
+- **Console:** the same commands, without `hid` and `nkro`.
 
 ## Build and flash
 
 Build (see [tools/README.md](../tools/README.md#open-firmware-build-and-offline-smoke-test-linux)):
 
 ```sh
-tools/build-firmware.sh        # -> work/fwbuild/ctrl87-fw-abin.bin
+tools/build-firmware.sh m3     # -> work/fwbuild/ctrl87-m3-abin.bin
+tools/build-firmware.sh rmk    # -> work/fwbuild/ctrl87-rmk-abin.bin
 ```
 
 Writing the image to the keyboard needs the ROM loader and the user's approval for that specific write
@@ -95,6 +126,6 @@ runs, use its `loader` command instead:
 
 ```sh
 tools/c87-console.py loader                                                                 # only from our firmware
-tools/xloader.py write 0x2000 work/fwbuild/ctrl87-fw-abin.bin --yes --reboot                 # into bank A
+tools/xloader.py write 0x2000 work/fwbuild/ctrl87-rmk-abin.bin --yes --reboot                # into bank A
 tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000 --yes --reboot      # way back: vendor 1.13
 ```

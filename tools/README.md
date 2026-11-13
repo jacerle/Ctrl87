@@ -132,17 +132,20 @@ from `docker.io/library/rust:1-slim` plus the target and `llvm-tools`). The carg
 
 ```sh
 tools/rust-env.sh cargo build --release      # any command, run in firmware/
-tools/build-firmware.sh                      # build -> work/fwbuild/ctrl87-fw-abin.bin, check the bank choice, smoke test
+tools/build-firmware.sh m3                   # M3 -> work/fwbuild/ctrl87-m3-abin.bin, check the bank choice, smoke test
+tools/build-firmware.sh rmk                  # M4 (RMK) -> work/fwbuild/ctrl87-rmk-abin.bin
 python3 -m venv work/venv && work/venv/bin/pip install unicorn   # once, for the smoke test
 ```
 
-`build-firmware.sh` runs `cargo build --release`, `llvm-objcopy`, `abin.py wrap` (entry = `_entry` in the `0x1000` view),
-`abin.py select` against the flash backup, and `emu-firmware.py`. The build is reproducible (the header has no time stamp).
+`build-firmware.sh` runs `cargo build` (profile `release` for M3, `release-rmk` with `opt-level = "z"` for RMK),
+`llvm-objcopy`, `abin.py wrap` (entry = `_entry` in the `0x1000` view), `abin.py select` against the flash backup, and
+`emu-firmware.py`. It prints the section sizes. The build is reproducible (the header has no time stamp).
 
-`emu-firmware.py` runs the ABIN image in Unicorn (RV32) with SRAM mapped at all three views, fakes the DWC2 reset/flush and
-device-mode bits, and prints every peripheral register write in order (`work/fwbuild/emu.txt`). It fails if the code traps,
-touches unmapped memory or never settles into its USB polling loop. It does not emulate USB itself, so it proves the start-up
-path and the register sequence, not enumeration.
+`emu-firmware.py` runs the ABIN image in Unicorn (RV32) with SRAM mapped at all three views, reports the keyboard's GHWCFG1–4
+and idle-high matrix rows, fakes the DWC2 reset/flush and device-mode bits, and prints every peripheral register write in order
+(`work/fwbuild/emu-<app>.txt`). It fails if the code traps, touches unmapped memory or never settles into its USB polling
+loop. With `--bss-end` it reports the deepest stack pointer, i.e. how much of the stack the start-up path left unused. It
+does not emulate USB itself, so it proves the start-up path and the register sequence, not enumeration.
 
 ## Console of our own firmware (Linux)
 
@@ -159,6 +162,19 @@ tools/c87-console.py "log on" --log 30                 # key event log (off by d
 
 `reboot` and `loader` change the keyboard's state (as did `hs` in the M2 diag build); send them only with approval ([docs/safety.md](../docs/safety.md)).
 The ROM dump is NationalChip code: keep it in `work/` (git-ignored).
+
+## Vial queries (Linux)
+
+`vial-probe.py` sends only read commands to the Vial interface (usage page `0xFF60`) of the RMK build (`1209:0001`): the VIA
+and Vial protocol versions, the keyboard ID, the compressed keyboard definition (checked against
+`firmware/src/bin/rmk/vial.json`), the unlock state and keys, and the keymap of layers 0 and 1 as VIA keycodes. It needs
+access to the hidraw node; install Vial's standard rule once (it also lets the Vial app and vial.rocks work):
+
+```sh
+sudo cp tools/udev/70-ctrl87-vial.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+sudo udevadm trigger
+```
 
 ## ABIN images: check, build, predict the boot bank
 
@@ -203,8 +219,11 @@ with our firmware's `loader` command this is a flash cycle without `JP1` ([docs/
 ```sh
 tools/c87-console.py loader                                       # our firmware -> ROM loader (boot mode 3)
 sudo tools/vendor-loader.py                                       # or: vendor fw 1.13 -> ROM loader (its HID command 0xF0)
-tools/xloader.py write 0x2000 work/fwbuild/ctrl87-fw-abin.bin --yes --reboot
+tools/xloader.py write 0x2000 work/fwbuild/ctrl87-rmk-abin.bin --yes --reboot
 ```
+
+Holding Esc while our firmware starts (from 0.5 of M3 and M4 0.1 on) also reboots into the ROM loader, like QMK's "bootmagic
+lite"; this does not need the console.
 
 `vendor-loader.py` finds the hidraw node of interface 1 of `36b0:2009`, refuses to send anything unless its report descriptor
 is exactly fw 1.13's, asks for confirmation unless `--yes` is given, sends the 64-byte report `F0 00 …` and waits up to 5 s for

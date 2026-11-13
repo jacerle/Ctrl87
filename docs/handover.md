@@ -1,6 +1,6 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-13, 23:55 (M3 0.4: remote wake-up fixed). This is a snapshot for picking the work up
+Last updated 2026-11-14, 00:20 (M4: RMK with Vial runs on the keyboard). This is a snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
 
@@ -9,7 +9,7 @@ again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [har
 Done: a **verified way back to the vendor firmware**, the static analysis, and the first milestones of **our own firmware**
 ([firmware-plan.md](firmware-plan.md)): M1 (USB), M1b (160 MHz, high speed) and M2 (matrix) all work on the keyboard. M3, a
 usable daily keyboard (full keymap with the Fn layer, NKRO, media keys, remote wake-up), **works on the keyboard** (0.4).
-Next: the BIOS check, then RMK.
+**M4, RMK 0.9 with Vial, runs on the keyboard** (0.1). Next: the remaining checks under RMK, then flash storage for Vial.
 
 ## Results of the 2026-11-13 night (details in [analysis-log.md](analysis-log.md))
 
@@ -35,36 +35,47 @@ Next: the BIOS check, then RMK.
   - M3 0.2 types correctly, with the Fn layer, media keys and NKRO, at high speed.
 - **Even later: remote wake-up.** It woke the PC, but two hangs in `embassy-usb-synopsys-otg` 0.4.0 showed up after the
   host's bus resets on resume (a queued IN transfer and a control transfer that survive a reset). Both are fixed upstream but
-  not released; M3 0.4 back-ports them in `firmware/src/usb.rs` and works. M3 0.4 is in bank A now.
+  not released; M3 0.4 back-ports them in `firmware/src/usb.rs` and works.
+- **2026-11-14, M4:** the firmware is now a board-support library with two binaries (M3, RMK). RMK 0.9 runs on our scan,
+  USB wrapper and console in the same polling loop; Vial reads the keymap. It fits into SRAM with `opt-level = "z"` and the
+  log ring in the bootloader's 8 KiB. Holding Esc at start-up enters the ROM loader in both builds.
 
 ## Next session: plan
 
-**Where the keyboard is now:** M3 0.4 in bank A (boots, because `bin_boot_ver` 2 beats bank B's 1); vendor 1.13 is untouched
+**Where the keyboard is now:** M4 0.1 (RMK) in bank A (boots, because `bin_boot_ver` 2 beats bank B's 1); vendor 1.13 is untouched
 in bank B. Whether it stays there between sessions is the user's decision.
 
 **Quick start:**
-- Build: `tools/build-firmware.sh`.
+- Build: `tools/build-firmware.sh rmk` (or `m3`).
 - Into the loader without `JP1`:
-  - while our firmware runs: `tools/c87-console.py loader`;
+  - while our firmware runs: `tools/c87-console.py loader`, or hold Esc while it starts (a replug restarts the chip when
+    it runs from USB power; not yet tried on the keyboard);
   - while vendor 1.13 runs: `sudo tools/vendor-loader.py` (its HID command `0xF0`, tested 2026-11-13).
-- Write our image: `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-fw-abin.bin --yes --reboot`.
+- Write our image: `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-rmk-abin.bin --yes --reboot`.
 - Way back to vendor 1.13: enter the loader, then
   `tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000 --yes --reboot`.
 - `JP1` (`BOOT` + `RST`) is only needed if neither firmware runs.
 
 **Tasks:**
 
-1. **Finish the M3 checks** (F5–F9, the Fn layer and remote wake-up are done):
-   - the boot protocol: type in the BIOS/UEFI set-up;
+1. **Checks under RMK (M4 0.1)** (typing, the Fn layer and Vial's read side are done):
+   - remote wake-up (M3 0.4 passed it; RMK has its own report path);
+   - the Esc loader entry: hold Esc, replug, expect `a700:0002`;
+   - Vial's write side: change a key in vial.rocks or the Vial app (kept in RAM only);
+   - the boot protocol: type in the BIOS/UEFI set-up (M3 or RMK);
    - whether the battery still charges under our firmware, since the firmware does not touch the charger and never sleeps.
      There is no charge indicator yet; and a replug restarted the chip once, so first find out what the power switch does;
    - optional: the full-speed fallback behind a USB 1.1 hub (this PC has none).
-2. **M4:** RMK on top, with the endpoint-number constraint above. Our M3 pieces to carry over: the USB wrapper
-   (endpoint numbers, OUT re-arm, the two reset fixes, `bInterval` valid at both speeds, the full-speed fallback), the clock
-   switch, the matrix pins and the keymap. Known gaps in RMK 0.9: no NKRO (6KRO only), and no consumer usage `0x183`
-   (media player; RMK's `MediaSelect` sends `0xB2`).
-3. Ideas for M3 polish: a low-power mode while suspended or unplugged; a key combination for `loader` (useful if the console
-   is unusable); decoding the vendor functions in layer 1.
+2. **M4 next steps:**
+   - flash storage for Vial changes: a `NorFlash` driver for the SPI flash controller (code that runs from SRAM, which
+     ours does) and a free region outside the vendor's settings (`0xEE000`–`0xFD000`) and both banks;
+   - NKRO and consumer usage `0x183` are missing in RMK 0.9 (RMK's `MediaSelect` sends `0xB2`); candidates for upstream
+     changes;
+   - the full-speed fallback (RMK's USB stack is built once; a reboot into full speed would need a flag that survives
+     the soft reset).
+3. Ideas: a low-power mode while suspended or unplugged; decoding the vendor functions in layer 1; upstreaming the two
+   DWC2 fixes is not needed (already on embassy's main branch), but a released `embassy-usb-synopsys-otg` would let us drop
+   them.
 
 Optional, independent: the `kscan` register layout, the LED data format on the IODMA stream, the display interface.
 

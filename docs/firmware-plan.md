@@ -1,6 +1,6 @@
 # Plan: a first minimal own firmware
 
-Status: 2026-11-13. M1, M1b and M2 work on the keyboard (M2 diag build): full speed, then 160 MHz and high speed; the matrix
+Status: 2026-11-14. M4 (RMK with Vial) runs on the keyboard; see the milestone table. M1, M1b and M2 work on the keyboard (M2 diag build): full speed, then 160 MHz and high speed; the matrix
 scan types the right keys. Flashing no longer needs `JP1` while our firmware runs ([safety.md](safety.md)). M3 (daily-use
 keyboard) works on the keyboard: all keys tried, the Fn layer and NKRO, at high speed. Based on static analysis of vendor fw 1.13 ([hardware.md](hardware.md),
 [layout.md](layout.md), [flash-map.md](flash-map.md)). Every write to the keyboard needs the user's approval for that
@@ -40,7 +40,7 @@ image, so the bootloader copies everything and the code never depends on XIP or 
 | Region | Address | Notes |
 |---|---|---|
 | Header + code copy | `0x10002000` (instruction alias) / `0x30002000` (code) / `0x20002000` (data) | The vendor enters through `0x1000xxxx` and runs from `0x3000xxxx`; `.data` is already in place after the copy, only `.bss` needs zeroing |
-| SRAM end | about `0x20028000` (vendor `sp` = `0x20027F00`) | Size is a hypothesis; ~150 KiB is left above the bootloader |
+| SRAM end | `0x20028000` (vendor `sp` = `0x20027F00`) | Confirmed 2026-11-14; 152 KiB above the bootloader, plus its 8 KiB below `0x20002000` once it has jumped to us |
 | Flash XIP | `0x13002000` = bank A, raw | In bank A the vendor remap is the identity, so code linked for `0x13002000` would also run without the remap, if the image grows |
 
 ## Hardware bring-up sequence (from the vendor code)
@@ -100,7 +100,7 @@ Each step is one image in bank A, written in the ROM loader after the user's app
 | M1b | The vendor's clock sequence to 160 MHz (PMU voltage first), then high speed. **Done 2026-11-13** (`hs` console command of the M2 diag build) | The kernel log shows a high-speed device | `RST`; restore bank A |
 | M2 | Matrix scan by GPIO polling, both diode directions. **Done 2026-11-13:** columns drive, rows read, pull-ups (pad mode 3) | Keys produce reports; the log tells which direction works | Restore bank A |
 | M3 | Full keymap layer 0 from [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13), Fn layer, NKRO and media keys, 160 MHz + high speed at start-up. **Done 2026-11-13** (0.2, [firmware/README.md](../firmware/README.md#behaviour-of-m3)) | Usable as a daily keyboard over USB | Restore bank A |
-| M4 | RMK on top (if M1–M3 were done outside RMK) | Vial or RMK configuration works | Restore bank A |
+| M4 | RMK on top (if M1–M3 were done outside RMK). **0.1 runs on the keyboard since 2026-11-14:** RMK 0.9 with Vial, M3's scan and console ([firmware/README.md](../firmware/README.md#behaviour-of-m4-rmk)). Missing: flash storage for Vial changes, NKRO (not in RMK 0.9) | Vial or RMK configuration works | Restore bank A |
 
 M0 has no positive signal of its own; it mainly proves the boot contract with our own linker layout. It can be merged
 into M1.

@@ -94,6 +94,19 @@ pub struct Event {
     pub down: bool,
 }
 
+/// Whether a key is closed right now (one scan, no debounce).
+pub fn key_closed(row: usize, col: usize) -> bool {
+    scan_raw()[col] >> row & 1 != 0
+}
+
+/// Esc held while the firmware starts: reboot into the ROM USB loader, like QMK's "bootmagic lite". A way to flash
+/// without `JP1` that does not depend on the USB console. Call after `init`.
+pub fn loader_if_esc_held() {
+    if key_closed(0, 0) {
+        soc::system_reset(Some(3));
+    }
+}
+
 impl Event {
     pub fn index(&self) -> usize {
         self.row as usize * COLS + self.col as usize
