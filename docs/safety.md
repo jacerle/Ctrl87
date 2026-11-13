@@ -11,10 +11,11 @@ vendor 1.13 back) ran without touching `JP1`.
 `0xF0` (interface 1, EP 8 OUT), which writes boot mode 3 and resets the chip. `a700:0002` appeared within a second. So `JP1` is
 now only needed if neither firmware runs (for example a hung image).
 
-**Esc at start-up (our firmware from M3 0.5 and M4 0.1 on; checked in the emulator, not yet on the keyboard):** if Esc is
+**Esc at start-up (our firmware from M3 0.5 and M4 0.1 on; tested with M4 0.1 on 2026-11-14):** if Esc is
 held when our firmware starts, it writes boot mode 3 and resets into the ROM loader, before USB starts. This does not need
 the console. A replug restarted the chip once (2026-11-13), so with the power switch in that position, "hold Esc, replug"
-reaches the loader even from an image whose USB or console hangs, as long as its start-up code runs.
+reaches the loader even from an image whose USB or console hangs, as long as its start-up code runs. Boot mode 3 stays set
+until a `download` clears it, so write something afterwards (the same image will do).
 
 **2026-11-13:** the whole 1 MiB flash, including the bootloader, was read twice through the mask-ROM USB loader
 (`JP1` `BOOT` + `RST`, [xloader-protocol.md](xloader-protocol.md)). The two dumps are identical (SHA-256

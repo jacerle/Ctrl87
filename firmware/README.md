@@ -13,7 +13,8 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   from S3 work. (0.1 had wrong pads for columns 8–15; 0.2 and 0.3 hung after a resume, see `src/usb.rs`.) 0.5 adds the
   Esc-at-start-up loader entry and moves the log ring to `.lowram`; it has not run on the keyboard yet.
 - **M4** (`src/bin/rmk`), the same board support under [RMK](https://github.com/rmk-rs/rmk) 0.9 with Vial. **0.1 runs on
-  the keyboard since 2026-11-14** (bank A): typing, the Fn layer and the Vial protocol work (see [below](#behaviour-of-m4-rmk)).
+  the keyboard since 2026-11-14** (bank A): typing, the Fn layer, Vial (read and edit), remote wake-up and the Esc loader
+  entry work (see [below](#behaviour-of-m4-rmk)).
 - Neither has lighting, display, motor, wireless or settings storage.
 
 The board support is a library (`src/lib.rs`); each application is a binary on top of it.
@@ -42,7 +43,7 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
     or a clock already on the PLL), it stays at 24 MHz and USB runs at full speed.
 
   Both results are the first console lines. If Esc is held at that point (0.5 on), the firmware reboots into the ROM USB
-  loader instead, like QMK's "bootmagic lite": a way to flash that does not need the console. A replug restarts the chip
+  loader instead, like QMK's "bootmagic lite": a way to flash that does not need the console (tested with M4, 2026-11-14). A replug restarts the chip
   when it runs from USB power only (see Battery below).
 - **Scan:** every millisecond, each column in turn is driven low for 15 µs and the rows are read. A press counts at the first
   scan that sees it; a release after 7 ms without contact (the vendor's `0x38` ticks, see
@@ -100,13 +101,13 @@ The same start-up (including Esc for the loader), scan, debounce and console as 
   Configuration), so Fn+F6 does nothing. Layers 2 and 3 are transparent, for the user.
 - **Vial:** keyboard ID `a54b8e308e0715be`, definition `src/bin/rmk/vial.json` (the ANSI keys only). Unlock: hold Esc and
   Enter. Changes are kept in RAM only: there is no flash storage yet, so a restart returns to the defaults. Linux needs
-  [tools/udev/70-ctrl87-vial.rules](../tools/udev/70-ctrl87-vial.rules) for the Vial app or vial.rocks;
-  `tools/vial-probe.py` reads the protocol versions, the definition and the keymap (checked on the keyboard, 2026-11-14).
+  [tools/udev/70-ctrl87-vial.rules](../tools/udev/70-ctrl87-vial.rules) for the Vial app or vial.rocks (tested in Chromium,
+  also as a Flatpak); `tools/vial-probe.py` reads the protocol versions, the definition and the keymap.
 - **USB (`1209:0001`, "CTRL87 RMK (test)", serial `vial:f64c2b3c;rmk:0.9.0`):** RMK's boot keyboard (interface 0, 6-key
   report, LED output), its composite report (interface 1: mouse, consumer, system control), the Vial interface (2), and our
   CDC-ACM console (3, 4). **No NKRO** (RMK 0.9 has none), and no full-speed fallback: RMK's USB stack is built once, so on a
   full-speed link the high-speed descriptors stay and the console logs it.
-- **Remote wake-up:** RMK requests it when a report is due while the bus is suspended (not tested on the keyboard yet).
+- **Remote wake-up:** RMK requests it when a report is due while the bus is suspended (tested from S3, 2026-11-14).
 - **Size:** about 113 KB of code and data, built with `opt-level = "z"`. The emulator's start-up path leaves about 22 KB of the
   stack unused; the RMK future (about 17.6 KB) lives on the stack.
 - **Console:** the same commands, without `hid` and `nkro`.

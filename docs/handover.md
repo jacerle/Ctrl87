@@ -1,6 +1,6 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14, 00:20 (M4: RMK with Vial runs on the keyboard). This is a snapshot for picking the work up
+Last updated 2026-11-14, 00:25 (M4: RMK with Vial runs on the keyboard; wake-up, Esc loader entry and Vial editing tested). This is a snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
 
@@ -48,8 +48,8 @@ in bank B. Whether it stays there between sessions is the user's decision.
 **Quick start:**
 - Build: `tools/build-firmware.sh rmk` (or `m3`).
 - Into the loader without `JP1`:
-  - while our firmware runs: `tools/c87-console.py loader`, or hold Esc while it starts (a replug restarts the chip when
-    it runs from USB power; not yet tried on the keyboard);
+  - while our firmware runs: `tools/c87-console.py loader`, or unplug, hold Esc and plug in (tested 2026-11-14; then
+    write an image to clear boot mode 3);
   - while vendor 1.13 runs: `sudo tools/vendor-loader.py` (its HID command `0xF0`, tested 2026-11-13).
 - Write our image: `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-rmk-abin.bin --yes --reboot`.
 - Way back to vendor 1.13: enter the loader, then
@@ -58,11 +58,8 @@ in bank B. Whether it stays there between sessions is the user's decision.
 
 **Tasks:**
 
-1. **Checks under RMK (M4 0.1)** (typing, the Fn layer and Vial's read side are done):
-   - remote wake-up (M3 0.4 passed it; RMK has its own report path);
-   - the Esc loader entry: hold Esc, replug, expect `a700:0002`;
-   - Vial's write side: change a key in vial.rocks or the Vial app (kept in RAM only);
-   - the boot protocol: type in the BIOS/UEFI set-up (M3 or RMK);
+1. **Checks under RMK (M4 0.1)** (typing, the Fn layer, Vial, remote wake-up and the Esc loader entry are done):
+   - the boot protocol: type in the BIOS/UEFI set-up;
    - whether the battery still charges under our firmware, since the firmware does not touch the charger and never sleeps.
      There is no charge indicator yet; and a replug restarted the chip once, so first find out what the power switch does;
    - optional: the full-speed fallback behind a USB 1.1 hub (this PC has none).
