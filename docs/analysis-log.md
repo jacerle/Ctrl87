@@ -722,7 +722,7 @@ Approved by the user, cable secured. Every flash went through the console's `loa
 - **Full-speed fallback:** not testable; the PC has no USB 1.1 hub (every port is on an xHCI root hub).
 - **Battery charging:** not checked; there is no charge indicator without our own display driver.
 
-## 2026-11-14 (00:00–00:25) – M4: RMK 0.9 with Vial on the keyboard
+## 2026-11-14 (00:00–00:30) – M4: RMK 0.9 with Vial on the keyboard
 
 - **Code structure:** the firmware crate is now a board-support library (`rt`, `soc`, `clock`, `matrix`, `keymap`, `usb`,
   `console`) with two binaries: M3 (`src/bin/m3`) and M4 (`src/bin/rmk`, feature `rmk`). `tools/build-firmware.sh m3|rmk`.
@@ -755,6 +755,9 @@ Approved by the user, cable secured. Every flash went through the console's `loa
   `xloader.py write … --yes --reboot`, verified) to clear boot mode 3; it booted with `b0700008` = 0.
 - **Vial editing (00:25, user):** vial.rocks in Chromium (a Flatpak) found "CTRL87 RMK (test)", showed the layout, and a
   changed key worked at once.
+- **BIOS/UEFI (00:30, user):** after a PC restart, Del on the CTRL87 (M4 0.1) entered the firmware set-up, and the arrow keys
+  and other keys worked there. So RMK's boot keyboard on interface 0 works in boot protocol on this PC's UEFI (high speed,
+  our endpoint numbers).
 
 ## Open questions
 
@@ -762,7 +765,7 @@ Highest priority first:
 
 1. **M3 works as a daily keyboard over USB** (2026-11-13), including F5–F9, the Fn layer and remote wake-up (0.4). **M4
    (RMK 0.9 with Vial) runs on the keyboard** (2026-11-14), with remote wake-up, the Esc loader entry and Vial editing
-   tested. Still to test: the boot protocol in a BIOS, the full-speed fallback (needs a USB 1.1 hub), and whether the battery charges under our
+   tested, and it works in the PC's BIOS/UEFI set-up. Still to test: the full-speed fallback (needs a USB 1.1 hub), and whether the battery charges under our
    firmware. Next for M4: flash storage for Vial changes (needs a flash driver and a free region). Open: whether boot mode
    survives `RST`; what powers the SoC in each position of the power switch (a replug restarted it on 2026-11-13).
 2. **Key matrix, the rest:** the `kscan` register layout; whether row 6 and key indices 112–114 are used; the unit of the

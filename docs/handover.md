@@ -1,6 +1,6 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14, 00:25 (M4: RMK with Vial runs on the keyboard; wake-up, Esc loader entry and Vial editing tested). This is a snapshot for picking the work up
+Last updated 2026-11-14, 00:30 (M4: RMK with Vial runs on the keyboard; wake-up, Esc loader entry, Vial editing and BIOS tested). This is a snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
 
@@ -58,8 +58,8 @@ in bank B. Whether it stays there between sessions is the user's decision.
 
 **Tasks:**
 
-1. **Checks under RMK (M4 0.1)** (typing, the Fn layer, Vial, remote wake-up and the Esc loader entry are done):
-   - the boot protocol: type in the BIOS/UEFI set-up;
+1. **Checks under RMK (M4 0.1)** (typing, the Fn layer, Vial, remote wake-up, the Esc loader entry and the BIOS/UEFI
+   set-up are done):
    - whether the battery still charges under our firmware, since the firmware does not touch the charger and never sleeps.
      There is no charge indicator yet; and a replug restarted the chip once, so first find out what the power switch does;
    - optional: the full-speed fallback behind a USB 1.1 hub (this PC has none).

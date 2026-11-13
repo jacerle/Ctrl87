@@ -13,8 +13,8 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   from S3 work. (0.1 had wrong pads for columns 8–15; 0.2 and 0.3 hung after a resume, see `src/usb.rs`.) 0.5 adds the
   Esc-at-start-up loader entry and moves the log ring to `.lowram`; it has not run on the keyboard yet.
 - **M4** (`src/bin/rmk`), the same board support under [RMK](https://github.com/rmk-rs/rmk) 0.9 with Vial. **0.1 runs on
-  the keyboard since 2026-11-14** (bank A): typing, the Fn layer, Vial (read and edit), remote wake-up and the Esc loader
-  entry work (see [below](#behaviour-of-m4-rmk)).
+  the keyboard since 2026-11-14** (bank A): typing, the Fn layer, Vial (read and edit), remote wake-up, the Esc loader
+  entry and the BIOS/UEFI set-up (boot protocol) work (see [below](#behaviour-of-m4-rmk)).
 - Neither has lighting, display, motor, wireless or settings storage.
 
 The board support is a library (`src/lib.rs`); each application is a binary on top of it.
