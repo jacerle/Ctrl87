@@ -6,47 +6,60 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
 **Status:**
 
 - **M1** was tested on the keyboard on 2026-11-13: it enumerates at full speed with the pid.codes test ID `1209:0001`.
-- The current code is the **M2 diag** build (0.4). It **ran on the keyboard on 2026-11-13**, and everything below worked.
-  Bank A was then restored to the vendor image. It contains:
-  - the matrix scan by GPIO polling (M2), in both diode directions;
-  - layer-0 HID reports;
-  - a CDC-ACM console;
-  - the 160 MHz + high-speed switch (M1b) as a console command.
-
-  It has no lighting, display, motor or wireless.
+- **M2 diag** (0.4) ran on the keyboard on 2026-11-13: the matrix scan, the 160 MHz + high-speed switch and the clip-free
+  flash loop all worked. Bank A was then restored to the vendor image.
+- The current code is **M3** (0.2), a keyboard for daily use over USB. **It runs on the keyboard since 2026-11-13**: high
+  speed at 160 MHz, all keys tried, the Fn layer (volume, mute, PrtSc) and NKRO work. (0.1 had wrong pads for columns 8–15.)
+  It has no lighting, display, motor, wireless or settings storage.
 
 | File | Contents |
 |---|---|
 | `link.x` | Runs everything from SRAM: code linked for the `0x3000` view, data for the `0x2000` view, loaded through the `0x1000` view |
 | `src/rt.rs` | Entry stub, `.bss`, trap handler (recovers from faults in `probe_read` only), critical section, clock bookkeeping, `embassy-time` driver on `mtime`, panic handler |
 | `src/soc.rs` | Clock gates, pinmux, pads, GPIO, eFuse read, the safe pin states, the USB prelude, soft reset |
-| `src/clock.rs` | M1b: core voltage (PMU, eFuse trims, the regulator change in `wfi`), PLL and clock selectors for 160 MHz |
-| `src/matrix.rs` | M2: pull calibration and the scan in both directions, with debouncing |
-| `src/keymap.rs` | Default layer 0 as HID usages; the boot keyboard report |
+| `src/clock.rs` | Core voltage (PMU, eFuse trims, the regulator change in `wfi`), PLL and clock selectors for 160 MHz |
+| `src/matrix.rs` | Matrix scan (columns drive, rows read) with the vendor's debounce |
+| `src/keymap.rs` | The vendor's default layers 0 and 1 (Fn) as actions: key, consumer usage, Fn, vendor function |
+| `src/keyboard.rs` | Layer choice per key at press time; the boot, NKRO and consumer reports; the NKRO/consumer report descriptor |
 | `src/console.rs` | Log ring buffer and the console commands |
-| `src/usb.rs` | Wraps `embassy-usb-synopsys-otg`: DWC2 core reset and PHY set-up, endpoint numbers from GHWCFG1 (this core has IN-only endpoints 1–6 and OUT-only 7–12), OUT endpoints re-armed with EPENA; full speed unless switched to high speed |
-| `src/main.rs` | USB sessions with a HID keyboard and a CDC-ACM console, run in a busy-polling loop without interrupts |
+| `src/usb.rs` | Wraps `embassy-usb-synopsys-otg`: DWC2 core reset and PHY set-up, endpoint numbers from GHWCFG1 (this core has IN-only endpoints 1–6 and OUT-only 7–12), OUT endpoints re-armed with EPENA, high-speed `bInterval` encoding; full speed unless the clock switch succeeded |
+| `src/main.rs` | Start-up, then the USB session: HID interfaces, console, scan and report tasks, remote wake-up, in a busy-polling loop without interrupts |
 
-## Behaviour of the M2 diag build
+## Behaviour of M3
 
 - **At start-up:**
   - the tilt-motor and LED enables are driven low;
-  - the 23 matrix lines become GPIO inputs;
-  - the firmware reads their idle level with pad pull mode 3 (`0x300`), mode 4 (`0x100`) and no pull. It picks a mode that
-    holds every line at the same level and drives the opposite level while scanning. The result is the first console line.
-- **Every millisecond** it scans twice:
-  1. it drives each row in turn and reads the columns;
-  2. it drives each column in turn and reads the rows.
+  - the 23 matrix lines become GPIO inputs with pull-ups; the firmware checks that the 7 rows idle high;
+  - the CPU switches to 160 MHz like the vendor (core voltage first). If the switch is refused (wrong chip ID in eFuse,
+    or a clock already on the PLL), it stays at 24 MHz and USB runs at full speed.
 
-  Only one line is an output at a time. A key counts as down if either pass sees it. Releases are reported after 5 quiet
-  scans. Each change is logged with the pass that saw it, which tells the diode direction.
-- **Console output** waits until DTR has been up for 100 ms, so the host tty's echo during opening does not come back as input.
-- **HID:** reports come from layer 0 ([docs/layout.md](../docs/layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)), with no
-  Fn layer. More than 12 keys down at once pauses the reports until all keys are up.
-- **USB:**
-  - full speed at the 24 MHz crystal clock until `hs` is given;
-  - `hs` disconnects, switches to 160 MHz like the vendor, and reconnects at high speed. If the switch is refused, it reconnects
-    at full speed. The steps are logged.
+  Both results are the first console lines.
+- **Scan:** every millisecond, each column in turn is driven low for 15 µs and the rows are read. A press counts at the first
+  scan that sees it; a release after 7 ms without contact (the vendor's `0x38` ticks, see
+  [docs/layout.md](../docs/layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)).
+- **Keymap:** the vendor's default layers 0 and 1. Holding Fn selects layer 1; each key keeps the action it got when pressed.
+  Fn+F1–F12 send consumer usages (brightness, home, mail, calculator, media player, previous/play/next, mute, volume);
+  Fn+`, . /` send PrtSc, ScrLk and Pause. Vendor functions (lighting, wireless and the like) do nothing.
+- **USB (`1209:0001`, "CTRL87 M3 (test)"):**
+
+  | Interface | Endpoint | Contents |
+  |---|---|---|
+  | 0 | EP 1 IN, 8 bytes | Boot keyboard (6 keys). Used when the host selects the boot protocol (a BIOS) or with `nkro off` |
+  | 1 | EP 2 IN, 32 bytes | Report ID 1: NKRO keyboard (modifier byte + bitmap of usages `0x00`–`0xDF`); report ID 2: one consumer usage |
+  | 2, 3 | EP 3 IN, EP 4 IN, EP 7 OUT | CDC-ACM console |
+
+  Keys go to exactly one of the two keyboard reports; the other stays empty. A bus reset returns interface 0 to the report
+  protocol. The interrupt endpoints have bInterval 1: the host polls every 125 µs at high speed and every 1 ms at full speed
+  (the matrix is scanned every 1 ms either way).
+- **Full-speed hosts:** the descriptors are built before the speed is known. If high speed was offered but the host
+  enumerates at full speed (a full-speed hub, dock or KVM), the firmware disconnects and reconnects with full-speed
+  descriptors. That lasts until the next reset; the chip keeps running on battery when the cable is moved.
+- **Remote wake-up:** the configuration descriptor offers it. If the host enabled it and suspends the bus, a key press wakes
+  the host.
+- **Battery:** the firmware does nothing about the battery and never sleeps; it busy-polls at 160 MHz, also with the cable
+  unplugged (the chip stays powered from the battery). Whether the charger needs the SoC to charge is not known.
+- **Console:** output waits until DTR has been up for 100 ms, so the host tty's echo during opening does not come back as
+  input. The key event log is off by default, because anyone who can open the console could read what is typed.
 
 ### Console commands
 
@@ -54,15 +67,14 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
 
 | Command | What it does | Changes state? |
 |---|---|---|
-| `info` | clock, PMU, boot-mode and USB registers; measures `mtime` against the cycle counter | no |
+| `info` | clock, PMU, boot-mode, HID and USB registers; measures `mtime` against the cycle counter | no |
 | `efuse` | the 32 eFuse bytes (read sequence of the vendor) | no |
 | `peek ADDR [LEN]`, `rom` | hex dump below `0x40000000`, faults shown as `--------`; `rom` = `peek 0 10000` | no |
 | `reg ADDR` | one 32-bit read at any address (may have side effects on FIFO registers) | maybe |
-| `scan` | pull calibration, key-down counts per direction, keys down | no |
-| `log on/off`, `hid on/off` | key event log, HID reports | no |
-| `hs` | M1b: core voltage level 8, PLL 160 MHz, USB reconnect at high speed | **yes** |
+| `scan` | idle row levels, scan and press counts, keys down | no |
+| `log on/off`, `hid on/off`, `nkro on/off` | key event log (default off), HID reports, NKRO bitmap vs. the 6-key boot report | no |
 | `reboot` | soft reset through CSR `0x7E1`; boot-mode register untouched | **yes** |
-| `loader` | `0xB0700008` = 3, then the soft reset (hypothesis: the ROM USB loader starts) | **yes** |
+| `loader` | `0xB0700008` = 3, then the soft reset: the ROM USB loader starts (confirmed 2026-11-13) | **yes** |
 
 ## Build and flash
 

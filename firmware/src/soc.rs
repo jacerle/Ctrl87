@@ -104,9 +104,10 @@ pub fn pinmux(pin: usize, code: u32) {
     modify(SYS_PAD_CTRL, |v| if all_default { v & !0x100 } else { v | 0x100 });
 }
 
-/// Pad pull setting, bits 9:8 of the pad register. The vendor's GPIO input modes 3 and 4 write `11` and `01`; which
-/// of them pulls up is not known, so the matrix scan measures it.
+/// Pad pull setting, bits 9:8 of the pad register. The vendor's GPIO input modes 3 and 4 write `11` and `01`. Mode 3
+/// is a pull-up (measured by the M2 diag build, 2026-11-13); mode 4 is presumably the pull-down.
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum Pull {
     None = 0,
     Mode3 = 3,
@@ -207,8 +208,7 @@ pub fn usb_prelude() {
     const GUSBCFG: usize = USB_OTG + 0x0C;
     const GCCFG: usize = USB_OTG + 0x38;
 
-    // The vendor's early init (`0x30002604`) clears this register before the clock is gated on.
-    write(CLOCK_BASE + CLK_USB.offset, 0);
+    usb_clock_reset();
     clock_on(CLK_USB);
     pinmux(22, 1);
     pinmux(23, 1);
@@ -222,6 +222,11 @@ pub fn usb_prelude() {
     modify(GUSBCFG, |v| v | 0x08);
     modify(GCCFG, |v| v | 1 << 23);
     modify(USB_WRAPPER, |v| v | 3);
+}
+
+/// Clear the USB clock register (clock ID 0x10), like the vendor's early init (`0x30002604`) does before anything else.
+pub fn usb_clock_reset() {
+    write(CLOCK_BASE + CLK_USB.offset, 0);
 }
 
 /// Soft-disconnect from the host (DCTL.SDIS) and give it time to notice.

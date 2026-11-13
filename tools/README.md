@@ -146,7 +146,7 @@ path and the register sequence, not enumeration.
 
 ## Console of our own firmware (Linux)
 
-`c87-console.py` talks to the CDC-ACM console of the M2 diag firmware (`1209:0001`, see
+`c87-console.py` talks to the CDC-ACM console of our firmware (`1209:0001`, see
 [firmware/README.md](../firmware/README.md#console-commands)). It finds the `ttyACM` device by VID:PID and needs the `dialout` group.
 Everything it receives is appended to `work/console/<date>.txt`. Standard library only.
 
@@ -154,10 +154,10 @@ Everything it receives is appended to `work/console/<date>.txt`. Standard librar
 tools/c87-console.py                                   # interactive
 tools/c87-console.py info efuse scan                   # run commands, print the answers
 tools/c87-console.py --dump work/rom/rom.bin rom       # mask-ROM dump as a binary file (stops at the first fault)
-tools/c87-console.py --log 30                          # watch the key event log for 30 s
+tools/c87-console.py "log on" --log 30                 # key event log (off by default) for 30 s
 ```
 
-`hs`, `reboot` and `loader` change the keyboard's state; send them only with approval ([docs/safety.md](../docs/safety.md)).
+`reboot` and `loader` change the keyboard's state (as did `hs` in the M2 diag build); send them only with approval ([docs/safety.md](../docs/safety.md)).
 The ROM dump is NationalChip code: keep it in `work/` (git-ignored).
 
 ## ABIN images: check, build, predict the boot bank
@@ -202,8 +202,13 @@ with our firmware's `loader` command this is a flash cycle without `JP1` ([docs/
 
 ```sh
 tools/c87-console.py loader                                       # our firmware -> ROM loader (boot mode 3)
+sudo tools/vendor-loader.py                                       # or: vendor fw 1.13 -> ROM loader (its HID command 0xF0)
 tools/xloader.py write 0x2000 work/fwbuild/ctrl87-fw-abin.bin --yes --reboot
 ```
+
+`vendor-loader.py` finds the hidraw node of interface 1 of `36b0:2009`, refuses to send anything unless its report descriptor
+is exactly fw 1.13's, asks for confirmation unless `--yes` is given, sends the 64-byte report `F0 00 …` and waits up to 5 s for
+`a700:0002`. It needs root because the hidraw nodes are root-only. Tested 2026-11-13.
 
 `write` and `restore` erase whole 4 KiB sectors, so they accept only 4 KiB-aligned ranges. They refuse the boot area
 `0x0`–`0x2000` (`BINH`, `BENV`) unless `--allow-boot-area` is given, and they ask for confirmation unless `--yes` is given.

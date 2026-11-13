@@ -4,9 +4,9 @@
   tools/c87-console.py                       # interactive: type commands, Ctrl+D to quit
   tools/c87-console.py info scan             # run commands and print the answers
   tools/c87-console.py --dump work/rom/rom.bin rom          # save a hex dump (rom, peek) as a binary file
-  tools/c87-console.py --log 30              # just print what the firmware logs (key events) for 30 s
+  tools/c87-console.py "log on" --log 30     # turn on the key event log, then print what the firmware logs for 30 s
 
-Commands that change the keyboard's state (hs, reboot, loader) are sent like any other; run them only with approval
+Commands that change the keyboard's state (reboot, loader) are sent like any other; run them only with approval
 (docs/safety.md). Output is also appended to work/console/<date>.txt.
 """
 import argparse
@@ -99,7 +99,7 @@ def main():
     ap.add_argument("commands", nargs="*")
     ap.add_argument("--port", help="default: the ttyACM device of 1209:0001")
     ap.add_argument("--dump", metavar="FILE", help="save the hex dump printed by the (last) command as binary")
-    ap.add_argument("--log", type=float, metavar="SECONDS", help="only print the firmware's log for this long")
+    ap.add_argument("--log", type=float, metavar="SECONDS", help="after the commands, print the firmware's log for this long")
     args = ap.parse_args()
 
     port = args.port or find_port()
@@ -125,15 +125,12 @@ def run(con, args):
     if pending:
         sys.stdout.write(pending.decode("ascii", "replace"))
         sys.stdout.flush()
-    if args.log:
-        sys.stdout.write(con.read_until_quiet(args.log, total=args.log).decode("ascii", "replace"))
-        return
-    if not args.commands:
+    if not args.commands and not args.log:
         interactive(con)
         return
     text = b""
     for cmd in args.commands:
-        quiet = 2.0 if cmd.split()[0] in ("rom", "peek", "hs") else 0.5
+        quiet = 2.0 if cmd.split()[0] in ("rom", "peek") else 0.5
         text = con.command(cmd, quiet)
         sys.stdout.write(text.decode("ascii", "replace"))
         sys.stdout.flush()
@@ -144,6 +141,8 @@ def run(con, args):
         os.makedirs(os.path.dirname(os.path.abspath(args.dump)), exist_ok=True)
         open(args.dump, "wb").write(data)
         print(f"saved {len(data):#x} bytes from {start:#010x} to {args.dump}")
+    if args.log:
+        sys.stdout.write(con.read_until_quiet(args.log, total=args.log).decode("ascii", "replace"))
 
 
 def interactive(con):

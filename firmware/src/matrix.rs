@@ -1,9 +1,11 @@
-//! Milestone M2: key-matrix scan by GPIO polling (docs/firmware-plan.md).
+//! Key-matrix scan by GPIO polling (docs/firmware-plan.md, M3).
 //!
-//! The diode direction and the pad pull polarity are not known yet, so the scan measures both: at start-up it reads
-//! the idle level of every matrix line with each pull setting and picks one that holds all lines at the same level;
-//! then every scan drives each row in turn and reads the columns, and drives each column in turn and reads the rows.
-//! Only one line is ever an output, and it drives against pulled inputs, so nothing can be shorted.
+//! Confirmed on the keyboard with the M2 diag build (2026-11-13): every line is pulled up (pad pull mode 3), a column
+//! driven low pulls the rows of its pressed keys low through the diodes. So each scan drives one column low at a
+//! time and reads the rows. Only one line is ever an output, and it drives against pulled-up inputs.
+//!
+//! Debounce like the vendor (`0x130223BA`, docs/layout.md): a press is reported at the first scan that sees it; a
+//! release only after the key has been seen open for `RELEASE_US`.
 
 use core::cell::RefCell;
 use core::fmt::Write;
@@ -16,120 +18,72 @@ use crate::soc::{self, Pull};
 
 pub const ROWS: usize = 7;
 pub const COLS: usize = 16;
+pub const KEYS: usize = ROWS * COLS;
 /// Row pads, row 0 first (`kscan` configuration, docs/hardware.md).
 pub const ROW_PINS: [usize; ROWS] = [38, 37, 34, 32, 31, 30, 29];
-/// Column pads in key-index column order (docs/layout.md), so that key index = row × 16 + column.
-pub const COL_PINS: [usize; COLS] = [16, 11, 10, 14, 15, 26, 27, 28, 13, 12, 1, 0, 21, 20, 19, 18];
+/// Column pads in key-index column order, so that key index = row × 16 + column. This is the order of the vendor's
+/// `kscan` pin list (confirmed with the M3 key test, 2026-11-13; docs/layout.md).
+pub const COL_PINS: [usize; COLS] = [16, 11, 10, 14, 15, 26, 27, 28, 18, 19, 20, 21, 13, 12, 1, 0];
 
-/// Scans with no key seen before a release is reported (eager press, delayed release).
-const RELEASE_SCANS: u8 = 5;
-/// More keys than this at once looks like a wiring or configuration fault, not typing: no HID report then.
-pub const MAX_PLAUSIBLE_KEYS: u32 = 12;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Dir {
-    RowsDrive = 0,
-    ColsDrive = 1,
-}
-
-#[derive(Clone, Copy)]
-pub struct Calibration {
-    pub pull: Pull,
-    /// The level the pulls hold the lines at; the scan drives the opposite level.
-    pub idle_high: bool,
-    /// Idle input masks (bit = line, rows first, then columns) with pull mode 3, mode 4 and no pull.
-    pub idle: [u32; 3],
-}
+/// Time a driven column gets before the rows are read; it also lets the rows recover through their pull-ups
+/// before the next column. The M2 diag build used the same value.
+const SETTLE_US: u32 = 15;
+pub const SCAN_PERIOD_US: u32 = 1000;
+/// The vendor reloads its release countdown with `0x38` ticks on every tick a key is seen closed. The tick is
+/// probably 125 µs (the debounce runs when its microsecond clock has advanced by more than `0x7C`), so 7 ms.
+pub const RELEASE_US: u32 = 7000;
+const RELEASE_SCANS: u8 = (RELEASE_US / SCAN_PERIOD_US) as u8;
 
 pub struct Matrix {
-    pub cal: Option<Calibration>,
+    /// Row inputs with no column driven, read at start-up (bit set = high; all set is expected).
+    pub idle_rows: u8,
     /// Debounced state, one bit per column, per row.
     pub state: [u16; ROWS],
     release: [[u8; COLS]; ROWS],
-    /// Key-down events seen per drive direction since start.
-    pub downs: [u32; 2],
     pub scans: u32,
+    pub presses: u32,
 }
 
 pub static MATRIX: Mutex<RefCell<Matrix>> = Mutex::new(RefCell::new(Matrix {
-    cal: None,
+    idle_rows: 0,
     state: [0; ROWS],
     release: [[0; COLS]; ROWS],
-    downs: [0; 2],
     scans: 0,
+    presses: 0,
 }));
 
-fn all_pins() -> impl Iterator<Item = usize> {
-    ROW_PINS.into_iter().chain(COL_PINS)
+fn row_mask(inputs: u64) -> u8 {
+    ROW_PINS.iter().enumerate().fold(0, |m, (i, &p)| m | (((inputs >> p) & 1) as u8) << i)
 }
 
-fn line_mask(inputs: u64) -> u32 {
-    all_pins().enumerate().fold(0, |m, (i, p)| m | (((inputs >> p) & 1) as u32) << i)
-}
-
-/// Make every matrix line a GPIO input with the given pull.
-fn set_inputs(pull: Pull) {
-    for pin in all_pins() {
-        soc::gpio_make_input(pin);
-        soc::pad_config(pin, pull);
-    }
-}
-
-/// Configure the matrix lines as GPIO inputs, measure their idle levels and choose the pull. Returns a log line.
+/// Make every matrix line a pulled-up GPIO input, preset the columns' output level to low, and check that the rows
+/// idle high. Appends to `log`.
 pub fn init(log: &mut Line) {
     soc::clock_on(soc::CLK_PAD);
-    for pin in all_pins() {
+    for pin in ROW_PINS.into_iter().chain(COL_PINS) {
         soc::gpio_make_input(pin);
         soc::pinmux(pin, 3);
+        soc::pad_config(pin, Pull::Mode3);
     }
-    let all = (1u32 << (ROWS + COLS)) - 1;
-    let mut idle = [0u32; 3];
-    for (i, pull) in [Pull::Mode3, Pull::Mode4, Pull::None].into_iter().enumerate() {
-        set_inputs(pull);
-        rt::delay_us(500);
-        idle[i] = line_mask(soc::gpio_inputs());
+    for pin in COL_PINS {
+        soc::gpio_set_level(pin, false);
     }
-    let pick = [(Pull::Mode3, idle[0]), (Pull::Mode4, idle[1])]
-        .into_iter()
-        .find_map(|(pull, m)| (m == all).then_some((pull, true)))
-        .or_else(|| {
-            [(Pull::Mode3, idle[0]), (Pull::Mode4, idle[1])].into_iter().find_map(|(pull, m)| (m == 0).then_some((pull, false)))
-        });
-    let _ = write!(log, "matrix idle: mode3 {:#08x} mode4 {:#08x} none {:#08x}; ", idle[0], idle[1], idle[2]);
-    let cal = pick.map(|(pull, idle_high)| {
-        set_inputs(pull);
-        for pin in all_pins() {
-            soc::gpio_set_level(pin, !idle_high);
-        }
-        let _ = write!(
-            log,
-            "scan with pull mode {}, drive {}",
-            if pull == Pull::Mode3 { 3 } else { 4 },
-            if idle_high { "low" } else { "high" }
-        );
-        Calibration { pull, idle_high, idle }
-    });
-    if cal.is_none() {
-        set_inputs(Pull::None);
-        let _ = write!(log, "no pull setting gives a uniform idle level: scan disabled");
-    }
-    critical_section::with(|cs| MATRIX.borrow_ref_mut(cs).cal = cal);
+    rt::delay_us(500);
+    let idle = row_mask(soc::gpio_inputs());
+    let all = (1u8 << ROWS) - 1;
+    let _ = write!(log, "matrix: rows idle {idle:#04x}{}", if idle == all { "" } else { " (expected 0x7f: a row is held low)" });
+    critical_section::with(|cs| MATRIX.borrow_ref_mut(cs).idle_rows = idle);
 }
 
-/// Drive each line of `drive` in turn and return, per drive line, the sense lines that followed it.
-fn scan_dir<const D: usize, const S: usize>(drive: &[usize; D], sense: &[usize; S], idle_high: bool) -> [u16; D] {
-    let mut hits = [0u16; D];
-    for (d, &pin) in drive.iter().enumerate() {
+/// Drive each column low in turn and return, per column, the rows that followed it (bit set = key closed).
+fn scan_raw() -> [u8; COLS] {
+    let mut hits = [0u8; COLS];
+    for (c, &pin) in COL_PINS.iter().enumerate() {
         soc::gpio_make_output(pin);
-        rt::delay_us(15);
+        rt::delay_us(SETTLE_US);
         let inputs = soc::gpio_inputs();
         soc::gpio_make_input(pin);
-        for (s, &sp) in sense.iter().enumerate() {
-            let high = (inputs >> sp) & 1 != 0;
-            if high != idle_high {
-                hits[d] |= 1 << s;
-            }
-        }
+        hits[c] = !row_mask(inputs) & ((1 << ROWS) - 1);
     }
     hits
 }
@@ -138,54 +92,43 @@ pub struct Event {
     pub row: u8,
     pub col: u8,
     pub down: bool,
-    /// Which drive directions saw the key in this scan (bit 0 rows drive, bit 1 columns drive).
-    pub seen_by: u8,
 }
 
-/// One scan in both directions with debouncing. Calls `on_event` for every debounced change and returns the number of
-/// keys currently down, or `None` if the matrix is not calibrated.
-pub fn scan(mut on_event: impl FnMut(Event)) -> Option<u32> {
-    let cal = critical_section::with(|cs| MATRIX.borrow_ref(cs).cal)?;
-    let by_rows = scan_dir(&ROW_PINS, &COL_PINS, cal.idle_high);
-    let by_cols = scan_dir(&COL_PINS, &ROW_PINS, cal.idle_high);
+impl Event {
+    pub fn index(&self) -> usize {
+        self.row as usize * COLS + self.col as usize
+    }
+}
+
+/// One scan with debouncing. Calls `on_event` for every debounced change and returns the number of keys down.
+pub fn scan(mut on_event: impl FnMut(Event)) -> u32 {
+    let raw = scan_raw();
     critical_section::with(|cs| {
         let mut m = MATRIX.borrow_ref_mut(cs);
         m.scans = m.scans.wrapping_add(1);
         let mut down = 0;
         for r in 0..ROWS {
             for c in 0..COLS {
-                let a = by_rows[r] >> c & 1 != 0;
-                let b = by_cols[c] >> r & 1 != 0;
-                let raw = a || b;
+                let closed = raw[c] >> r & 1 != 0;
                 let was = m.state[r] >> c & 1 != 0;
-                if raw {
+                if closed {
                     m.release[r][c] = 0;
                     if !was {
                         m.state[r] |= 1 << c;
-                        if a {
-                            m.downs[Dir::RowsDrive as usize] += 1;
-                        }
-                        if b {
-                            m.downs[Dir::ColsDrive as usize] += 1;
-                        }
-                        on_event(Event { row: r as u8, col: c as u8, down: true, seen_by: a as u8 | (b as u8) << 1 });
+                        m.presses = m.presses.wrapping_add(1);
+                        on_event(Event { row: r as u8, col: c as u8, down: true });
                     }
                 } else if was {
                     m.release[r][c] += 1;
                     if m.release[r][c] >= RELEASE_SCANS {
                         m.release[r][c] = 0;
                         m.state[r] &= !(1 << c);
-                        on_event(Event { row: r as u8, col: c as u8, down: false, seen_by: 0 });
+                        on_event(Event { row: r as u8, col: c as u8, down: false });
                     }
                 }
                 down += (m.state[r] >> c & 1) as u32;
             }
         }
-        Some(down)
+        down
     })
-}
-
-/// The current debounced state.
-pub fn state() -> [u16; ROWS] {
-    critical_section::with(|cs| MATRIX.borrow_ref(cs).state)
 }

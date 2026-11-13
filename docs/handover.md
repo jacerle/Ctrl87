@@ -1,14 +1,15 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-13, 22:30 (end of the hardware session that night). This is a snapshot for picking the work up
+Last updated 2026-11-13, 23:20 (M3 tested on the keyboard). This is a snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
 
 ## Goal of this phase
 
 Done: a **verified way back to the vendor firmware**, the static analysis, and the first milestones of **our own firmware**
-([firmware-plan.md](firmware-plan.md)): M1 (USB), M1b (160 MHz, high speed) and M2 (matrix) all work on the keyboard. Next:
-M3, a usable daily keyboard (full keymap with the Fn layer), then RMK.
+([firmware-plan.md](firmware-plan.md)): M1 (USB), M1b (160 MHz, high speed) and M2 (matrix) all work on the keyboard. M3, a
+usable daily keyboard (full keymap with the Fn layer, NKRO, media keys), **works on the keyboard** (0.2). Next: the remaining
+M3 checks, then RMK.
 
 ## Results of the 2026-11-13 night (details in [analysis-log.md](analysis-log.md))
 
@@ -26,35 +27,42 @@ M3, a usable daily keyboard (full keymap with the Fn layer), then RMK.
   - Our image in and vendor 1.13 back again both ran without `JP1`.
 - **Mask ROM dumped** (`work/rom/`, not committed), with its boot decision decoded
   ([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)).
-- **The keyboard now runs vendor 1.13 from bank B again.** Bank A equals the backup. `JP1` is needed only to get from the
-  vendor firmware into the loader.
+- **Later that night: M3 on the keyboard.**
+  - The vendor's HID `0xF0` reboots into the loader from the host (`tools/vendor-loader.py`), so `JP1` is no longer needed in
+    either direction.
+  - M3 0.1 showed that the column pads 8–15 were wrong (we had applied the vendor's column reordering to the pads); 0.2 fixed
+    it.
+  - M3 0.2 types correctly, with the Fn layer, media keys and NKRO, at high speed. It is in bank A now.
 
 ## Next session: plan
 
+**Where the keyboard is now:** M3 0.2 in bank A (boots, because `bin_boot_ver` 2 beats bank B's 1); vendor 1.13 is untouched
+in bank B. Whether it stays there between sessions is the user's decision.
+
 **Quick start:**
 - Build: `tools/build-firmware.sh`.
-- First write from vendor 1.13: `JP1` `BOOT` + `RST`, then `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-fw-abin.bin --yes --reboot`.
-- After that, while our firmware runs: `tools/c87-console.py loader`, then the same write.
-- Way back: `tools/c87-console.py loader`, then
+- Into the loader without `JP1`:
+  - while our firmware runs: `tools/c87-console.py loader`;
+  - while vendor 1.13 runs: `sudo tools/vendor-loader.py` (its HID command `0xF0`, tested 2026-11-13).
+- Write our image: `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-fw-abin.bin --yes --reboot`.
+- Way back to vendor 1.13: enter the loader, then
   `tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000 --yes --reboot`.
+- `JP1` (`BOOT` + `RST`) is only needed if neither firmware runs.
 
 **Tasks:**
 
-1. **M3, a daily-usable keyboard:**
-   - scan with the columns driving only;
-   - switch to 160 MHz and high speed at start-up;
-   - the full layer 0 and the Fn layer 1 from [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13);
-   - NKRO, debounce like the vendor;
-   - keep the console and the `loader` command, so later updates stay clip-free;
-   - keep the safe pin states.
-
-   Once it is usable, it may stay in bank A between sessions (the user decides).
-2. Optional, needs approval: test whether the vendor firmware's HID command `0xF0` (interface 1, EP 8 OUT) also enters the
-   loader. That would make the vendor → ours step clip-free too ([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)).
-3. Small issues:
-   - the CDC notification endpoint's `bInterval` 255 is invalid at high speed (Linux corrects it to 11);
-   - the console line buffer cuts long log lines at 200 bytes.
-4. **M4:** RMK on top, with the endpoint-number constraint above.
+1. **Finish the M3 checks:**
+   - F5–F9 and the other Fn-layer consumer keys (brightness, home, mail, calculator, media player, previous/play/next);
+   - remote wake-up: suspend the PC, wake it with a key;
+   - the boot protocol: type in the BIOS/UEFI set-up;
+   - whether the battery still charges under our firmware, since the firmware does not touch the charger and never sleeps.
+     Also: unplugged, it busy-polls on battery.
+   - optional: the full-speed fallback behind a USB 1.1 hub.
+2. **M4:** RMK on top, with the endpoint-number constraint above. Our M3 pieces to carry over: the USB wrapper
+   (endpoint numbers, OUT re-arm, `bInterval` valid at both speeds, the full-speed fallback), the clock switch, the matrix pins
+   and the keymap.
+3. Ideas for M3 polish: a low-power mode while suspended or unplugged; a key combination for `loader` (useful if the console
+   is unusable); decoding the vendor functions in layer 1.
 
 Optional, independent: the `kscan` register layout, the LED data format on the IODMA stream, the display interface.
 

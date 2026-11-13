@@ -1,5 +1,5 @@
 //! A text console on the CDC-ACM interface: a ring buffer that every part of the firmware can log into, and the
-//! command interpreter. Commands that change state are spelled out in full (`reboot`, `loader`, `hs`), so that a
+//! command interpreter. Commands that change state are spelled out in full (`reboot`, `loader`), so that a
 //! modem prober sending `AT` commands cannot trigger them.
 
 use core::cell::RefCell;
@@ -11,17 +11,17 @@ use embassy_futures::yield_now;
 
 use crate::{matrix, rt, soc};
 
-pub const VERSION: &str = "M2 diag 0.4";
+pub const VERSION: &str = "M3 0.2";
 
 /// A formatted line on the stack; output beyond its capacity is cut off.
 pub struct Line {
-    buf: [u8; 200],
+    buf: [u8; 512],
     len: usize,
 }
 
 impl Line {
     pub const fn new() -> Self {
-        Self { buf: [0; 200], len: 0 }
+        Self { buf: [0; 512], len: 0 }
     }
 
     pub fn as_bytes(&self) -> &[u8] {
@@ -124,19 +124,20 @@ macro_rules! outln {
 #[repr(u8)]
 pub enum Request {
     None = 0,
-    HighSpeed = 1,
+    /// Not from the console: the host enumerated a high-speed session at full speed.
+    FullSpeed = 1,
     Reboot = 2,
     Loader = 3,
 }
 
 static REQUEST: AtomicU8 = AtomicU8::new(Request::None as u8);
-pub static LOG_KEYS: AtomicBool = AtomicBool::new(true);
+/// Key event log. Off by default: anyone who can open the console could read what is typed.
+pub static LOG_KEYS: AtomicBool = AtomicBool::new(false);
 pub static HID_ON: AtomicBool = AtomicBool::new(true);
-static HIGH_SPEED_DONE: AtomicBool = AtomicBool::new(false);
+pub static NKRO_ON: AtomicBool = AtomicBool::new(true);
 
 pub fn request() -> Request {
     match REQUEST.load(Ordering::SeqCst) {
-        1 => Request::HighSpeed,
         2 => Request::Reboot,
         3 => Request::Loader,
         _ => Request::None,
@@ -145,10 +146,6 @@ pub fn request() -> Request {
 
 pub fn clear_request() {
     REQUEST.store(Request::None as u8, Ordering::SeqCst);
-}
-
-pub fn mark_high_speed_done() {
-    HIGH_SPEED_DONE.store(true, Ordering::SeqCst);
 }
 
 /// Let the CDC writer send what is queued (up to about 1 s), then ask the main loop to end the session.
@@ -217,6 +214,12 @@ async fn cmd_info() {
         read(USB_OTG + 0x4C),
         read(USB_OTG + 0x50)
     );
+    outln!(
+        "hid: {} protocol, nkro {}, {}",
+        if crate::BOOT_PROTOCOL.load(Ordering::Relaxed) { "boot" } else { "report" },
+        if NKRO_ON.load(Ordering::Relaxed) { "on" } else { "off" },
+        if crate::SUSPENDED.load(Ordering::Relaxed) { "suspended" } else { "not suspended" }
+    );
     outln!("boot: b0700004 {:#010x} b0700008 {:#010x}", read(SYS_BASE + 4), read(SYS_BASE + 8));
     outln!(
         "sys: +14 {:#010x} +18 {:#010x} +20 {:#010x} +24 {:#010x}",
@@ -270,22 +273,11 @@ async fn cmd_efuse() {
 }
 
 async fn cmd_scan() {
-    let (cal, downs, scans, state) = critical_section::with(|cs| {
+    let (idle, scans, presses, state) = critical_section::with(|cs| {
         let m = matrix::MATRIX.borrow_ref(cs);
-        (m.cal, m.downs, m.scans, m.state)
+        (m.idle_rows, m.scans, m.presses, m.state)
     });
-    match cal {
-        Some(c) => outln!(
-            "pull mode {}, idle {}, idle masks {:#08x} {:#08x} {:#08x}",
-            if c.pull == soc::Pull::Mode3 { 3 } else { 4 },
-            if c.idle_high { "high" } else { "low" },
-            c.idle[0],
-            c.idle[1],
-            c.idle[2]
-        ),
-        None => outln!("matrix not calibrated"),
-    }
-    outln!("{scans} scans; key downs seen: rows driving {}, columns driving {}", downs[0], downs[1]);
+    outln!("rows idle {idle:#04x}; {scans} scans, {presses} presses");
     let mut l = Line::new();
     let _ = write!(l, "down:");
     for (r, bits) in state.iter().enumerate() {
@@ -305,12 +297,12 @@ async fn cmd_help() {
   peek ADDR [LEN]  hex dump of memory below 0x40000000 (faults show as --------)\r\n\
   reg ADDR         read one 32-bit register at any address\r\n\
   rom              peek 0 10000 (the mask ROM)\r\n\
-  scan             matrix calibration, statistics and keys down\r\n\
-  log on|off       key event log (default on)\r\n\
+  scan             matrix statistics and keys down\r\n\
+  log on|off       key event log (default off)\r\n\
   hid on|off       HID reports (default on)\r\n\
-  hs               M1b: core voltage, 160 MHz, reconnect at high speed\r\n\
+  nkro on|off      NKRO bitmap instead of the 6-key boot report (default on)\r\n\
   reboot           soft reset (CSR 0x7e1), boot-mode register unchanged\r\n\
-  loader           boot-mode register = 3, then soft reset (hypothesis: ROM USB loader)\r\n")
+  loader           boot-mode register = 3, then soft reset: the ROM USB loader\r\n")
         .await;
 }
 
@@ -336,22 +328,18 @@ pub async fn run_command(line: &str) {
             },
             _ => outln!("usage: reg ADDR (hex, word aligned)"),
         },
-        "log" | "hid" => {
-            let flag = if cmd == "log" { &LOG_KEYS } else { &HID_ON };
+        "log" | "hid" | "nkro" => {
+            let flag = match cmd {
+                "log" => &LOG_KEYS,
+                "hid" => &HID_ON,
+                _ => &NKRO_ON,
+            };
             match a1 {
                 Some("on") => flag.store(true, Ordering::SeqCst),
                 Some("off") => flag.store(false, Ordering::SeqCst),
                 _ => {}
             }
             outln!("{cmd} {}", if flag.load(Ordering::SeqCst) { "on" } else { "off" });
-        }
-        "hs" => {
-            if HIGH_SPEED_DONE.load(Ordering::SeqCst) {
-                outln!("already switched");
-            } else {
-                outln!("switching to 160 MHz; USB reconnects (the result is logged here after the reconnect)");
-                finish_and_request(Request::HighSpeed).await;
-            }
         }
         "reboot" => {
             outln!("rebooting");

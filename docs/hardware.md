@@ -98,7 +98,8 @@ flash `0x130490D0` (image offset `0x470D0`), passed to the `kscan` init function
   codes `0x26`–`0x2D`; columns 8–15 get function 2.
 - The interrupt handler (`0x13032020`) reads one status word per row (bit = column), and reports **scan code = row × 16 + column**
   to a callback (`0x30007C6A`). The callback reorders columns 8–15 into the firmware's 7 × 16 **key index**, which indexes the
-  keymap directly. The full key table and the keymap format are in [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)
+  keymap directly. Key-index column *c* is on the *c*-th pin of the list above (confirmed on the keyboard with our M3
+  firmware, 2026-11-13), so the reordering only undoes the order in which the block reports columns 8–15 (hypothesis). The full key table and the keymap format are in [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)
   (confirmed 2026-11-13). Row 6 (pad 29) carries no key.
 - Pin numbers are the SoC's pad numbers as used by the pinmux (0–44). They are not yet matched to the PCB.
 - **Diode direction (confirmed 2026-11-13, our M2 diag firmware):** with pad pull mode 3 on all 23 lines, they idle high.
@@ -353,6 +354,9 @@ the soft reset re-enumerates within 1 s, and boot mode 3 starts the ROM USB load
   report to `0x1302739A`: first byte `0xF0` = the reset above; `0xFF`/`0xF1` = OTA messages for the OTA task; anything else is
   copied to a buffer for the settings code. The web driver has a command 240 = `0xF0` named `OTA_UPGRADE_PRE_CMD` ("upgrade
   preparation command"), sent only in its screen-OTA flow; how its `sendHidCommand` frames it was not checked.
+- **`0xF0` confirmed from the host (2026-11-13 22:55):** a 64-byte output report `F0 00 …` on interface 1 (hidraw, no report
+  ID) made fw 1.13 reset into the ROM USB loader (`a700:0002`) within a second. Before the reset the handler sends a 1-byte
+  input report `0x80` and waits 10 ms (disassembly at `0x130273F8`). Tool: `tools/vendor-loader.py`.
 
 ## Key combinations (printed quick-start card)
 

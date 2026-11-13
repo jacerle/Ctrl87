@@ -23,18 +23,34 @@ Static analysis of fw 1.13; reproduce with [`tools/c87-keymap.py`](../tools/c87-
 column to `0x30007C6A`. That callback looks the scan code up in a 128-byte table at RAM `0x2000C204` (image offset `0xA204`)
 and stores the raw state in `0x2001B594[key index]`. The table only reorders the columns: kscan columns 0–7 stay, and
 8, 9, 10, 11, 12, 13, 14, 15 become key-index columns 15, 14, 13, 12, 8, 9, 10, 11. Rows stay. So key index =
-row × 16 + column, with these pads (pinmux numbers, see [hardware.md](hardware.md#key-matrix-from-the-apps-kscan-configuration-fw-113)):
+row × 16 + column.
+
+**Pads (confirmed on the keyboard, 2026-11-13, M3 key test).** Key-index column *c* is the *c*-th pad of the `kscan` pin list
+([hardware.md](hardware.md#key-matrix-from-the-apps-kscan-configuration-fw-113)), with no reordering:
 
 | Key-index column | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Pad | 16 | 11 | 10 | 14 | 15 | 26 | 27 | 28 | 13 | 12 | 1 | 0 | 21 | 20 | 19 | 18 |
+| Pad | 16 | 11 | 10 | 14 | 15 | 26 | 27 | 28 | 18 | 19 | 20 | 21 | 13 | 12 | 1 | 0 |
+
+An earlier version of this table applied the reordering above to the pads as well (columns 8–15 on pads 13, 12, 1, 0, 21,
+20, 19, 18). That is wrong: on the keyboard, I, O, P, [, ], \ then read as columns 15, 14, 13, 12, 8, 9. Hypothesis: the
+`kscan` block reports columns 8–15 in its status word in a different bit order than its pin list, and the table undoes that.
+The M2 test (2026-11-13) only covered keys in columns 0–7.
 
 Rows 0–6 are pads 38, 37, 34, 32, 31, 30, 29. **Scan direction (confirmed 2026-11-13):** pull all lines up (pad pull mode 3),
 drive one column low at a time and read the rows; a pressed key reads low.
 
-**Debounce.** `0x130223BA` walks all 112 (`0x70`) key indices: a press is reported at once, a release only after a countdown of
-`0x28`, `0x30`, `0x38` or `0x40` ticks, chosen by the setting byte `0x2000C1EE`. It then calls the key handler
-`0x3000800A(key index, pressed)`. The tick rate is not known yet.
+**Debounce.** `0x130223BA` walks all 112 (`0x70`) key indices: a press is reported at once, a release only after a countdown
+(per key at `0x2001B524[index]`; the debounced state is at `0x2001B4B4[index]`). It then calls the key handler `0x3000800A(key index, pressed)`. Details (disassembly at
+`0x130223FA`–`0x13022480`, checked 2026-11-13):
+
+- On the scan that first sees a key closed, the countdown is set to `0x28`, `0x30`, `0x38` or `0x40` ticks for setting
+  values 0, 1, 2 and 3 of `0x2000C1EE` (the backup has 1). On **every later scan** that sees the key still closed, it is
+  reloaded with `0x38`, whatever the setting. So for any key held longer than one tick the release delay is `0x38` ticks.
+- It counts down once per tick while the key reads open; the release is reported when it reaches 0.
+- **Tick (hypothesis):** the main loop `0x1302C7AE` calls the debounce when its time function `0x30006EF4` has advanced by more
+  than `0x7C` since the last call (at `0x1302D2F6`). The same loop compares against `0x3E6` elsewhere. If the unit is
+  microseconds, the tick is 125 µs (8 kHz), and `0x38` ticks are 7 ms. Our firmware uses 7 ms.
 
 **Keymap.** `0x3000800A` remembers the active layer at press time per key (`0x2001B402[key]`, so the release uses the same
 layer), and reads the entry from one of four layer tables through the pointer table `0x130452FC` (RAM `0x200105A0`,
@@ -69,8 +85,27 @@ the 2026-11-13 backup they equal the defaults. Default layer 0 (`.` = none):
   unknown.
 - Row 6 (pad 29) has no entries in any layer. Entries 112–114 (beyond the 7 × 16 matrix) hold Volume Down, Volume Up and Mute,
   perhaps for an encoder or the dongle (hypothesis).
-- Layer 1 is the Fn layer: media keys on F1–F12, PrtSc/ScrLk/Pause on `, . /`, and vendor functions elsewhere. Layers 2 and 3
-  equal layer 0 without the Fn key (purpose unknown, perhaps the macOS mode).
+- Layer 1 is the Fn layer (below). Layers 2 and 3 equal layer 0 without the Fn key (purpose unknown, perhaps the macOS mode).
+
+Default layer 1 (Fn). Consumer usages are written `c` + hex; `vXX` is vendor function `XX` (argument 0 unless shown); `.` =
+none. Entries that equal layer 0 are kept as they are, so Fn+letter types the letter:
+
+| Row \ col | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | *v33* | Bri- `c070` | Bri+ `c06F` | `c223` | `c18A` | `c192` | `c183` | Prev `c0B6` | Play `c0CD` | Next `c0B5` | Mute `c0E2` | Vol- `c0EA` | Vol+ `c0E9` | *v2F* | *v31* | *v2D* |
+| 1 | \` | *v34* | *v35* | *v36* | *v37* | *v38* | 6 | 7 | 8 | 9 | 0 | *v1E* | *v1D* | *v09* | *v30* | *v32* |
+| 2 | Tab | Q | W | E | R | T | Y | U | I | O | P | *v20* | *v1F* | *v0A* | . | *v2A* |
+| 3 | Caps | *v3B* | *v3B,1* | D | F | G | H | J | K | L | *v19* | *v1B* | *v51* | *v0C* | *v50* | *v4F* |
+| 4 | *v52* | *ISO \\* | Z | X | C | V | B | N | M | PrtSc | ScrLk | Pause | *Ro* | *v18* | *v0E* | . |
+| 5 | LCtrl | *v3C* | LAlt | . | . | *v39* | . | . | . | RAlt | . | App | RCtrl | *v11* | *v0F* | *v10* |
+| 6 | . | . | . | . | . | . | . | . | . | . | . | . | . | . | . | . |
+
+- The consumer usages on F3–F6 are AC Home (`0x223`), AL Email Reader (`0x18A`), AL Calculator (`0x192`) and AL Consumer
+  Control Configuration (`0x183`, usually the media player).
+- The vendor functions are not decoded. Guesses from their positions (hypotheses): `v33` on Esc is the factory reset (hold
+  Fn+Esc); `v34`–`v38` on 1–5 select the connection; `v3C` on LGui is the Windows-key lock; the arrow, Ins/Home/PgUp and
+  Del/End/PgDn functions control the lighting. Our firmware ignores all of them.
+- The Fn key's own position (5,10) is empty in layer 1.
 
 ## Vendor layout table
 

@@ -618,15 +618,73 @@ Approved by the user (all steps of the handover plan); cable secured.
 - **22:20:31, way back without `JP1`:** `loader`, then `restore --range 0x2000:0x78000 --yes --reboot`. 11 sectors rewritten;
   bank A verified equal to the backup (SHA-256 `75602b08…`). Vendor 1.13 boots (`Ctrl 87`, `bcdDevice 1.13`, high speed).
 
+## 2026-11-13 (cont., 22:35–) – M3 firmware (offline) and the vendor debounce
+
+Nothing was sent to the keyboard.
+
+- **Vendor debounce, from the disassembly** ([layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)):
+  - `0x130223BA` reports a press at once.
+  - On the first closed scan it sets the release countdown from the setting `0x2000C1EE` (`0x28`/`0x30`/`0x38`/`0x40`; the
+    backup has 1 = `0x30`). On every later closed scan it reloads `0x38`, so the setting only matters for one-tick presses.
+  - The main loop `0x1302C7AE` runs it when its time function `0x30006EF4` has advanced by more than `0x7C`. Hypothesis: the
+    unit is microseconds, so the tick is 125 µs and the release delay 7 ms.
+- **Default Fn layer transcribed** ([layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)): consumer usages on
+  F1–F12, PrtSc/ScrLk/Pause on `, . /`, and 34 vendor-function entries (not decoded).
+- **M3 firmware** ([firmware/README.md](../firmware/README.md#behaviour-of-m3)), built (48 KiB) and passing the emulator smoke
+  test. The emulator has no eFuse, so it only covers the full-speed fallback.
+  - Scan: columns drive, rows read; press at once, release after 7 ms.
+  - Keymap: layers 0 and 1, with the action chosen at press time.
+  - USB: a boot keyboard (interface 0); NKRO bitmap and consumer control with report IDs (interface 1); the CDC console.
+    NKRO is used unless the host selects the boot protocol or the console says `nkro off`.
+  - Start-up: 160 MHz and high speed, with a full-speed fallback.
+  - Remote wake-up offered.
+  - Interrupt `bInterval` clamped to 1–16, valid at both speeds (the CDC notification endpoint asked for 255). HID polls every
+    125 µs at high speed.
+  - If the host enumerates at full speed although high speed was offered, the session is rebuilt with full-speed descriptors
+    (found in review: the descriptors are built before the speed is known).
+  - Console lines up to 512 bytes; the key event log is off by default; the `hs` command is gone.
+- The layer and report logic was checked on the host with a throwaway harness: Fn layer, the layer kept per key, consumer
+  fallback, 6-key rollover against NKRO. The report descriptor was checked with `hid-tools`: report 1 is 30 bytes, report 2
+  is 3 bytes.
+
+## 2026-11-13 (cont., 22:50–23:20) – M3 on the keyboard; vendor `0xF0` confirmed; column pads corrected
+
+Approved by the user; cable secured. The keyboard was assembled; `JP1` was not used.
+
+- **22:55, vendor `0xF0` from the host:** `sudo tools/vendor-loader.py` (new) sent the 64-byte report `F0 00 …` to interface 1
+  of fw 1.13. `a700:0002` appeared within a second. So the vendor → loader step needs no clip either.
+- **22:55:35, M3 0.1 into bank A** (`xloader.py write … --yes --reboot`, SHA-256 `9856c7f5…`):
+  - Linux: `new high-speed USB device`, two HID keyboards (interfaces 0 and 1), `ttyACM0`, no descriptor warnings;
+  - `lsusb -v`: EP 1 IN (8 bytes) and EP 2 IN (32 bytes) with bInterval 1, CDC EP 3 IN bInterval 16, bulk EP 7 OUT / EP 4 IN
+    with 512 bytes, Remote Wakeup;
+  - console: the 160 MHz switch at start-up worked; HID in report protocol with NKRO; rows idle `0x7f`; boot mode 0 after the
+    `download`.
+- **Wrong column pads for key-index columns 8–15:** the user's key test, with the key event log, showed I, O, P, [, ], \ as
+  columns 15, 14, 13, 12, 8, 9 (likewise on every row), and Fn landed on Left. Key-index column *c* is the *c*-th pad of the
+  vendor's `kscan` pin list (16, 11, 10, 14, 15, 26, 27, 28, **18, 19, 20, 21, 13, 12, 1, 0**). The column reordering table at
+  `0x2000C204` must not be applied to the pads (hypothesis: it undoes the order in which the `kscan` block reports columns
+  8–15). The M2 test had only covered columns 0–7. Fixed in the firmware, `tools/c87-keymap.py`,
+  [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13) and [hardware.md](hardware.md).
+- **23:13, M3 0.2 written without `JP1`:** `c87-console.py loader`, then `xloader.py write … --yes --reboot` (SHA-256
+  `d8b8ea70…`). The whole cycle took about 3 s.
+- **M3 0.2 key test (user, with a 5-minute key log):**
+  - all keys tried typed correctly: 335 presses on 76 positions, none on an empty or vendor-function entry;
+  - Fn+F10/F11/F12 (mute, volume) showed the GNOME OSD; Fn+, (PrtSc) opened the screenshot tool;
+  - 8 keys held at once (`a s d f j k l ;`) all appeared, so NKRO works;
+  - the user found it responsive, with no double or lost presses.
+
+  Not covered yet: F5–F9 (no press in either log after the fix), the other Fn functions, the boot protocol (BIOS), remote
+  wake-up, the full-speed fallback, and battery charging.
+
 ## Open questions
 
 Highest priority first:
 
-1. **M3:** the full keymap with the Fn layer, column-driven scan only, high speed at start-up. Then RMK (M4).
-   Open: whether the vendor firmware's HID `0xF0` also works from the host (it would make even the vendor → ours step
-   clip-free); whether boot mode survives `RST`.
-2. **Key matrix, the rest:** which side drives and the diode direction (can be tested by our own firmware, see the plan);
-   the `kscan` register layout; whether row 6 and key indices 112–114 are used.
+1. **M3 works as a daily keyboard over USB** (2026-11-13). Still to test: F5–F9, remote wake-up, the boot protocol in a BIOS,
+   the full-speed fallback, and whether the battery charges under our firmware. Then RMK (M4).
+   Open: whether boot mode survives `RST`.
+2. **Key matrix, the rest:** the `kscan` register layout; whether row 6 and key indices 112–114 are used; the unit of the
+   vendor's time function `0x30006EF4` (the debounce tick). The vendor functions in layer 1 (`0x50` entries) are not decoded.
 3. **Flash:** the JEDEC ID and the original write-protect state (`download` clears the protect bits, non-volatile). The total size
    is at least 1 MiB.
 4. **USB:** the meaning of `0xB220000C` = `0x47` and of GCCFG bit 23 on this core; the FIFO RAM size (`GHWCFG3`).

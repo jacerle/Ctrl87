@@ -8,10 +8,14 @@ use embassy_usb::driver::{
 use embassy_usb_synopsys_otg::otg_v1::{Otg, vals};
 use embassy_usb_synopsys_otg::{Bus as OtgBus, Driver as OtgDriver};
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// OUT packets received on non-control endpoints since start (diagnostics for the console).
 pub static RX_PACKETS: AtomicU32 = AtomicU32::new(0);
+/// The host enumerated the device at full speed although high speed was offered (a full-speed hub, dock or KVM). The
+/// descriptors were built for high speed (512-byte bulk packets are invalid at full speed), so the session has to be
+/// rebuilt for full speed.
+pub static FULL_SPEED_LINK: AtomicBool = AtomicBool::new(false);
 
 pub struct Driver<'d> {
     inner: OtgDriver<'d>,
@@ -24,6 +28,17 @@ impl<'d> Driver<'d> {
     /// clock at 30 MHz or more, so it is only offered after the switch to 160 MHz.
     pub fn new(inner: OtgDriver<'d>, regs: Otg, high_speed: bool) -> Self {
         Self { inner, regs, high_speed }
+    }
+
+    /// `embassy-usb` writes the interval it is given into bInterval unchanged, which is right for full speed only.
+    /// At high speed, an interrupt endpoint polls every 2^(bInterval-1) microframes of 125 µs, with bInterval 1–16
+    /// (the CDC notification endpoint asks for 255, which is invalid there). Clamping to 1–16 gives a value that is
+    /// valid at both speeds: 1 polls every 125 µs at high speed (8 kHz, like the vendor) and every 1 ms at full speed.
+    fn b_interval(&self, ep_type: EndpointType, interval_ms: u8) -> u8 {
+        if !self.high_speed || ep_type != EndpointType::Interrupt {
+            return interval_ms;
+        }
+        interval_ms.clamp(1, 16)
     }
 }
 
@@ -40,6 +55,7 @@ impl<'d> embassy_usb_driver::Driver<'d> for Driver<'d> {
         max_packet_size: u16,
         interval_ms: u8,
     ) -> Result<Self::EndpointOut, EndpointAllocError> {
+        let interval_ms = self.b_interval(ep_type, interval_ms);
         let inner = match ep_addr {
             Some(_) => self.inner.alloc_endpoint_out(ep_type, ep_addr, max_packet_size, interval_ms)?,
             None => {
@@ -64,6 +80,7 @@ impl<'d> embassy_usb_driver::Driver<'d> for Driver<'d> {
         max_packet_size: u16,
         interval_ms: u8,
     ) -> Result<Self::EndpointIn, EndpointAllocError> {
+        let interval_ms = self.b_interval(ep_type, interval_ms);
         if ep_addr.is_some() {
             return self.inner.alloc_endpoint_in(ep_type, ep_addr, max_packet_size, interval_ms);
         }
@@ -119,6 +136,10 @@ impl embassy_usb_driver::Bus for Bus<'_> {
             self.inited = true;
         }
         let event = self.inner.poll().await;
+        // The generic driver returns `Reset` once the speed is known (ENUMDNE).
+        if self.high_speed && matches!(event, Event::Reset) && self.regs.dsts().read().enumspd() != vals::Dspd::HIGH_SPEED {
+            FULL_SPEED_LINK.store(true, Ordering::Relaxed);
+        }
         if first && !self.high_speed {
             // The generic driver programs DCFG (and connects) in its first poll; the host samples the speed only at
             // the bus reset, at least 100 ms after the connect.

@@ -77,10 +77,13 @@ def main():
     fw = open(fw_path, "rb").read()
 
     perm = fw[PERM_OFF:PERM_OFF + ROWS * COLS]
-    print("== electrical columns: key-index column <- kscan column (pad)")
+    # Key-index column c is on the c-th pad of the kscan pin list (confirmed on the keyboard, 2026-11-13). The table
+    # maps the kscan block's reported column bits to key-index columns; hypothesis: the block reports columns 8-15
+    # in a different bit order than its pin list, and the table undoes that.
+    print("== electrical columns: key-index column <- pad (kscan status bit)")
     for col in range(COLS):
         scan = next(s for s in range(COLS) if perm[s] == col)
-        print(f"  col {col:2} <- kscan col {scan:2} (pad {SCAN_COL_PINS[scan]:2})")
+        print(f"  col {col:2} <- pad {SCAN_COL_PINS[col]:2} (status bit {scan:2})")
     for r in range(ROWS):
         if any(perm[r * COLS + c] != r * COLS + (perm[c] & 15) for c in range(COLS)):
             sys.exit(f"unexpected permutation in row {r}")
