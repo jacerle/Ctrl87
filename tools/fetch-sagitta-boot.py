@@ -3,8 +3,8 @@
 
 bootx is NationalChip's public flash tool (Windows build, published on their share
 http://yun.nationalchip.com:10000/l/IF2mba). It embeds a two-stage RAM loader for the Sagitta
-chips in a 32-byte "toob" container. tools/xloader-dump.py uploads that loader to the CTRL87's
-USB boot ROM to read the flash.
+chips in a 32-byte "toob" container. tools/xloader.py uploads that loader to the CTRL87's
+USB boot ROM to read and write the flash.
 
 Vendor files stay in git-ignored work/nationalchip/. Both the zip and the extracted loader are
 pinned by SHA-256. Standard library only.

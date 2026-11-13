@@ -3,3 +3,4 @@
 *.bin
 *.gpr
 *.rep/
+__pycache__/

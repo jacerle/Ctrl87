@@ -1,0 +1,194 @@
+# T-Head vendor extensions (XThead*), RV32 only, for Ghidra's RISC-V language.
+# Encodings were checked against GNU binutils 2.47 (see tools/ghidra-thead/README.md).
+# Semantics follow the T-Head extension specification (github.com/T-head-Semi/thead-extension-spec).
+# All instructions use the custom-0 major opcode 0x0B. riscv.custom.sinc (Ghidra's placeholders for that opcode)
+# is not included by riscv.thead.slaspec, so unknown custom-0 words show up as bad instructions.
+
+define pcodeop th.dcache;
+define pcodeop th.icache;
+define pcodeop th.sync;
+define pcodeop th.ipush;
+define pcodeop th.ipop;
+
+thImm2: op2526 is op2526 { local tmp:$(XLEN) = op2526; export tmp; }
+thImm6: op2025 is op2025 { local tmp:$(XLEN) = op2025; export tmp; }
+thMsb: op2631 is op2631 { local tmp:$(XLEN) = op2631; export tmp; }
+thLsb: op2025 is op2025 { local tmp:$(XLEN) = op2025; export tmp; }
+# Signed 5-bit increment for the loads and stores with base update; the step is imm5 << imm2.
+thSimm5: simm is op2024 [ simm = (op2024 ^ 0x10) - 0x10; ] { local tmp:$(XLEN) = simm; export tmp; }
+# Indexed address rs1 + (rs2 << imm2).
+thIdx: rs1,rs2,thImm2 is rs1 & rs2 & thImm2 { local ea:$(XLEN) = rs1 + (rs2 << thImm2); export ea; }
+
+# ---- XTheadBa / XTheadBb / XTheadBs (funct3 = 1, except th.ext/th.extu) ----
+
+:th.addsl rd,rs1,rs2,thImm2 is op0006=0x0b & funct3=1 & op2731=0x00 & rd & rs1 & rs2 & thImm2
+{
+	rd = rs1 + (rs2 << thImm2);
+}
+
+:th.srri rd,rs1,thImm6 is op0006=0x0b & funct3=1 & op2631=0x04 & rd & rs1 & thImm6
+{
+	local s:$(XLEN) = thImm6 & 0x1f;
+	rd = (rs1 >> s) | (rs1 << ((32 - s) & 0x1f));
+}
+
+:th.ext rd,rs1,thMsb,thLsb is op0006=0x0b & funct3=2 & rd & rs1 & thMsb & thLsb
+{
+	local up:$(XLEN) = 31 - thMsb;
+	rd = (rs1 << up) s>> (up + thLsb);
+}
+
+:th.extu rd,rs1,thMsb,thLsb is op0006=0x0b & funct3=3 & rd & rs1 & thMsb & thLsb
+{
+	local up:$(XLEN) = 31 - thMsb;
+	rd = (rs1 << up) >> (up + thLsb);
+}
+
+:th.ff0 rd,rs1 is op0006=0x0b & funct3=1 & op2031=0x840 & rd & rs1
+{
+	local v:$(XLEN) = ~rs1;
+	rd = lzcount(v);
+}
+
+:th.ff1 rd,rs1 is op0006=0x0b & funct3=1 & op2031=0x860 & rd & rs1
+{
+	local v:$(XLEN) = rs1;
+	rd = lzcount(v);
+}
+
+:th.rev rd,rs1 is op0006=0x0b & funct3=1 & op2031=0x820 & rd & rs1
+{
+	local v:$(XLEN) = rs1;
+	rd = (v >> 24) | ((v >> 8) & 0xff00) | ((v << 8) & 0xff0000) | (v << 24);
+}
+
+:th.tstnbz rd,rs1 is op0006=0x0b & funct3=1 & op2031=0x800 & rd & rs1
+{
+	local v:$(XLEN) = rs1;
+	local b0:$(XLEN) = zext(v[0,8] == 0) * 0xff;
+	local b1:$(XLEN) = zext(v[8,8] == 0) * 0xff00;
+	local b2:$(XLEN) = zext(v[16,8] == 0) * 0xff0000;
+	local b3:$(XLEN) = zext(v[24,8] == 0) * 0xff000000;
+	rd = b0 | b1 | b2 | b3;
+}
+
+:th.tst rd,rs1,thImm6 is op0006=0x0b & funct3=1 & op2631=0x22 & rd & rs1 & thImm6
+{
+	rd = (rs1 >> thImm6) & 1;
+}
+
+# ---- XTheadCondMov ----
+
+:th.mveqz rd,rs1,rs2 is op0006=0x0b & funct3=1 & funct7=0x20 & rd & rs1 & rs2
+{
+	if (rs2 != 0) goto <done>;
+	rd = rs1;
+<done>
+}
+
+:th.mvnez rd,rs1,rs2 is op0006=0x0b & funct3=1 & funct7=0x21 & rd & rs1 & rs2
+{
+	if (rs2 == 0) goto <done>;
+	rd = rs1;
+<done>
+}
+
+# ---- XTheadMac ----
+
+:th.mula rd,rs1,rs2 is op0006=0x0b & funct3=1 & funct7=0x10 & rd & rs1 & rs2
+{
+	rd = rd + rs1 * rs2;
+}
+
+:th.muls rd,rs1,rs2 is op0006=0x0b & funct3=1 & funct7=0x11 & rd & rs1 & rs2
+{
+	rd = rd - rs1 * rs2;
+}
+
+:th.mulah rd,rs1,rs2 is op0006=0x0b & funct3=1 & funct7=0x14 & rd & rs1 & rs2
+{
+	local a:$(XLEN) = sext(rs1:2);
+	local b:$(XLEN) = sext(rs2:2);
+	rd = rd + a * b;
+}
+
+:th.mulsh rd,rs1,rs2 is op0006=0x0b & funct3=1 & funct7=0x15 & rd & rs1 & rs2
+{
+	local a:$(XLEN) = sext(rs1:2);
+	local b:$(XLEN) = sext(rs2:2);
+	rd = rd - a * b;
+}
+
+# ---- XTheadMemIdx: indexed loads (funct3 = 4) and stores (funct3 = 5) ----
+# th.lurX/th.surX zero-extend the 32-bit index first; on RV32 that is the same as th.lrX/th.srX,
+# so both decode to the th.lrX/th.srX names.
+
+:th.lrb rd,thIdx is op0006=0x0b & funct3=4 & (op2731=0x00 | op2731=0x02) & rd & thIdx { rd = sext(*[ram]:1 thIdx); }
+:th.lrbu rd,thIdx is op0006=0x0b & funct3=4 & (op2731=0x10 | op2731=0x12) & rd & thIdx { rd = zext(*[ram]:1 thIdx); }
+:th.lrh rd,thIdx is op0006=0x0b & funct3=4 & (op2731=0x04 | op2731=0x06) & rd & thIdx { rd = sext(*[ram]:2 thIdx); }
+:th.lrhu rd,thIdx is op0006=0x0b & funct3=4 & (op2731=0x14 | op2731=0x16) & rd & thIdx { rd = zext(*[ram]:2 thIdx); }
+:th.lrw rd,thIdx is op0006=0x0b & funct3=4 & (op2731=0x08 | op2731=0x0a) & rd & thIdx { rd = *[ram]:4 thIdx; }
+
+:th.srb rd,thIdx is op0006=0x0b & funct3=5 & (op2731=0x00 | op2731=0x02) & rd & thIdx { *[ram]:1 thIdx = rd:1; }
+:th.srh rd,thIdx is op0006=0x0b & funct3=5 & (op2731=0x04 | op2731=0x06) & rd & thIdx { *[ram]:2 thIdx = rd:2; }
+:th.srw rd,thIdx is op0006=0x0b & funct3=5 & (op2731=0x08 | op2731=0x0a) & rd & thIdx { *[ram]:4 thIdx = rd; }
+
+# ---- XTheadMemIdx with base update. "ia": access, then rs1 += imm5 << imm2. "ib": update first, then access. ----
+
+:th.lbia rd,(rs1),thSimm5,thImm2 is op0006=0x0b & funct3=4 & op2731=0x03 & rd & rs1 & thSimm5 & thImm2
+{ local ea:$(XLEN) = rs1; rs1 = rs1 + (thSimm5 << thImm2); rd = sext(*[ram]:1 ea); }
+:th.lbib rd,(rs1),thSimm5,thImm2 is op0006=0x0b & funct3=4 & op2731=0x01 & rd & rs1 & thSimm5 & thImm2
+{ local ea:$(XLEN) = rs1 + (thSimm5 << thImm2); rs1 = ea; rd = sext(*[ram]:1 ea); }
+:th.lbuia rd,(rs1),thSimm5,thImm2 is op0006=0x0b & funct3=4 & op2731=0x13 & rd & rs1 & thSimm5 & thImm2
+{ local ea:$(XLEN) = rs1; rs1 = rs1 + (thSimm5 << thImm2); rd = zext(*[ram]:1 ea); }
+:th.lbuib rd,(rs1),thSimm5,thImm2 is op0006=0x0b & funct3=4 & op2731=0x11 & rd & rs1 & thSimm5 & thImm2
+{ local ea:$(XLEN) = rs1 + (thSimm5 << thImm2); rs1 = ea; rd = zext(*[ram]:1 ea); }
+:th.lhia rd,(rs1),thSimm5,thImm2 is op0006=0x0b & funct3=4 & op2731=0x07 & rd & rs1 & thSimm5 & thImm2
+{ local ea:$(XLEN) = rs1; rs1 = rs1 + (thSimm5 << thImm2); rd = sext(*[ram]:2 ea); }
+:th.lhib rd,(rs1),thSimm5,thImm2 is op0006=0x0b & funct3=4 & op2731=0x05 & rd & rs1 & thSimm5 & thImm2
+{ local ea:$(XLEN) = rs1 + (thSimm5 << thImm2); rs1 = ea; rd = sext(*[ram]:2 ea); }
+:th.lhuia rd,(rs1),thSimm5,thImm2 is op0006=0x0b & funct3=4 & op2731=0x17 & rd & rs1 & thSimm5 & thImm2
+{ local ea:$(XLEN) = rs1; rs1 = rs1 + (thSimm5 << thImm2); rd = zext(*[ram]:2 ea); }
+:th.lhuib rd,(rs1),thSimm5,thImm2 is op0006=0x0b & funct3=4 & op2731=0x15 & rd & rs1 & thSimm5 & thImm2
+{ local ea:$(XLEN) = rs1 + (thSimm5 << thImm2); rs1 = ea; rd = zext(*[ram]:2 ea); }
+:th.lwia rd,(rs1),thSimm5,thImm2 is op0006=0x0b & funct3=4 & op2731=0x0b & rd & rs1 & thSimm5 & thImm2
+{ local ea:$(XLEN) = rs1; rs1 = rs1 + (thSimm5 << thImm2); rd = *[ram]:4 ea; }
+:th.lwib rd,(rs1),thSimm5,thImm2 is op0006=0x0b & funct3=4 & op2731=0x09 & rd & rs1 & thSimm5 & thImm2
+{ local ea:$(XLEN) = rs1 + (thSimm5 << thImm2); rs1 = ea; rd = *[ram]:4 ea; }
+
+:th.sbia rd,(rs1),thSimm5,thImm2 is op0006=0x0b & funct3=5 & op2731=0x03 & rd & rs1 & thSimm5 & thImm2
+{ *[ram]:1 rs1 = rd:1; rs1 = rs1 + (thSimm5 << thImm2); }
+:th.sbib rd,(rs1),thSimm5,thImm2 is op0006=0x0b & funct3=5 & op2731=0x01 & rd & rs1 & thSimm5 & thImm2
+{ rs1 = rs1 + (thSimm5 << thImm2); *[ram]:1 rs1 = rd:1; }
+:th.shia rd,(rs1),thSimm5,thImm2 is op0006=0x0b & funct3=5 & op2731=0x07 & rd & rs1 & thSimm5 & thImm2
+{ *[ram]:2 rs1 = rd:2; rs1 = rs1 + (thSimm5 << thImm2); }
+:th.shib rd,(rs1),thSimm5,thImm2 is op0006=0x0b & funct3=5 & op2731=0x05 & rd & rs1 & thSimm5 & thImm2
+{ rs1 = rs1 + (thSimm5 << thImm2); *[ram]:2 rs1 = rd:2; }
+:th.swia rd,(rs1),thSimm5,thImm2 is op0006=0x0b & funct3=5 & op2731=0x0b & rd & rs1 & thSimm5 & thImm2
+{ *[ram]:4 rs1 = rd; rs1 = rs1 + (thSimm5 << thImm2); }
+:th.swib rd,(rs1),thSimm5,thImm2 is op0006=0x0b & funct3=5 & op2731=0x09 & rd & rs1 & thSimm5 & thImm2
+{ rs1 = rs1 + (thSimm5 << thImm2); *[ram]:4 rs1 = rd; }
+
+# ---- XTheadMemPair: rd and rs2 <-> rs1 + (imm2 << 3) ----
+
+:th.lwd rd,rs2,(rs1),thImm2,3 is op0006=0x0b & funct3=4 & op2731=0x1c & rd & rs2 & rs1 & thImm2
+{ local ea:$(XLEN) = rs1 + (thImm2 << 3); local lo:4 = *[ram]:4 ea; local hi:4 = *[ram]:4 (ea + 4); rd = lo; rs2 = hi; }
+:th.swd rd,rs2,(rs1),thImm2,3 is op0006=0x0b & funct3=5 & op2731=0x1c & rd & rs2 & rs1 & thImm2
+{ local ea:$(XLEN) = rs1 + (thImm2 << 3); *[ram]:4 ea = rd; *[ram]:4 (ea + 4) = rs2; }
+
+# ---- XTheadCmo / XTheadSync / XTheadInt (funct3 = 0, rd = 0) ----
+
+:th.dcache.call is op0006=0x0b & funct3=0 & op0711=0 & op1531=0x0020 { th.dcache(1:1); }
+:th.dcache.iall is op0006=0x0b & funct3=0 & op0711=0 & op1531=0x0040 { th.dcache(2:1); }
+:th.dcache.ciall is op0006=0x0b & funct3=0 & op0711=0 & op1531=0x0060 { th.dcache(3:1); }
+:th.dcache.cpa rs1 is op0006=0x0b & funct3=0 & op0711=0 & op2031=0x029 & rs1 { th.dcache(9:1, rs1); }
+:th.dcache.ipa rs1 is op0006=0x0b & funct3=0 & op0711=0 & op2031=0x02a & rs1 { th.dcache(10:1, rs1); }
+:th.dcache.cipa rs1 is op0006=0x0b & funct3=0 & op0711=0 & op2031=0x02b & rs1 { th.dcache(11:1, rs1); }
+:th.icache.iall is op0006=0x0b & funct3=0 & op0711=0 & op1531=0x0200 { th.icache(16:1); }
+:th.icache.ialls is op0006=0x0b & funct3=0 & op0711=0 & op1531=0x0220 { th.icache(17:1); }
+:th.sync is op0006=0x0b & funct3=0 & op0711=0 & op1531=0x0300 { th.sync(0:1); }
+:th.sync.s is op0006=0x0b & funct3=0 & op0711=0 & op1531=0x0320 { th.sync(1:1); }
+# Interrupt entry/exit: th.ipush saves the caller-saved registers on the stack;
+# th.ipop restores them and returns from the interrupt like mret.
+:th.ipush is op0006=0x0b & funct3=0 & op0711=0 & op1531=0x0080 { th.ipush(); }
+:th.ipop is op0006=0x0b & funct3=0 & op0711=0 & op1531=0x00a0 { th.ipop(); return [mepc]; }

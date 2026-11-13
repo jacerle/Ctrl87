@@ -1,0 +1,131 @@
+# The subset of the RISC-V "P" (packed SIMD/DSP) extension, draft 0.9.x, that the CTRL87 firmware uses.
+# Major opcode OP-P = 0x77. Ghidra's own riscv.rv32p.sinc decodes these under opcode 0x3F, reads the sub-opcode
+# of one-operand instructions from the wrong field, and leaves most of them unimplemented, so riscv.thead.slaspec
+# does not include it.
+# On RV32, the 64-bit instructions use an even/odd register pair: rd (low word) and rd+1 (high word).
+# Each encoding here was identified from its funct7/funct3 and its use in the firmware (docs/analysis-log.md).
+
+# Register pairs x[n+1]:x[n] (n even) as 8-byte registers over Ghidra's x registers (4 bytes each, from offset 0x2000).
+define register offset=0x2000 size=8 [ zero_ra sp_gp tp_t0 t1_t2 s0_s1 a0_a1 a2_a3 a4_a5
+                                       a6_a7 s2_s3 s4_s5 s6_s7 s8_s9 s10_s11 t3_t4 t5_t6 ];
+# Pair operands: only even register numbers decode.
+rdP: "zero_ra" is op0711=0 { export zero_ra; }
+rdP: "sp_gp" is op0711=2 { export sp_gp; }
+rdP: "tp_t0" is op0711=4 { export tp_t0; }
+rdP: "t1_t2" is op0711=6 { export t1_t2; }
+rdP: "s0_s1" is op0711=8 { export s0_s1; }
+rdP: "a0_a1" is op0711=10 { export a0_a1; }
+rdP: "a2_a3" is op0711=12 { export a2_a3; }
+rdP: "a4_a5" is op0711=14 { export a4_a5; }
+rdP: "a6_a7" is op0711=16 { export a6_a7; }
+rdP: "s2_s3" is op0711=18 { export s2_s3; }
+rdP: "s4_s5" is op0711=20 { export s4_s5; }
+rdP: "s6_s7" is op0711=22 { export s6_s7; }
+rdP: "s8_s9" is op0711=24 { export s8_s9; }
+rdP: "s10_s11" is op0711=26 { export s10_s11; }
+rdP: "t3_t4" is op0711=28 { export t3_t4; }
+rdP: "t5_t6" is op0711=30 { export t5_t6; }
+rs1P: "zero_ra" is op1519=0 { export zero_ra; }
+rs1P: "sp_gp" is op1519=2 { export sp_gp; }
+rs1P: "tp_t0" is op1519=4 { export tp_t0; }
+rs1P: "t1_t2" is op1519=6 { export t1_t2; }
+rs1P: "s0_s1" is op1519=8 { export s0_s1; }
+rs1P: "a0_a1" is op1519=10 { export a0_a1; }
+rs1P: "a2_a3" is op1519=12 { export a2_a3; }
+rs1P: "a4_a5" is op1519=14 { export a4_a5; }
+rs1P: "a6_a7" is op1519=16 { export a6_a7; }
+rs1P: "s2_s3" is op1519=18 { export s2_s3; }
+rs1P: "s4_s5" is op1519=20 { export s4_s5; }
+rs1P: "s6_s7" is op1519=22 { export s6_s7; }
+rs1P: "s8_s9" is op1519=24 { export s8_s9; }
+rs1P: "s10_s11" is op1519=26 { export s10_s11; }
+rs1P: "t3_t4" is op1519=28 { export t3_t4; }
+rs1P: "t5_t6" is op1519=30 { export t5_t6; }
+rs2P: "zero_ra" is op2024=0 { export zero_ra; }
+rs2P: "sp_gp" is op2024=2 { export sp_gp; }
+rs2P: "tp_t0" is op2024=4 { export tp_t0; }
+rs2P: "t1_t2" is op2024=6 { export t1_t2; }
+rs2P: "s0_s1" is op2024=8 { export s0_s1; }
+rs2P: "a0_a1" is op2024=10 { export a0_a1; }
+rs2P: "a2_a3" is op2024=12 { export a2_a3; }
+rs2P: "a4_a5" is op2024=14 { export a4_a5; }
+rs2P: "a6_a7" is op2024=16 { export a6_a7; }
+rs2P: "s2_s3" is op2024=18 { export s2_s3; }
+rs2P: "s4_s5" is op2024=20 { export s4_s5; }
+rs2P: "s6_s7" is op2024=22 { export s6_s7; }
+rs2P: "s8_s9" is op2024=24 { export s8_s9; }
+rs2P: "s10_s11" is op2024=26 { export s10_s11; }
+rs2P: "t3_t4" is op2024=28 { export t3_t4; }
+rs2P: "t5_t6" is op2024=30 { export t5_t6; }
+
+pImm5: op2024 is op2024 { local tmp:$(XLEN) = op2024; export tmp; }
+pImm3: op2022 is op2022 { local tmp:$(XLEN) = op2022; export tmp; }
+
+# add64 rd, rs1, rs2: pair(rd) = pair(rs1) + pair(rs2)
+:add64 rdP,rs1P,rs2P is op0006=0x77 & funct3=1 & funct7=0x60 & rdP & rs1P & rs2P
+{
+	rdP = rs1P + rs2P;
+}
+
+# sub64 rd, rs1, rs2: pair(rd) = pair(rs1) - pair(rs2)
+:sub64 rdP,rs1P,rs2P is op0006=0x77 & funct3=1 & funct7=0x61 & rdP & rs1P & rs2P
+{
+	rdP = rs1P - rs2P;
+}
+
+# mulr64 rd, rs1, rs2: pair(rd) = rs1 * rs2 (unsigned 32 x 32 -> 64)
+:mulr64 rdP,rs1,rs2 is op0006=0x77 & funct3=1 & funct7=0x78 & rdP & rs1 & rs2
+{
+	rdP = zext(rs1) * zext(rs2);
+}
+
+# umar64 rd, rs1, rs2: pair(rd) += rs1 * rs2 (unsigned)
+:umar64 rdP,rs1,rs2 is op0006=0x77 & funct3=1 & funct7=0x52 & rdP & rs1 & rs2
+{
+	rdP = rdP + zext(rs1) * zext(rs2);
+}
+
+# minw rd, rs1, rs2: signed 32-bit minimum
+:minw rd,rs1,rs2 is op0006=0x77 & funct3=0 & funct7=0x78 & rd & rs1 & rs2
+{
+	local a:$(XLEN) = rs1;
+	local b:$(XLEN) = rs2;
+	rd = b;
+	if (b s<= a) goto <done>;
+	rd = a;
+<done>
+}
+
+# wexti rd, rs1, imm5: rd = bits [imm5+31:imm5] of pair(rs1)
+:wexti rd,rs1P,pImm5 is op0006=0x77 & funct3=0 & funct7=0x6f & rd & rs1P & pImm5
+{
+	local v:8 = rs1P >> pImm5;
+	rd = v:4;
+}
+
+# insb rd, rs1, imm3: byte imm3 of rd = byte 0 of rs1 (RV32: imm3 < 4)
+:insb rd,rs1,pImm3 is op0006=0x77 & funct3=0 & funct7=0x56 & op2324=0 & rd & rs1 & pImm3
+{
+	local sh:$(XLEN) = pImm3 * 8;
+	rd = (rd & ~(0xff << sh)) | ((rs1 & 0xff) << sh);
+}
+
+# swap8 rd, rs1: swap the two bytes of each halfword
+:swap8 rd,rs1 is op0006=0x77 & funct3=0 & funct7=0x56 & op2024=0x18 & rd & rs1
+{
+	local v:$(XLEN) = rs1;
+	rd = ((v >> 8) & 0x00ff00ff) | ((v << 8) & 0xff00ff00);
+}
+
+# clz32 rd, rs1: count leading zeros
+:clz32 rd,rs1 is op0006=0x77 & funct3=0 & funct7=0x57 & op2024=0x19 & rd & rs1
+{
+	local v:$(XLEN) = rs1;
+	rd = lzcount(v);
+}
+
+# pkbb16 rd, rs1, rs2: rd = {rs1[15:0], rs2[15:0]}
+:pkbb16 rd,rs1,rs2 is op0006=0x77 & funct3=1 & funct7=0x07 & rd & rs1 & rs2
+{
+	rd = (rs1 << 16) | (rs2 & 0xffff);
+}

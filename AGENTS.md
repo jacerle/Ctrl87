@@ -47,6 +47,8 @@ The keyboard is the user's daily driver, and recovery paths are not yet proven.
 
 - Ghidra 12.2 + Temurin JDK 25 live in `~/.local/share/ghidra-tools`. Use `tools/run-ghidra.sh`
   and `tools/fetch-vendor-firmware.sh` (see [tools/README.md](tools/README.md)).
+- The Ghidra project needs the language `RISCV:LE:32:thead` (T-Head XThead + P subset). Install it once per
+  Ghidra installation with `tools/ghidra-thead/install.sh`; test it with `python3 tools/ghidra-thead/test_lang.py`.
 - Python 3 is available (standard library only on the host; use a venv for extra packages).
 - Serial access (`/dev/ttyUSB*`) needs the `dialout` group; see `tools/uart-listen.py`.
 

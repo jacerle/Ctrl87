@@ -314,23 +314,177 @@ back to stock therefore needs a **hardware flash dump before any custom flashing
   - The earlier "8 KiB boot stage" is really a 4 KiB bootloader plus 4 KiB `bootenv`.
   - The OTA writes the inactive bank, as the Sagitta SDK describes. The factory firmware is still present in bank A.
 
+## 2026-11-13 (cont.) – write path and bootloader, offline
+
+- Backup: `flash-1.bin` copied to `~/Documents/ctrl87-backup/` (SHA-256 checked).
+- New tool `tools/rv-disasm.sh`: GNU binutils 2.47 for RISC-V in a podman container, with `-march` including the XThead
+  extensions. It decodes the `th.*` instructions where Ghidra stops at `custom0`. The flatpak LLVM has no RISC-V target.
+- **Stage-2 command table** at `0x1000FA70` (28-byte entries): `download` → `0x1000B262` → `0x1000AF2C(flash 0)`, `dump` →
+  `0x1000AF1E` → `0x1000AC96(flash 0)`. The table's short help texts for the two are swapped. The earlier candidates
+  `0x1000A5C0`/`0x1000A77A` are the `serialdown` paths (they frame with `~sta~`/`~fin~`).
+- **`download` (`0x1000AF2C`)**, confirmed by disassembly:
+  1. Probe the flash, unlock write protection (`ops+72`), and check the size (`ops+56`, type 3).
+  2. Erase the whole range (`0x1000953C`: start rounded down, end up to 4 KiB; `D8` for aligned 64 KiB, else `20`).
+  3. Send `READY`. Then per 8 KiB block: `START`, receive, program, `FINSH`. On a program error, send `ERROR`.
+  4. Compare the host's CRC-32 with the CRC of the received data. On success, write 0 to `0xB0700008`.
+
+  bootx's host side (`dev_process_stage2_cmd_download`) matches. The shell loop (`0x1000AB3C`) answers every command with
+  `SUCC`, or `FAIL` + length + reason, and then waits for the next one.
+- The write-protect unlock (`0x100068F4`) is a read-modify-write of SR1/SR2 with per-vendor masks. It is non-volatile, and
+  it keeps QE.
+- **Bootloader `BINH`** (dump `0x0`–`0x1000`, disassembled at `0x10000000`):
+  - `BINH` has a 24-byte header and a CRC-32 over `0x18`–`0xFFB` at `0xFFC`. `BENV` has a CRC-32 over `0x000`–`0xFFB` at `0xFFC`.
+    Both were confirmed by computation.
+  - At boot it sets the flash QE bit if clear, and configures quad XIP (`EB`).
+  - It checks `BENV` and both banks. A bank needs `ABIN` magic, header CRC and payload CRC; there is no chip-ID or signature check.
+  - It boots the valid bank with the higher `bin_boot_ver` (`0x24`); a tie goes to A. It copies `hdr[0x1C]` bytes from the bank
+    start to `0x10002000`, stores the bank offset at `0x10002038`, and jumps to `hdr[0x14]`.
+  - With a bad `BENV` or no valid bank, it hangs. There is no recovery mode.
+
+  Details: [flash-map.md](flash-map.md#boot-flow-bootloader-binh-confirmed-by-disassembly-2026-11-13).
+- **Correction:** the copied block starts with the `ABIN` header, so the app runs with its header at `0x10002000` and its
+  payload at `0x10002040`.
+  - Disassembling bank B that way shows `hdr[0x14]` = `0x10002180` is the real reset handler.
+  - That handler sets `gp = 0x2000E1E0`, `sp = 0x20027F00`, `mtvt = 0x10002040`.
+  - The Ghidra project `work/ghidra` (payload at `0x10002000`) is therefore `0x40` low for all code addresses. Earlier notes
+    are left as they are; [hardware.md](hardware.md#memory-map) explains the conversion.
+- **Tool:** `tools/xloader-dump.py` renamed to `tools/xloader.py`. It has new `write` and `restore` modes:
+  - Only 4 KiB-aligned ranges are accepted, and `0x0`–`0x2000` is refused without `--allow-boot-area`.
+  - Both modes read back and compare.
+  - `restore` rewrites only differing sectors.
+
+  `tools/test_xloader.py` tests them against a simulated stage 2 that has sector-erase and NOR AND-programming semantics.
+
+## 2026-11-13 (cont.) – first writes: sector write and restore through the ROM loader
+
+All steps were approved by the user. The USB cable was secured, and the keyboard was in the ROM loader (`a700:0002`).
+
+- **H3, 19:43:25:** `tools/xloader.py write 0xD0000 work/xloader/test-4k.bin --yes`.
+  - The device erased and programmed the 4 KiB test pattern in 44 ms and accepted the CRC-32 `0x93836BFA` (`SUCC`).
+  - A `dump` in the same session matched byte for byte. This confirms that the stage-2 shell runs several commands per session.
+  - After `BOOT` was released and `RST` tapped, the keyboard enumerated as `36b0:2009`, fw 1.13 (19:44:16).
+- **H4, 19:45:15:** `tools/xloader.py restore work/xloader/flash-1.bin --range 0xD0000:0xD1000 --yes`.
+  - It read the sector, found it different from the backup, rewrote it (`SUCC`) and verified it.
+- **Full dump, 19:46:04:** `work/xloader/flash-3-after-h4.bin`, SHA-256 `6cff51c0…d06735`. It equals the backup except for 60 bytes
+  at `0xF0040`–`0xF007F`, which were all `0xFF` in the backup. That is one new 64-byte record in the settings append-log
+  (`0xF0000`), written by the app between the backup (18:50) and now. Our writes touched only `0xD0000`.
+- **Consequences:**
+  - The `download` protocol as reconstructed works on the hardware.
+  - The way back is verified for sector-sized writes; a whole-bank rewrite uses the same path but has not been exercised.
+  - [safety.md](safety.md) updated.
+
+## 2026-11-13 (cont.) – new Ghidra layout, bank remap traced, first test image built
+
+- **Bank remap traced** (objdump of 1.13 with its header at `0x10002000`):
+  - Early init (`0x3000269A` → `0x3000275C`) calls the getter `0x300096D0`, which returns `0x10002000`.
+  - It reads word `0x38` there (the bank offset that the bootloader stored), divides it by `0x76000`, and calls `0x300027E4`.
+  - `0x300027E4` takes a free entry (of 8) in the remap unit at `0xF0200000`. It writes virtual `0x13002000`, physical
+    `0x13002000` + index × `0x76000`, and size `0x76000`, then sets the entry's enable bit.
+- **Where the code runs:**
+  - The two banks differ from offset `0x4C`, and this code runs before the remap. So `0x3000xxxx` cannot be raw flash.
+    It is where the SRAM copy executes.
+  - `auipc` calls from it land in `0x1300xxxx` (flash code).
+  - The old "fourth window" `0x4D00xxxx` and the `0x2D`/`0xF3` targets were all artefacts of assuming the wrong PC.
+  - Memory map rewritten in [hardware.md](hardware.md#memory-map), including how to convert old addresses.
+- **Ghidra re-imported:**
+  - `tools/run-ghidra.sh --import` now loads the whole update file at `0x13002000`.
+  - `C87Setup.java` maps the SRAM copy at `0x30002000` (code) and at `0x10002000`/`0x20002000` (not executable), and also
+    marks the first `0xC1E0` bytes of the flash view as not executable. Without that, auto-analysis disassembles the same
+    bytes at addresses where their PC-relative targets are wrong. It also derives `gp` from the reset code and creates
+    functions for all 80 vector entries.
+  - Result: 1455 functions. The only flow targets outside mapped memory are mask-ROM routines (`0x4000` page) and one in the
+    bootloader area.
+  - The old project is kept as `work/ghidra-v1-payload`. `C87RodataOffset.java` is removed (its question is answered).
+    `C87StringRefs.java` now also scans `lui`/`addi` pairs, because Ghidra creates no references for them.
+- **Coverage limit:** Ghidra stops flow at XThead instructions (e.g. `th.lrbu` at `0x1302D16A`). The rest of such functions
+  stays undisassembled; for example the code that logs `"ota is running"` at `0x1302D198`. A SLEIGH extension would fix it.
+- **USB descriptors:**
+  - The string table sits at image offset `0xB420` (in the SRAM copy): "Language", `RDMCTMZT`, `Ctrl 87`, `199712170414`, …
+  - The device descriptor is just before it, at `0xB40C`: `36B0:2009`, `bcdDevice 0x0113`.
+  - iProduct `"Ctrl 87"` is at flash image offset `0x4FA44`.
+- **New tool `tools/abin.py`** (with `tools/test_abin.py`): header info, the bootloader's checks, `build` (whole-string
+  replacement, `bin_boot_ver`, CRC recomputation, padding), and `select` (the bootloader's bank choice for a flash image).
+  - On `flash-1.bin` it predicts bank B, as observed.
+  - Built `work/xloader/c87-0113-dev-bankA.bin`: 1.13 with iProduct `C87-dev`, `bin_boot_ver` 2, padded to `0x52000` bytes.
+    Only the two CRCs, `bin_boot_ver` and those 7 bytes differ from the vendor file.
+  - `select --bank-a` predicts that bank A boots with it.
+
+## 2026-11-13 (cont.) – first own image boots from bank A
+
+Approved by the user. The USB cable was secured, and the keyboard was in the ROM loader.
+
+- 20:01:26: `tools/xloader.py write 0x2000 work/xloader/c87-0113-dev-bankA.bin --yes`.
+  - Erase and program of `0x2000`–`0x54000` (`0x52000` bytes, through 64 KiB blocks and 4 KiB sectors) took 2.5 s. `SUCC`.
+  - The read-back matched (SHA-256 `a527ab71…17e176` = the file).
+- `BOOT` released and `RST` tapped. At 20:02:02 the kernel log shows `36b0:2009 Product: C87-dev`, `Manufacturer: RDMCTMZT`,
+  and all HID interfaces (keyboard, mouse, system and consumer control). The user confirmed the keyboard works.
+- **Confirmed by this:**
+  - A whole-bank write through the ROM loader works.
+  - An image we built (patched string, recomputed CRCs) passes the bootloader.
+  - The bootloader picks the bank with the higher `bin_boot_ver` (A: 2 over B: 1).
+  - The app's remap works for bank A: the patched string lies in the flash part, at image offset `0x4FA44`.
+  - The `0x34` field, unchanged here, is not needed for the bank choice.
+- **Way back, 20:03:31 (approved):** `tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000 --yes`.
+  - It found exactly `0x2000`–`0x54000` different, so the app wrote nothing into bank A while it ran from there.
+  - It rewrote that range in 2.5 s and verified all of bank A. The SHA-256 `75602b08…392d79` equals the backup's bank A.
+  - After the reset (20:04:10) the keyboard enumerated as `Ctrl 87`, `bcdDevice 1.13`, booted from bank B again.
+- The restore path is now verified on the keyboard for a single sector and for a whole bank, in both directions.
+
+## 2026-11-13 (cont.) – Ghidra language for T-Head, key matrix, USB base
+
+- **Survey (objdump):** the app uses about 2700 XThead instructions of 33 kinds, led by `th.extu` (757), `th.lrw` (469),
+  `th.lrbu` (226) and `th.mula` (178).
+  - Ghidra's stock language decodes them as `custom0*` placeholders without data flow. For example, `th.extu` became
+    `custom0.rs1`, which never writes `rd`.
+  - The 29 real disassembly stops were almost all opcode `0x77`: the RISC-V P extension, draft 0.9.x. Ghidra's
+    `riscv.rv32p.sinc` uses major opcode `0x3F` and reads one-operand sub-opcodes from bits 19:15 instead of 24:20.
+    Most of its instructions are `unimpl`.
+- **P instructions identified** from funct7/funct3 (same values as Ghidra's table) and their use in the firmware:
+  - `add64`/`sub64` on register pairs, for example `mtimecmp` += delta at `0x1300252C`;
+  - `mulr64` before calls to `__udivdi3`-like helpers;
+  - `umar64`;
+  - `minw` (with `0x7FFFFFFF`);
+  - `wexti` after `li aN+1,0`;
+  - `insb a3,a5,0`: the CLIC `cliccfg` = `(CLICINFO >> 20) & 0x1E`;
+  - `swap8` on a big-endian halfword;
+  - `clz32` in a `31 - clz(x & -x)` pattern;
+  - `pkbb16`.
+- **New language `RISCV:LE:32:thead`** ([tools/ghidra-thead](../tools/ghidra-thead/README.md)):
+  - It adds SLEIGH semantics for XThead (encodings taken from GNU as 2.47) and for the P subset.
+  - It installs next to Ghidra's own files and compiles without conflicts.
+  - `test_lang.py` checks 232 cases: disassembly text and emulated results against Python reference models. All pass.
+    Three deliberately wrong expectations (a value, memory, a disassembly text) are caught.
+- **Re-import with the new language:**
+  - Bad instructions went from 29 to 2; both are overlap conflicts, not unknown encodings.
+  - The early init now decompiles cleanly, including the `insb` and the bank remap call.
+  - `C87PostAnalysis.java` adds 91 functions (1562 in total). These are tail-jump targets, such as `main` at `0x1302C642`
+    ("Keybaord Demo App: %s", entered by `j` from `0x1302F20A`), and pointer-table entries with a stack prologue.
+    The `"ota is running"` code is now in function `0x1302C7AE`.
+- **Address conversion confirmed:** the old DWC2 functions `0x3000660C` and `0x3000E28C` convert to `0x3000664C` and
+  `0x1300E2CC`, which are exactly the functions that the new project finds comparing GSNPSID.
+- **Key matrix** (confirmed by static analysis of 1.13; [hardware.md](hardware.md#key-matrix-from-the-apps-kscan-configuration-fw-113)):
+  - Hardware key-scan block `kscan` at `0xB0800000`, interrupt 45. Init function `0x13032176`; its 20-byte configuration is at
+    `0x130490D0`.
+  - Mode 0 (rows × columns), **7 rows** on pins 38, 37, 34, 32, 31, 30, 29, and **16 columns** on pins 16, 11, 10, 14, 15, 26,
+    27, 28, 18, 19, 20, 21, 13, 12, 1, 0.
+  - The interrupt handler `0x13032020` reports scan code = row × 16 + column to the callback `0x30007C6A`.
+- **Pinmux:** `0xB0910000` + 4·pin (function in bits 2:0; 4 = extended) and `0xB0900000` + 4·pin (extended function).
+  There are 45 pins. Pad configuration is at `0xB0730100` + 4·pin.
+- **USB:** the DWC2 register base is **`0xB2000000`**; both USB start-up paths pass it in their configuration structure.
+  `0xB2100000` is a USB-related control block (`+4` = `0x102`/`0x103` around suspend and resume).
+
 ## Open questions
 
 Highest priority first:
 
-1. **Restore path:** the full flash is dumped and verified. Writing it back uses the same ROM and loader (stage-2 `download`).
-   That path is implemented in bootx but not yet by us, and it is untested. Next: reconstruct `dev_process_stage2_cmd_download`, and decide
-   how to test a write safely (e.g. rewrite an erased sector only, with approval).
-2. **Bootloader analysis:** dumped (2026-11-13). Analyse `BINH` at `0x0` for the bank selection and the exact `ABIN` checks
-   (CRC only? chip ID?).
-3. **Flash:** total size and the exact low-level NOR erase/program register sequence (the
-   primitives call into code we mapped at image offset `0x3B98`/`0x39F6`; trace their register use).
-4. **USB:** DWC2 base address, PHY, FIFO configuration. (The app runs at high speed, confirmed 2026-11-13.)
-5. **Key matrix:** GPIO block, and which pins are rows and columns.
-6. **Peripherals:** GPIO, pinmux, clocks/reset, timers, UART console, SPI/I2C for the display and LEDs, tilt-motor driver.
-7. **Chip identity:** the exact NationalChip part. Read the package marking.
-8. **Ghidra:** add a SLEIGH language for the T-Head XThead custom-0 instructions (now `custom0*`).
-9. **Wishlist-driven hardware questions** (see [wishlist.md](wishlist.md)):
+1. **Key matrix, the rest:** decode the scan-code → logical-key mapping (callback `0x30007C6A`), check the 7 × 16 pins against
+   the PCB, and confirm which side drives.
+2. **Flash:** the JEDEC ID and the original write-protect state (`download` clears the protect bits, non-volatile). The total size
+   is at least 1 MiB.
+3. **USB:** base `0xB2000000` found. Still open: the PHY and `0xB2100000`, the FIFO configuration, and the interrupt number.
+4. **Peripherals:** GPIO (pinmux found), clocks/reset, timers, UART console, SPI/I2C for the display and LEDs, tilt-motor driver.
+5. **Chip identity:** the exact NationalChip part. Read the package marking.
+6. **Wishlist-driven hardware questions** (see [wishlist.md](wishlist.md)):
    - Charger IC (is `U5` `LP5314` the charger?). Can the SoC enable or disable charging, and read a charge-status pin?
    - Battery voltage sensing: which ADC channel, and the divider ratio. Is the NTC (`N` pin) wired to the SoC or only to the charger?
    - CC pull-down resistors on the USB-C port.

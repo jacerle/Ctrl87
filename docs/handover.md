@@ -1,19 +1,64 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-13 (evening). This is a snapshot for picking the work up again. The underlying evidence is
+Last updated 2026-11-13, 20:30 (end of session). This is a snapshot for picking the work up again. The underlying evidence is
 in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in [safety.md](safety.md).
 
 ## Goal of this phase
 
-Get a **verified way back to the vendor firmware** before any custom flashing. The first half is done: the whole
-flash, including the bootloader, has been read out through the chip's mask-ROM USB loader (2026-11-13). The second half
-is to prove that a dump can be **written back** through the same loader.
+The previous phase, a **verified way back to the vendor firmware**, is done (2026-11-13). The whole flash is backed up,
+writes and restores through the mask-ROM loader are tested, and an image we built has booted from bank A.
 
-## State (2026-11-13, evening)
+The current phase: understand enough of the hardware, by static analysis of the vendor app, to **plan a first minimal own
+firmware**: a USB keyboard only, with no wireless, lighting, display or tilt motor.
+
+## Next session: plan
+
+Start here. Everything below is offline (static analysis), so nothing is sent to the keyboard. The keyboard runs vendor
+1.13 from bank B; the flash matches the backup except the app's own settings records.
+
+**Quick start:**
+- `git status`: at the end of 2026-11-13 the session's changes were **staged but not committed**. Review and commit first.
+- Check that the Ghidra language is installed: `ls ~/.local/share/ghidra-tools/ghidra_*_PUBLIC/Ghidra/Processors/RISCV/data/languages/riscv.thead.sla`.
+  If it is missing, run `tools/ghidra-thead/install.sh`, then `python3 tools/ghidra-thead/test_lang.py` (it must end with `fail=0`).
+- The project `work/ghidra` is already imported with that language. Only re-import (`tools/run-ghidra.sh --import`, ~30 s)
+  after changing `C87Setup.java`, `C87PostAnalysis.java` or the language.
+- Decompile: `tools/run-ghidra.sh C87Decompile.java $PWD/work/out/x.c 0x<addr> …`. Strings to code:
+  `C87StringRefs.java`. Callers: `C87Xrefs.java`. objdump as a second opinion: `tools/rv-disasm.sh`.
+
+**Tasks, in order:**
+
+1. **Scan code → logical key.** `kscan` reports scan code = row × 16 + column (7 × 16) to the callback `0x30007C6A`. Decode the
+   table it uses and compare it with the vendor's logical 6 × 21 `index` in [layout.md](layout.md). Result: a key table
+   for our firmware (and RMK's `matrix` / keymap). The configuration structure is at `0x130490D0` and the init function is
+   `0x13032176`; see [hardware.md](hardware.md#key-matrix-from-the-apps-kscan-configuration-fw-113).
+2. **GPIO data registers.** Pinmux is known (`0xB0900000`/`0xB0910000`, pad configuration at `0xB0730100`). Find the GPIO
+   output, input and direction registers. Entry points:
+   - the pin functions next to the pinmux code (`0x1301091C`, `0x13010AB4`, and the other `0x13010xxx` functions with a
+     `pin > 0x2C` check);
+   - the string `"pin%d wakeup unsupported!"` (`0x1301AA26`);
+   - the frequent `lui` bases `0xB4000000`–`0xB4060000` and `0xA0200000`.
+
+   Then: which pins drive the per-key LEDs, the display and the tilt motor (`TC118S`). See [wishlist.md](wishlist.md).
+3. **USB beyond the base.** DWC2 is at `0xB2000000`. Still needed:
+   - the interrupt number: look for the handler in the vector table at `0x10002040`, and for `0x30003354(irq, handler, …)` calls
+     like the one `kscan` uses (irq 45);
+   - the FIFO sizes: writes to GRXFSIZ `+0x24`, GNPTXFSIZ `+0x28` and DIEPTXFn `+0x104`…;
+   - what `0xB2100000` does (PHY/wrapper);
+   - the clock and reset enable before USB start-up: the functions called from the start-up paths `0x13011122` and `0x13028854`.
+4. **Clocks and reset.** `0x30003CCE(id, on)`, `0x30003842`, `0x30003A4E` and `0x30003F54(id)` (which returns a frequency)
+   look like a clock/reset API with peripheral IDs (`0x17` for `kscan`, `0x28`, `0x29`). Map the IDs and the register base.
+5. **Plan the minimal firmware.** With 1–4, decide between a C bring-up based on the Sagitta SDK layout and RMK/Embassy
+   (Rust: `riscv32imac` target plus XThead as plain RV32; USB through `embassy-usb-synopsys-otg`). Write the plan to a new
+   doc. The image must be an `ABIN` in bank A with a higher `bin_boot_ver` (`tools/abin.py`), so vendor 1.13 stays in bank B
+   as a fallback. Every write needs approval and the ROM loader.
+
+Record findings in [hardware.md](hardware.md) and [analysis-log.md](analysis-log.md) as usual, confirmed versus hypothesis.
+
+## State (end of 2026-11-13)
 
 - **Chip:** NationalChip **Sagitta** (confirmed: the boot ROM's `ID` command returns `Sagitta`). The vendor marking is `RDM8312B4`.
 - **Full flash backup:** two identical 1 MiB dumps, `work/xloader/flash-1.bin` and `flash-2.bin` (git-ignored, vendor code).
-  SHA-256 `a569e3d76299732ab596aa2806f75627b0f2f226431dc750a504be640a4f9969`. **Keep a copy outside the repo.**
+  SHA-256 `a569e3d76299732ab596aa2806f75627b0f2f226431dc750a504be640a4f9969`. A copy is in `~/Documents/ctrl87-backup/`.
 - **Flash layout (from the dump):**
   - `0x0`: bootloader (`BINH`).
   - `0x1000`: `BENV`.
@@ -21,22 +66,44 @@ is to prove that a dump can be **written back** through the same loader.
   - `0x78000`: bank B, firmware 1.13 (active).
   - `0xEE000`+: settings.
 
-  See [flash-map.md](flash-map.md).
-- **Restore (write-back): not implemented or tested yet.** Until it is, only official firmware via the vendor web driver
-  ([safety.md](safety.md)).
+  See [flash-map.md](flash-map.md), which now also describes the bootloader's boot flow.
+- **Bootloader (H2, done offline):** checks only `ABIN` magic, header CRC and payload CRC (no chip ID, no signature), boots the
+  valid bank with the higher `bin_boot_ver`, and has no recovery mode. It hangs if `BENV` or both banks are invalid.
+- **Write path (H1, done offline):** stage-2 `download` erases every 4 KiB sector the range touches, then programs, then
+  checks a CRC of the received data. It does not read back. See [xloader-protocol.md](xloader-protocol.md#flash-write-stage-2-download).
+- **Restore (write-back): tested on the keyboard (2026-11-13): one sector (H3/H4) and a whole bank in both directions (I).** Restoring any region from the backup is
+  `tools/xloader.py restore work/xloader/flash-1.bin [--range …]` in the ROM loader ([safety.md](safety.md)).
 - **Tools:**
-  - [`tools/xloader-dump.py`](../tools/xloader-dump.py) (`probe`, `dump`; read-only commands only).
+  - [`tools/xloader.py`](../tools/xloader.py) (renamed from `xloader-dump.py`): `probe`, `dump`, `write`, `restore`.
+    `write` and `restore` accept only 4 KiB-aligned ranges, refuse `0x0`–`0x2000` without `--allow-boot-area`, ask for
+    confirmation unless `--yes`, and read the range back and compare. `restore` rewrites only the sectors that differ.
+  - [`tools/test_xloader.py`](../tools/test_xloader.py): offline tests against a simulated stage 2.
+  - [`tools/rv-disasm.sh`](../tools/rv-disasm.sh): GNU objdump with the XThead extensions, in podman (a second opinion next
+    to Ghidra; it does not know the P instructions).
   - [`tools/fetch-sagitta-boot.py`](../tools/fetch-sagitta-boot.py) downloads NationalChip's `bootx` v1.13.9 and extracts the RAM loader.
   - The udev rule [`tools/udev/70-ctrl87-xloader.rules`](../tools/udev/70-ctrl87-xloader.rules) is installed on the Linux host.
-  - The protocol is in [xloader-protocol.md](xloader-protocol.md).
+- **Memory layout:** the app's first `0xC1E0` bytes run from SRAM (`0x3000xxxx`), the rest from flash at `0x13002000`+, which
+  the app remaps to its bank (unit at `0xF0200000`). The Ghidra project `work/ghidra` was re-imported with this layout
+  (2026-11-13). Code addresses in older notes come from the old project (`work/ghidra-v1-payload`); convert them as described
+  in [hardware.md](hardware.md#memory-map).
+- **`tools/abin.py`:** checks and builds `ABIN` images like the bootloader sees them, and predicts the boot bank.
+- **Hardware found by static analysis (2026-11-13):**
+  - Key matrix: hardware key-scan block at `0xB0800000`, **7 rows × 16 columns**. The pins are listed in
+    [hardware.md](hardware.md#key-matrix-from-the-apps-kscan-configuration-fw-113).
+  - Pinmux at `0xB0900000`/`0xB0910000`.
+  - USB DWC2 at `0xB2000000`.
 - **Equipment:** a pogo-pin clip on `JP1` with loose leads: green = `GND` (pin 2), brown = `RST` (pin 3), red = `BOOT`
   (pin 4), white = `TX` (pin 6) to the CP2102 `RXD`. The CP2102 and UART are no longer needed: the app and ROM never print.
   The clip is mechanically unstable in the open case.
 - **Battery plugs:** too tight to pull safely. Not needed, because `RST` resets the chip.
 - **The power switch may not cut the battery.** With the case open, treat the board as live.
 - **Static analysis:**
-  - The vendor app: Ghidra project `work/ghidra` (`tools/run-ghidra.sh`).
+  - The vendor app: Ghidra project `work/ghidra` (`tools/run-ghidra.sh`), with the language `RISCV:LE:32:thead`
+    ([tools/ghidra-thead](../tools/ghidra-thead/README.md); install once with `tools/ghidra-thead/install.sh`). It decodes the
+    T-Head and P instructions with semantics, so the decompiler output is usable. 1562 functions.
   - `bootx.exe` and the Sagitta stage 2: `work/ghidra-bootx` (projects `bootx` and `sagitta_s2`). The scratch scripts are in `work/ghidra_scratch/`.
+  - XThead-aware disassembly: `work/out/s2.asm` (stage 2 at `0x10002800`), `work/out/binh.asm` (bootloader at `0x10000000`),
+    `work/out/bankB_hdr_at_10002000.asm` (1.13 with its header at `0x10002000`).
 
 ## How to enter and leave the ROM loader
 
@@ -106,15 +173,49 @@ The battery plugs `PH1`/`PH2` were too tight to pull safely (2026-11-13). C repl
 - **G2 `dump 0 0x100000`** (18:48 and 18:50): NationalChip's RAM loader uploaded; 1 MiB read in ~0.36 s, and the device confirmed
   the CRC. The two runs are identical. Bank B's payload equals the vendor 1.13 file. The keyboard works as before.
 
-### H. Write-back (restore) path (next; offline first)
+### H. Write-back (restore) path
 
-1. Offline: reconstruct `bootx`'s `dev_process_stage2_cmd_download` (stage-2 `download <offset> <length> …`) and the device side
-   (stage 2 `0x1000A5C0`/`0x1000A77A`: probe, unlock, erase, program, CRC check). Add a `restore` mode to `xloader-dump.py`
-   with a mandatory read-back verify.
-2. Offline: analyse the bootloader (`BINH`, dump `0x0`–`0x1000`) for the bank selection and the `ABIN` checks.
-3. With approval: a minimal write test on an erased sector (e.g. inside `0xC99A4`–`0xEE000`), then read back.
-4. With approval: a full restore of `flash-1.bin`, then a read-back compare.
-- **Risk:** a failed write can leave the app unbootable. The mask-ROM loader is unaffected, so the restore can be retried.
+1. **Done offline (2026-11-13):** host side `dev_process_stage2_cmd_download` and device side `0x1000AF2C` reconstructed
+   ([xloader-protocol.md](xloader-protocol.md#flash-write-stage-2-download)). (`0x1000A5C0`/`0x1000A77A` turned out to be
+   `serialdown`.) `write` and `restore` added to [`tools/xloader.py`](../tools/xloader.py), with read-back verification.
+2. **Done offline (2026-11-13):** bootloader analysed ([flash-map.md](flash-map.md#boot-flow-bootloader-binh-confirmed-by-disassembly-2026-11-13)).
+3. **Done 2026-11-13 19:43 (approved): write test on one erased sector.** `0xD0000`–`0xD1000` lies in the erased gap after
+   bank B (`0xC99A4`–`0xEE000`). Nothing reads it, and an OTA into bank B would erase it first.
+   ```sh
+   python3 -c "import sys; sys.stdout.buffer.write(b'CTRL87 write test 2026-11-13\n'.ljust(256, b'.') * 16)" > work/xloader/test-4k.bin
+   tools/xloader.py write 0xD0000 work/xloader/test-4k.bin --yes
+   ```
+   Result: `download OK` (erase + program in 44 ms), `verify OK`. The keyboard then booted normally as `36b0:2009`, fw 1.13.
+4. **Done 2026-11-13 19:45 (approved): restore that sector from the backup.**
+   ```sh
+   tools/xloader.py restore work/xloader/flash-1.bin --range 0xD0000:0xD1000 --yes
+   ```
+   Result: one differing sector found at `0xD0000`, rewritten and verified. A full dump at 19:46
+   (`work/xloader/flash-3-after-h4.bin`) matches the backup except one 64-byte settings record that the app appended at
+   `0xF0040` (bytes that were `0xFF` before).
+5. Optional later: a `restore` of the whole image without `--range`. It rewrites only differing sectors. Any changes to the
+   settings since 2026-11-13 18:50 are reverted, so look at the listed runs first (run without `--yes`, or `dump` and diff).
+- **Risk:** a failed write leaves the written range erased or half-written. Neither test touches the bootloader, `BENV` or a
+  bank, so the keyboard still boots. The mask-ROM loader is unaffected, so any write can be retried.
+
+### I. First own image: 1.13 with a changed USB product string, in bank A (done 2026-11-13 20:01: boots)
+
+- Image: `work/xloader/c87-0113-dev-bankA.bin` = vendor 1.13 with iProduct `"Ctrl 87"` → `"C87-dev"`, `bin_boot_ver` 2, CRCs
+  recomputed, padded to `0x52000` bytes. Rebuild with
+  `tools/abin.py build work/fw/c87_keyboard_0113.bin work/xloader/c87-0113-dev-bankA.bin --boot-ver 2 --replace "Ctrl 87=C87-dev" --pad 0x1000`.
+  `tools/abin.py select work/xloader/flash-1.bin --bank-a work/xloader/c87-0113-dev-bankA.bin` predicts that bank A boots.
+- Write (in the ROM loader; overwrites the factory image in bank A, which is in the backup):
+  `tools/xloader.py write 0x2000 work/xloader/c87-0113-dev-bankA.bin --yes`
+- Expected: after leaving the loader, `lsusb -v -d 36b0:2009` / the kernel log shows `Product: C87-dev`, and the keyboard
+  works as before. Bank B (1.13) is untouched. Settings are shared, and the firmware is the same.
+- It proves: a whole-bank write, an image we built passes the bootloader, the bank choice by `bin_boot_ver`, and the app's
+  remap for bank A.
+- Way back: `tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000 --yes` puts the factory image (version 0)
+  back in bank A, so bank B (version 1) boots again.
+- If the image hung (it should not), the same restore applies. If its CRC were wrong, the bootloader would simply boot bank B.
+- **Result:** written and verified in 2.5 s. After the reset, the kernel log showed `Product: C87-dev`, and the keyboard works.
+  Then (20:03) the way back was run: bank A was restored from the backup and verified, and the keyboard boots vendor 1.13 from
+  bank B again (`Product: Ctrl 87`). **The flash is back to the backup state**, apart from the app's own settings records.
 
 ## Recommended equipment
 
@@ -126,7 +227,10 @@ The battery plugs `PH1`/`PH2` were too tight to pull safely (2026-11-13). C repl
 
 ## Recommended order
 
-1. Back up `work/xloader/flash-1.bin` outside the repo.
-2. **H1/H2** offline.
-3. **H3**, then **H4**, each with approval. After H4 passes, update [safety.md](safety.md) to "verified way back".
-4. In parallel: continue the static analysis (flash driver, USB base, key-matrix GPIO).
+1. ~~Back up `work/xloader/flash-1.bin` outside the repo.~~ Done (`~/Documents/ctrl87-backup/`).
+2. ~~**H1/H2** offline.~~ Done.
+3. ~~**H3**, then **H4**.~~ Done; [safety.md](safety.md) now says "verified way back".
+4. ~~Re-import the app in Ghidra; trace the bank remap.~~ Done.
+5. ~~**I** (first own image in bank A).~~ Done; it boots.
+6. ~~SLEIGH extension for XThead; USB base; key-matrix pins.~~ Done (2026-11-13).
+7. Next: see [Next session: plan](#next-session-plan) at the top.

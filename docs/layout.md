@@ -13,6 +13,9 @@ the hardware.** The vendor data has inconsistencies (see below).
   - Menu (APP) and right Ctrl both have `index` 118.
 
   The hardware positions must be confirmed, e.g. with the driver's key test or by reading the matrix scan code.
+- **Hardware matrix (2026-11-13, static analysis):** the firmware scans **7 rows × 16 columns** with the SoC's key-scan block
+  (scan code = row × 16 + column) and maps the scan codes to the logical table above. Pins and details are in
+  [hardware.md](hardware.md#key-matrix-from-the-apps-kscan-configuration-fw-113). The mapping table itself is not decoded yet.
 
 `x`/`y`/`w` are in key units (1u = one key) for drawing.
 

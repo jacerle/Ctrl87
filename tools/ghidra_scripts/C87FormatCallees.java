@@ -20,12 +20,9 @@ public class C87FormatCallees extends GhidraScript {
         Memory mem = currentProgram.getMemory();
         Map<String, Integer> count = new TreeMap<>();
         Map<String, String> example = new TreeMap<>();
-        InstructionIterator it = currentProgram.getListing().getInstructions(toAddr(0x30002000L), true);
+        InstructionIterator it = currentProgram.getListing().getInstructions(true);
         while (it.hasNext() && !monitor.isCancelled()) {
             Instruction ins = it.next();
-            if (ins.getAddress().getOffset() >= 0x31000000L) {
-                break;
-            }
             String m = ins.getMnemonicString();
             if (!(m.equals("jal") || m.equals("c.jal") || m.equals("jalr")) || ins.getFlows().length == 0) {
                 continue;

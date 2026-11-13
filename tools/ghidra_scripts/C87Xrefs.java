@@ -1,4 +1,4 @@
-// Lists references to the given addresses (and their flash-window aliases).
+// Lists references to the given addresses (and their aliases in the other views of the image).
 // Args: <outFile> <addrHex> [<addrHex> ...]
 // @category CTRL87
 import ghidra.app.script.GhidraScript;
@@ -8,8 +8,9 @@ import ghidra.program.model.symbol.Reference;
 import java.io.PrintWriter;
 
 public class C87Xrefs extends GhidraScript {
-    // Flash windows observed: the low 24 bits are the same; only the top byte(s) change.
-    private static final long[] WIN = {0x10000000L, 0x13000000L, 0x30000000L, 0x2D000000L, 0x4D000000L, 0xF3000000L};
+    // Views of the same image: flash 0x13xxxxxx, and the SRAM copy at 0x30xxxxxx, 0x10xxxxxx and 0x20xxxxxx.
+    // The low 24 bits are the same; only the top byte changes.
+    private static final long[] WIN = {0x13000000L, 0x30000000L, 0x10000000L, 0x20000000L};
 
     @Override
     protected void run() throws Exception {

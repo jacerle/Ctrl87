@@ -2,15 +2,15 @@
 
 From static analysis of the application image v1.13. The flash is an external/internal NOR
 accessed through the `gx_nor` driver and an EasyFlash-style key-value layer. Addresses are
-flash offsets (the same low bits appear in every flash window: `0x10xxxxxx`, `0x13xxxxxx`,
-`0x30xxxxxx`, and cached views `0x2Dxxxxxx`/`0x4Dxxxxxx`).
+flash offsets. The CPU sees raw flash at `0x13000000` + offset; the app remaps its own bank to `0x13002000`
+([hardware.md](hardware.md#memory-map)).
 
 ## Map (confirmed offsets, roles partly inferred)
 
 | Flash offset | Size | Role | Status |
 |---|---|---|---|
-| `0x00000`–`0x01000` | 4 KiB | **Bootloader**, magic `BINH`. The mask ROM loads it into SRAM. It picks the `ABIN` bank with the higher `bin_boot_ver`. | Confirmed (flash dump 2026-11-13) |
-| `0x01000`–`0x02000` | 4 KiB | **`bootenv`**, magic `BENV`, version 1. Bank A `0x2000`, bank B `0x78000`. | Confirmed (dump) |
+| `0x00000`–`0x01000` | 4 KiB | **Bootloader**, magic `BINH`. The mask ROM loads it into SRAM. It boots the valid `ABIN` bank with the higher `bin_boot_ver` (see below). | Confirmed (flash dump and disassembly, 2026-11-13) |
+| `0x01000`–`0x02000` | 4 KiB | **`bootenv`**, magic `BENV`, version 1. Bank A `0x2000`, bank B `0x78000`. CRC-32 at `0x1FFC`. | Confirmed (dump, disassembly) |
 | `0x02000`–`0x51DD0` | ~320 KiB | **Bank A**: factory firmware (`ABIN`, built 2026-06-16, `bin_boot_ver` 0). | Confirmed (dump) |
 | `0x51DD0`–`0x78000` | | Erased | Confirmed (dump) |
 | `0x78000`–`0xC99A4` | ~327 KiB | **Bank B**: firmware 1.13 (`ABIN`, payload identical to the vendor file, `bin_boot_ver` 1, active) | Confirmed (dump) |
@@ -22,7 +22,49 @@ flash offsets (the same low bits appear in every flash window: `0x10xxxxxx`, `0x
 
 Flash total size is at least `0x100000` (1 MiB). The JEDEC ID has not been read yet.
 
+## Boot flow (bootloader `BINH`, confirmed by disassembly 2026-11-13)
+
+Disassembled from the dump with [`tools/rv-disasm.sh`](../tools/rv-disasm.sh) at base `0x10000000`. All CRCs are CRC-32 (zlib),
+computed with the mask-ROM routine at `0x00004AD8`.
+
+**`BINH` format.** A 24-byte header: magic `BINH`, `0x55AA55AA`, version 1, 0, image size `0x1000`, load address `0x20000000`.
+The vector table starts at `0x18` (`mtvt` = `0x10000018`), and the reset code at `0x4D8`. The last word (`0xFFC`) is the
+CRC-32 of bytes `0x18`–`0xFFB` (confirmed by computation). The ROM probably checks it (not confirmed; the ROM is not dumped).
+
+**`BENV` format.** Magic `BENV`, version 1, bank A offset, bank B offset, zero padding, and the CRC-32 of bytes `0x000`–`0xFFB`
+at `0xFFC` (confirmed by computation).
+
+**Steps** (`0x100001A0`):
+
+1. Enable the caches. Set up the SPI controller at `0xA1000000` (its registers look like a DesignWare SSI) and read the JEDEC ID (`9F`).
+2. Per JEDEC ID, set the flash's **QE bit** if it is clear (SR2 bit 1 through `01`/`31`, or SR1 bit 6 on Macronix). This is a
+   non-volatile status-register write, but only when QE is clear. Then configure XIP with quad I/O read (`EB`) at `0xA1000100`.
+3. Check `BENV` through the raw flash window `0x13000000`: magic and CRC. **If `BENV` is invalid, the bootloader returns into an
+   endless loop (the keyboard hangs).**
+4. Check each bank (`0x10000138`): magic `ABIN`, header CRC (`0x3C` over `0x00`–`0x3B`), payload CRC (`0x10` over
+   `hdr[0x0C]` bytes from `0x40`). **Nothing else is checked: no chip ID (`0x34`), no signature.**
+5. Choose a bank: if both are valid, the one with the higher `bin_boot_ver` (`0x24`); on a tie, bank A. If only one is valid,
+   that one. **If neither is valid, the bootloader hangs.**
+6. Copy `hdr[0x1C]` bytes from bank + `hdr[0x18]` to `hdr[0x20]` (`0x10002000`, SRAM). With `hdr[0x18]` = 0 the copy
+   starts with the `ABIN` header itself. Write the bank's flash offset to `hdr[0x20] + 0x38` (the copied header's word `0x38`).
+7. Clean the data cache and jump to `hdr[0x14]` (`0x10002180`, the app's reset handler).
+
+The app's flash-resident code and data are linked for `0x13002000`+ for **either** bank, although bank B sits at flash
+`0x78000`. **Traced 2026-11-13:** early init (`0x3000275C`) reads word `0x38` of its header copy through the getter
+`0x300096D0`. It divides by `0x76000` to get the bank index. It then programs the remap unit at `0xF0200000` (`0x300027E4`) to map
+virtual `0x13002000`, size `0x76000`, onto `0x13002000` + index × `0x76000`. For bank A the mapping is the identity. The code that
+does this sits in the SRAM copy (`0x3000xxxx`), so it runs before the remap.
+
+**Consequences:**
+- The `JP1` ROM loader is the only way out of a bad `BENV`, or when both banks are invalid.
+- A valid image in the *other* bank with a higher `bin_boot_ver` takes over at the next boot, and the current bank stays
+  untouched. That is how the vendor OTA works (bank B 1.13 has `bin_boot_ver` 1, bank A's factory image 0). The same
+  mechanism could let us try our own firmware in bank A while 1.13 stays intact in bank B.
+
 ## Flash primitives (application view)
+
+Function addresses below are from the Ghidra project and are `0x40` below the runtime addresses
+([hardware.md](hardware.md#memory-map)).
 
 - Erase+program: `FUN_10024cde(addr, buf, len)` and `FUN_1001a656(addr, buf, len)`. Both call the
   low-level `nor_write` at image offset `0x3B98` with a 0x200-byte erase granularity.
@@ -38,8 +80,8 @@ All identified callers of the erase/program primitive write **only** to the conf
 - The running application receives the new image over vendor HID (`FF 64`/`FF 68`/`FF 70`).
 - **The application does not parse or validate the ABIN image itself.** The `"ABIN"` magic
   (`0x4E494241`) does not appear as a constant anywhere in the app, and no header-CRC check was
-  found. So the ABIN header check (magic, chip ID at `0x34`, CRC-32 at `0x10`/`0x3C`) is done by
-  the **boot stage** (bootloader `BINH`; not in any vendor file, but dumped from the chip on 2026-11-13).
+  found. The `ABIN` check (magic, header CRC at `0x3C`, payload CRC at `0x10`; **not** the chip ID at `0x34`) is done by the
+  bootloader `BINH` (see the boot flow above).
 - **There is no flash read-out command** in the vendor HID protocol. The version query
   (`cmd 6`, sub `0x21`/`0x22`) returns small fixed buffers, not arbitrary flash. The separate
   IAP bootloader protocol (other products) also has no read command.
@@ -48,9 +90,9 @@ All identified callers of the erase/program primitive write **only** to the conf
 
 NationalChip's Sagitta keyboard SDK docs give this layout for a 1 MiB flash: bootloader `0x0`–`0xFFF`, `bootenv`
 `0x1000`–`0x1FFF`, app bank A `0x2000`–`0x7FFFF`, app bank B `0x80000`–`0xFDFFF`, and a kv area at the top. It matches
-our app load offset and `ABIN` header exactly ([hardware.md](hardware.md#jp1-behaviour-confirmed-2026-11-13)). Whether
-the CTRL87 really uses bank B is unconfirmed: the vendor app's config regions above `0xEE000` overlap bank B's end in
-the SDK layout.
+our app load offset and `ABIN` header exactly ([hardware.md](hardware.md#jp1-behaviour-confirmed-2026-11-13)). The CTRL87
+moves bank B down to `0x78000` (its `BENV` says so, and the dump has 1.13 there), so bank B ends before the config regions
+at `0xEE000`.
 
 ## Consequence for reversibility
 
@@ -58,11 +100,11 @@ the SDK layout.
 `bootx` can upload a RAM flash tool with a `dump` command (see [safety.md](safety.md)). The points below describe
 the situation over the normal USB interface only.
 
-1. We **cannot read the boot stage** (flash `0x00000`–`0x02000`) over USB. Its recovery
-   behaviour — whether a bad app CRC drops into a download mode, or a key held at power-on
-   forces one — is therefore **unknown and not knowable from software alone**.
-2. So a guaranteed way back to stock requires a **hardware flash dump** (SWD/JTAG/cJTAG on the
-   T-Head core, or reading the NOR chip directly) taken **before** flashing anything custom.
+1. We **cannot read the boot stage** (flash `0x00000`–`0x02000`) over USB. **Update 2026-11-13:** read through `JP1` and
+   disassembled. It has **no recovery mode of its own**: no key check, no download mode. If `BENV` or both banks are
+   invalid, it hangs. Recovery then needs the mask-ROM loader (`JP1`).
+2. So a guaranteed way back to stock requires a flash dump taken **before** flashing anything custom. **Done 2026-11-13**
+   through the mask-ROM USB loader.
 3. A software-only safety net is possible but unproven: a custom firmware that re-implements
    the keyboard-8k OTA receiver would let the official web tool restore the vendor image — but
    only if the device still boots far enough to run it. That does not protect against an image

@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Offline tests for tools/abin.py with synthetic images (no vendor files needed).
+  python3 tools/test_abin.py
+"""
+
+import os
+import struct
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import abin  # noqa: E402
+
+
+def make_abin(payload, ver):
+    hdr = bytearray(abin.HDR)
+    hdr[:4] = abin.ABIN_MAGIC
+    struct.pack_into("<I", hdr, 0x0C, len(payload))
+    struct.pack_into("<I", hdr, 0x24, ver)
+    return bytes(abin.seal(hdr + payload))
+
+
+def make_flash(a, b):
+    flash = bytearray(b"\xff" * 0x100000)
+    benv = bytearray(0x1000)
+    benv[:4] = abin.BENV_MAGIC
+    struct.pack_into("<III", benv, 4, 1, 0x2000, 0x78000)
+    struct.pack_into("<I", benv, 0xFFC, abin.zlib.crc32(benv[:0xFFC]))
+    flash[0x1000:0x2000] = benv
+    flash[0x2000:0x2000 + len(a)] = a
+    flash[0x78000:0x78000 + len(b)] = b
+    return flash
+
+
+class AbinTest(unittest.TestCase):
+    payload = b"\x13\x00\x00\x00" * 64 + b"\0Ctrl 87\0Ctrl 87 BT1\0" + b"\x08" * 11
+
+    def test_build_patches_whole_string_and_reseals(self):
+        img, changes = abin.build(make_abin(self.payload, 7), 2, [(b"Ctrl 87", b"C87-dev")], 0x1000)
+        self.assertEqual(abin.check_abin(img), [])
+        self.assertEqual(len(img) % 0x1000, 0)
+        self.assertEqual(abin.word(img, 0x24), 2)
+        self.assertIn(b"\0C87-dev\0Ctrl 87 BT1\0", img)
+        self.assertEqual(len(changes), 1)
+
+    def test_check_detects_corruption(self):
+        img = bytearray(make_abin(self.payload, 1))
+        img[0x50] ^= 1
+        self.assertEqual(abin.check_abin(img), ["payload CRC-32 mismatch"])
+
+    def test_select_mirrors_bootloader(self):
+        a0, a2, b1 = make_abin(self.payload, 0), make_abin(self.payload, 2), make_abin(self.payload, 1)
+        self.assertEqual(abin.select(make_flash(a0, b1))[0], "B")
+        self.assertEqual(abin.select(make_flash(a2, b1))[0], "A")
+        self.assertEqual(abin.select(make_flash(b1, b1))[0], "A")  # tie goes to A
+        broken = bytearray(a2)
+        broken[0x60] ^= 1
+        self.assertEqual(abin.select(make_flash(broken, b1))[0], "B")
+        flash = make_flash(a2, b1)
+        flash[0x1000] = 0
+        self.assertIsNone(abin.select(flash)[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

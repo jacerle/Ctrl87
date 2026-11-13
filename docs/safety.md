@@ -1,24 +1,37 @@
 # Safety and recovery
 
-## Current status: full flash backup exists; write-back not yet tested
+## Current status: verified way back through the ROM loader (sector-level write and restore tested 2026-11-13)
 
 **2026-11-13:** the whole 1 MiB flash, including the bootloader, was read twice through the mask-ROM USB loader
 (`JP1` `BOOT` + `RST`, [xloader-protocol.md](xloader-protocol.md)). The two dumps are identical (SHA-256
-`a569e3d7…4f9969`). The loader is in mask ROM, so flash content cannot break it. The same NationalChip RAM loader can also
-write flash (`download`), so a full restore is very likely possible. **It is not yet tested by us.**
+`a569e3d7…4f9969`). The loader is in mask ROM, so flash content cannot break it. The same NationalChip RAM loader also
+writes flash (`download`). On the keyboard, with approval:
 
-**Until a restore has been tested, do not flash anything except official vendor firmware through the official web driver.**
-Keep copies of `work/xloader/flash-1.bin` outside the repo (it contains vendor code, so it must not be committed).
+1. `tools/xloader.py write` put a test pattern into the erased sector `0xD0000` and verified it by reading it back.
+2. The keyboard then booted normally.
+3. `tools/xloader.py restore` found that one sector different from the backup, rewrote it and verified it.
+4. A full dump afterwards matched the backup, except for one 64-byte settings record that the app had appended at `0xF0040`.
+
+**A restore of any region from the backup is therefore a tested procedure** (enter the loader, then
+`tools/xloader.py restore work/xloader/flash-1.bin`). On 2026-11-13 a whole bank was also written (experiment I) and
+restored from the backup, both verified. Every write still needs the user's approval, a secured cable, and a read-back verify.
+Keep copies of `work/xloader/flash-1.bin` outside the repo (it contains vendor code, so it must not be committed). A copy is in
+`~/Documents/ctrl87-backup/` on the Linux host.
 
 ### What we know
 
 - Official firmware 1.13 is downloadable from the vendor and hash-checked (see [firmware-image.md](firmware-image.md)).
 - The CTRL87 updates **in-application** ([update-protocol.md](update-protocol.md)). The
-  vendor application itself receives and writes the new image.
-- A boot stage occupies flash `0x00000`–`0x02000` (8 KiB). Vendor updates do not touch it.
-  **We have no copy of it, and no USB command can read it** (see [flash-map.md](flash-map.md)).
-- The image check is CRC-32 only, with no signature. The application does **not** perform that
-  check itself — the boot stage does.
+  vendor application itself receives the new image and writes it to the inactive bank.
+- The bootloader (`0x0`–`0x1000`) and `bootenv` (`0x1000`–`0x2000`) are not touched by vendor updates. Both are in the dump.
+- The bootloader checks only `ABIN` magic and two CRC-32s, with no signature. It has **no recovery mode**: with a bad `BENV`,
+  or no valid bank, it hangs ([flash-map.md](flash-map.md#boot-flow-bootloader-binh-confirmed-by-disassembly-2026-11-13)).
+  Then only the `JP1` ROM loader helps.
+- Stage-2 `download` erases **whole 4 KiB sectors** before it programs, and it clears the flash's write-protect bits
+  (non-volatile). `tools/xloader.py` therefore accepts only 4 KiB-aligned ranges, refuses `0x0`–`0x2000` unless
+  `--allow-boot-area` is given, and verifies by reading back.
+- A cable drop during a download leaves the erased range empty or half-written. The ROM loader is unaffected, so the restore
+  can simply be repeated. Writing `BINH`/`BENV` is never needed for a normal restore; leave them alone unless they differ.
 
 ### Why replacing the application is risky
 
@@ -29,19 +42,17 @@ keyboard:
 1. Our firmware implements the same OTA receive protocol (`FF 64` / `FF 68` / `FF 70`). Then
    the official web driver can restore the vendor image — **but only if the device still boots
    far enough to run our receiver.**
-2. The boot stage has its own recovery mode, e.g. a key held at power-on, or waiting for a
-   download when the application CRC is bad. **Unknown, and not determinable from software**,
-   because the boot stage is not in any file we have.
+2. The boot stage has its own recovery mode. **Answered 2026-11-13: it has none** (no key check, no download mode;
+   see [flash-map.md](flash-map.md#boot-flow-bootloader-binh-confirmed-by-disassembly-2026-11-13)).
 3. A hardware path. **Read path verified (2026-11-13):** the unpopulated header `JP1`
    (`3V3 GND RST BOOT RX TX`) next to the SoC `RDM8312B4` (see [hardware.md](hardware.md)) works as follows.
-   Holding `BOOT` at `GND` while tapping `RST` to `GND` starts a **USB loader** ("X-Loader", `a700:0002`, vendor-specific
-   bulk interface). Releasing `BOOT` and tapping `RST` again returns to the vendor app unchanged. It is in mask ROM or the
-   boot stage. VID `0xA700` is NationalChip's boot-ROM VID, so it is very likely in **mask ROM**. It then survives any flash
-   content, and it is the recovery path we need. **Not yet verified:** that our chip speaks the known `bootx` protocol,
-   and that it accepts an uploaded RAM program (needed for both dumping and rewriting flash).
+   Holding `BOOT` at `GND` while tapping `RST` to `GND` starts the NationalChip mask-ROM **USB loader** ("X-Loader",
+   `a700:0002`). Releasing `BOOT` and tapping `RST` again returns to the vendor app unchanged. The ROM accepts NationalChip's
+   RAM loader, which dumped the whole flash and has written and restored a sector (2026-11-13). It survives any flash
+   content, so it is the recovery path we need.
 
 The worst case is an image that passes the CRC check but crashes before USB comes up.
-Option 1 does not help then. Only options 2 or 3 do.
+Option 1 does not help then. Only option 3 does.
 
 ## Rules
 
@@ -60,16 +71,13 @@ Option 1 does not help then. Only options 2 or 3 do.
 
 ## Proposed path to a verified way back
 
-1. **Confirmed open:** the recovery behaviour lives in the boot stage, which no file contains
-   and no USB command to the app can read. A guaranteed way back therefore needs a **flash dump**
-   **before** any custom flash. The best candidate is now the `JP1` USB loader (point 3 above). Next, identify
-   its protocol, offline first. Any transfer to it needs the user's approval for that specific action.
-2. Static analysis of how the vendor app enters the boot stage, if it ever does, and whether
-   the boot stage looks at a RAM/flash flag or a GPIO (key) at reset. (Limited: the boot stage
-   itself is not available, so this can only find hints from the app side.)
-3. Low-risk experiment (needs the user's approval): flash a **vendor image with a trivial
-   change**, e.g. a modified USB product string, with recomputed CRCs. The vendor OTA receiver
-   stays intact, so the official tool can restore 1.13. This proves we can build images the
-   boot stage accepts.
-4. Before the first image with our own code: either build in the vendor-compatible OTA
-   receiver, or prove a hardware recovery path, preferably both.
+1. **Done 2026-11-13:** full flash dump through the `JP1` ROM loader, and offline analysis of the bootloader and the write
+   path (`download`).
+2. **Done 2026-11-13 (with approval):** a write test on the erased sector `0xD0000`, then a restore of it from the backup,
+   each with read-back verification, and a full dump that matched the backup.
+3. **Done 2026-11-13 (with approval):** vendor 1.13 with the USB product string changed to `C87-dev`, recomputed CRCs and
+   `bin_boot_ver` 2, written to bank A. It booted, while 1.13 in bank B stayed untouched. Images we build are accepted.
+   Then bank A was restored from the backup with `tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000`,
+   and the keyboard booted 1.13 from bank B again.
+4. Before the first image with our own code: the ROM restore path is verified (step 2). A vendor-compatible OTA
+   receiver in our firmware is a convenience, not a requirement.

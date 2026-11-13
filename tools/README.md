@@ -11,7 +11,8 @@ tools/fetch-vendor-firmware.sh         # Linux
 ```
 
 This downloads keyboard firmware 1.13 and dongle firmware 1.05 into `work\fw\` (git-ignored)
-and checks the SHA-256 sums. It also writes payload-only files for Ghidra.
+and checks the SHA-256 sums. It also writes payload-only files (header removed). The current Ghidra import uses the
+whole file instead, header included.
 
 ## Ghidra (headless)
 
@@ -21,9 +22,19 @@ Ghidra 12.2 and Temurin JDK 25 (x64) are unpacked in `~/.local/share/ghidra-tool
 (override with `$GHIDRA_TOOLS`). `run-ghidra.sh` sets `JAVA_HOME` itself:
 
 ```sh
-tools/run-ghidra.sh --import                                   # import + analyse (~20 s)
-tools/run-ghidra.sh C87Decompile.java work/out/main.txt 0x3002c602
+tools/ghidra-thead/install.sh                                  # once: the RISCV:LE:32:thead language
+tools/run-ghidra.sh --import                                   # import + analyse (~30 s)
+tools/run-ghidra.sh C87Decompile.java work/out/main.txt 0x3000269a
 ```
+
+The import loads the whole update file `work/fw/c87_keyboard_0113.bin` (header included) at `0x13002000`, and `C87Setup.java`
+adds the SRAM copy at `0x30002000` and its aliases (see [docs/hardware.md](../docs/hardware.md#memory-map)). The project before
+2026-11-13 (payload at `0x10002000`, all code addresses `0x40` off) is kept as `work/ghidra-v1-payload`.
+
+The project uses the language `RISCV:LE:32:thead` from [ghidra-thead/](ghidra-thead/README.md), which adds the T-Head XThead
+instructions and the P-extension subset the firmware uses (Ghidra's stock RISC-V language mis-decodes both). After
+auto-analysis, `C87PostAnalysis.java` creates the functions that analysis misses: tail-jump targets (such as `main`) and
+function-pointer table entries that start with a stack-frame prologue.
 
 The full log of the last run is in `work/out/ghidra-last.log`. If you unpack the Ghidra zip
 with a tool that drops Unix permissions (e.g. Python's `zipfile`), restore the execute bit on
@@ -34,14 +45,15 @@ with a tool that drops Unix permissions (e.g. Python's `zipfile`), restore the e
 Prerequisites (see [AGENTS.md](../AGENTS.md)):
 - Ghidra 12.2 in `%LOCALAPPDATA%\ghidra-tools\ghidra_12.2_PUBLIC`;
 - JDK 25 configured through `JAVA_HOME_OVERRIDE` in `support\launch.properties`.
+- the language `RISCV:LE:32:thead` installed (see [ghidra-thead/README.md](ghidra-thead/README.md)).
 
 Import and analyse the keyboard application. This takes a few minutes and creates `work\ghidra\c87.gpr`:
 
 ```powershell
 $g = "$env:LOCALAPPDATA\ghidra-tools\ghidra_12.2_PUBLIC\support\analyzeHeadless.bat"
-& $g work\ghidra c87 -import work\fw\c87_app_0113_payload_at_0x10002000.bin -overwrite `
-    -loader BinaryLoader -loader-baseAddr 0x10002000 -processor RISCV:LE:32:default -cspec gcc `
-    -scriptPath tools\ghidra_scripts -preScript C87Setup.java
+& $g work\ghidra c87 -import work\fw\c87_keyboard_0113.bin -overwrite `
+    -loader BinaryLoader -loader-baseAddr 0x13002000 -processor RISCV:LE:32:thead -cspec gcc `
+    -scriptPath tools\ghidra_scripts -preScript C87Setup.java -postScript C87PostAnalysis.java
 ```
 
 Run scripts against the analysed project without re-analysing:
@@ -53,16 +65,32 @@ Run scripts against the analysed project without re-analysing:
 
 | Script | Purpose | Arguments |
 |---|---|---|
-| `C87Setup.java` (pre) | Memory map (flash aliases `0x30002000`, `0x13002040`, `0x4D002000`, SRAM), reset handler, labels | – |
+| `C87PostAnalysis.java` (post) | Functions at tail-jump targets and at function-pointer entries with a prologue; discards ones that run into bad instructions | – |
+| `C87Setup.java` (pre) | Memory map (flash `0x13002000`; SRAM copy at `0x30002000`, `0x10002000`, `0x20002000`; SRAM), `gp`, reset handler, vector table | – |
 | `C87Survey.java` | Histogram of `lui` bases, flow targets outside mapped memory, mnemonic counts | `<out>` |
 | `C87FindLui.java` | Lists `lui` instructions that match a prefix, with context | `<out> <hexPrefix> <bits> [ctx]` |
 | `C87DumpRange.java` | Disassembly listing from an address | `<out> <startHex> <count>` |
 | `C87Decompile.java` | Decompiles the functions that contain the given addresses (creates a function if none exists) | `<out> <addrHex>...` |
-| `C87StringRefs.java` | Finds strings and the code that references them, across all flash aliases | `<out> <substring>...` |
+| `C87StringRefs.java` | Finds strings and the code that references them, in all views, including `lui`/`addi` pairs Ghidra missed | `<out> <substring>...` |
 | `C87FormatCallees.java` | Histogram of functions called with a format string in `a0` (finds printf-like helpers) | `<out>` |
 | `C87FlowsInto.java` | Lists call/jump targets inside an address range (e.g. calls into the boot stage or ROM) | `<out> <loHex> <hiHex>` |
 
 The project opens in the Ghidra GUI too (`ghidraRun.bat`). Then you can browse it interactively.
+
+## RISC-V disassembly with the XThead extensions (Linux)
+
+`rv-disasm.sh` disassembles a raw binary with GNU objdump, a second opinion next to Ghidra,
+with `-march` including the XThead extensions. binutils runs in a podman image (`localhost/ctrl87-rvbinutils`, Fedora's
+`binutils-riscv64-linux-gnu`), which the script builds on first use.
+
+```sh
+tools/rv-disasm.sh work/nationalchip/v1139/sagitta_stage2.bin 0x10002800 work/out/s2.asm
+head -c 4096 work/xloader/flash-1.bin > work/xloader/binh.bin
+tools/rv-disasm.sh work/xloader/binh.bin 0x10000000 work/out/binh.asm
+```
+
+Data regions come out as nonsense instructions. Read the output around addresses you already know. objdump knows no
+P-extension instructions; they appear as `.insn 4, 0x...77`.
 
 ## UART listener (Linux)
 
@@ -83,19 +111,43 @@ For access to `/dev/ttyUSB0`, your user must be in the `dialout` group. On Fedor
 group to `/etc/group`: `grep '^dialout:' /usr/lib/group | sudo tee -a /etc/group`, then run
 `sudo usermod -aG dialout $USER` and log in again.
 
-## USB loader: flash dump (Linux)
+## ABIN images: check, build, predict the boot bank
 
-`xloader-dump.py` talks to the NationalChip Sagitta USB boot ROM ("X-Loader", `a700:0002`). The ROM starts when `JP1`
+`abin.py` mirrors the bootloader's checks ([docs/flash-map.md](../docs/flash-map.md#boot-flow-bootloader-binh-confirmed-by-disassembly-2026-11-13)).
+It only reads and writes files; it never talks to the keyboard. Standard library only.
+
+```sh
+tools/abin.py info work/fw/c87_keyboard_0113.bin                  # header fields and the bootloader's verdict
+tools/abin.py select work/xloader/flash-1.bin                     # which bank boots from a flash dump
+tools/abin.py build work/fw/c87_keyboard_0113.bin out.bin --boot-ver 2 --replace "Ctrl 87=C87-dev" --pad 0x1000
+tools/abin.py select work/xloader/flash-1.bin --bank-a out.bin    # the same, with out.bin placed in bank A
+python3 tools/test_abin.py                                        # offline tests
+```
+
+`--replace` changes one whole C string in the payload to another of the same length. `build` then recomputes the payload
+and header CRCs. `--pad 0x1000` pads with `0xFF` so `xloader.py write` accepts the file.
+
+## USB loader: flash dump, write and restore (Linux)
+
+`xloader.py` talks to the NationalChip Sagitta USB boot ROM ("X-Loader", `a700:0002`). The ROM starts when `JP1`
 `BOOT` is held at `GND` while `RST` is tapped (see [docs/hardware.md](../docs/hardware.md)). The protocol is in
-[docs/xloader-protocol.md](../docs/xloader-protocol.md). The tool **sends** commands and, for `dump`, uploads NationalChip's RAM
-loader, so each run needs the user's approval. It never sends download, erase, flash, otp or reboot commands.
+[docs/xloader-protocol.md](../docs/xloader-protocol.md). The tool **sends** commands and, except for `probe`, uploads NationalChip's
+RAM loader, so each run needs the user's approval. The only stage-2 commands it sends are `dump` and `download`.
 Standard library only (usbfs).
 
 ```sh
 tools/fetch-sagitta-boot.py                       # once: download bootx v1.13.9, extract the loader into work/nationalchip/
-tools/xloader-dump.py probe                       # ROM handshake, INFO and ID only; nothing is uploaded
-tools/xloader-dump.py dump 0 0x100000 work/xloader/flash.bin
+tools/xloader.py probe                            # ROM handshake, INFO and ID only; nothing is uploaded
+tools/xloader.py dump 0 0x100000 work/xloader/flash.bin
+tools/xloader.py write 0xD0000 data.bin           # WRITES: erase + program, then read back and compare
+tools/xloader.py restore work/xloader/flash-1.bin # WRITES: only the 4 KiB sectors that differ, then verify
+tools/xloader.py restore work/xloader/flash-1.bin --range 0xD0000:0xD1000
 ```
+
+`write` and `restore` erase whole 4 KiB sectors, so they accept only 4 KiB-aligned ranges. They refuse the boot area
+`0x0`–`0x2000` (`BINH`, `BENV`) unless `--allow-boot-area` is given, and they ask for confirmation unless `--yes` is given.
+`restore` lists the differing ranges before it writes. `python3 tools/test_xloader.py` runs the offline tests against a
+simulated stage 2.
 
 `fetch-sagitta-boot.py` pins both the zip and the extracted loader by SHA-256. Every step is logged to
 `work/xloader/<time>-<mode>.txt`. When done, or if a step fails, release `BOOT` and tap `RST` to return to the keyboard

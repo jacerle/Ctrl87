@@ -24,10 +24,10 @@ New-Item -ItemType Directory -Force $proj, (Join-Path $root 'work\out') | Out-Nu
 
 $argv = @($proj, 'c87')
 if ($Import) {
-    $argv += @('-import', (Join-Path $root 'work\fw\c87_app_0113_payload_at_0x10002000.bin'), '-overwrite',
-        '-loader', 'BinaryLoader', '-loader-baseAddr', '0x10002000',
-        '-processor', 'RISCV:LE:32:default', '-cspec', 'gcc',
-        '-scriptPath', $scripts, '-preScript', 'C87Setup.java')
+    $argv += @('-import', (Join-Path $root 'work\fw\c87_keyboard_0113.bin'), '-overwrite',
+        '-loader', 'BinaryLoader', '-loader-baseAddr', '0x13002000',
+        '-processor', 'RISCV:LE:32:thead', '-cspec', 'gcc',
+        '-scriptPath', $scripts, '-preScript', 'C87Setup.java', '-postScript', 'C87PostAnalysis.java')
 } else {
     $argv += @('-process', '-noanalysis', '-readOnly', '-scriptPath', $scripts)
 }

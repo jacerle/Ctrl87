@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!-- RISC-V RV32 with the T-Head extensions; installed by tools/ghidra-thead/install.sh. -->
+<language_definitions>
+  <language processor="RISCV"
+            endian="little"
+            size="32"
+            variant="thead"
+            version="1.4"
+            slafile="riscv.thead.sla"
+            processorspec="RV32.pspec"
+            id="RISCV:LE:32:thead">
+    <description>RISC-V 32 little, T-Head XThead extensions and a P-extension subset (CTRL87)</description>
+    <compiler name="gcc" spec="riscv32-fp.cspec" id="gcc"/>
+    <external_name tool="DWARF.register.mapping.file" name="riscv32.dwarf"/>
+  </language>
+</language_definitions>

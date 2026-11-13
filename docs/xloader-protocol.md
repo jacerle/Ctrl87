@@ -2,10 +2,13 @@
 
 Reconstructed by static analysis of NationalChip's flash tool `bootx` v1.13.9 (Windows x64 build with symbols and DWARF;
 see [hardware.md](hardware.md#jp1-behaviour-confirmed-2026-11-13) for where it comes from). The relevant code is its
-"nt" path: `bootcommand_nt` and the `dev_process_*` functions. Implemented in [`tools/xloader-dump.py`](../tools/xloader-dump.py).
+"nt" path: `bootcommand_nt` and the `dev_process_*` functions. The device side comes from disassembling the RAM loader's
+stage 2 with [`tools/rv-disasm.sh`](../tools/rv-disasm.sh) (GNU objdump with the XThead extensions; Ghidra stops at them).
+Implemented in [`tools/xloader.py`](../tools/xloader.py).
 
-**Status: tested on the CTRL87 up to the ROM `INFO`/`ID` step only (see the analysis log).** The later steps follow
-`bootx` and a simulated device, not yet the real chip.
+**Status:** the ROM handshake, the loader upload, stage-2 `dump` and stage-2 `download` all work on the CTRL87 (2026-11-13;
+`download` tested on one 4 KiB sector, with read-back verification). [`tools/test_xloader.py`](../tools/test_xloader.py) tests the
+host side against a simulated device.
 
 ## Entry and transport
 
@@ -64,11 +67,24 @@ The loader is a 32-byte header followed by stage 1 and stage 2. All fields are l
 | `0x1C` | stage-2 byte sum | |
 
 Stage 2 is linked for the SRAM instruction alias `0x10002800` (its vector table points to `0x1000xxxx`, `gp` = `0x20011DB0`).
-It is a small command shell (`boot>`) with these commands:
-- `dump`, `serialdump`: read flash;
-- `download`, `serialdown`, `flash erase|eraseall`: write and erase flash;
-- `otp`;
-- `reboot`.
+It is a small command shell (`boot>`). Its command table at `0x1000FA70` has 28-byte entries (name, maximum argument count,
+repeatable flag, handler, short help, long help, completion). The short help texts of `dump` and `download` are swapped in the
+table; the handlers are not.
+
+| Command | Handler | What it does |
+|---|---|---|
+| `dump`, `dump1` | `0x1000AC96` (flash 0 / 1) | Read flash to the host |
+| `download`, `download1` | `0x1000AF2C` (flash 0 / 1) | Erase, then program flash from the host |
+| `serialdump`, `serialdown` | `0x1000A80C`, `0x1000A52C` | The same over the UART (`~sta~`/`~fin~` framing) |
+| `flash` / `flash1` | `0x1000A510` / `0x1000A51E` | `erase`, `eraseall`, `lock`, `unlock`, `status`, `otp …` (output probably goes to the UART only) |
+| `reboot` | `0x1000AB28` | Watchdog reset |
+| `wdt`, `help`, `?` | | |
+
+### Shell loop
+
+The loop at `0x1000AB3C` sends `BOOT`, expects `ACK`, then repeats: read one length byte (at most 64) and the command line,
+run it, and answer `SUCC`, or `FAIL` + a length byte + the reason string. So one session can run several commands in a row.
+A command line may also hold several commands separated by `;`.
 
 ## Flash dump (stage 2)
 
@@ -78,9 +94,41 @@ It is a small command shell (`boot>`) with these commands:
 4. Host sends the CRC-32 (zlib) of all data as 4 bytes. The device compares it and sends `SUCC` or `FAIL`.
 
 The device-side `dump` handler (stage 2 `0x1000AC96`) probes the SPI flash and reads it. It does not call the write-protect unlock,
-erase or program routines. Those are reached only from the download paths (`0x1000A5C0`/`0x1000A77A`). The flash
-probe (`0x10006F2C`) sends `0x9F` (read JEDEC ID) and reads status register 2 (`0x35`). Whether it ever sets the QE bit
-is not decoded (XThead instructions stop Ghidra there). Even if it does, that changes no data.
+erase or program routines. Those are reached only from the download paths (`0x1000AF2C`, and `0x1000A5C0`/`0x1000A77A` for
+`serialdown`). The flash probe (`0x10006F2C`) sends `0x9F` (read JEDEC ID) and reads status register 2 (`0x35`).
+
+## Flash write (stage-2 `download`)
+
+Host side (`bootx` `dev_process_stage2_cmd_download`) and device side (stage 2 `0x1000AF2C`):
+
+1. Host sends `download <offset> <length> 8192` (decimal).
+2. Device probes the flash, then runs the write-protect unlock (`ops+72`). On error it answers `FAIL` with a reason, e.g.
+   `unlock write protect error!`, `spi flash program error, exceed flash size`, `Erase failed!`.
+3. Device **erases the whole range before it answers** (`0x1000953C`). The start is rounded **down** and the end **up** to
+   4 KiB, so every sector the range touches is erased, including bytes outside the range. Aligned 64 KiB blocks use `D8`,
+   everything else `20` (4 KiB). A full 1 MiB erase can take seconds before `READY` arrives.
+4. Device sends `READY`.
+5. For each block of at most 8 KiB: device sends `START`; host sends the block in one transfer; device programs it (page program,
+   `ops+20`) and sends `FINSH`. If programming fails, it sends `ERROR` and then the `FAIL` result.
+6. Host sends the CRC-32 (zlib) of all data as 4 bytes. The device compares it with the CRC of what it received and answers
+   `SUCC` or `FAIL` (`check crc failed`). The data is already programmed by then, and the device does **not** read it back.
+   So [`tools/xloader.py`](../tools/xloader.py) always runs a `dump` of the same range afterwards and compares it.
+7. On success, the device writes 0 to `0xB0700008` before it answers. `0xB0700004` holds the ROM's boot source (bits 3:0) and
+   UART number (bits 7:4). So this block is probably a boot-mode/retention register. The bootx changelog mentions clearing a
+   `boot_mode` flag after programming (hypothesis: this write).
+
+### Flash driver details (stage 2)
+
+- The flash ops table is at `0x20011A40`: `+8` read (`0x1000934C`), `+16` erase (`0x1000963A`), `+20` program (`0x100094E2`),
+  `+56` get info (`0x1000834E`; type 3 = size), `+72` protect unlock (`0x100083D2`). `+120` (address remap) is empty.
+- SPI-NOR opcodes: `05` read SR1, `35` read SR2, `06` write enable, `01` write SR, `20` 4 KiB erase, `D8` 64 KiB erase,
+  `C7` chip erase.
+- The unlock (`0x100068F4` with region 0) reads SR1 and SR2 and writes them back (`01`, two bytes) with the protect bits
+  replaced from a per-vendor table. The other bits (e.g. QE) are kept. This is a **non-volatile** status-register write.
+  The vendor switch covers JEDEC manufacturer IDs `0x5E`, `0x85` (Puya), `0xE5`, `0xEF` (Winbond) and a jump table for
+  `0xA1`–`0xCD` (e.g. `0xC8` GigaDevice). For an unknown chip the unlock fails and the download stops **before** it erases anything.
+- The supported part names are in the stage-2 strings (`p25q*`, `gd25*`, `w25q*`, `mx25*`, `gt25q*`, `zb25*`, `th25q*`, …).
+  Our chip's JEDEC ID is still unknown; the dump worked, so the probe recognises it.
 
 ## Leaving
 

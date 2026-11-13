@@ -44,21 +44,53 @@ the vendor web driver, and static analysis of the vendor firmware v1.13.
 
 | Address | What | Status |
 |---|---|---|
-| `0x10000000`–`0x10001FFF` | Boot stage (8 KiB). Not part of the update file. | Hypothesis: the app's load address is `0x10002000`. |
-| `0x10002000` | Application image (ABIN payload) in flash | Confirmed (ABIN header load address) |
-| `0x10002000` | CLIC vector table (`mtvt`) | Confirmed (reset code) |
-| `0x10002140` | Reset handler | Confirmed (sets `gp`, `mtvec`, `mtvt`, `sp`) |
-| `0x30000000`+ | Flash alias used for instruction fetch. Function pointers and vector entries point here (e.g. `0x300023C0`). | Strongly supported |
-| `0x13000000`+ | Flash alias used for read-only data (strings at `0x1304xxxx`) | Strongly supported |
-| `0x4D000000`+ | Another view of the same flash as `0x30000000`: ~650 `auipc`+`jalr` calls land in `0x4D002000`–`0x4D00C000`, and each checked target is a function entry once `0x1D000000` is subtracted (e.g. `0x4D003BF4` → `0x30003BF4`). | Supported (several targets checked); purpose unknown |
-| `0x20000000`–`~0x20028000` | SRAM. `gp = 0x2000E1A0`, initial `sp = 0x20027EC0`. | Confirmed (reset code), size is a hypothesis |
+| `0x00004000`–`0x00004FFF` | Mask-ROM routines called by the bootloader and the app (e.g. CRC-32 at `0x4AD8`) | Confirmed (call targets) |
+| `0x10000000`–`0x10000FFF` | SRAM instruction alias of `0x20000000`. The ROM loads the flash bootloader (`BINH`) here. | Confirmed (bootloader disassembly, 2026-11-13) |
+| `0x10002000`+ | SRAM copy of the first `hdr[0x1C]` bytes of the active bank (`0xC1E0` for 1.13): the 64-byte `ABIN` header, then the payload. The same bytes appear at `0x20002000` (data) and `0x30002000` (code). | Confirmed (bootloader, app reset code) |
+| `0x10002040` | CLIC vector table (`mtvt`). Entries point to `0x3000xxxx` (SRAM) or `0x1300xxxx` (flash). | Confirmed (reset code) |
+| `0x10002180` | Reset handler = `ABIN` entry `hdr[0x14]`. It sets `gp`, `mtvec`, `mtvt`, `sp`, then jumps to `0x3000269A`. | Confirmed |
+| `0x30002000`+ | Where the SRAM-resident code runs (vector entries, e.g. `0x300023C0`; the reset handler's jump). | Strongly supported: the two banks differ from offset `0x4C`, and this code runs before any flash remap, so it cannot be fetched from raw flash |
+| `0x13000000`+ | Flash XIP window, raw flash offsets (the bootloader reads `0x13000000` + bank offset). The app's flash-resident code and read-only data live at `0x13002000` + image offset. | Confirmed |
+| `0xF0200000` | Address remap unit: an enable mask at `+0`, then 8 entries of 12 bytes (virtual base, physical base, size). Early init (`0x3000275C`) maps virtual `0x13002000`, size `0x76000`, to bank index (`hdr[0x38]` / `0x76000`) × `0x76000` above it, so bank B (`0x78000`) appears at `0x13002000`. | Confirmed (disassembly); register meaning inferred from use |
+| `0x20000000`–`~0x20028000` | SRAM. `gp = 0x2000E1E0` (= end of the copy), initial `sp = 0x20027F00` (fw 1.13). | Confirmed (reset code), size is a hypothesis |
 | `0xE0004000`, `0xE000BFF8` | CLINT `mtimecmp` / `mtime` | Strongly supported |
 | `0xE0800000` | CLIC | Hypothesis (constant present) |
-| `0xA0200000`, `0xB0300000`–`0xB0D00000`, `0xB2000000`–`0xB2200000`, `0xB4000000`–`0xB4230000`, `0xB5000000`, `0xF0000000` | Peripheral register blocks (frequent `lui` bases). Not yet identified. | Hypothesis |
+| `0xA1000000`, `0xA1000100` | SPI flash controller and its XIP configuration (used by the bootloader) | Confirmed (bootloader) |
+| `0xB0700000` | Boot/system block: `+4` holds the ROM's boot source and UART number | Supported (stage-2 loader) |
+| `0xB0730100` | Pad configuration, one word per pin (`+4·pin`). The kscan setup clears bit 15 on matrix pins. | Supported (app); bit meaning unknown |
+| `0xB0800000` | **Key-scan controller (`kscan`)**: configuration at `+0x04`–`+0x38`, enable bit 0 of `+0x28`, row status words from `+0x3C`, a second block at `+0x1004`–`+0x103C`. Interrupt 45. | Confirmed (app `kscan` driver) |
+| `0xB0900000`, `0xB0910000` | **Pinmux**, one word per pin (`+4·pin`, pins 0–44). `0xB0910000`: function in bits 2:0; value 4 selects an extended function, which is then in bits 7:0 of `0xB0900000`. Driver function codes ≥ 8 mean extended function (code − 8). | Confirmed (app pinmux function `0x1301091C`) |
+| `0xB2000000` | **USB device controller, Synopsys DWC2 (DesignWare HS OTG)**. The driver uses DCTL `+0x804`, DSTS `+0x808`, PCGCCTL `+0xE00`, and compares GSNPSID `+0x40` with `0x4F54300A`–`0x4F54430A`. | Confirmed (app USB driver) |
+| `0xB2100000` | USB wrapper/PHY control: `+4` is written `0x102`/`0x103` around suspend and resume | Supported; meaning unknown |
+| `0xA0200000`, `0xB0300000`–`0xB0600000`, `0xB0A00000`–`0xB0D00000`, `0xB2200000`, `0xB4000000`–`0xB4230000`, `0xB5000000`, `0xF0000000` | Peripheral register blocks (frequent `lui` bases). Not yet identified. | Hypothesis |
 
-The reset code runs at `0x10002140` and computes `gp` and `sp` PC-relatively. It then jumps
-into the `0x3000xxxx` alias. So the image is linked for the aliases, and the boot stage
-enters it through the `0x1000xxxx` view.
+So the image is linked for two places at once: the first `hdr[0x1C]` bytes for SRAM at `0x30002000` (and `0x1000`/`0x2000`
+aliases), the rest for flash at `0x13002000`. Calls between the two use `auipc` with a `0x1D000000` distance.
+
+**Address correction (2026-11-13).** The Ghidra project used until then (now `work/ghidra-v1-payload`) imported the payload
+*without* its header at `0x10002000` and mirrored it at `0x30002000` and `0x4D002000`. All app code addresses in older notes
+come from that project. To convert one, take the low 24 bits, subtract `0x2000`, and add `0x40`. That gives the image offset.
+If the offset is below `hdr[0x1C]` (`0xC1E0`), the runtime address is `0x30002000` + offset; otherwise it is `0x13002000` +
+offset. Examples: the old `reset_handler` at `0x10002140` is image offset `0x180` (it is the one SRAM function entered through the
+`0x1000` alias, at `0x10002180`); the old `FUN_10024cde` is
+image offset `0x22D1E` = `0x13024D1E`. The old `0x4D00xxxx` call targets were SRAM functions seen from flash code with the wrong
+PC (`0x4D…` − `0x1D000000` = `0x30…`). Constants that are not PC-relative (peripheral and RAM addresses, `0x1300xxxx` data
+pointers, vector entries) were always right. The new project `work/ghidra` (`tools/run-ghidra.sh --import`) uses the layout
+above.
+
+### Key matrix (from the app's `kscan` configuration, fw 1.13)
+
+The keys are scanned by the hardware `kscan` block, not by software GPIO polling. Its configuration is a 20-byte structure at
+flash `0x130490D0` (image offset `0x470D0`), passed to the `kscan` init function `0x13032176` from the main function:
+
+- Mode 0: a plain row × column matrix. (Another mode with N(N−1)/2 keys on N lines exists in the driver but is not used.)
+- **7 rows** on pins **38, 37, 34, 32, 31, 30, 29** (row 0 first), pinmux codes `0x3A`–`0x40`.
+- **16 columns** on pins **16, 11, 10, 14, 15, 26, 27, 28, 18, 19, 20, 21, 13, 12, 1, 0** (column 0 first). Columns 0–7 get pinmux
+  codes `0x26`–`0x2D`; columns 8–15 get function 2.
+- The interrupt handler (`0x13032020`) reads one status word per row (bit = column), and reports **scan code = row × 16 + column**
+  to a callback (`0x30007C6A`), which maps it to the vendor's logical 6 × 21 key table ([layout.md](layout.md)).
+- Pin numbers are the SoC's pad numbers as used by the pinmux (0–44). They are not yet matched to the PCB, and the row/column
+  roles (which side drives) are inferred from the driver's names and loops only.
 
 ## USB controller: Synopsys DWC2 (confirmed)
 
@@ -67,15 +99,20 @@ The firmware contains the standard DWC2 core-reset and identification logic:
 - It writes `GRSTCTL` (offset `0x10`) bit 0 `CSFTRST` and waits for bit 29 `CSFTRSTDONE`, which is required from core 4.30a.
 - It uses the OUT endpoint registers at offset `0xB00`.
 
-The functions are at `0x3000660C`, `0x30009190` and `0x3000E28C` (vendor v1.13).
+The functions are at `0x3000664C`, `0x300091D0` and `0x1300E2CC` (vendor v1.13, current Ghidra layout; the old project had
+`0x3000660C`, `0x30009190` and `0x3000E28C`, which convert to these as described under Memory map).
 
 Consequence: Rust's `embassy-usb-synopsys-otg` (used by STM32 and ESP32-S2/S3), Zephyr's
 `udc_dwc2`, and TinyUSB/CherryUSB DWC2 ports are all candidate drivers.
 
+**Register base `0xB2000000`** (confirmed 2026-11-13): both USB start-up paths (`0x13011122`, `0x13028854`) pass a
+configuration structure that starts with `0xB2000000`. The suspend recovery (`0x130299A6`) then clears PCGCCTL bit 0, pulses
+DCTL bit 0 (remote wakeup) while DSTS bit 0 (suspended) is set, and writes `0x103` to `0xB2100004`.
+
 Still unknown:
-- the register base address;
-- the PHY;
-- the FIFO sizes.
+- the PHY, and what `0xB2100000` controls;
+- the FIFO sizes;
+- the interrupt number.
 
 The core runs at **high speed** (confirmed 2026-11-13: Linux logs `new high-speed USB device` for `36b0:2009`).
 That is needed for 8 kHz polling.
@@ -102,7 +139,8 @@ forces wired mode (hypothesis). That logic is in the application, so a custom fi
 Main PCB, top side, partial view. The SoC is not visible. Observations:
 
 - White solder mask. Hot-swap sockets.
-- One diode per key (`D4`, `D6`, `D7`, …), so a **diode key matrix**, which RMK supports directly.
+- One diode per key (`D4`, `D6`, `D7`, …), so a **diode key matrix**, which RMK supports directly. The firmware scans it with a
+  hardware key-scan block, 7 × 16 (see [Key matrix](#key-matrix-from-the-apps-kscan-configuration-fw-113)).
 - One 4-pad SMD LED per key (`LED19`, `LED38`, …). Probably addressable RGB (hypothesis).
 - A **flat flex cable** between two FPC connectors, labelled something like `CON2`/`CON3`. The
   main PCB is probably connected to a second board, such as the display module or a board with the SoC, USB and battery. Unverified.

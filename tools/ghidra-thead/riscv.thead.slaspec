@@ -1,0 +1,36 @@
+# RISC-V RV32 with the T-Head vendor extensions (XThead*) and the subset of the P extension that the
+# CTRL87 (NationalChip Sagitta) firmware uses. Same base as Ghidra's riscv.ilp32d.slaspec, but:
+#  - riscv.rv32p.sinc is left out (wrong opcode for this chip; see riscv.rvp-subset.sinc),
+#  - riscv.custom.sinc is left out (its custom-0 placeholders would clash with the XThead constructors).
+# Installed next to Ghidra's own RISC-V files by tools/ghidra-thead/install.sh.
+
+define endian=little;
+
+@define XLEN 4
+@define XLEN2 8
+@define FLEN 8
+
+@define CONTEXTLEN 4
+
+@define ADDRSIZE "32"
+@define FPSIZE "64"
+
+@include "riscv.reg.sinc"
+@include "riscv.table.sinc"
+
+# riscv.instr.sinc for ADDRSIZE 32 / FPSIZE 64, without riscv.rv32p.sinc
+@include "riscv.rv32i.sinc"
+@include "riscv.rv32a.sinc"
+@include "riscv.rv32m.sinc"
+@include "riscv.rv32b.sinc"
+@include "riscv.rv32k.sinc"
+@include "riscv.rv32f.sinc"
+@include "riscv.rv32d.sinc"
+@include "riscv.csr.sinc"
+@include "riscv.priv.sinc"
+@include "riscv.rvc.sinc"
+@include "riscv.rvv.sinc"
+@include "riscv.zi.sinc"
+
+@include "riscv.xthead.sinc"
+@include "riscv.rvp-subset.sinc"

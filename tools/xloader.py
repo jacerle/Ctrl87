@@ -1,22 +1,31 @@
 #!/usr/bin/env python3
-"""Read the CTRL87 flash through the NationalChip Sagitta USB boot ROM ("X-Loader", a700:0002).
+"""Read and write the CTRL87 flash through the NationalChip Sagitta USB boot ROM ("X-Loader", a700:0002).
 
 Enter the loader first: hold JP1 BOOT at GND and tap RST to GND (docs/hardware.md).
 
-The protocol was reconstructed from NationalChip's bootx v1.13.9 ("nt" path; see
-docs/xloader-protocol.md). It runs over the raw bulk endpoints, with no framing:
+The protocol was reconstructed from NationalChip's bootx v1.13.9 ("nt" path) and its RAM loader
+(see docs/xloader-protocol.md). It runs over the raw bulk endpoints, with no framing:
 
   ROM      HELLO -> HI, GO; INFO; ID; START (upload stage 1 to SRAM); BOOT
   stage 1  SPL; GET_VERSION; SPL_CONFIG; DOWNLOAD_STAGE2 (upload stage 2 to SRAM)
-  stage 2  BOOT; "dump <offset> <length> 8192" -> READY, {START, data, FINSH}..., CRC-32, SUCC
+  stage 2  BOOT; then any number of commands, each answered by SUCC or FAIL:
+           "dump <offset> <length> 8192"     -> READY, {START, data, FINSH}..., host CRC-32, SUCC
+           "download <offset> <length> 8192" -> (erase) READY, {START, host data, FINSH}..., host CRC-32, SUCC
 
 Both stages come from NationalChip's own loader (tools/fetch-sagitta-boot.py) and run from RAM.
-This tool only ever sends the commands above. It never sends a stage-2 download, erase, flash,
-otp or reboot command, so flash is only read.
+The only stage-2 commands this tool sends are dump and download. download erases every 4 KiB
+sector that the range touches before it programs, so write and restore only accept 4 KiB-aligned
+ranges. Both modes read the range back afterwards and compare it.
 
 Usage:
-  tools/xloader-dump.py probe                          # ROM handshake, INFO and ID only; no upload
-  tools/xloader-dump.py dump 0 0x100000 flash.bin      # upload the loader, then read flash
+  tools/xloader.py probe                          # ROM handshake, INFO and ID only; no upload
+  tools/xloader.py dump 0 0x100000 flash.bin      # upload the loader, then read flash
+  tools/xloader.py write 0xD0000 data.bin         # erase + program, then read back and compare
+  tools/xloader.py restore flash.bin              # rewrite only the 4 KiB sectors that differ, then verify
+  tools/xloader.py restore flash.bin --range 0xD0000:0xD1000
+
+write and restore refuse the boot area (0x0-0x2000: BINH and BENV) without --allow-boot-area,
+and ask for confirmation unless --yes is given.
 
 Afterwards, release BOOT and tap RST to return to the keyboard firmware.
 Every step is logged to work/xloader/<time>-<mode>.txt. Standard library only (Linux usbfs).
@@ -44,6 +53,19 @@ STAGE2_CHUNK = 0x10000
 DUMP_EACH = 0x2000
 MAX_DUMP = 0x1000000
 SPL_CONFIG_BAUD = 115200  # bootx's default; the UART setting is irrelevant over USB
+MAX_STAGE2_CMD = 64
+
+FLASH_SIZE = 0x100000
+SECTOR = 0x1000  # stage 2 erases whole 4 KiB sectors (64 KiB blocks where aligned)
+BOOT_AREA_END = 0x2000
+ERASE_TIMEOUT_MS = 120000  # READY only comes after the whole range is erased
+REGIONS = [
+    (0x00000, 0x01000, "bootloader BINH"),
+    (0x01000, 0x02000, "bootenv BENV"),
+    (0x02000, 0x78000, "bank A"),
+    (0x78000, 0xEE000, "bank B"),
+    (0xEE000, 0x100000, "settings/config"),
+]
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_BOOT = os.path.join(REPO, "work", "nationalchip", "sagitta_boot.bin")
@@ -178,10 +200,7 @@ class Usb:
         self.log(f"RX {token.decode()}")
 
 
-def result(u, timeout_ms=10000):
-    r = u.read(4, timeout_ms)
-    if r == b"SUCC":
-        return
+def _fail(u, r):
     reason = ""
     if r == b"FAIL":
         try:
@@ -190,6 +209,32 @@ def result(u, timeout_ms=10000):
         except ProtocolError:
             pass
     raise ProtocolError(f"command failed: {r!r} {reason}")
+
+
+def result(u, timeout_ms=10000):
+    r = u.read(4, timeout_ms)
+    if r != b"SUCC":
+        _fail(u, r)
+
+
+def expect_token(u, token, timeout_ms=10000):
+    """Read a 5-byte stage-2 token (READY, START, FINSH); a FAIL result in its place raises with the reason."""
+    head = u.read(4, timeout_ms, quiet=True)
+    if head == b"FAIL":
+        _fail(u, head)
+    got = head + u.read(len(token) - 4, timeout_ms, quiet=True)
+    if got == b"ERROR":  # sent when programming fails; the FAIL result follows
+        result(u)
+    if got != token:
+        raise ProtocolError(f"expected {token!r}, got {got!r}")
+
+
+def stage2_command(u, line):
+    cmd = line.encode()
+    if len(cmd) > MAX_STAGE2_CMD:
+        raise ProtocolError(f"stage-2 command too long: {line!r}")
+    u.write(bytes([len(cmd)]))
+    u.write(cmd)
 
 
 def command(u, name):
@@ -296,27 +341,118 @@ def boot_loader(u, log, hdr, stage1, stage2):
     log("stage 2 running")
 
 
-def dump(u, log, offset, length, path):
-    cmd = f"dump {offset} {length} {DUMP_EACH}".encode()
-    u.write(bytes([len(cmd)]))
-    u.write(cmd)
-    u.expect(b"READY", 10000)
+def read_flash(u, log, offset, length):
+    stage2_command(u, f"dump {offset} {length} {DUMP_EACH}")
+    expect_token(u, b"READY")
     crc = 0
-    done = 0
-    with open(path, "wb") as f:
-        while done < length:
-            n = min(DUMP_EACH, length - done)
-            u.expect(b"START", 10000, quiet=True)
-            data = u.read(n, 10000, quiet=True)
-            u.expect(b"FINSH", 10000, quiet=True)
-            f.write(data)
-            crc = zlib.crc32(data, crc)
-            done += n
-            if done % 0x10000 == 0 or done == length:
-                log(f"read {done:#x} / {length:#x}")
+    out = bytearray()
+    while len(out) < length:
+        n = min(DUMP_EACH, length - len(out))
+        expect_token(u, b"START")
+        data = u.read(n, 10000, quiet=True)
+        expect_token(u, b"FINSH")
+        out += data
+        crc = zlib.crc32(data, crc)
+        if len(out) % 0x10000 == 0 or len(out) == length:
+            log(f"read {offset + len(out):#x} ({len(out):#x} / {length:#x})")
     u.write(struct.pack("<I", crc))
     result(u)
-    log(f"dump OK: {path} ({length} bytes, CRC-32 0x{crc:08X}, SHA-256 {hashlib.sha256(open(path, 'rb').read()).hexdigest()})")
+    log(f"read OK: {offset:#x}+{length:#x}, CRC-32 0x{crc:08X}")
+    return bytes(out)
+
+
+def download(u, log, offset, data):
+    """Erase the sectors under [offset, offset+len) and program `data` there (stage-2 download)."""
+    check_write_range(offset, len(data))
+    log(f"download {offset:#x}+{len(data):#x}: the device erases the range first")
+    stage2_command(u, f"download {offset} {len(data)} {DUMP_EACH}")
+    expect_token(u, b"READY", ERASE_TIMEOUT_MS)
+    crc = 0
+    for pos in range(0, len(data), DUMP_EACH):
+        chunk = data[pos:pos + DUMP_EACH]
+        expect_token(u, b"START")
+        u.write(chunk, 10000, quiet=True)
+        expect_token(u, b"FINSH")
+        crc = zlib.crc32(chunk, crc)
+        done = pos + len(chunk)
+        if done % 0x10000 == 0 or done == len(data):
+            log(f"programmed {offset + done:#x} ({done:#x} / {len(data):#x})")
+    u.write(struct.pack("<I", crc))
+    result(u)
+    log(f"download OK: {offset:#x}+{len(data):#x}, CRC-32 0x{crc:08X}")
+
+
+def check_write_range(offset, length, allow_boot_area=True):
+    if offset % SECTOR or length % SECTOR or length <= 0:
+        raise ValueError(f"{offset:#x}+{length:#x} is not 4 KiB-aligned; download would erase whole sectors")
+    if offset < 0 or offset + length > FLASH_SIZE:
+        raise ValueError(f"{offset:#x}+{length:#x} is outside the 1 MiB flash")
+    if offset < BOOT_AREA_END and not allow_boot_area:
+        raise ValueError(f"{offset:#x}+{length:#x} touches the boot area (BINH/BENV); needs --allow-boot-area")
+
+
+def regions(start, end):
+    return ", ".join(name for lo, hi, name in REGIONS if lo < end and start < hi)
+
+
+def differing_runs(current, image, base):
+    """Contiguous runs of 4 KiB sectors where `current` differs from `image`, as (offset, length)."""
+    runs = []
+    for pos in range(0, len(image), SECTOR):
+        if current[pos:pos + SECTOR] != image[pos:pos + SECTOR]:
+            if runs and runs[-1][0] + runs[-1][1] == base + pos:
+                runs[-1] = (runs[-1][0], runs[-1][1] + SECTOR)
+            else:
+                runs.append((base + pos, SECTOR))
+    return runs
+
+
+def verify(u, log, offset, expected):
+    back = read_flash(u, log, offset, len(expected))
+    if back != expected:
+        bad = next(i for i in range(len(expected)) if back[i] != expected[i])
+        raise ProtocolError(f"VERIFY FAILED: first difference at {offset + bad:#x}")
+    log(f"verify OK: {offset:#x}..{offset + len(expected):#x} matches (SHA-256 {hashlib.sha256(back).hexdigest()})")
+
+
+def write_session(u, log, offset, data, confirm):
+    log(f"plan: erase and program {offset:#x}..{offset + len(data):#x} ({regions(offset, offset + len(data))})")
+    if not confirm():
+        raise ProtocolError("not confirmed; nothing written")
+    download(u, log, offset, data)
+    verify(u, log, offset, data)
+
+
+def restore_session(u, log, image, start, end, confirm, allow_boot_area=False):
+    """Read [start, end), rewrite only the sectors that differ from `image`, then read back and compare."""
+    want = image[start:end]
+    current = read_flash(u, log, start, end - start)
+    runs = differing_runs(current, want, start)
+    if not runs:
+        log("flash already matches the image; nothing to write")
+        return []
+    for off, length in runs:
+        log(f"differs: {off:#x}..{off + length:#x} ({length // SECTOR} sectors; {regions(off, off + length)})")
+    for off, length in runs:
+        check_write_range(off, length, allow_boot_area)
+    if not confirm():
+        raise ProtocolError("not confirmed; nothing written")
+    for off, length in runs:
+        download(u, log, off, image[off:off + length])
+    verify(u, log, start, want)
+    return runs
+
+
+def parse_range(s):
+    lo, hi = (int(x, 0) for x in s.split(":"))
+    check_write_range(lo, hi - lo)
+    return lo, hi
+
+
+def ask(yes):
+    if yes:
+        return lambda: True
+    return lambda: input("Type 'write' to erase and program these sectors: ").strip() == "write"
 
 
 def main():
@@ -327,12 +463,34 @@ def main():
     d.add_argument("offset", type=lambda s: int(s, 0))
     d.add_argument("length", type=lambda s: int(s, 0))
     d.add_argument("output")
-    d.add_argument("--boot", default=DEFAULT_BOOT, help="Sagitta loader container (default: %(default)s)")
+    w = sub.add_parser("write", help="erase and program a 4 KiB-aligned range from a file, then verify")
+    w.add_argument("offset", type=lambda s: int(s, 0))
+    w.add_argument("input")
+    r = sub.add_parser("restore", help="rewrite the sectors that differ from a 1 MiB flash image, then verify")
+    r.add_argument("image")
+    r.add_argument("--range", type=parse_range, help="limit to START:END (4 KiB-aligned), default the whole flash")
+    for p in (d, w, r):
+        p.add_argument("--boot", default=DEFAULT_BOOT, help="Sagitta loader container (default: %(default)s)")
+    for p in (w, r):
+        p.add_argument("--allow-boot-area", action="store_true", help="allow writing 0x0-0x2000 (BINH, BENV)")
+        p.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     args = ap.parse_args()
 
-    if args.mode == "dump":
-        if args.length <= 0 or args.offset < 0 or args.offset + args.length > MAX_DUMP:
-            sys.exit("offset/length out of range")
+    try:
+        if args.mode == "dump":
+            if args.length <= 0 or args.offset < 0 or args.offset + args.length > MAX_DUMP:
+                sys.exit("offset/length out of range")
+        elif args.mode == "write":
+            data = open(args.input, "rb").read()
+            check_write_range(args.offset, len(data), args.allow_boot_area)
+        elif args.mode == "restore":
+            image = open(args.image, "rb").read()
+            if len(image) != FLASH_SIZE:
+                sys.exit(f"{args.image} is {len(image):#x} bytes, not a {FLASH_SIZE:#x}-byte flash image")
+            start, end = args.range or (0, FLASH_SIZE)
+    except ValueError as e:
+        sys.exit(str(e))
+    if args.mode != "probe":
         boot = load_boot(args.boot)
 
     node, ep_in, ep_out = find_device()
@@ -348,12 +506,20 @@ def main():
         handshake(u, log)
         rom_info(u, log)
         name = rom_id(u, log)
-        if args.mode == "dump":
+        if args.mode != "probe":
             if name != CHIP:
                 raise ProtocolError(f"ROM reports {name!r}, not {CHIP!r}; refusing to upload the loader")
             boot_loader(u, log, *boot)
-            dump(u, log, args.offset, args.length, args.output)
-    except (ProtocolError, OSError) as e:
+        if args.mode == "dump":
+            data = read_flash(u, log, args.offset, args.length)
+            with open(args.output, "wb") as f:
+                f.write(data)
+            log(f"dump OK: {args.output} ({len(data)} bytes, SHA-256 {hashlib.sha256(data).hexdigest()})")
+        elif args.mode == "write":
+            write_session(u, log, args.offset, data, ask(args.yes))
+        elif args.mode == "restore":
+            restore_session(u, log, image, start, end, ask(args.yes), args.allow_boot_area)
+    except (ProtocolError, OSError, ValueError) as e:
         log(f"STOPPED: {e}")
         log("Release BOOT and tap RST to return to the keyboard firmware.")
         sys.exit(1)
