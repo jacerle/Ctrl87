@@ -1,6 +1,6 @@
 # Plan: a first minimal own firmware
 
-Status: plan, 2026-11-13. Based on static analysis of vendor fw 1.13 ([hardware.md](hardware.md), [layout.md](layout.md),
+Status: plan, 2026-11-13; M1 done (our firmware enumerates over USB at full speed). Based on static analysis of vendor fw 1.13 ([hardware.md](hardware.md), [layout.md](layout.md),
 [flash-map.md](flash-map.md)). Nothing here has run on the keyboard yet. Every write to the keyboard needs the user's approval
 for that specific action ([safety.md](safety.md)).
 
@@ -94,7 +94,7 @@ Each step is one image in bank A, written in the ROM loader after the user's app
 | # | Image | Success looks like | If it fails |
 |---|---|---|---|
 | M0 | Our boot stub: safe pin states, then an endless `wfi` loop | The keyboard stops enumerating (expected), and the motor and LEDs stay off | Restore bank A from the backup in the ROM loader |
-| M1 | USB enumeration with an empty HID keyboard, **full speed** at 24 MHz (built 2026-11-13, `firmware/`) | `lsusb` shows `1209:0001` "CTRL87 M1 (test)", the kernel log shows a full-speed device | Restore bank A |
+| M1 | USB enumeration with an empty HID keyboard, **full speed** at 24 MHz. **Done 2026-11-13: it enumerates** ([analysis-log](analysis-log.md)) | `lsusb` shows `1209:0001` "CTRL87 M1 (test)", the kernel log shows a full-speed device | Restore bank A |
 | M1b | The vendor's clock sequence to 160 MHz (PMU voltage first), then high speed | The kernel log shows a high-speed device | Restore bank A |
 | M2 | Matrix scan by GPIO polling, both diode directions | Keys produce reports; the log tells which direction works | Restore bank A |
 | M3 | Full keymap layer 0 from [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13), Fn layer | Usable as a daily keyboard over USB | Restore bank A |

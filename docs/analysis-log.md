@@ -527,12 +527,32 @@ Nothing was sent to the keyboard.
 - **Emulator smoke test** `tools/emu-firmware.py` (Unicorn): the image starts, writes the expected register sequence and settles
   in its USB polling loop. Not a test of USB itself.
 
+## 2026-11-13 (cont.) – M1: our own firmware enumerates over USB
+
+Approved by the user. USB cable secured, keyboard in the ROM loader.
+
+- 21:13:23: `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-fw-abin.bin --yes` (SHA-256 `23c8a486…2fa608`, commit
+  `78442dd` + the HID protocol handler). Erase and program in 0.17 s; read-back verified.
+- After `RST` (21:13:47): `new full-speed USB device`, `1209:0001`, `Product: CTRL87 M1 (test)`, `Manufacturer: ctrl87 open
+  firmware`, and `hid-generic … USB HID v1.10 Keyboard`. The descriptors (`lsusb -v`) are as built: boot keyboard, EP 1 IN,
+  8 bytes, 1 ms. No disconnects or resets during about a minute.
+- **Confirmed by this:**
+  - An image linked with our own layout boots: entry through the `0x1000` view, code at `0x3000`, data at `0x2000` (all SRAM
+    views of the same memory), `.bss` and stack at `0x2000xxxx` up to `0x20027F00`.
+  - The USB prelude (clock ID `0x10`, pins 22/23 function 1, `0xB220000C`, PHY bits, `0xB2100004`) plus a generic DWC2 driver
+    (`embassy-usb-synopsys-otg`, slave mode, no DMA) works on this core with the internal PHY in full-speed mode at a 24 MHz
+    system clock.
+  - `mcycle` counts (the start-up delay ends). Nothing (watchdog or otherwise) reset the chip within a minute.
+- **Way back, 21:15:03:** `tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000 --yes` rewrote the 4
+  differing sectors; bank A verified equal to the backup (SHA-256 `75602b08…392d79`). At 21:15:26 the keyboard enumerated as
+  `Ctrl 87`, `bcdDevice 1.13`, high speed, from bank B.
+
 ## Open questions
 
 Highest priority first:
 
-1. **First run of our own firmware (M1):** does it enumerate at full speed? Then M1b: the PMU voltage change and 160 MHz for
-   high speed. Unknown: what the mask ROM leaves enabled, and whether `mtime` really counts at the system clock.
+1. **M1b:** the PMU voltage change and 160 MHz, then high speed (M1 works at full speed). Unknown: whether `mtime` really counts
+   at the system clock.
 2. **Key matrix, the rest:** which side drives and the diode direction (can be tested by our own firmware, see the plan);
    the `kscan` register layout; whether row 6 and key indices 112–114 are used.
 3. **Flash:** the JEDEC ID and the original write-protect state (`download` clears the protect bits, non-volatile). The total size

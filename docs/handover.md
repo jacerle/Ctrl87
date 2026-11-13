@@ -11,7 +11,8 @@ loader are tested, and an image we built has booted from bank A), and the static
 firmware**. The plan is in [firmware-plan.md](firmware-plan.md): a wired USB keyboard only, in bank A, with vendor 1.13 kept in
 bank B as the fallback.
 
-The current phase: **build that firmware offline** up to milestone M1 (USB enumeration), then ask the user before writing it.
+The current phase: **our own firmware**. M1 (USB enumeration at full speed) works on the keyboard (2026-11-13). Next: M1b (160 MHz,
+high speed) and M2 (key matrix), each written only with the user's approval.
 
 ## Results of the 2026-11-13 evening session (all offline)
 
@@ -25,8 +26,8 @@ The current phase: **build that firmware offline** up to milestone M1 (USB enume
 
 ## Next session: plan
 
-Everything up to the last step is offline. The keyboard runs vendor 1.13 from bank B; the flash matches the backup except the
-app's own settings records.
+The keyboard runs vendor 1.13 from bank B; the flash matches the backup except the app's own settings records. The `JP1`
+leads stay connected (the user's choice) until there is a USB-only way to flash.
 
 **Quick start:** as before. Check the Ghidra language (`tools/ghidra-thead/install.sh` if
 `riscv.thead.sla` is missing), then use `tools/run-ghidra.sh` with `C87Decompile.java`, `C87Xrefs.java`, `C87CallArgs.java`
@@ -39,15 +40,18 @@ emulator smoke test. An independent review found nothing blocking.
 
 **Tasks, in order:**
 
-1. **Flash M1, with the user's approval for that write.** Keyboard in the ROM loader, USB cable secured, then
-   `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-fw-abin.bin`. Leave the loader (release `BOOT`, tap `RST`).
-   - Success: `lsusb` shows `1209:0001`, the kernel log a full-speed device "CTRL87 M1 (test)". The keys do nothing yet.
-   - Either way, go back with `tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000 --yes` in the ROM
-     loader, so the user has a working keyboard (vendor 1.13 from bank B).
-2. If it does not enumerate: compare with the vendor init (PMU init `0x3000730C`, the clock registers the vendor clears in
-   `0x30002604`), and consider a GPIO-only image as a sign of life (but there is no visible output without LEDs or the motor).
+1. ~~Flash M1.~~ **Done 2026-11-13 21:13: it enumerates** as `1209:0001` at full speed; bank A was restored afterwards and
+   vendor 1.13 runs again ([analysis-log.md](analysis-log.md)).
+2. **A faster flash loop.** Each test needs the ROM loader twice (write, then restore). Consider leaving our firmware in bank A
+   between sessions only once it is a usable keyboard (M3), and a USB command in our firmware that reboots into a mode we can
+   write from (see "USB-only flashing" below).
 3. **M1b:** the vendor's clock sequence to 160 MHz (eFuse ID check, PMU voltage level 8, PLL), then high speed.
 4. **M2:** matrix scan by GPIO polling with a diagnostic report, testing both diode directions and both pad pull settings.
+
+**USB-only flashing (idea, not analysed):** the ROM loader is entered only with `BOOT` low at reset. Without the clip, our
+firmware would need its own update path: receive an image over USB, write it with the flash controller (`0xA1000000`, as the
+vendor OTA does), and keep the vendor image in the other bank as the fallback. Until that exists and is proven, keep the
+`JP1` leads connected.
 
 Optional, independent: the `kscan` register layout, the LED data format on the IODMA stream, the display interface.
 

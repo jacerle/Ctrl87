@@ -167,6 +167,8 @@ Consequence: Rust's `embassy-usb-synopsys-otg` (used by STM32 and ESP32-S2/S3), 
 configuration structure that starts with `0xB2000000`. The suspend recovery (`0x130299A6`) then clears PCGCCTL bit 0, pulses
 DCTL bit 0 (remote wakeup) while DSTS bit 0 (suspended) is set, and writes `0x103` to `0xB2100004`.
 
+**Confirmed working (2026-11-13, our M1 firmware):** this prelude plus a generic DWC2 driver in slave mode enumerates at full speed with the internal PHY and a 24 MHz system clock.
+
 **Initialisation (2026-11-13).** The start-up paths (`0x13011122` and `0x130107C4`, the latter called from `0x1302881C`) first call
 `0x13010E90` (USB clock ID `0x10` on, pins 22/23 to function 1, `0xB220000C` low byte = `0x47`), build the handle (`0x13026BC4`,
 endpoint counts `6`/`6` from the bytes `06 06`), and run a core and device init (`0x1301040E`) that follows the structure of ST's

@@ -3,8 +3,8 @@
 Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMAFC core). The plan and milestones are in
 [docs/firmware-plan.md](../docs/firmware-plan.md); the hardware facts it relies on are in [docs/hardware.md](../docs/hardware.md).
 
-**Status: milestone M1, not yet run on the keyboard.** It brings up USB and enumerates as an empty HID boot keyboard with
-the pid.codes test ID `1209:0001`. No key matrix, lighting, display, motor or wireless.
+**Status: milestone M1, tested on the keyboard 2026-11-13: it enumerates** as an empty HID boot keyboard with the pid.codes
+test ID `1209:0001`, at full speed. No key matrix, lighting, display, motor or wireless.
 
 | File | Contents |
 |---|---|
