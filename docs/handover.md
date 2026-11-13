@@ -1,6 +1,6 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-13, 23:20 (M3 tested on the keyboard). This is a snapshot for picking the work up
+Last updated 2026-11-13, 23:55 (M3 0.4: remote wake-up fixed). This is a snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
 
@@ -8,8 +8,8 @@ again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [har
 
 Done: a **verified way back to the vendor firmware**, the static analysis, and the first milestones of **our own firmware**
 ([firmware-plan.md](firmware-plan.md)): M1 (USB), M1b (160 MHz, high speed) and M2 (matrix) all work on the keyboard. M3, a
-usable daily keyboard (full keymap with the Fn layer, NKRO, media keys), **works on the keyboard** (0.2). Next: the remaining
-M3 checks, then RMK.
+usable daily keyboard (full keymap with the Fn layer, NKRO, media keys, remote wake-up), **works on the keyboard** (0.4).
+Next: the BIOS check, then RMK.
 
 ## Results of the 2026-11-13 night (details in [analysis-log.md](analysis-log.md))
 
@@ -32,11 +32,14 @@ M3 checks, then RMK.
     either direction.
   - M3 0.1 showed that the column pads 8–15 were wrong (we had applied the vendor's column reordering to the pads); 0.2 fixed
     it.
-  - M3 0.2 types correctly, with the Fn layer, media keys and NKRO, at high speed. It is in bank A now.
+  - M3 0.2 types correctly, with the Fn layer, media keys and NKRO, at high speed.
+- **Even later: remote wake-up.** It woke the PC, but two hangs in `embassy-usb-synopsys-otg` 0.4.0 showed up after the
+  host's bus resets on resume (a queued IN transfer and a control transfer that survive a reset). Both are fixed upstream but
+  not released; M3 0.4 back-ports them in `firmware/src/usb.rs` and works. M3 0.4 is in bank A now.
 
 ## Next session: plan
 
-**Where the keyboard is now:** M3 0.2 in bank A (boots, because `bin_boot_ver` 2 beats bank B's 1); vendor 1.13 is untouched
+**Where the keyboard is now:** M3 0.4 in bank A (boots, because `bin_boot_ver` 2 beats bank B's 1); vendor 1.13 is untouched
 in bank B. Whether it stays there between sessions is the user's decision.
 
 **Quick start:**
@@ -51,18 +54,15 @@ in bank B. Whether it stays there between sessions is the user's decision.
 
 **Tasks:**
 
-1. **Finish the M3 checks:**
-   - F5–F9 and the other Fn-layer consumer keys (brightness, home, mail, calculator, media player, previous/play/next);
-   - remote wake-up: suspend the PC, wake it with a key. The first try was inconclusive (no suspend in the kernel log). First
-     run `echo enabled | sudo tee /sys/bus/usb/devices/usb3/power/wakeup` (the root hub is `disabled`), then
-     `systemctl suspend`, and check `journalctl -k` for `PM: suspend entry`;
+1. **Finish the M3 checks** (F5–F9, the Fn layer and remote wake-up are done):
    - the boot protocol: type in the BIOS/UEFI set-up;
    - whether the battery still charges under our firmware, since the firmware does not touch the charger and never sleeps.
-     Also: unplugged, it busy-polls on battery.
-   - optional: the full-speed fallback behind a USB 1.1 hub.
+     There is no charge indicator yet; and a replug restarted the chip once, so first find out what the power switch does;
+   - optional: the full-speed fallback behind a USB 1.1 hub (this PC has none).
 2. **M4:** RMK on top, with the endpoint-number constraint above. Our M3 pieces to carry over: the USB wrapper
-   (endpoint numbers, OUT re-arm, `bInterval` valid at both speeds, the full-speed fallback), the clock switch, the matrix pins
-   and the keymap.
+   (endpoint numbers, OUT re-arm, the two reset fixes, `bInterval` valid at both speeds, the full-speed fallback), the clock
+   switch, the matrix pins and the keymap. Known gaps in RMK 0.9: no NKRO (6KRO only), and no consumer usage `0x183`
+   (media player; RMK's `MediaSelect` sends `0xB2`).
 3. Ideas for M3 polish: a low-power mode while suspended or unplugged; a key combination for `loader` (useful if the console
    is unusable); decoding the vendor functions in layer 1.
 

@@ -21,7 +21,8 @@ from unicorn.riscv_const import UC_RISCV_REG_MCYCLE, UC_RISCV_REG_PC
 SRAM_SIZE = 0x40000
 PERIPH = [(0xA0000000, 0x01000000), (0xB0000000, 0x06000000), (0xE0000000, 0x01000000)]
 OTG = 0xB2000000
-GRSTCTL, GINTSTS, GHWCFG1, GHWCFG3, GHWCFG4 = OTG + 0x10, OTG + 0x14, OTG + 0x44, OTG + 0x4C, OTG + 0x50
+GRSTCTL, GINTSTS, GHWCFG1, GHWCFG2, GHWCFG3, GHWCFG4 = (OTG + 0x10, OTG + 0x14, OTG + 0x44, OTG + 0x48, OTG + 0x4C,
+                                                    OTG + 0x50)
 
 
 def main():
@@ -29,8 +30,10 @@ def main():
     ap.add_argument("image")
     ap.add_argument("--trap", type=lambda v: int(v, 0), required=True, help="address of the trap handler (_trap)")
     ap.add_argument("--max-insns", type=int, default=20_000_000)
-    ap.add_argument("--ghwcfg1", type=lambda v: int(v, 0), default=0,
-                    help="endpoint directions to report (default 0: every endpoint both ways)")
+    ap.add_argument("--ghwcfg1", type=lambda v: int(v, 0), default=0x02AA9554,
+                    help="endpoint directions to report (default: the keyboard's, IN 1-6, OUT 7-12)")
+    ap.add_argument("--ghwcfg2", type=lambda v: int(v, 0), default=0x228F7152,
+                    help="GHWCFG2 to report (default: the keyboard's, 12 device endpoints)")
     args = ap.parse_args()
 
     img = open(args.image, "rb").read()
@@ -45,6 +48,7 @@ def main():
         uc.mem_map(base, size)
     uc.mem_write(load, img[:copy])
     uc.mem_write(GHWCFG1, struct.pack("<I", args.ghwcfg1))
+    uc.mem_write(GHWCFG2, struct.pack("<I", args.ghwcfg2))
     uc.mem_write(GHWCFG3, struct.pack("<I", 0x0F00 << 16))
     uc.mem_write(GHWCFG4, struct.pack("<I", 1 << 14))
 

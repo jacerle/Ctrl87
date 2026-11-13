@@ -119,7 +119,9 @@ into bank A, so bank B (vendor 1.13) boots.
 2. Whether the mask ROM leaves anything enabled that our image must handle (a watchdog was not found in the bootloader).
 3. The `kscan` register layout (only needed for low power).
 4. Which GUSBCFG/GCCFG bits `embassy-usb-synopsys-otg` writes, and whether its non-DMA FIFO mode works on this core (the
-   vendor uses DMA).
+   vendor uses DMA). Non-DMA mode works (M1–M3). Version 0.4.0 needs three fixes that upstream made later (OUT re-arm, IN
+   transfers stopped on a bus reset, control stages ended on a bus reset); `firmware/src/usb.rs` back-ports them until a
+   release has them.
 5. Where our firmware may store settings later without touching the vendor records at `0xEE000`–`0xFD000`.
 6. ~~A flash loop without the clip.~~ Done 2026-11-13 (from the vendor firmware too, with its HID command `0xF0` through
    `tools/vendor-loader.py`): our firmware's `loader` command (boot mode 3) plus stage 2's

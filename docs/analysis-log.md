@@ -680,13 +680,56 @@ Approved by the user; cable secured. The keyboard was assembled; `JP1` was not u
   `disabled` afterwards (the device `3-3` and the xHCI controller `0000:0b:00.0` are `enabled`). Repeat with the root hub
   enabled and a confirmed suspend.
 
+## 2026-11-13 (cont., 23:25–23:55) – M3 checks; two DWC2 driver hangs after a resume, fixed in M3 0.4
+
+Approved by the user, cable secured. Every flash went through the console's `loader` command; `JP1` was not used.
+
+- **F5–F9 (M3 0.2, key log):** usages `0x3E`–`0x42`, correct. Every other key was tried again; all correct.
+- **Fn+F1–F12 (key log):** consumer usages `0x070`, `0x06F`, `0x223`, `0x18A`, `0x192`, `0x183`, `0x0B6`, `0x0CD`, `0x0B5`,
+  `0x0E2`, `0x0EA`, `0x0E9`, as in the vendor's layer 1. The user saw the browser and the calculator open, and found the rest
+  as intended. Fn+`.` and Fn+`/` were not pressed.
+- **Remote wake-up with M3 0.2 (23:33):** `usb3/power/wakeup` = `enabled`, `systemctl suspend` (S3, "deep"). A key on the
+  CTRL87 woke the PC, but **the keyboard then sent no more key reports**. The kernel log shows `xHC error in resume, USBSTS
+  0x401, Reinit` / `root hub lost power or was reset`, so the host reset every device (`reset high-speed USB device`). The
+  console still worked and the matrix still counted presses. `DIEPCTL2` read `0x808E8020`: EPENA and NAKSTS set, one packet
+  pending in `DIEPTSIZ2`. A report written while the bus was suspended stayed queued through the host's reset, the endpoint
+  NAKed for ever, and every later write waited for EPENA to clear.
+  - Cause: `embassy-usb-synopsys-otg` 0.4.0 stops an IN transfer by setting SNAK and EPDIS together. The core obeys EPDIS
+    only once the NAK is effective (DIEPINT INEPNE), so EPENA stays set; a bus reset does not clear it either. Upstream fixed
+    this after 0.4.0 (`abort_in_endpoint`, not released yet).
+  - Fix in M3 0.3 (`firmware/src/usb.rs`): before the driver handles a bus reset, and when an endpoint is disabled or stalled,
+    stop any queued IN transfer with SNAK → INEPNE → EPDIS → EPDISD, and flush its FIFO; clear a suspend that is still
+    pending at the reset (also from upstream).
+- **Remote wake-up with M3 0.3 (23:41):** it woke the PC, but the keyboard then **did not enumerate at all**
+  (`device descriptor read/64, error -110`, `Device not responding to setup address`, also after the host's port power
+  cycle), and the PC's resume took 66 s. Replugging the cable brought it back.
+  - Cause (matches upstream's fix `b2021e017`, 2026-11-06, not released): `embassy-usb` does not poll the bus during a
+    control transfer. When the host resets the bus in the middle of one (it reset 4 times during `GET_DESCRIPTOR` here), a
+    stage that waits for EPENA or for an OUT packet waits for ever, so the reset is never handled and the device keeps its
+    old address.
+  - Fix in M3 0.4: our wrapper ends the control stages (`data_in`, `data_out`, `accept`, `accept_set_address`) when USBRST
+    is pending. Upstream also ends them on a new SETUP; that flag is private in 0.4.0.
+  - M3 0.4 also logs bus events with a millisecond time stamp in the console, and only aborts endpoints the core has
+    (GHWCFG2 NUMDEVEPS = 12).
+- **Remote wake-up with M3 0.4 (23:52): works.** The PC woke on a key press, the host again reinitialised the xHCI and reset
+  the bus, and the keyboard kept working. Console log: `suspend` → `remote wake-up` → `suspend` → `reset: stopped the transfer
+  queued on IN 2` → `bus reset, high speed` (twice).
+- **Replugging restarted the chip (observation, 23:47):** after the replug, the console showed the start-up lines again and
+  the scan counter matched 19 s of uptime, so the SoC lost power when the cable was out. So, at least in the switch position
+  of that moment (unknown to the user), the SoC runs from USB power only. `AON` (`0xB0710000`) `+04`/`+78`/`+88` read
+  `0x1`/`0x2`/`0x17F` after that start, against `0x0`/`0x0`/`0x40` after a soft reset; they may record the reset or wake-up
+  cause (hypothesis).
+- **Full-speed fallback:** not testable; the PC has no USB 1.1 hub (every port is on an xHCI root hub).
+- **Battery charging:** not checked; there is no charge indicator without our own display driver.
+
 ## Open questions
 
 Highest priority first:
 
-1. **M3 works as a daily keyboard over USB** (2026-11-13). Still to test: F5–F9, remote wake-up, the boot protocol in a BIOS,
-   the full-speed fallback, and whether the battery charges under our firmware. Then RMK (M4).
-   Open: whether boot mode survives `RST`.
+1. **M3 works as a daily keyboard over USB** (2026-11-13), including F5–F9, the Fn layer and remote wake-up (0.4). Still to
+   test: the boot protocol in a BIOS, the full-speed fallback (needs a USB 1.1 hub), and whether the battery charges under
+   our firmware. Then RMK (M4). Open: whether boot mode survives `RST`; what powers the SoC in each position of the power
+   switch (a replug restarted it on 2026-11-13).
 2. **Key matrix, the rest:** the `kscan` register layout; whether row 6 and key indices 112–114 are used; the unit of the
    vendor's time function `0x30006EF4` (the debounce tick). The vendor functions in layer 1 (`0x50` entries) are not decoded.
 3. **Flash:** the JEDEC ID and the original write-protect state (`download` clears the protect bits, non-volatile). The total size

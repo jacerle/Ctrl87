@@ -8,7 +8,10 @@ use embassy_usb::driver::{
 use embassy_usb_synopsys_otg::otg_v1::{Otg, vals};
 use embassy_usb_synopsys_otg::{Bus as OtgBus, Driver as OtgDriver};
 
+use core::future::{Future, poll_fn};
+use core::pin::pin;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::task::Poll;
 
 /// OUT packets received on non-control endpoints since start (diagnostics for the console).
 pub static RX_PACKETS: AtomicU32 = AtomicU32::new(0);
@@ -45,7 +48,7 @@ impl<'d> Driver<'d> {
 impl<'d> embassy_usb_driver::Driver<'d> for Driver<'d> {
     type EndpointOut = EndpointOut<'d>;
     type EndpointIn = <OtgDriver<'d> as embassy_usb_driver::Driver<'d>>::EndpointIn;
-    type ControlPipe = <OtgDriver<'d> as embassy_usb_driver::Driver<'d>>::ControlPipe;
+    type ControlPipe = ControlPipe<'d>;
     type Bus = Bus<'d>;
 
     fn alloc_endpoint_out(
@@ -97,7 +100,10 @@ impl<'d> embassy_usb_driver::Driver<'d> for Driver<'d> {
 
     fn start(self, control_max_packet_size: u16) -> (Self::Bus, Self::ControlPipe) {
         let (bus, pipe) = self.inner.start(control_max_packet_size);
-        (Bus { inner: bus, regs: self.regs, inited: false, high_speed: self.high_speed }, pipe)
+        (
+            Bus { inner: bus, regs: self.regs, inited: false, high_speed: self.high_speed },
+            ControlPipe { inner: pipe, regs: self.regs },
+        )
     }
 }
 
@@ -135,9 +141,37 @@ impl embassy_usb_driver::Bus for Bus<'_> {
             self.init();
             self.inited = true;
         }
-        let event = self.inner.poll().await;
+        let regs = self.regs;
+        let event = {
+            let mut inner = pin!(self.inner.poll());
+            poll_fn(|cx| {
+                // Before the generic driver handles a bus reset (it reconfigures the endpoints but cannot stop a
+                // transfer that is still queued, see `abort_in_endpoint`).
+                if regs.gintsts().read().usbrst() {
+                    for index in core::iter::once(0).chain(endpoint_candidates(regs, Direction::In)) {
+                        if regs.diepctl(index).read().epena() {
+                            abort_in_endpoint(regs, index);
+                            flush_tx_fifo(regs, regs.diepctl(index).read().txfnum());
+                            log_usb(format_args!("reset: stopped the transfer queued on IN {index}"));
+                        }
+                    }
+                    // A suspend from before the reset no longer applies; reported after the reset, it would make
+                    // `embassy-usb` wait for a resume instead of answering the enumeration.
+                    regs.gintsts().write(|w| w.set_usbsusp(true));
+                }
+                inner.as_mut().poll(cx)
+            })
+            .await
+        };
         // The generic driver returns `Reset` once the speed is known (ENUMDNE).
-        if self.high_speed && matches!(event, Event::Reset) && self.regs.dsts().read().enumspd() != vals::Dspd::HIGH_SPEED {
+        let full_speed = self.regs.dsts().read().enumspd() != vals::Dspd::HIGH_SPEED;
+        match event {
+            Event::Reset => log_usb(format_args!("bus reset, {} speed", if full_speed { "full" } else { "high" })),
+            Event::Suspend => log_usb(format_args!("suspend")),
+            Event::Resume => log_usb(format_args!("resume")),
+            Event::PowerDetected | Event::PowerRemoved => {}
+        }
+        if self.high_speed && matches!(event, Event::Reset) && full_speed {
             FULL_SPEED_LINK.store(true, Ordering::Relaxed);
         }
         if first && !self.high_speed {
@@ -149,10 +183,18 @@ impl embassy_usb_driver::Bus for Bus<'_> {
     }
 
     fn endpoint_set_enabled(&mut self, ep_addr: EndpointAddress, enabled: bool) {
+        // The generic driver sets SNAK and EPDIS together, which leaves EPENA set; it then flushes the FIFO.
+        if ep_addr.direction() == Direction::In && self.regs.diepctl(ep_addr.index()).read().epena() {
+            abort_in_endpoint(self.regs, ep_addr.index());
+        }
         self.inner.endpoint_set_enabled(ep_addr, enabled)
     }
 
     fn endpoint_set_stalled(&mut self, ep_addr: EndpointAddress, stalled: bool) {
+        if stalled && ep_addr.direction() == Direction::In && self.regs.diepctl(ep_addr.index()).read().epena() {
+            abort_in_endpoint(self.regs, ep_addr.index());
+            flush_tx_fifo(self.regs, self.regs.diepctl(ep_addr.index()).read().txfnum());
+        }
         self.inner.endpoint_set_stalled(ep_addr, stalled)
     }
 
@@ -161,16 +203,69 @@ impl embassy_usb_driver::Bus for Bus<'_> {
     }
 
     async fn remote_wakeup(&mut self) -> Result<(), Unsupported> {
+        log_usb(format_args!("remote wake-up"));
         self.inner.remote_wakeup().await
     }
 }
 
-/// Endpoint numbers 1–15 that the core supports in `dir`, by GHWCFG1 (2 bits per endpoint: 0 both directions,
-/// 1 IN only, 2 OUT only). The generic driver assumes every endpoint works both ways; this core has one-way endpoints
-/// (the vendor firmware and the ROM loader use IN on 1–3 and OUT on 7–9).
+/// Log a USB event with the time since start in milliseconds.
+fn log_usb(args: core::fmt::Arguments) {
+    use core::fmt::Write;
+    let mut l = crate::console::Line::new();
+    let ms = crate::rt::mtime() / (crate::rt::mtime_hz() / 1000).max(1) as u64;
+    let _ = write!(l, "[{ms} ms] usb: {args}");
+    crate::console::log_line(&l);
+}
+
+/// Wait up to about 10 ms for `cond`.
+fn wait_for(mut cond: impl FnMut() -> bool) -> bool {
+    let start = crate::rt::mcycle();
+    let limit = crate::rt::sysclk_hz() / 100;
+    while crate::rt::mcycle().wrapping_sub(start) < limit {
+        if cond() {
+            return true;
+        }
+    }
+    cond()
+}
+
+/// Stop a transfer that is queued on an IN endpoint (EPENA set), like upstream's `abort_in_endpoint` (fixed after
+/// 0.4.0). The core obeys EPDIS only once the NAK is effective; writing 0 to EPENA does nothing. Without this, a report
+/// that was queued while the bus was suspended stays queued through the host's reset: the endpoint NAKs for ever and
+/// every later write waits for EPENA to clear (seen on the keyboard after a resume with a reset, 2026-11-13). The data
+/// stays in the FIFO; the caller flushes it if needed.
+fn abort_in_endpoint(regs: Otg, index: usize) {
+    let ctl = regs.diepctl(index);
+    let int = regs.diepint(index);
+    ctl.modify(|w| w.set_snak(true));
+    wait_for(|| int.read().inepne());
+    ctl.modify(|w| {
+        w.set_snak(true);
+        w.set_epdis(true);
+    });
+    wait_for(|| int.read().epdisd());
+    int.write(|w| {
+        w.set_epdisd(true);
+        w.set_inepne(true);
+    });
+}
+
+fn flush_tx_fifo(regs: Otg, txfnum: u8) {
+    regs.grstctl().write(|w| {
+        w.set_txfflsh(true);
+        w.set_txfnum(txfnum);
+    });
+    wait_for(|| !regs.grstctl().read().txfflsh());
+}
+
+/// Endpoint numbers 1–15 that the core supports in `dir`, by GHWCFG2 (NUMDEVEPS, bits 13:10: the highest endpoint
+/// number, 12 on this core) and GHWCFG1 (2 bits per endpoint: 0 both directions, 1 IN only, 2 OUT only). The generic
+/// driver assumes every endpoint works both ways; this core has one-way endpoints (the vendor firmware and the ROM
+/// loader use IN on 1–3 and OUT on 7–9).
 fn endpoint_candidates(regs: Otg, dir: Direction) -> impl Iterator<Item = usize> {
     let hwcfg1 = regs.hwcfg1().read();
-    (1..crate::USB_ENDPOINTS).filter(move |&i| match (hwcfg1 >> (2 * i)) & 3 {
+    let last = (regs.hwcfg2().read().0 >> 10 & 0xF) as usize;
+    (1..=last.min(crate::USB_ENDPOINTS - 1)).filter(move |&i| match (hwcfg1 >> (2 * i)) & 3 {
         0 => true,
         1 => dir == Direction::In,
         2 => dir == Direction::Out,
@@ -209,6 +304,70 @@ impl embassy_usb_driver::EndpointOut for EndpointOut<'_> {
             });
         });
         Ok(len)
+    }
+}
+
+/// The control pipe of the generic driver, with every stage that waits for the host ended by a bus reset, like
+/// upstream's `abort_on_new_setup_or_reset` (fixed after 0.4.0). `embassy-usb` does not poll the bus during a control
+/// transfer, so a stage that waits for ever (EP0's EPENA survives the reset; an OUT packet never comes) keeps the
+/// reset from being handled: the device then ignores its default address until power is removed. Seen on the
+/// keyboard when the host reset the bus repeatedly after a resume from S3 (2026-11-13). Upstream also ends a stage on
+/// a new SETUP; that flag is private in 0.4.0, and the host resets the bus when its request times out.
+pub struct ControlPipe<'d> {
+    inner: <OtgDriver<'d> as embassy_usb_driver::Driver<'d>>::ControlPipe,
+    regs: Otg,
+}
+
+async fn abort_on_reset<T>(regs: Otg, stage: impl Future<Output = Result<T, EndpointError>>) -> Result<T, EndpointError> {
+    let mut stage = pin!(stage);
+    poll_fn(|cx| {
+        // Checked first, so that a stage does not start a transfer after a reset; `Bus::poll` clears USBRST.
+        if regs.gintsts().read().usbrst() {
+            log_usb(format_args!("bus reset during a control transfer: stage ended"));
+            return Poll::Ready(Err(EndpointError::Disabled));
+        }
+        stage.as_mut().poll(cx)
+    })
+    .await
+}
+
+impl embassy_usb_driver::ControlPipe for ControlPipe<'_> {
+    fn max_packet_size(&self) -> usize {
+        self.inner.max_packet_size()
+    }
+
+    async fn setup(&mut self) -> [u8; 8] {
+        self.inner.setup().await
+    }
+
+    async fn data_out(&mut self, buf: &mut [u8], first: bool, last: bool) -> Result<usize, EndpointError> {
+        abort_on_reset(self.regs, self.inner.data_out(buf, first, last)).await
+    }
+
+    async fn data_in(&mut self, data: &[u8], first: bool, last: bool) -> Result<(), EndpointError> {
+        abort_on_reset(self.regs, self.inner.data_in(data, first, last)).await
+    }
+
+    async fn accept(&mut self) {
+        let inner = &mut self.inner;
+        let _ = abort_on_reset(self.regs, async {
+            inner.accept().await;
+            Ok(())
+        })
+        .await;
+    }
+
+    async fn reject(&mut self) {
+        self.inner.reject().await
+    }
+
+    async fn accept_set_address(&mut self, addr: u8) {
+        let inner = &mut self.inner;
+        let _ = abort_on_reset(self.regs, async {
+            inner.accept_set_address(addr).await;
+            Ok(())
+        })
+        .await;
     }
 }
 

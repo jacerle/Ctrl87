@@ -11,7 +11,7 @@ use embassy_futures::yield_now;
 
 use crate::{matrix, rt, soc};
 
-pub const VERSION: &str = "M3 0.2";
+pub const VERSION: &str = "M3 0.4";
 
 /// A formatted line on the stack; output beyond its capacity is cut off.
 pub struct Line {

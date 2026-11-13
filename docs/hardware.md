@@ -173,6 +173,17 @@ DCTL bit 0 (remote wakeup) while DSTS bit 0 (suspended) is set, and writes `0x10
 
 **Confirmed working (2026-11-13, our M1 firmware):** this prelude plus a generic DWC2 driver in slave mode enumerates at full speed with the internal PHY and a 24 MHz system clock.
 
+**Bus reset and suspend behaviour (confirmed on the keyboard, 2026-11-13, M3 0.2–0.4):**
+
+- GHWCFG2 = `0x228F7152`: NUMDEVEPS (bits 13:10) = 12, so endpoints 0–12 exist. GHWCFG1 = `0x02AA9554`: IN only on 1–6,
+  OUT only on 7–12.
+- EPENA of an IN endpoint survives a bus reset, and setting SNAK and EPDIS in the same write does not clear it. A transfer
+  queued while the bus was suspended then stays queued after the host's reset, and the endpoint NAKs for ever
+  (`DIEPCTL2` = `0x808E8020` seen). Stopping it needs SNAK, then waiting for DIEPINT INEPNE, then EPDIS, then EPDISD, as the
+  DWC2 programming guide describes.
+- The host's xHCI on the test PC is reinitialised on every resume from S3 (`xHC error in resume`), so every resume ends in
+  one or more bus resets, sometimes in the middle of `GET_DESCRIPTOR`.
+
 **Initialisation (2026-11-13).** The start-up paths (`0x13011122` and `0x130107C4`, the latter called from `0x1302881C`) first call
 `0x13010E90` (USB clock ID `0x10` on, pins 22/23 to function 1, `0xB220000C` low byte = `0x47`), build the handle (`0x13026BC4`,
 endpoint counts `6`/`6` from the bytes `06 06`), and run a core and device init (`0x1301040E`) that follows the structure of ST's

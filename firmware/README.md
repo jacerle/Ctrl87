@@ -8,9 +8,10 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
 - **M1** was tested on the keyboard on 2026-11-13: it enumerates at full speed with the pid.codes test ID `1209:0001`.
 - **M2 diag** (0.4) ran on the keyboard on 2026-11-13: the matrix scan, the 160 MHz + high-speed switch and the clip-free
   flash loop all worked. Bank A was then restored to the vendor image.
-- The current code is **M3** (0.2), a keyboard for daily use over USB. **It runs on the keyboard since 2026-11-13**: high
-  speed at 160 MHz, all keys tried, the Fn layer (volume, mute, PrtSc) and NKRO work. (0.1 had wrong pads for columns 8–15.)
-  It has no lighting, display, motor, wireless or settings storage.
+- The current code is **M3** (0.4), a keyboard for daily use over USB. **It runs on the keyboard since 2026-11-13**: high
+  speed at 160 MHz, all keys tried, the Fn layer (F1–F12 consumer keys, PrtSc), NKRO and remote wake-up from S3 work.
+  (0.1 had wrong pads for columns 8–15; 0.2 and 0.3 hung after a resume, see `src/usb.rs`.) It has no lighting, display,
+  motor, wireless or settings storage.
 
 | File | Contents |
 |---|---|
@@ -22,7 +23,7 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
 | `src/keymap.rs` | The vendor's default layers 0 and 1 (Fn) as actions: key, consumer usage, Fn, vendor function |
 | `src/keyboard.rs` | Layer choice per key at press time; the boot, NKRO and consumer reports; the NKRO/consumer report descriptor |
 | `src/console.rs` | Log ring buffer and the console commands |
-| `src/usb.rs` | Wraps `embassy-usb-synopsys-otg`: DWC2 core reset and PHY set-up, endpoint numbers from GHWCFG1 (this core has IN-only endpoints 1–6 and OUT-only 7–12), OUT endpoints re-armed with EPENA, high-speed `bInterval` encoding; full speed unless the clock switch succeeded |
+| `src/usb.rs` | Wraps `embassy-usb-synopsys-otg` 0.4.0: DWC2 core reset and PHY set-up, endpoint numbers from GHWCFG1/2 (this core has IN-only endpoints 1–6 and OUT-only 7–12), OUT endpoints re-armed with EPENA, high-speed `bInterval` encoding, full speed unless the clock switch succeeded. Back-ports two upstream fixes made after 0.4.0: queued IN transfers are stopped properly on a bus reset (and when an endpoint is disabled or stalled), and control-transfer stages end on a bus reset. Logs bus events to the console |
 | `src/main.rs` | Start-up, then the USB session: HID interfaces, console, scan and report tasks, remote wake-up, in a busy-polling loop without interrupts |
 
 ## Behaviour of M3
@@ -53,13 +54,17 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   (the matrix is scanned every 1 ms either way).
 - **Full-speed hosts:** the descriptors are built before the speed is known. If high speed was offered but the host
   enumerates at full speed (a full-speed hub, dock or KVM), the firmware disconnects and reconnects with full-speed
-  descriptors. That lasts until the next reset; the chip keeps running on battery when the cable is moved.
+  descriptors. That lasts until the next reset (untested: there was no USB 1.1 hub to try it with).
 - **Remote wake-up:** the configuration descriptor offers it. If the host enabled it and suspends the bus, a key press wakes
-  the host.
-- **Battery:** the firmware does nothing about the battery and never sleeps; it busy-polls at 160 MHz, also with the cable
-  unplugged (the chip stays powered from the battery). Whether the charger needs the SoC to charge is not known.
+  the host (tested from S3 on Linux, 2026-11-13; the root hub's `power/wakeup` must be `enabled` too). The key reports
+  written during the suspend are dropped at the host's bus reset.
+- **Battery:** the firmware does nothing about the battery and never sleeps; it busy-polls at 160 MHz. Whether the chip stays
+  powered from the battery with the cable unplugged depends on the power switch (a replug restarted it once), and whether
+  the charger needs the SoC to charge is not known.
 - **Console:** output waits until DTR has been up for 100 ms, so the host tty's echo during opening does not come back as
-  input. The key event log is off by default, because anyone who can open the console could read what is typed.
+  input. The key event log is off by default, because anyone who can open the console could read what is typed. USB bus
+  events (bus reset with speed, suspend, resume, remote wake-up, stopped transfers) are always logged, with the time since
+  start in milliseconds.
 
 ### Console commands
 
