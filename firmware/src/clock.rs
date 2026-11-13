@@ -251,19 +251,24 @@ fn check_chip(log: &mut Line) -> Result<Trims, ()> {
 }
 
 /// Switch the CPU to 160 MHz like the vendor. Refuses (and changes nothing) unless the eFuse chip ID allows it and the
-/// CPU still runs from the crystal with the PLL off.
+/// CPU, flash (ID 6), ID 7 and USB clocks all run from the crystal.
+///
+/// The PLL is found running when our firmware starts (2026-11-13: `0xD0411055`, left by the mask ROM or the
+/// bootloader). The vendor's early init switches it off first thing (`0x30002604`), and so do we.
 ///
 /// Deviations from the vendor: clock ID 6 (flash XIP) stays on the crystal, because our code never runs from flash
 /// and the vendor retimes the flash controller afterwards (`0x30003430`); clock ID 7 is only switched if it is
 /// gated off, which is the state the vendor's early init leaves it in.
 pub fn switch_to_160mhz(log: &mut Line) -> Result<(), ()> {
     let pll = read(PLL);
-    let cpu = read(CLOCK_BASE + ID_CPU.offset);
-    if pll & 1 << 27 == 0 || cpu & 1 != 0 {
-        let _ = write!(log, " refused: PLL {pll:#x}, cpu clock {cpu:#x}");
+    let on_pll = [ID_CPU.offset, 0x80, ID_7.offset, 0xC4].into_iter().find(|&off| read(CLOCK_BASE + off) & 1 != 0);
+    if let Some(off) = on_pll {
+        let _ = write!(log, " refused: clock register +{off:#x} = {:#x} runs from the PLL", read(CLOCK_BASE + off));
         return Err(());
     }
     let t = check_chip(log)?;
+    let _ = write!(log, " PLL was {pll:#x}, now off;");
+    modify(PLL, |v| v | 1 << 27);
 
     // The early init (`0x30002604`): bus divider 2 for clock IDs 0x28/0x29 (`0x30003640`), and the clock-source
     // switch in `+0x08` (`0x30003658(1)`), if not already done.

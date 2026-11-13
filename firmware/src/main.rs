@@ -37,8 +37,10 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 
 use console::{Line, Request};
 
+/// Endpoint numbers 0–15: the core's OUT endpoints have high numbers (see `usb::endpoint_candidates`).
+pub const USB_ENDPOINTS: usize = 16;
 /// One driver state per USB session: the full-speed session at boot and the high-speed one after the clock switch.
-static OTG_STATES: [StateStorage<4>; 2] = [StateStorage::new(), StateStorage::new()];
+static OTG_STATES: [StateStorage<USB_ENDPOINTS>; 2] = [StateStorage::new(), StateStorage::new()];
 
 /// Accepts both HID protocols (the 8-byte report is the boot format) and ignores the LED output report.
 struct KeyboardRequests {
@@ -78,7 +80,7 @@ fn log_key_event(e: &matrix::Event) {
 }
 
 /// Run one USB session until the console requests something.
-fn run_session(state: &'static StateStorage<4>, high_speed: bool) -> Request {
+fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) -> Request {
     soc::usb_prelude();
 
     // SAFETY: the DWC2 register block of this SoC.
@@ -141,10 +143,42 @@ fn run_session(state: &'static StateStorage<4>, high_speed: bool) -> Request {
         let mut pkt = [0u8; 64];
         // The host ends a bulk transfer only on a short packet: after a full one, send a zero-length packet once idle.
         let mut need_zlp = false;
+        let mut last_status = rt::mtime();
+        let mut status_lines = 0;
+        // Output waits until the port has been open (DTR) for 100 ms: right after opening, the host's tty may still
+        // echo what it receives, which would come back to us as input.
+        let mut dtr_since: Option<u64> = None;
         loop {
             tx.wait_connection().await;
-            let n = console::pop(&mut pkt);
+            dtr_since = match (tx.dtr(), dtr_since) {
+                (false, _) => None,
+                (true, None) => Some(rt::mtime()),
+                (true, t) => t,
+            };
+            let settled = dtr_since.is_some_and(|t| rt::mtime().wrapping_sub(t) > rt::mtime_hz() as u64 / 10);
+            let n = if settled { console::pop(&mut pkt) } else { 0 };
             if n == 0 {
+                // Until the first console input arrives, report the OUT endpoint registers every 5 s (at most 6 times).
+                if status_lines < 6
+                    && usb::RX_PACKETS.load(Ordering::Relaxed) == 0
+                    && rt::mtime().wrapping_sub(last_status) > rt::mtime_hz() as u64 * 5
+                {
+                    last_status = rt::mtime();
+                    status_lines += 1;
+                    let mut l = Line::new();
+                    let _ = write!(
+                        l,
+                        "no input yet: gintsts {:#x} ghwcfg1 {:#x} daintmsk {:#x}",
+                        soc::read(soc::USB_OTG + 0x14),
+                        soc::read(soc::USB_OTG + 0x44),
+                        soc::read(soc::USB_OTG + 0x81C)
+                    );
+                    for ep in [1, 7] {
+                        let b = soc::USB_OTG + 0xB00 + 0x20 * ep;
+                        let _ = write!(l, "; ep{ep} ctl {:#x} int {:#x} tsiz {:#x}", soc::read(b), soc::read(b + 8), soc::read(b + 0x10));
+                    }
+                    console::log_line(&l);
+                }
                 if need_zlp {
                     need_zlp = false;
                     let _ = tx.write_packet(&[]).await;

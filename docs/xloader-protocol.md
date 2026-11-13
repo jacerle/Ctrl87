@@ -117,8 +117,8 @@ Host side (`bootx` `dev_process_stage2_cmd_download`) and device side (stage 2 `
    UART number (bits 7:4). So this block is probably a boot-mode/retention register. The bootx changelog says "v1.12.10:
    Sagitta clears the boot_mode flag after programming" and "v1.12.11: fix the reset button not working on Sagitta after
    programming" (read from `bootx.exe`, 2026-11-13). The vendor app writes 3 there before its own soft reset (HID command `0xF0`).
-   Hypothesis: boot mode 3 makes the mask ROM start the USB loader without `BOOT` held
-   ([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)).
+   Boot mode 3 makes the mask ROM start the USB loader without `BOOT` held (confirmed 2026-11-13,
+   [hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)).
 
 ### Flash driver details (stage 2)
 
@@ -135,4 +135,5 @@ Host side (`bootx` `dev_process_stage2_cmd_download`) and device side (stage 2 `
 
 ## Leaving
 
-Release `BOOT` and tap `RST`. Stage 2's `reboot` command exists, but our tool does not use it.
+Release `BOOT` and tap `RST`, or send stage 2's `reboot` (`tools/xloader.py write|restore … --reboot`, tested 2026-11-13).
+The chip resets at once, without an answer; usbfs reports `ESHUTDOWN`/`ENODEV`.

@@ -197,6 +197,14 @@ tools/xloader.py restore work/xloader/flash-1.bin # WRITES: only the 4 KiB secto
 tools/xloader.py restore work/xloader/flash-1.bin --range 0xD0000:0xD1000
 ```
 
+`--reboot` (with `write` or `restore`) sends stage 2's `reboot` at the end, so the chip resets without an `RST` tap. Together
+with our firmware's `loader` command this is a flash cycle without `JP1` ([docs/safety.md](../docs/safety.md)):
+
+```sh
+tools/c87-console.py loader                                       # our firmware -> ROM loader (boot mode 3)
+tools/xloader.py write 0x2000 work/fwbuild/ctrl87-fw-abin.bin --yes --reboot
+```
+
 `write` and `restore` erase whole 4 KiB sectors, so they accept only 4 KiB-aligned ranges. They refuse the boot area
 `0x0`–`0x2000` (`BINH`, `BENV`) unless `--allow-boot-area` is given, and they ask for confirmation unless `--yes` is given.
 `restore` lists the differing ranges before it writes. `python3 tools/test_xloader.py` runs the offline tests against a

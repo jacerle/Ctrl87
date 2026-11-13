@@ -2,6 +2,12 @@
 
 ## Current status: verified way back through the ROM loader (sector-level write and restore tested 2026-11-13)
 
+**Clip-free loop (tested 2026-11-13 22:17–22:20):** while **our** firmware runs, its console command `loader` starts the ROM USB
+loader without `BOOT` (boot mode 3). Then `tools/xloader.py write … --reboot` or `restore … --reboot` writes, verifies, and
+resets the chip through stage 2. The `download` clears the boot mode, so the chip boots normally. A full cycle (our image in,
+vendor 1.13 back) ran without touching `JP1`. With the vendor firmware running, `JP1` is still needed: its HID command `0xF0`
+does the same, but we have not sent it.
+
 **2026-11-13:** the whole 1 MiB flash, including the bootloader, was read twice through the mask-ROM USB loader
 (`JP1` `BOOT` + `RST`, [xloader-protocol.md](xloader-protocol.md)). The two dumps are identical (SHA-256
 `a569e3d7…4f9969`). The loader is in mask ROM, so flash content cannot break it. The same NationalChip RAM loader also
@@ -54,12 +60,12 @@ keyboard:
 The worst case is an image that passes the CRC check but crashes before USB comes up.
 Option 1 does not help then. Only option 3 does.
 
-### Boot mode `0xB0700008` (hypothesis, 2026-11-13 night)
+### Boot mode `0xB0700008` (confirmed 2026-11-13)
 
 Our M2 diag firmware's `loader` command writes 3 to `0xB0700008` and resets the chip, as the vendor's HID command `0xF0` does
-([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)). The expected result is the ROM USB loader
-without `BOOT`. The register survives a soft reset, and per the `bootx` changelog probably also the `RST` button, until
-something clears it. **Stage 2 clears it after every successful `download`.** So after this test:
+([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)). The mask ROM then starts its USB loader. The register
+survives a soft reset, and per the `bootx` changelog probably also the `RST` button, until something clears it. **Stage 2
+clears it after every successful `download`.** If the loader was entered this way and nothing is written:
 
 - run a `tools/xloader.py write` or `restore` that actually writes. `restore` skips identical sectors, so when nothing
   differs, rewrite the erased sector `0xD0000` with `0xFF` instead:
@@ -67,8 +73,8 @@ something clears it. **Stage 2 clears it after every successful `download`.** So
   `tools/xloader.py write 0xD0000 work/xloader/ff-4k.bin --yes`;
 - then tap `RST`, and check that the app (or our firmware) starts.
 
-If boot mode 3 means something else and the chip neither boots nor shows the loader, `BOOT` + `RST` should still reach the
-loader, because the vendor ships this command in its app. Use only the values the vendor uses: 3 (app) and 0 (stage 2).
+Use only the values the vendor uses: 3 (app) and 0 (stage 2). The ROM also knows 1, 2 and 10
+([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)); 2 (UART only) would need the `JP1` UART pins to get out.
 
 ## Rules
 

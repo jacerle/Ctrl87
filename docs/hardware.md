@@ -69,7 +69,7 @@ the vendor web driver, and static analysis of the vendor firmware v1.13.
 | `0xA0200000`, `0xA0208000` | Radio baseband (2.4 GHz / BLE) and its timer: many small status/control accessors in the SRAM code. | Hypothesis |
 | `0xB0800000` | **Key-scan controller (`kscan`)**: configuration at `+0x04`–`+0x38`, enable bit 0 of `+0x28`, row status words from `+0x3C`, a second block at `+0x1004`–`+0x103C`. Interrupt 45. | Confirmed (app `kscan` driver) |
 | `0xB0900000`, `0xB0910000` | **Pinmux**, one word per pin (`+4·pin`, pins 0–44). `0xB0910000`: function in bits 2:0; value 4 selects an extended function, which is then in bits 7:0 of `0xB0900000`. Driver function codes ≥ 8 mean extended function (code − 8). | Confirmed (app pinmux function `0x1301091C`) |
-| `0xB2000000` | **USB device controller, Synopsys DWC2 (DesignWare HS OTG)**. The driver uses DCTL `+0x804`, DSTS `+0x808`, PCGCCTL `+0xE00`, and compares GSNPSID `+0x40` with `0x4F54300A`–`0x4F54430A`. | Confirmed (app USB driver) |
+| `0xB2000000` | **USB device controller, Synopsys DWC2 (DesignWare HS OTG)**, core 4.30a. The driver uses DCTL `+0x804`, DSTS `+0x808`, PCGCCTL `+0xE00`, and compares GSNPSID `+0x40` with `0x4F54300A`–`0x4F54430A`. **One-way endpoints:** 1–6 IN only, 7–12 OUT only, 13–15 both (GHWCFG1). | Confirmed (app USB driver; registers read 2026-11-13) |
 | `0xB2100000` | USB wrapper/PHY control: `+4` is written `0x102`/`0x103` around suspend and resume | Supported; meaning unknown |
 | `0xB0300000`–`0xB0500000`, `0xB0A00000`–`0xB0B00000`, `0xB4000000`–`0xB4230000`, `0xF0000000` | Peripheral register blocks (frequent `lui` bases). Not yet identified. | Hypothesis |
 
@@ -100,8 +100,10 @@ flash `0x130490D0` (image offset `0x470D0`), passed to the `kscan` init function
   to a callback (`0x30007C6A`). The callback reorders columns 8–15 into the firmware's 7 × 16 **key index**, which indexes the
   keymap directly. The full key table and the keymap format are in [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)
   (confirmed 2026-11-13). Row 6 (pad 29) carries no key.
-- Pin numbers are the SoC's pad numbers as used by the pinmux (0–44). They are not yet matched to the PCB, and the row/column
-  roles (which side drives) are inferred from the driver's names and loops only.
+- Pin numbers are the SoC's pad numbers as used by the pinmux (0–44). They are not yet matched to the PCB.
+- **Diode direction (confirmed 2026-11-13, our M2 diag firmware):** with pad pull mode 3 on all 23 lines, they idle high.
+  When a **column** is driven low, a pressed key pulls its **row** low. Driving a row low is never seen on the columns
+  (29 of 29 presses were seen only with the columns driving). So: drive columns, read rows.
 
 ### GPIO and board pins (fw 1.13, 2026-11-13)
 
@@ -121,7 +123,8 @@ a table at RAM `0x2000BBC0`. One bit per pin (`1 << (pin & 31)`):
 | `+0x44`, `+0x48`, `+0x4C`, `+0x50` | RW | interrupt trigger type (edge/level, polarity; exact mapping open) | GPIO init |
 
 To use a pin as GPIO, the driver sets pinmux function 3 (`0x1301091C(pin, 3)`). Input modes 3 and 4 also set pad bits 9:8
-(`0xB0730100` + 4·pin) to `11` or `01`, most likely pull-up and pull-down (which is which is open). Mode 0 restores pinmux code 8
+(`0xB0730100` + 4·pin) to `11` or `01`. **`11` (mode 3) is a pull-up** (confirmed 2026-11-13: all 23 matrix lines read high
+with it; with `01` or no pull they read low, so `01` is probably a pull-down). Mode 0 restores pinmux code 8
 (extended function 0). Pin 33 is refused by both GPIO functions. The GPIO clock is enabled with `0x30003CCE(0x0D, 1)`, and the
 handler is registered on interrupt 23 (`0x30003354(0x17, handler, 0)`).
 
@@ -269,8 +272,15 @@ then the flash controller `0xA1000000` timing) → drivers → `main`. The switc
 
 ### The switch to 160 MHz in detail (fw 1.13, 2026-11-13 night)
 
-Decompiled for our milestone M1b ([firmware/src/clock.rs](../firmware/src/clock.rs) follows it step by step). Supported by the
-decompiled code only; nothing here has run on the keyboard yet.
+Decompiled for our milestone M1b ([firmware/src/clock.rs](../firmware/src/clock.rs) follows it step by step). **Confirmed on the
+keyboard 2026-11-13** by our M2 diag firmware: the sequence below took the CPU to 160 MHz, and USB then ran at high speed. Details:
+
+- When our firmware starts, the **PLL is already running** (`0xB0600014` = `0xD0411055`: N 85, M 4, locked), left on by the
+  ROM or the bootloader, while the CPU, flash, USB and ID 7 clocks run from the crystal. The vendor's early init switches it
+  off first (`+0x14` bit 27); our firmware does the same before reprogramming it.
+- Both regulator changes (`0xB07100B8` = `0x2052`, then `0x3043`) completed inside the `wfi`, after 1649 and 719 CPU cycles.
+- `mtime` counts at the system clock: 24.0008 MHz before, 160.0008 MHz after, measured against `mcycle` (confirmed).
+- eFuse word 0 (chip ID) is `0xD2138312`; it passes the vendor's check for more than 96 MHz.
 
 - **Clock-ID descriptors** (table at RAM `0x2000D5C4`, one word per ID: ID in bits 7:0, register offset in bits 19:8, flags in
   bits 31:20). The flags say which fields exist: `0x01` source select (bit 0), `0x02` divider in bits 13:8, `0x04` divider in
@@ -305,13 +315,13 @@ decompiled code only; nothing here has run on the keyboard yet.
 
 ## Reset and boot mode (fw 1.13, 2026-11-13 night)
 
-Static analysis, not yet tested on the keyboard.
+Static analysis of the vendor app and the mask ROM, **confirmed on the keyboard on 2026-11-13** with our M2 diag firmware:
+the soft reset re-enumerates within 1 s, and boot mode 3 starts the ROM USB loader (`a700:0002`) without `BOOT`.
 
 - **Soft reset of the whole chip** (`0x130273F8`, the vendor HID command `0xF0` on the OTA channel, see below): disable
   interrupts, run the drivers' shutdown hooks, then write 3 to `0xB0700008`. Next, `fence`, `th.dcache.call`, `fence`, and set
   bits 1:0 of the T-Head CSR `0x7E1` to `10`, then spin. Ghidra's decompiler drops the store to `0xB0700008`; the disassembly
-  shows it. We read CSR `0x7E1` as T-Head's `MEXSTATUS`, whose bits 1:0 request a reset (hypothesis from T-Head's naming; the
-  vendor code relies on it).
+  shows it. CSR `0x7E1` reads `0x14` while running. **Writing bits 1:0 = `10` resets the whole chip (confirmed).**
 - A second reset path (`0x1301AC4C`, used to enter the RF test mode) writes a configuration block to `0xB0710014` and
   `+0x60`…`+0x7C` and then writes 2 to `0xB0710000`. It looks like a power-down with wake-up and is not used by us.
 - **`0xB0700008` is kept across that reset:**
@@ -320,12 +330,25 @@ Static analysis, not yet tested on the keyboard.
   - NationalChip's stage-2 loader writes 0 to it after a successful `download` ([xloader-protocol.md](xloader-protocol.md)).
   - `bootx`'s changelog (Chinese, read from `bootx.exe`) says: v1.12.10, "Sagitta: clear the boot_mode flag after programming";
     v1.12.11, "fix the reset button not working on Sagitta after programming".
-- **Hypothesis: the low bits of `0xB0700008` are a boot mode that the mask ROM reads, and 3 means "start the USB loader".**
-  That would explain the vendor's `0xF0` command as "reboot into the ROM loader for an update". It would also explain why a
-  `boot_mode` left set after programming made the reset button "fail" (the chip went back into the loader). The bootloader
-  (`BINH`) does not read the register. The keyboard's in-application update ([update-protocol.md](update-protocol.md)) does
-  not need `0xF0`. Our M2 diag firmware has a `loader` console command to test the hypothesis
-  ([firmware/README.md](../firmware/README.md)).
+- **The mask ROM reads the low 4 bits of `0xB0700008` as a boot mode** (confirmed: ROM dump read by our firmware,
+  2026-11-13, kept in `work/rom/`; the decision function is at ROM `0x4B70`, the getter at `0x469E`). Interface 1 is the ROM's
+  `uart0`, interface 3 its `usb` (names of the ROM's device objects):
+
+  | Mode | ROM action |
+  |---|---|
+  | 0 | Normal: check `BOOT` (`~0xB0700000` bit 0, getter `0x4690`). Not held: boot from flash; if that fails, the loader on both interfaces. Held for ≥ 8 of 10 samples and then long enough: the loader on both interfaces (that is our `JP1` method). |
+  | 1 | Boot from flash, retried until it succeeds |
+  | 2 | Loader on UART only |
+  | **3** | **Loader on USB only** (confirmed on the keyboard) |
+  | 10 | Loader on both interfaces |
+  | other | Boot from flash, retried |
+
+  So the vendor's `0xF0` command is "reboot into the USB loader". It also explains the `bootx` changelog: a `boot_mode` left
+  set after programming sends the chip back into the loader at every reset. The bootloader (`BINH`) does not read the
+  register. The ROM writes progress codes to `0xB070000C` (`0x4628`: OR in bit n).
+- It survives the soft reset (confirmed). Whether it also survives `RST` was not tested; the `bootx` changelog suggests it
+  does. In our tests a successful stage-2 `download` always cleared it, and the chip then booted normally after `RST` or
+  stage 2's `reboot`.
 - **Vendor OTA channel:** the HID OUT handler `0x13010F92` (EP 8 OUT, interface 1, 64-byte reports, no report ID) passes each
   report to `0x1302739A`: first byte `0xF0` = the reset above; `0xFF`/`0xF1` = OTA messages for the OTA task; anything else is
   copied to a buffer for the settings code. The web driver has a command 240 = `0xF0` named `OTA_UPGRADE_PRE_CMD` ("upgrade

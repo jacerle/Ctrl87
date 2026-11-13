@@ -11,7 +11,7 @@ use embassy_futures::yield_now;
 
 use crate::{matrix, rt, soc};
 
-pub const VERSION: &str = "M2 diag 0.2";
+pub const VERSION: &str = "M2 diag 0.4";
 
 /// A formatted line on the stack; output beyond its capacity is cut off.
 pub struct Line {
@@ -197,7 +197,12 @@ async fn hexdump(addr: usize, len: usize) {
 async fn cmd_info() {
     use soc::{AON_BASE, CLOCK_BASE, SYS_BASE, USB_OTG, read};
     let (dt, dc) = rt::calibrate_mtime();
-    outln!("{VERSION}; sysclk {} Hz; mtime {dt} per {dc} cycles -> {} Hz", rt::sysclk_hz(), rt::mtime_hz());
+    outln!(
+        "{VERSION}; sysclk {} Hz; mtime {dt} per {dc} cycles -> {} Hz; {} OUT packets",
+        rt::sysclk_hz(),
+        rt::mtime_hz(),
+        crate::usb::RX_PACKETS.load(Ordering::Relaxed)
+    );
     let dsts = read(USB_OTG + 0x808);
     let speed = match dsts >> 1 & 3 {
         0 => "high",

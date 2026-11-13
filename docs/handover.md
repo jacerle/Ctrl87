@@ -1,62 +1,60 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-13, night (end of the third session that day). This is a snapshot for picking the work up
+Last updated 2026-11-13, 22:30 (end of the hardware session that night). This is a snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
 
 ## Goal of this phase
 
-Done: a **verified way back to the vendor firmware** (the whole flash is backed up, writes and restores through the mask-ROM
-loader are tested, and an image we built has booted from bank A), and the static analysis needed to **plan a first minimal own
-firmware**. The plan is in [firmware-plan.md](firmware-plan.md): a wired USB keyboard only, in bank A, with vendor 1.13 kept in
-bank B as the fallback.
+Done: a **verified way back to the vendor firmware**, the static analysis, and the first milestones of **our own firmware**
+([firmware-plan.md](firmware-plan.md)): M1 (USB), M1b (160 MHz, high speed) and M2 (matrix) all work on the keyboard. Next:
+M3, a usable daily keyboard (full keymap with the Fn layer), then RMK.
 
-The current phase: **our own firmware**. M1 (USB enumeration at full speed) works on the keyboard (2026-11-13). The **M2 diag**
-build is written: M2 matrix scan, M1b as a console command, and a soft reset and a test for entering the ROM loader without
-the clip. It has not run on the keyboard yet.
+## Results of the 2026-11-13 night (details in [analysis-log.md](analysis-log.md))
 
-## Results of the 2026-11-13 night session (all offline)
-
-- **Soft reset and boot mode** ([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)):
-  - The vendor resets the chip through CSR `0x7E1` (bits 1:0 = `10`), after writing 3 to `0xB0700008`. That register survives
-    the reset; NationalChip's stage 2 clears it after programming, and `bootx`'s changelog calls it `boot_mode`.
-  - **Hypothesis: boot mode 3 starts the ROM USB loader without `BOOT`.** That would make the flash loop clip-free.
-- **The 160 MHz sequence in full** ([hardware.md](hardware.md#the-switch-to-160-mhz-in-detail-fw-113-2026-11-13-night)):
-  PMU voltage functions and eFuse trims, the regulator change in `wfi`, PLL, dividers and glitch-free source switching.
-- **M2 diag firmware** ([firmware/README.md](../firmware/README.md)): built (40 KiB), passes the emulator smoke test, and
-  was reviewed independently. Host tool: [`tools/c87-console.py`](../tools/c87-console.py).
+- **M2 diag firmware ran on the keyboard.** Measured results:
+  - pad pull mode 3 = pull-up;
+  - diode direction: drive columns, read rows;
+  - `mtime` = system clock;
+  - chip ID `0xD2138312`.
+- **M1b works:** the vendor's voltage and PLL sequence to 160 MHz, then USB high speed.
+- **The DWC2 core has one-way endpoints** (1–6 IN, 7–12 OUT). Our USB wrapper picks endpoint numbers to match; any USB stack
+  (RMK) must too.
+- **Clip-free flashing:**
+  - The ROM reads boot mode `0xB0700008 & 15`; 3 = USB loader. Our firmware's `loader` command uses it, and
+    `xloader.py --reboot` resets through stage 2.
+  - Our image in and vendor 1.13 back again both ran without `JP1`.
+- **Mask ROM dumped** (`work/rom/`, not committed), with its boot decision decoded
+  ([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)).
+- **The keyboard now runs vendor 1.13 from bank B again.** Bank A equals the backup. `JP1` is needed only to get from the
+  vendor firmware into the loader.
 
 ## Next session: plan
 
-The keyboard runs vendor 1.13 from bank B; the flash matches the backup except the app's own settings records. The `JP1`
-leads stay connected (the user's choice) until there is a USB-only way to flash.
+**Quick start:**
+- Build: `tools/build-firmware.sh`.
+- First write from vendor 1.13: `JP1` `BOOT` + `RST`, then `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-fw-abin.bin --yes --reboot`.
+- After that, while our firmware runs: `tools/c87-console.py loader`, then the same write.
+- Way back: `tools/c87-console.py loader`, then
+  `tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000 --yes --reboot`.
 
-**Quick start:** as before. Check the Ghidra language (`tools/ghidra-thead/install.sh` if
-`riscv.thead.sla` is missing), then use `tools/run-ghidra.sh` with `C87Decompile.java`, `C87Xrefs.java`, `C87CallArgs.java`
-(constant arguments at call sites) and `C87PeriphRefs.java` (peripheral addresses per function).
+**Tasks:**
 
-**Test the M2 diag build** (each step needs the user's approval; secure the cable first). While our firmware runs, the
-CTRL87 types only through our layer 0, so keep another input device at hand.
+1. **M3, a daily-usable keyboard:**
+   - scan with the columns driving only;
+   - switch to 160 MHz and high speed at start-up;
+   - the full layer 0 and the Fn layer 1 from [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13);
+   - NKRO, debounce like the vendor;
+   - keep the console and the `loader` command, so later updates stay clip-free;
+   - keep the safe pin states.
 
-1. ROM loader (`BOOT` + `RST`), then `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-fw-abin.bin --yes`. Release `BOOT`,
-   tap `RST`. Expect `1209:0001` "CTRL87 M2 diag (test)" with a HID keyboard and a `ttyACM` port.
-2. Read-only: `tools/c87-console.py info efuse scan`. The first line shows the pull calibration.
-3. **M2:** `tools/c87-console.py "hid off"`, then `tools/c87-console.py --log 30` while pressing keys in each row. The log
-   shows the key index and which drive direction saw it. Then `hid on` and type into a text editor.
-4. Read-only: `tools/c87-console.py --dump work/rom/rom.bin rom` (mask ROM, stays in `work/`). The ROM code would show how
-   it reads `0xB0700008`.
-5. **M1b:** `tools/c87-console.py hs`. Expect a disconnect, then `new high-speed USB device` in the kernel log, and the
-   `hs:` log line on the console. If it hangs: tap `RST` (the firmware starts at 24 MHz again).
-6. `tools/c87-console.py reboot`: expect a re-enumeration as `1209:0001` without touching `JP1`.
-7. Last, `tools/c87-console.py loader`. Two outcomes:
-   - `a700:0002` appears: the hypothesis holds. Run the way back below, which runs a `download` and so clears the boot mode.
-   - Our firmware comes back instead: run `info` to see whether `0xB0700008` kept the 3.
-8. **Way back:** in the ROM loader, `tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000 --yes`, then
-   tap `RST`. If the loader comes back after `RST`, the boot mode is still set. A successful `download` clears it, for
-   example a rewrite of the erased sector `0xD0000` with `0xFF` (see [safety.md](safety.md)).
-
-Then: **M3** (full keymap with the Fn layer). If step 7 works, also add stage 2's `reboot` to `xloader.py`, so that a whole
-flash cycle needs no clip.
+   Once it is usable, it may stay in bank A between sessions (the user decides).
+2. Optional, needs approval: test whether the vendor firmware's HID command `0xF0` (interface 1, EP 8 OUT) also enters the
+   loader. That would make the vendor → ours step clip-free too ([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)).
+3. Small issues:
+   - the CDC notification endpoint's `bInterval` 255 is invalid at high speed (Linux corrects it to 11);
+   - the console line buffer cuts long log lines at 200 bytes.
+4. **M4:** RMK on top, with the endpoint-number constraint above.
 
 Optional, independent: the `kscan` register layout, the LED data format on the IODMA stream, the display interface.
 
@@ -119,7 +117,11 @@ Record findings in [hardware.md](hardware.md) and [analysis-log.md](analysis-log
 2. **Enter:** twist red (`BOOT`) with green (`GND`), then tap brown (`RST`) against them for ~0.3 s. The LEDs go off, and
    `lsusb` shows `a700:0002 X X-Loader`.
 3. Run a tool (each run needs the user's approval). For a new session with the ROM, tap `RST` again with `BOOT` still held.
-4. **Leave:** untwist red, then tap brown against green. The keyboard comes back as `36b0:2009` with its settings.
+4. **Leave:** untwist red, then tap brown against green. The keyboard comes back as `36b0:2009` with its settings. Or add
+   `--reboot` to the `xloader.py write`/`restore` run (after untwisting red).
+
+**Without the clip** (only while our firmware runs): `tools/c87-console.py loader` starts the same loader; leave with
+`--reboot` as above. If nothing was written, the boot mode is still 3: see [safety.md](safety.md).
 
 ## Options
 
@@ -242,5 +244,5 @@ The battery plugs `PH1`/`PH2` were too tight to pull safely (2026-11-13). C repl
 5. ~~**I** (first own image in bank A).~~ Done; it boots.
 6. ~~SLEIGH extension for XThead; USB base; key-matrix pins.~~ Done (2026-11-13).
 7. ~~Keymap, GPIO, USB init, clocks; firmware plan.~~ Done (2026-11-13 evening).
-8. ~~M2 diag firmware (M2, M1b command, reset/boot-mode test).~~ Written 2026-11-13 night.
+8. ~~M2 diag firmware (M2, M1b command, reset/boot-mode test).~~ Done and tested on the keyboard 2026-11-13.
 9. Next: see [Next session: plan](#next-session-plan) at the top.

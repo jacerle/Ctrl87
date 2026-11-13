@@ -6,7 +6,8 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
 **Status:**
 
 - **M1** was tested on the keyboard on 2026-11-13: it enumerates at full speed with the pid.codes test ID `1209:0001`.
-- The current code is the **M2 diag** build, not yet run on the keyboard. It contains:
+- The current code is the **M2 diag** build (0.4). It **ran on the keyboard on 2026-11-13**, and everything below worked.
+  Bank A was then restored to the vendor image. It contains:
   - the matrix scan by GPIO polling (M2), in both diode directions;
   - layer-0 HID reports;
   - a CDC-ACM console;
@@ -23,7 +24,7 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
 | `src/matrix.rs` | M2: pull calibration and the scan in both directions, with debouncing |
 | `src/keymap.rs` | Default layer 0 as HID usages; the boot keyboard report |
 | `src/console.rs` | Log ring buffer and the console commands |
-| `src/usb.rs` | Wraps `embassy-usb-synopsys-otg` with the DWC2 core reset and PHY set-up; full speed unless switched to high speed |
+| `src/usb.rs` | Wraps `embassy-usb-synopsys-otg`: DWC2 core reset and PHY set-up, endpoint numbers from GHWCFG1 (this core has IN-only endpoints 1–6 and OUT-only 7–12), OUT endpoints re-armed with EPENA; full speed unless switched to high speed |
 | `src/main.rs` | USB sessions with a HID keyboard and a CDC-ACM console, run in a busy-polling loop without interrupts |
 
 ## Behaviour of the M2 diag build
@@ -39,6 +40,7 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
 
   Only one line is an output at a time. A key counts as down if either pass sees it. Releases are reported after 5 quiet
   scans. Each change is logged with the pass that saw it, which tells the diode direction.
+- **Console output** waits until DTR has been up for 100 ms, so the host tty's echo during opening does not come back as input.
 - **HID:** reports come from layer 0 ([docs/layout.md](../docs/layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)), with no
   Fn layer. More than 12 keys down at once pauses the reports until all keys are up.
 - **USB:**
@@ -71,9 +73,11 @@ tools/build-firmware.sh        # -> work/fwbuild/ctrl87-fw-abin.bin
 ```
 
 Writing the image to the keyboard needs the ROM loader and the user's approval for that specific write
-([docs/safety.md](../docs/safety.md)):
+([docs/safety.md](../docs/safety.md)). From the vendor firmware, enter the loader with `JP1` (`BOOT` + `RST`). While our firmware
+runs, use its `loader` command instead:
 
 ```sh
-tools/xloader.py write 0x2000 work/fwbuild/ctrl87-fw-abin.bin                     # into bank A
-tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000 --yes     # way back: vendor 1.13 boots again
+tools/c87-console.py loader                                                                 # only from our firmware
+tools/xloader.py write 0x2000 work/fwbuild/ctrl87-fw-abin.bin --yes --reboot                 # into bank A
+tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000 --yes --reboot      # way back: vendor 1.13
 ```

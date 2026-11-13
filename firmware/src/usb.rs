@@ -1,9 +1,17 @@
 //! `embassy-usb` driver for the Sagitta's DWC2 core: the generic `embassy-usb-synopsys-otg` driver plus the core
 //! reset and PHY configuration that a chip HAL normally does before the first bus poll.
 
-use embassy_usb::driver::{self as embassy_usb_driver, EndpointAddress, EndpointAllocError, EndpointType, Event, Unsupported};
+use embassy_usb::driver::{
+    self as embassy_usb_driver, Endpoint as _, EndpointAddress, EndpointAllocError, EndpointError, EndpointInfo,
+    Direction, EndpointType, Event, Unsupported,
+};
 use embassy_usb_synopsys_otg::otg_v1::{Otg, vals};
 use embassy_usb_synopsys_otg::{Bus as OtgBus, Driver as OtgDriver};
+
+use core::sync::atomic::{AtomicU32, Ordering};
+
+/// OUT packets received on non-control endpoints since start (diagnostics for the console).
+pub static RX_PACKETS: AtomicU32 = AtomicU32::new(0);
 
 pub struct Driver<'d> {
     inner: OtgDriver<'d>,
@@ -20,7 +28,7 @@ impl<'d> Driver<'d> {
 }
 
 impl<'d> embassy_usb_driver::Driver<'d> for Driver<'d> {
-    type EndpointOut = <OtgDriver<'d> as embassy_usb_driver::Driver<'d>>::EndpointOut;
+    type EndpointOut = EndpointOut<'d>;
     type EndpointIn = <OtgDriver<'d> as embassy_usb_driver::Driver<'d>>::EndpointIn;
     type ControlPipe = <OtgDriver<'d> as embassy_usb_driver::Driver<'d>>::ControlPipe;
     type Bus = Bus<'d>;
@@ -32,7 +40,21 @@ impl<'d> embassy_usb_driver::Driver<'d> for Driver<'d> {
         max_packet_size: u16,
         interval_ms: u8,
     ) -> Result<Self::EndpointOut, EndpointAllocError> {
-        self.inner.alloc_endpoint_out(ep_type, ep_addr, max_packet_size, interval_ms)
+        let inner = match ep_addr {
+            Some(_) => self.inner.alloc_endpoint_out(ep_type, ep_addr, max_packet_size, interval_ms)?,
+            None => {
+                let mut result = Err(EndpointAllocError);
+                for index in endpoint_candidates(self.regs, Direction::Out) {
+                    let addr = Some(EndpointAddress::from_parts(index, Direction::Out));
+                    result = self.inner.alloc_endpoint_out(ep_type, addr, max_packet_size, interval_ms);
+                    if result.is_ok() {
+                        break;
+                    }
+                }
+                result?
+            }
+        };
+        Ok(EndpointOut { inner, regs: self.regs })
     }
 
     fn alloc_endpoint_in(
@@ -42,7 +64,18 @@ impl<'d> embassy_usb_driver::Driver<'d> for Driver<'d> {
         max_packet_size: u16,
         interval_ms: u8,
     ) -> Result<Self::EndpointIn, EndpointAllocError> {
-        self.inner.alloc_endpoint_in(ep_type, ep_addr, max_packet_size, interval_ms)
+        if ep_addr.is_some() {
+            return self.inner.alloc_endpoint_in(ep_type, ep_addr, max_packet_size, interval_ms);
+        }
+        let mut result = Err(EndpointAllocError);
+        for index in endpoint_candidates(self.regs, Direction::In) {
+            let addr = Some(EndpointAddress::from_parts(index, Direction::In));
+            result = self.inner.alloc_endpoint_in(ep_type, addr, max_packet_size, interval_ms);
+            if result.is_ok() {
+                break;
+            }
+        }
+        result
     }
 
     fn start(self, control_max_packet_size: u16) -> (Self::Bus, Self::ControlPipe) {
@@ -108,6 +141,53 @@ impl embassy_usb_driver::Bus for Bus<'_> {
 
     async fn remote_wakeup(&mut self) -> Result<(), Unsupported> {
         self.inner.remote_wakeup().await
+    }
+}
+
+/// Endpoint numbers 1–15 that the core supports in `dir`, by GHWCFG1 (2 bits per endpoint: 0 both directions,
+/// 1 IN only, 2 OUT only). The generic driver assumes every endpoint works both ways; this core has one-way endpoints
+/// (the vendor firmware and the ROM loader use IN on 1–3 and OUT on 7–9).
+fn endpoint_candidates(regs: Otg, dir: Direction) -> impl Iterator<Item = usize> {
+    let hwcfg1 = regs.hwcfg1().read();
+    (1..crate::USB_ENDPOINTS).filter(move |&i| match (hwcfg1 >> (2 * i)) & 3 {
+        0 => true,
+        1 => dir == Direction::In,
+        2 => dir == Direction::Out,
+        _ => false,
+    })
+}
+
+/// An OUT endpoint of the generic driver that is re-armed with EPENA after every packet. Version 0.4.0 of
+/// `embassy-usb-synopsys-otg` only clears NAK after a read; this core (like other newer DWC2 cores) clears EPENA when
+/// a transfer completes and then NAKs every further packet. Upstream fixed this later (`arm_out`).
+pub struct EndpointOut<'d> {
+    inner: <OtgDriver<'d> as embassy_usb_driver::Driver<'d>>::EndpointOut,
+    regs: Otg,
+}
+
+impl embassy_usb_driver::Endpoint for EndpointOut<'_> {
+    fn info(&self) -> &EndpointInfo {
+        self.inner.info()
+    }
+
+    async fn wait_enabled(&mut self) {
+        self.inner.wait_enabled().await
+    }
+}
+
+impl embassy_usb_driver::EndpointOut for EndpointOut<'_> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
+        let len = self.inner.read(buf).await?;
+        RX_PACKETS.fetch_add(1, Ordering::Relaxed);
+        // The generic read has already set DOEPTSIZ for one packet and cleared NAK.
+        let index = self.inner.info().addr.index();
+        critical_section::with(|_| {
+            self.regs.doepctl(index).modify(|w| {
+                w.set_epena(true);
+                w.set_cnak(true);
+            });
+        });
+        Ok(len)
     }
 }
 

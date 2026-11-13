@@ -1,7 +1,7 @@
 # Plan: a first minimal own firmware
 
-Status: plan, 2026-11-13. M1 is done: our firmware enumerates over USB at full speed. The M2 diag build (M2 plus M1b as a
-console command) is written but has not run yet. Based on static analysis of vendor fw 1.13 ([hardware.md](hardware.md),
+Status: 2026-11-13. M1, M1b and M2 work on the keyboard (M2 diag build): full speed, then 160 MHz and high speed; the matrix
+scan types the right keys. Flashing no longer needs `JP1` while our firmware runs ([safety.md](safety.md)). Based on static analysis of vendor fw 1.13 ([hardware.md](hardware.md),
 [layout.md](layout.md), [flash-map.md](flash-map.md)). Every write to the keyboard needs the user's approval for that
 specific action ([safety.md](safety.md)).
 
@@ -96,8 +96,8 @@ Each step is one image in bank A, written in the ROM loader after the user's app
 |---|---|---|---|
 | M0 | Our boot stub: safe pin states, then an endless `wfi` loop | The keyboard stops enumerating (expected), and the motor and LEDs stay off | Restore bank A from the backup in the ROM loader |
 | M1 | USB enumeration with an empty HID keyboard, **full speed** at 24 MHz. **Done 2026-11-13: it enumerates** ([analysis-log](analysis-log.md)) | `lsusb` shows `1209:0001` "CTRL87 M1 (test)", the kernel log shows a full-speed device | Restore bank A |
-| M1b | The vendor's clock sequence to 160 MHz (PMU voltage first), then high speed. Written as the `hs` console command of the M2 diag build ([firmware/README.md](../firmware/README.md)); a hang costs only an `RST` tap | The kernel log shows a high-speed device | `RST`; restore bank A |
-| M2 | Matrix scan by GPIO polling, both diode directions. Written: the M2 diag build | Keys produce reports; the log tells which direction works | Restore bank A |
+| M1b | The vendor's clock sequence to 160 MHz (PMU voltage first), then high speed. **Done 2026-11-13** (`hs` console command of the M2 diag build) | The kernel log shows a high-speed device | `RST`; restore bank A |
+| M2 | Matrix scan by GPIO polling, both diode directions. **Done 2026-11-13:** columns drive, rows read, pull-ups (pad mode 3) | Keys produce reports; the log tells which direction works | Restore bank A |
 | M3 | Full keymap layer 0 from [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13), Fn layer | Usable as a daily keyboard over USB | Restore bank A |
 | M4 | RMK on top (if M1–M3 were done outside RMK) | Vial or RMK configuration works | Restore bank A |
 
@@ -120,6 +120,7 @@ into bank A, so bank B (vendor 1.13) boots.
 4. Which GUSBCFG/GCCFG bits `embassy-usb-synopsys-otg` writes, and whether its non-DMA FIFO mode works on this core (the
    vendor uses DMA).
 5. Where our firmware may store settings later without touching the vendor records at `0xEE000`–`0xFD000`.
-6. A flash loop without the clip: if boot mode 3 starts the ROM loader
-   ([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)), our firmware's `loader` command plus stage 2's
-   `download` and `reboot` would replace both `JP1` steps.
+6. ~~A flash loop without the clip.~~ Done 2026-11-13: our firmware's `loader` command (boot mode 3) plus stage 2's
+   `download` and `reboot` replace both `JP1` steps. Every image we flash must keep a way into the loader (the `loader`
+   command or an equivalent), or the next change needs `JP1` again.
+7. The DWC2 core has one-way endpoints (1–6 IN, 7–12 OUT). Any USB stack, including RMK's, must pick endpoint numbers to match.

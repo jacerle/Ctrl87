@@ -576,13 +576,55 @@ Nothing was sent to the keyboard.
   - console commands: register dumps, eFuse, mask-ROM read with fault recovery, `hs` (M1b at run time), `reboot`, `loader`;
   - host tool `tools/c87-console.py`.
 
+## 2026-11-13 (cont., 21:57–22:20) – M2 diag on the keyboard: matrix, high speed, soft reset, clip-free flashing
+
+Approved by the user (all steps of the handover plan); cable secured.
+
+- **21:57, M2 diag 0.2 into bank A** (`JP1` loader): it enumerated as `1209:0001` with a HID keyboard and `ttyACM0`, and the
+  keys typed the right letters. The console sent its start-up line but never received anything.
+- **Cause: one-way USB endpoints.** GHWCFG1 = `0x02AA9554`: endpoints 1–6 are IN only, 7–12 OUT only. `embassy-usb` had put the
+  CDC OUT endpoint on EP 1. The vendor (OUT 7–9) and the ROM (OUT `0x07`) avoid this. Our USB wrapper now picks endpoint numbers
+  from GHWCFG1 (CDC OUT is EP 7). It also re-arms OUT endpoints with EPENA after each packet, which `embassy-usb-synopsys-otg`
+  0.4.0 omits (fixed upstream later). Two more `JP1` writes (0.3 at 22:06 and 22:12) got the console working.
+- **Read-only results:**
+  - eFuse chip ID `0xD2138312`;
+  - `mtime` = system clock (24.0008 MHz);
+  - DWC2 core 4.30a, FIFO `0x9C8` words;
+  - the PLL is already on at start (`0xD0411055`);
+  - mask ROM dump `0x0`–`0x10000` → `work/rom/` (code up to `0xC000`; SHA-256 `c2b759bb…`).
+- **M2:**
+  - pull mode 3 is a pull-up;
+  - all 29 test presses were seen only when the columns drive (diode direction: drive columns, read rows);
+  - key indices match the layout.
+
+  F7 and comma read as held, probably pressed by the table while the keyboard lay upside down with the clip on; both
+  released at times during the test.
+- **ROM boot decision** (`0x4B70`): `0xB0700008 & 15`:
+  - 0 = `BOOT` pin / flash;
+  - 1 = flash with retry;
+  - 2 = UART loader;
+  - 3 = USB loader;
+  - 10 = both loaders.
+- **22:16:50 `reboot`:** CSR `0x7E1` = `…10` resets the whole chip; re-enumeration after ~1 s.
+- **22:17:01 `loader`:** `a700:0002` appeared without `BOOT`. The 0.3 image with the M1b fix (PLL off first) was written from
+  there. After `RST`, `0xB0700008` read 0, cleared by the `download`.
+- **22:18:34 `hs` (M1b):**
+  - Linux logged `new high-speed USB device`;
+  - `sysclk` 160 MHz and `mtime` 160.0008 MHz;
+  - `0xB07100B8` = `0x3043`; both regulator changes finished inside the `wfi`.
+- **Console echo:** right after the port opens, the host tty echoes the firmware's output back until raw mode is set (about 100
+  one-byte packets). The firmware (0.4) now holds output until DTR has been up for 100 ms; the tool no longer clears HUPCL.
+- **22:19:53, first flash cycle without `JP1`:** `loader`, then `xloader.py write … --yes --reboot` (new: stage 2's `reboot`).
+- **22:20:31, way back without `JP1`:** `loader`, then `restore --range 0x2000:0x78000 --yes --reboot`. 11 sectors rewritten;
+  bank A verified equal to the backup (SHA-256 `75602b08…`). Vendor 1.13 boots (`Ctrl 87`, `bcdDevice 1.13`, high speed).
+
 ## Open questions
 
 Highest priority first:
 
-1. **Test the M2 diag build** (one write to bank A): the pull polarity and diode direction (`scan`), `info`/`efuse`, the ROM
-   dump, then `hs` (M1b), `reboot`, and `loader` (does boot mode 3 start the ROM loader?). Unknown: whether `mtime` really
-   counts at the system clock; whether CSR `0x7E1` resets the whole chip.
+1. **M3:** the full keymap with the Fn layer, column-driven scan only, high speed at start-up. Then RMK (M4).
+   Open: whether the vendor firmware's HID `0xF0` also works from the host (it would make even the vendor → ours step
+   clip-free); whether boot mode survives `RST`.
 2. **Key matrix, the rest:** which side drives and the diode direction (can be tested by our own firmware, see the plan);
    the `kscan` register layout; whether row 6 and key indices 112–114 are used.
 3. **Flash:** the JEDEC ID and the original write-protect state (`download` clears the protect bits, non-volatile). The total size

@@ -29,7 +29,8 @@ row × 16 + column, with these pads (pinmux numbers, see [hardware.md](hardware.
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | Pad | 16 | 11 | 10 | 14 | 15 | 26 | 27 | 28 | 13 | 12 | 1 | 0 | 21 | 20 | 19 | 18 |
 
-Rows 0–6 are pads 38, 37, 34, 32, 31, 30, 29.
+Rows 0–6 are pads 38, 37, 34, 32, 31, 30, 29. **Scan direction (confirmed 2026-11-13):** pull all lines up (pad pull mode 3),
+drive one column low at a time and read the rows; a pressed key reads low.
 
 **Debounce.** `0x130223BA` walks all 112 (`0x70`) key indices: a press is reported at once, a release only after a countdown of
 `0x28`, `0x30`, `0x38` or `0x40` ticks, chosen by the setting byte `0x2000C1EE`. It then calls the key handler
