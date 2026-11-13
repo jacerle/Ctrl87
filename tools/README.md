@@ -144,6 +144,22 @@ device-mode bits, and prints every peripheral register write in order (`work/fwb
 touches unmapped memory or never settles into its USB polling loop. It does not emulate USB itself, so it proves the start-up
 path and the register sequence, not enumeration.
 
+## Console of our own firmware (Linux)
+
+`c87-console.py` talks to the CDC-ACM console of the M2 diag firmware (`1209:0001`, see
+[firmware/README.md](../firmware/README.md#console-commands)). It finds the `ttyACM` device by VID:PID and needs the `dialout` group.
+Everything it receives is appended to `work/console/<date>.txt`. Standard library only.
+
+```sh
+tools/c87-console.py                                   # interactive
+tools/c87-console.py info efuse scan                   # run commands, print the answers
+tools/c87-console.py --dump work/rom/rom.bin rom       # mask-ROM dump as a binary file (stops at the first fault)
+tools/c87-console.py --log 30                          # watch the key event log for 30 s
+```
+
+`hs`, `reboot` and `loader` change the keyboard's state; send them only with approval ([docs/safety.md](../docs/safety.md)).
+The ROM dump is NationalChip code: keep it in `work/` (git-ignored).
+
 ## ABIN images: check, build, predict the boot bank
 
 `abin.py` mirrors the bootloader's checks ([docs/flash-map.md](../docs/flash-map.md#boot-flow-bootloader-binh-confirmed-by-disassembly-2026-11-13)).

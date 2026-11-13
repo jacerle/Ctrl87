@@ -1,30 +1,53 @@
 //! Register access for the NationalChip Sagitta SoC, as far as found in the vendor firmware
-//! (docs/hardware.md: clock controller, pinmux, GPIO, USB prelude).
+//! (docs/hardware.md: clock controller, pinmux, pads, GPIO, eFuse, USB prelude, reset).
 
-/// The system clock after reset, before any PLL set-up: the 24 MHz crystal.
-pub const SYSCLK_HZ: u32 = 24_000_000;
-
-const CLOCK_BASE: usize = 0xB060_0000;
+pub const CLOCK_BASE: usize = 0xB060_0000;
+pub const SYS_BASE: usize = 0xB070_0000;
+pub const AON_BASE: usize = 0xB071_0000;
+const PAD_BASE: usize = 0xB073_0100;
 const PINMUX_EXT: usize = 0xB090_0000;
 const PINMUX_FUNC: usize = 0xB091_0000;
 const SYS_PAD_CTRL: usize = 0xB070_0010;
 const GPIO_BASE: usize = 0xB020_0000;
+const EFUSE_BASE: usize = 0xB0C0_0000;
 const USB_PHY_CFG: usize = 0xB220_000C;
 const USB_WRAPPER: usize = 0xB210_0004;
 pub const USB_OTG: usize = 0xB200_0000;
+/// Kept across a soft reset. Bits 31:8 are free for the application (the vendor uses `0x1234` to start an RF test
+/// mode); the low bits are written by the vendor's "reboot for update" path (3) and cleared by NationalChip's stage-2
+/// loader after programming (0). Hypothesis: the mask ROM reads them as a boot mode (docs/hardware.md).
+pub const BOOT_MODE: usize = 0xB070_0008;
 
 fn reg(addr: usize) -> *mut u32 {
     addr as *mut u32
 }
 
-fn modify(addr: usize, f: impl FnOnce(u32) -> u32) {
+pub fn read(addr: usize) -> u32 {
     // SAFETY: only called with peripheral register addresses taken from the vendor firmware.
-    unsafe { reg(addr).write_volatile(f(reg(addr).read_volatile())) }
+    unsafe { reg(addr).read_volatile() }
 }
 
-fn read(addr: usize) -> u32 {
+pub fn write(addr: usize, value: u32) {
     // SAFETY: as above.
-    unsafe { reg(addr).read_volatile() }
+    unsafe { reg(addr).write_volatile(value) }
+}
+
+pub fn modify(addr: usize, f: impl FnOnce(u32) -> u32) {
+    write(addr, f(read(addr)));
+}
+
+/// Busy-wait until `done` returns true, for at most about `us` microseconds. Returns false on a timeout.
+pub fn wait_until(us: u32, mut done: impl FnMut() -> bool) -> bool {
+    let limit = crate::rt::sysclk_hz() / 1_000_000 * us;
+    let start = crate::rt::mcycle();
+    loop {
+        if done() {
+            return true;
+        }
+        if crate::rt::mcycle().wrapping_sub(start) > limit {
+            return false;
+        }
+    }
 }
 
 /// A clock ID's register offset and the two descriptor bits that `0x30003CCE` copies into bits 30 and 31.
@@ -35,10 +58,14 @@ pub struct Clock {
     bit31: bool,
 }
 
-/// Clock ID 0x0D (descriptor `0x01F_0AC0D`).
+/// Clock ID 0x0C, eFuse reader (descriptor `0x340_A80C`).
+pub const CLK_EFUSE: Clock = Clock { offset: 0xA8, bit30: true, bit31: false };
+/// Clock ID 0x0D, GPIO (descriptor `0x1F0_AC0D`).
 pub const CLK_GPIO: Clock = Clock { offset: 0xAC, bit30: false, bit31: false };
-/// Clock ID 0x10 (descriptor `0x050_0C410`).
+/// Clock ID 0x10, USB (descriptor `0x500_C410`).
 pub const CLK_USB: Clock = Clock { offset: 0xC4, bit30: false, bit31: true };
+/// Clock ID 0x12 (descriptor `0x200_CC12`), switched on by the vendor's pad set-up `0x13010A2C`.
+pub const CLK_PAD: Clock = Clock { offset: 0xCC, bit30: true, bit31: false };
 
 /// Gate a clock on, the way the vendor's `0x30003CCE(id, 1)` does: bit 28 or 29 by the source in bit 0, then bits 30
 /// and 31 from the clock's descriptor, one read-modify-write each.
@@ -49,6 +76,14 @@ pub fn clock_on(c: Clock) {
     modify(a, |v| v & !(1 << 29) | (!pll as u32) << 29);
     modify(a, |v| v & !(1 << 30) | (c.bit30 as u32) << 30);
     modify(a, |v| v & !(1 << 31) | (c.bit31 as u32) << 31);
+}
+
+/// Gate a clock off like `0x30003CCE(id, 0)`: bits 28–31 cleared.
+pub fn clock_off(c: Clock) {
+    let a = CLOCK_BASE + c.offset;
+    for bit in 28..32 {
+        modify(a, |v| v & !(1 << bit));
+    }
 }
 
 /// Set a pin's function like the vendor's `0x1301091C`: codes below 8 are direct functions, 8 and above select
@@ -69,18 +104,49 @@ pub fn pinmux(pin: usize, code: u32) {
     modify(SYS_PAD_CTRL, |v| if all_default { v & !0x100 } else { v | 0x100 });
 }
 
-fn gpio_port(pin: usize) -> (usize, u32) {
+/// Pad pull setting, bits 9:8 of the pad register. The vendor's GPIO input modes 3 and 4 write `11` and `01`; which
+/// of them pulls up is not known, so the matrix scan measures it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pull {
+    None = 0,
+    Mode3 = 3,
+    Mode4 = 1,
+}
+
+/// Prepare a pad for GPIO use: clear bit 3 (the vendor's pad set-up clears it on every pad) and set the pull bits.
+pub fn pad_config(pin: usize, pull: Pull) {
+    modify(PAD_BASE + 4 * pin, |v| v & !0x308 | (pull as u32) << 8);
+}
+
+pub fn gpio_port(pin: usize) -> (usize, u32) {
     (GPIO_BASE + (pin >> 5) * 0x1000, 1 << (pin & 31))
+}
+
+/// GPIO write-1 registers (`+0x0C` make output, `+0x10` make input, `+0x18` drive high, `+0x1C` drive low).
+pub fn gpio_make_output(pin: usize) {
+    let (port, bit) = gpio_port(pin);
+    write(port + 0x0C, bit);
+}
+
+pub fn gpio_make_input(pin: usize) {
+    let (port, bit) = gpio_port(pin);
+    write(port + 0x10, bit);
+}
+
+pub fn gpio_set_level(pin: usize, high: bool) {
+    let (port, bit) = gpio_port(pin);
+    write(port + if high { 0x18 } else { 0x1C }, bit);
+}
+
+/// Input levels of pins 0–31 and 32–44 (`+0x20` of both ports) as one 64-bit mask.
+pub fn gpio_inputs() -> u64 {
+    read(GPIO_BASE + 0x20) as u64 | (read(GPIO_BASE + 0x1020) as u64) << 32
 }
 
 /// Make a pin a GPIO output driving low: level first, then direction, then the pin function (3 = GPIO).
 pub fn gpio_output_low(pin: usize) {
-    let (port, bit) = gpio_port(pin);
-    // SAFETY: write-1 registers of the GPIO port (+0x1C drive low, +0x0C make output).
-    unsafe {
-        reg(port + 0x1C).write_volatile(bit);
-        reg(port + 0x0C).write_volatile(bit);
-    }
+    gpio_set_level(pin, false);
+    gpio_make_output(pin);
     pinmux(pin, 3);
 }
 
@@ -93,6 +159,47 @@ pub fn safe_pins() {
     }
 }
 
+/// Read eFuse/OTP bytes like the vendor's `0x3000B1FA`: one byte per command, with up to 17 retries per byte.
+/// Only reads; the sequence is the vendor's, including the clock set-up and the timing value for a 24 MHz input.
+pub fn efuse_read(offset: usize, buf: &mut [u8]) -> Result<(), ()> {
+    if offset + buf.len() > 32 {
+        return Err(());
+    }
+    let ctrl = EFUSE_BASE;
+    let status = EFUSE_BASE + 0x08;
+    let data = EFUSE_BASE + 0x0C;
+    let timing = EFUSE_BASE + 0x10;
+    clock_on(CLK_EFUSE);
+    // The reader's clock is clock ID 0x0C; with bit 0 of its register clear and no divider it is the 24 MHz crystal.
+    let mhz = 24;
+    modify(ctrl, |v| v & !0x1000);
+    modify(ctrl, |v| v | 0x1000);
+    modify(timing, |v| v & !0x1FF | (mhz * 10_000 / 1_000) & 0x1FF);
+    let mut result = if wait_until(10_000, || read(status) & 0x100 != 0) { Ok(()) } else { Err(()) };
+    'bytes: for (i, out) in buf.iter_mut().enumerate() {
+        if result.is_err() {
+            break;
+        }
+        for _ in 0..17 {
+            let idle = wait_until(10_000, || read(status) & 1 == 0);
+            modify(ctrl, |v| v & !0x1F0 | (((offset + i) as u32) & 0x1F) << 4);
+            modify(ctrl, |v| v | 1);
+            let done = wait_until(10_000, || read(ctrl) & 1 == 0 && read(status) & 1 == 0);
+            if !idle || !done {
+                result = Err(());
+                break 'bytes;
+            }
+            if read(status) & 0x10 == 0 {
+                *out = read(data) as u8;
+                continue 'bytes;
+            }
+        }
+        result = Err(());
+    }
+    clock_off(CLK_EFUSE);
+    result
+}
+
 /// The SoC-specific part of the vendor's USB start-up (`0x13010E90` and the PHY branch of `0x1301040E`), before the
 /// DWC2 core reset: USB clock, D+/D- pads, PHY configuration, internal high-speed UTMI+ PHY on.
 pub fn usb_prelude() {
@@ -101,8 +208,7 @@ pub fn usb_prelude() {
     const GCCFG: usize = USB_OTG + 0x38;
 
     // The vendor's early init (`0x30002604`) clears this register before the clock is gated on.
-    // SAFETY: clock controller register of clock ID 0x10.
-    unsafe { reg(CLOCK_BASE + CLK_USB.offset).write_volatile(0) };
+    write(CLOCK_BASE + CLK_USB.offset, 0);
     clock_on(CLK_USB);
     pinmux(22, 1);
     pinmux(23, 1);
@@ -118,8 +224,35 @@ pub fn usb_prelude() {
     modify(USB_WRAPPER, |v| v | 3);
 }
 
+/// Soft-disconnect from the host (DCTL.SDIS) and give it time to notice.
+pub fn usb_disconnect() {
+    modify(USB_OTG + 0x804, |v| v | 2);
+    crate::rt::delay_ms(100);
+}
+
 /// FIFO RAM size in 32-bit words (GHWCFG3 bits 31:16), or the vendor's total use if the value looks wrong.
 pub fn usb_fifo_words() -> u16 {
     let words = read(USB_OTG + 0x4C) >> 16;
     if (0x200..=0x4000).contains(&words) { words as u16 } else { 0x900 }
+}
+
+/// Reset the whole chip like the vendor firmware (`0x130273F8`): optionally write the boot-mode register, clean the
+/// data cache (`th.dcache.call`), then request a reset through the T-Head CSR `0x7E1` (bits 1:0 = 2; presumably
+/// MEXSTATUS.RSTMD = system reset).
+pub fn system_reset(boot_mode: Option<u32>) -> ! {
+    // SAFETY: interrupts off; the remaining instructions only touch the boot-mode register and CSRs.
+    unsafe {
+        core::arch::asm!("csrci mstatus, 8");
+        if let Some(mode) = boot_mode {
+            write(BOOT_MODE, mode);
+        }
+        core::arch::asm!(
+            "fence", "fence", ".word 0x0010000b", "fence", "fence",
+            "csrr {t}, 0x7e1", "andi {t}, {t}, -4", "ori {t}, {t}, 2", "csrw 0x7e1, {t}",
+            t = out(reg) _,
+        );
+    }
+    loop {
+        core::hint::spin_loop();
+    }
 }

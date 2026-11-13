@@ -547,12 +547,42 @@ Approved by the user. USB cable secured, keyboard in the ROM loader.
   differing sectors; bank A verified equal to the backup (SHA-256 `75602b08…392d79`). At 21:15:26 the keyboard enumerated as
   `Ctrl 87`, `bcdDevice 1.13`, high speed, from bank B.
 
+## 2026-11-13 (cont., night) – reset and boot mode, the 160 MHz sequence, M2 diag firmware (offline)
+
+Nothing was sent to the keyboard.
+
+- **Soft reset found** ([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)):
+  - The vendor HID OTA handler `0x1302739A` (EP 8 OUT, interface 1) treats a report starting with `0xF0` as "reboot". It writes
+    3 to `0xB0700008` and sets bits 1:0 of the T-Head CSR `0x7E1` to `10`. The decompiler dropped the store; the disassembly at
+    `0x13027420` shows it.
+  - A second reset path (`0x1301AC4C`, RF test) writes 2 to `0xB0710000`.
+- **`0xB0700008` survives the reset:**
+  - The app reads bits 31:8 for its RF test flag (`0x1234`).
+  - NationalChip's stage 2 writes 0 there after programming.
+  - The `bootx` changelog, decoded from UTF-8 in `bootx.exe`, says "Sagitta: clear the boot_mode flag after programming"
+    (v1.12.10) and "fix the reset button not working after programming" (v1.12.11).
+  - Hypothesis: boot mode 3 makes the mask ROM start the USB loader without `BOOT`. If true, the flash loop needs no clip.
+- **The 160 MHz sequence decoded in full** ([hardware.md](hardware.md#the-switch-to-160-mhz-in-detail-fw-113-2026-11-13-night)):
+  - clock-ID descriptors and flags;
+  - glitch-free source switching with gate bits 28/29;
+  - the divider strobes and the PLL programming;
+  - the PMU voltage functions with their eFuse trims;
+  - the regulator change in `wfi` with only interrupt 11 enabled, running from the `0x1000` view;
+  - the CLIC enable bytes;
+  - the eFuse read sequence.
+- **Pads:** the pad set-up clears bit 3 on every pad and gates clock ID `0x12` on; GPIO input modes 3/4 write pull bits `11`/`01`.
+- **M2 diag firmware** ([firmware/README.md](../firmware/README.md)), built and passing the emulator smoke test (40 KiB):
+  - GPIO matrix scan in both directions with pull calibration, layer-0 HID reports and a CDC-ACM console;
+  - console commands: register dumps, eFuse, mask-ROM read with fault recovery, `hs` (M1b at run time), `reboot`, `loader`;
+  - host tool `tools/c87-console.py`.
+
 ## Open questions
 
 Highest priority first:
 
-1. **M1b:** the PMU voltage change and 160 MHz, then high speed (M1 works at full speed). Unknown: whether `mtime` really counts
-   at the system clock.
+1. **Test the M2 diag build** (one write to bank A): the pull polarity and diode direction (`scan`), `info`/`efuse`, the ROM
+   dump, then `hs` (M1b), `reboot`, and `loader` (does boot mode 3 start the ROM loader?). Unknown: whether `mtime` really
+   counts at the system clock; whether CSR `0x7E1` resets the whole chip.
 2. **Key matrix, the rest:** which side drives and the diode direction (can be tested by our own firmware, see the plan);
    the `kscan` register layout; whether row 6 and key indices 112–114 are used.
 3. **Flash:** the JEDEC ID and the original write-protect state (`download` clears the protect bits, non-volatile). The total size

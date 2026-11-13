@@ -54,13 +54,13 @@ the vendor web driver, and static analysis of the vendor firmware v1.13.
 | `0xF0200000` | Address remap unit: an enable mask at `+0`, then 8 entries of 12 bytes (virtual base, physical base, size). Early init (`0x3000275C`) maps virtual `0x13002000`, size `0x76000`, to bank index (`hdr[0x38]` / `0x76000`) × `0x76000` above it, so bank B (`0x78000`) appears at `0x13002000`. | Confirmed (disassembly); register meaning inferred from use |
 | `0x20000000`–`~0x20028000` | SRAM. `gp = 0x2000E1E0` (= end of the copy), initial `sp = 0x20027F00` (fw 1.13). | Confirmed (reset code), size is a hypothesis |
 | `0xE0004000`, `0xE000BFF8` | CLINT `mtimecmp` / `mtime` | Strongly supported |
-| `0xE0800000` | CLIC | Hypothesis (constant present) |
+| `0xE0800000` | CLIC: `cliccfg` at `+0`, then 4 bytes per interrupt from `+0x1000`: pending (`+0`), enable (`+1`), attributes (`+2`). The reset code sets attributes 1 on all 64 interrupts and enables interrupt 3. Interrupt 7 = machine timer, 11 = PMU regulator done. | Supported (reset code `0x3000269A`, enable/disable `0x300032DA`/`0x300032F8`) |
 | `0xA1000000`, `0xA1000100` | SPI flash controller and its XIP configuration (used by the bootloader) | Confirmed (bootloader) |
-| `0xB0700000` | Boot/system block and PMU: `+4` holds the ROM's boot source and UART number; `+0x14`, `+0x20`, `+0x24` hold core-voltage settings | Supported (stage-2 loader, app PMU code) |
-| `0xB0710000` | Always-on PMU block: reset/wake reasons (`+0x04`–`+0x0C`), regulator mode `+0xB8` (changed around a `wfi`), handshake `+0x90` | Supported (app `0x3000730C`) |
+| `0xB0700000` | Boot/system block and PMU: `+4` holds the ROM's boot source and UART number; **`+8` is a register kept across a soft reset (boot mode, see [Reset](#reset-and-boot-mode-fw-113-2026-11-13-night))**; `+0x14`, `+0x18`, `+0x20`, `+0x24` hold core-voltage settings | Supported (stage-2 loader, app PMU and reset code) |
+| `0xB0710000` | Always-on PMU block: reset/wake reasons (`+0x04`–`+0x0C`), regulator mode `+0xB8` (changed around a `wfi`), handshake `+0x90`; writing 2 to `+0x00` is one of the vendor's reset paths | Supported (app `0x3000730C`, `0x1301AC4C`) |
 | `0xB0C00000` | **eFuse/OTP** reader, 32 bytes: chip ID in word 0, PMU trims at bytes 15–24. Clock ID `0x0C`. | Supported (app `0x3000B308`) |
 | `0xB0600000` | **Clock controller**: one register per clock ID (source select, dividers, gates), PLL at `+0x14`. See [Clocks](#clock-controller-fw-113-2026-11-13). | Supported (app clock API, 2026-11-13) |
-| `0xB0730100` | Pad configuration, one word per pin (`+4·pin`). The kscan setup clears bit 15 on matrix pins. Bits 9:8 select the pull for GPIO inputs (`0x300` or `0x100`, see [GPIO](#gpio-and-board-pins-fw-113-2026-11-13)). | Supported (app); exact bit meaning unknown |
+| `0xB0730100` | Pad configuration, one word per pin (`+4·pin`, pins 0–44). Bits 9:8 select the pull for GPIO inputs (`0x300` or `0x100`, see [GPIO](#gpio-and-board-pins-fw-113-2026-11-13)). The pad set-up `0x13010A2C` clears bit 3 on every pad and switches clock ID `0x12` on. Bit 15 is set or cleared by `0x13010AB4` (set on pin 2, which has a wake-up interrupt; cleared on the matrix pins by the kscan setup). | Supported (app); exact bit meaning unknown |
 | `0xB0200000`, `0xB0201000` | **GPIO** ports for pins 0–31 and 32–44 (port = pin >> 5, bit = pin & 31). Interrupt 23, clock ID `0x0D`. | Confirmed (app GPIO driver, 2026-11-13) |
 | `0xB0101000`–`0xB0108000` | Eight identical blocks, 4 KiB apart, used as **PWM** channels (the motor code sets a period and a 90 % duty). Pinmux code `0x18` + channel. | Supported (app, 2026-11-13) |
 | `0xB0D00000` | **IODMA** (named in its error strings): streams a word buffer from RAM to a pin with a programmable delay. Drives the per-key LEDs (pin 3). Interrupt 47, clock ID `0x16`. | Supported (app, 2026-11-13) |
@@ -241,7 +241,8 @@ bypass/update, bit 31 = locked. f = 24 MHz × N / M / (P1·P2) (getter `0x300035
 (`(word0 & 0xFFFF) >> 4` must be `0x831`, and the low byte `0x10`–`0x13` or `0x15`); otherwise it limits the clock to 96 MHz.
 
 **`mtime`** counts at the system clock: the OS tick (`0x30002568`, interrupt 7 = machine timer) adds `sysclk / 1000` to
-`mtimecmp` (`0xE0004000`) for a 1 kHz tick. Supported (vendor computation), not measured.
+`mtimecmp` (`0xE0004000`) for a 1 kHz tick. Supported (vendor computation), not measured. The vendor's millisecond delay
+(`0x13010DA4`) uses a separate 1 MHz hardware timer instead (one of the channels at `0xB0101000`+, read through `0x30006EF4`).
 
 **PMU / always-on block** (`0x3000730C`, run first in the reset path): `0xB0700000` and `0xB0710000` (`+0x04`…`+0x0C` reset/wake
 reasons, `+0x2C`, `+0x78`…`+0x8C`). It reads 10 trim bytes from eFuse offset 15 (`0x3000B1FA`) and sets the core voltage to
@@ -265,6 +266,70 @@ then the flash controller `0xA1000000` timing) → drivers → `main`. The switc
 **Interrupt numbers** (from the calls to `0x30003354(irq, handler, arg)`, which fills a 64-entry handler table at `0x2000DDF0`):
 7 (early init `0x30002568`), 22 USB, 23 GPIO, 45 `kscan`, 47 IODMA, 53 (`0x130111EA`), 55 (`0x1301A97C`), 60 (radio,
 `0x130326A8`), 63 (`0x1301A704`, block `0xB0720000`).
+
+### The switch to 160 MHz in detail (fw 1.13, 2026-11-13 night)
+
+Decompiled for our milestone M1b ([firmware/src/clock.rs](../firmware/src/clock.rs) follows it step by step). Supported by the
+decompiled code only; nothing here has run on the keyboard yet.
+
+- **Clock-ID descriptors** (table at RAM `0x2000D5C4`, one word per ID: ID in bits 7:0, register offset in bits 19:8, flags in
+  bits 31:20). The flags say which fields exist: `0x01` source select (bit 0), `0x02` divider in bits 13:8, `0x04` divider in
+  bits 21:16, `0x08`/`0x10` gate bits 28/29 are meaningful, `0x20`/`0x40` set bit 30/31 when the clock is gated on. Examples:
+  ID 0 (CPU) `0x07B00C00`, ID 6 `0x05F08006`, ID 7 `0x05F08407`, ID `0x0C` (eFuse) `0x0340A80C`, ID `0x10` (USB) `0x0500C410`,
+  ID `0x12` `0x0200CC12`.
+- **Gate bits 28 and 29** are "on, from the PLL" and "on, from the crystal". `0x30003842` switches a source glitch-free: it
+  sets both, changes bit 0, then clears the one that no longer applies (or both, if the clock was off). For ID 0 it also sets
+  `0xB0600008` bit 8 and waits a few cycles.
+- **Dividers** (`0x300035BA`): a 6-bit field holds divider − 1; the bit 7 above the field is pulsed before the write and the
+  bit 6 above it after. `0x30003A4E` sets bit 29 around a divider change on a clock that is gated off.
+- **PLL** (`0x30003698`): set bit 26, clear bit 27 (on), write M, N, P1, P2, wait for bit 31 (lock), clear bit 26, then set
+  `0xB060001C` bit 28. For 160 MHz: N 20, M 1, P1 3, P2 1.
+- **Order for 24 → 160 MHz** (`0x300024C2` → `0x3000742E`, then `0x300040F4`): core voltage to level 8, PLL, `0xB060001C`
+  divider 1, ID 0 divider 1 and source PLL, ID 6 divider 1 and source PLL, ID 7 divider 1 and source PLL. The flash controller
+  is retimed afterwards (`0x30003430`). The early init has already set the bus divider (`0xB0600010` bits 13:8 = 1, i.e. ÷2, for
+  IDs `0x28`/`0x29`) and cleared the registers of IDs 6 and 7, so ID 7 stays gated off.
+- **Core voltage** (`0x3000742E` with the table above). Raising: `0x300071B2(value)`, `0x30007178(level)`, then
+  `0x3000728E(mode)`:
+  - `0x300071B2`: `0xB0700024` bits 16:12 = value + trim A, bits 27:24 cleared, bit 26 set; if bit 20 was clear, bit 20 is set
+    as well, then it waits for `0xB0710090` ≠ 0, writes 1 there, and sets `0xB0700018` bits 16:12 = trim B.
+  - `0x30007178`: `0xB0700020` bits 15:12 = level + trim C.
+  - `0x3000728E`: unless `0xB07100B8` already holds the mode, disable all registered interrupts, enable interrupt 11, and call
+    `0x100021E0`. That routine runs from the `0x1000` view and writes mode | `0x10000` to `0xB07100B8`. It then executes
+    `wfi`, invalidates the I-cache and cleans and invalidates the D-cache.
+  - The PMU init at reset does the same for level 6 and then sets `0xB0700014` bits 14:12 = trim D + 2.
+- **Trims** (eFuse bytes 15–24, read as `e[0..10]`): A = (`e[3]` & 31) − 14, B = (`e[7]` & 31) − 17, C = (`e[0]` >> 4) − 8,
+  D = (`e[9]` >> 5) − 4. Each result is clamped to its field.
+- **eFuse read** (`0x3000B1FA`): clock ID `0x0C` on; pulse `+0x00` bit 12; `+0x10` bits 8:0 = MHz × 10; wait for `+0x08`
+  bit 8. Then per byte: wait for `+0x08` bit 0 to clear, put the address in `+0x00` bits 8:4, set bit 0, and wait for both to
+  clear. `+0x08` bit 4 set means retry (up to 17 times). The byte is in `+0x0C`. Clock ID `0x0C` off.
+
+## Reset and boot mode (fw 1.13, 2026-11-13 night)
+
+Static analysis, not yet tested on the keyboard.
+
+- **Soft reset of the whole chip** (`0x130273F8`, the vendor HID command `0xF0` on the OTA channel, see below): disable
+  interrupts, run the drivers' shutdown hooks, then write 3 to `0xB0700008`. Next, `fence`, `th.dcache.call`, `fence`, and set
+  bits 1:0 of the T-Head CSR `0x7E1` to `10`, then spin. Ghidra's decompiler drops the store to `0xB0700008`; the disassembly
+  shows it. We read CSR `0x7E1` as T-Head's `MEXSTATUS`, whose bits 1:0 request a reset (hypothesis from T-Head's naming; the
+  vendor code relies on it).
+- A second reset path (`0x1301AC4C`, used to enter the RF test mode) writes a configuration block to `0xB0710014` and
+  `+0x60`…`+0x7C` and then writes 2 to `0xB0710000`. It looks like a power-down with wake-up and is not used by us.
+- **`0xB0700008` is kept across that reset:**
+  - The RF-test command `F1 02` sets bits 31:8 to `0x1234` (keeping the low byte) before the second reset path. `main`
+    (`0x1302C642`) then reads `0xB0700008 >> 8` and starts the RF test mode if it is `0x1234`.
+  - NationalChip's stage-2 loader writes 0 to it after a successful `download` ([xloader-protocol.md](xloader-protocol.md)).
+  - `bootx`'s changelog (Chinese, read from `bootx.exe`) says: v1.12.10, "Sagitta: clear the boot_mode flag after programming";
+    v1.12.11, "fix the reset button not working on Sagitta after programming".
+- **Hypothesis: the low bits of `0xB0700008` are a boot mode that the mask ROM reads, and 3 means "start the USB loader".**
+  That would explain the vendor's `0xF0` command as "reboot into the ROM loader for an update". It would also explain why a
+  `boot_mode` left set after programming made the reset button "fail" (the chip went back into the loader). The bootloader
+  (`BINH`) does not read the register. The keyboard's in-application update ([update-protocol.md](update-protocol.md)) does
+  not need `0xF0`. Our M2 diag firmware has a `loader` console command to test the hypothesis
+  ([firmware/README.md](../firmware/README.md)).
+- **Vendor OTA channel:** the HID OUT handler `0x13010F92` (EP 8 OUT, interface 1, 64-byte reports, no report ID) passes each
+  report to `0x1302739A`: first byte `0xF0` = the reset above; `0xFF`/`0xF1` = OTA messages for the OTA task; anything else is
+  copied to a buffer for the settings code. The web driver has a command 240 = `0xF0` named `OTA_UPGRADE_PRE_CMD` ("upgrade
+  preparation command"), sent only in its screen-OTA flow; how its `sendHidCommand` frames it was not checked.
 
 ## Key combinations (printed quick-start card)
 

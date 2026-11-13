@@ -54,6 +54,22 @@ keyboard:
 The worst case is an image that passes the CRC check but crashes before USB comes up.
 Option 1 does not help then. Only option 3 does.
 
+### Boot mode `0xB0700008` (hypothesis, 2026-11-13 night)
+
+Our M2 diag firmware's `loader` command writes 3 to `0xB0700008` and resets the chip, as the vendor's HID command `0xF0` does
+([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)). The expected result is the ROM USB loader
+without `BOOT`. The register survives a soft reset, and per the `bootx` changelog probably also the `RST` button, until
+something clears it. **Stage 2 clears it after every successful `download`.** So after this test:
+
+- run a `tools/xloader.py write` or `restore` that actually writes. `restore` skips identical sectors, so when nothing
+  differs, rewrite the erased sector `0xD0000` with `0xFF` instead:
+  `python3 -c "import sys; sys.stdout.buffer.write(b'\xff' * 4096)" > work/xloader/ff-4k.bin`, then
+  `tools/xloader.py write 0xD0000 work/xloader/ff-4k.bin --yes`;
+- then tap `RST`, and check that the app (or our firmware) starts.
+
+If boot mode 3 means something else and the chip neither boots nor shows the loader, `BOOT` + `RST` should still reach the
+loader, because the vendor ships this command in its app. Use only the values the vendor uses: 3 (app) and 0 (stage 2).
+
 ## Rules
 
 - Never send vendor commands or firmware to the keyboard without the user's explicit approval for that action.

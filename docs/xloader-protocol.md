@@ -114,8 +114,11 @@ Host side (`bootx` `dev_process_stage2_cmd_download`) and device side (stage 2 `
    `SUCC` or `FAIL` (`check crc failed`). The data is already programmed by then, and the device does **not** read it back.
    So [`tools/xloader.py`](../tools/xloader.py) always runs a `dump` of the same range afterwards and compares it.
 7. On success, the device writes 0 to `0xB0700008` before it answers. `0xB0700004` holds the ROM's boot source (bits 3:0) and
-   UART number (bits 7:4). So this block is probably a boot-mode/retention register. The bootx changelog mentions clearing a
-   `boot_mode` flag after programming (hypothesis: this write).
+   UART number (bits 7:4). So this block is probably a boot-mode/retention register. The bootx changelog says "v1.12.10:
+   Sagitta clears the boot_mode flag after programming" and "v1.12.11: fix the reset button not working on Sagitta after
+   programming" (read from `bootx.exe`, 2026-11-13). The vendor app writes 3 there before its own soft reset (HID command `0xF0`).
+   Hypothesis: boot mode 3 makes the mask ROM start the USB loader without `BOOT` held
+   ([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)).
 
 ### Flash driver details (stage 2)
 

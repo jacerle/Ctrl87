@@ -5,18 +5,17 @@ use embassy_usb::driver::{self as embassy_usb_driver, EndpointAddress, EndpointA
 use embassy_usb_synopsys_otg::otg_v1::{Otg, vals};
 use embassy_usb_synopsys_otg::{Bus as OtgBus, Driver as OtgDriver};
 
-/// Run the bus at full speed through the high-speed PHY. High speed needs the AHB clock at 30 MHz or more, and this
-/// firmware still runs at 24 MHz.
-const FORCE_FULL_SPEED: bool = true;
-
 pub struct Driver<'d> {
     inner: OtgDriver<'d>,
     regs: Otg,
+    high_speed: bool,
 }
 
 impl<'d> Driver<'d> {
-    pub fn new(inner: OtgDriver<'d>, regs: Otg) -> Self {
-        Self { inner, regs }
+    /// With `high_speed` false the bus is forced to full speed through the high-speed PHY. High speed needs the AHB
+    /// clock at 30 MHz or more, so it is only offered after the switch to 160 MHz.
+    pub fn new(inner: OtgDriver<'d>, regs: Otg, high_speed: bool) -> Self {
+        Self { inner, regs, high_speed }
     }
 }
 
@@ -48,7 +47,7 @@ impl<'d> embassy_usb_driver::Driver<'d> for Driver<'d> {
 
     fn start(self, control_max_packet_size: u16) -> (Self::Bus, Self::ControlPipe) {
         let (bus, pipe) = self.inner.start(control_max_packet_size);
-        (Bus { inner: bus, regs: self.regs, inited: false }, pipe)
+        (Bus { inner: bus, regs: self.regs, inited: false, high_speed: self.high_speed }, pipe)
     }
 }
 
@@ -56,6 +55,7 @@ pub struct Bus<'d> {
     inner: OtgBus<'d>,
     regs: Otg,
     inited: bool,
+    high_speed: bool,
 }
 
 impl Bus<'_> {
@@ -66,7 +66,7 @@ impl Bus<'_> {
         self.regs.gusbcfg().modify(|w| w.set_phyif(true));
         self.inner.config_v2v3();
         // ST's HAL and the vendor wait after forcing device mode (the vendor: 50 ms).
-        crate::rt::delay_cycles(crate::soc::SYSCLK_HZ / 20);
+        crate::rt::delay_ms(50);
     }
 }
 
@@ -86,7 +86,7 @@ impl embassy_usb_driver::Bus for Bus<'_> {
             self.inited = true;
         }
         let event = self.inner.poll().await;
-        if first && FORCE_FULL_SPEED {
+        if first && !self.high_speed {
             // The generic driver programs DCFG (and connects) in its first poll; the host samples the speed only at
             // the bus reset, at least 100 ms after the connect.
             self.regs.dcfg().modify(|w| w.set_dspd(vals::Dspd::FULL_SPEED_EXTERNAL));

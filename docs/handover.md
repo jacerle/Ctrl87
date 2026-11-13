@@ -1,6 +1,6 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-13, late evening (end of the second session that day). This is a snapshot for picking the work up
+Last updated 2026-11-13, night (end of the third session that day). This is a snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
 
@@ -11,18 +11,20 @@ loader are tested, and an image we built has booted from bank A), and the static
 firmware**. The plan is in [firmware-plan.md](firmware-plan.md): a wired USB keyboard only, in bank A, with vendor 1.13 kept in
 bank B as the fallback.
 
-The current phase: **our own firmware**. M1 (USB enumeration at full speed) works on the keyboard (2026-11-13). Next: M1b (160 MHz,
-high speed) and M2 (key matrix), each written only with the user's approval.
+The current phase: **our own firmware**. M1 (USB enumeration at full speed) works on the keyboard (2026-11-13). The **M2 diag**
+build is written: M2 matrix scan, M1b as a console command, and a soft reset and a test for entering the ROM loader without
+the clip. It has not run on the keyboard yet.
 
-## Results of the 2026-11-13 evening session (all offline)
+## Results of the 2026-11-13 night session (all offline)
 
-- Key matrix decoded: firmware key index = row × 16 + column after a column swap; full table and default keymap in
-  [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13); `tools/c87-keymap.py` reproduces it.
-- GPIO registers, pin roles (LED data/power, tilt motor, USB pads), PWM, IODMA:
-  [hardware.md](hardware.md#gpio-and-board-pins-fw-113-2026-11-13).
-- USB init (internal HS PHY, FIFOs, interrupt 22) and the clock controller (`0xB0600000`, clock IDs, interrupt numbers):
-  [hardware.md](hardware.md#usb-controller-synopsys-dwc2-confirmed), [hardware.md](hardware.md#clock-controller-fw-113-2026-11-13).
-- Settings records per sector: [flash-map.md](flash-map.md#settings-records-0xf00000xfd000-fw-113-confirmed-2026-11-13).
+- **Soft reset and boot mode** ([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)):
+  - The vendor resets the chip through CSR `0x7E1` (bits 1:0 = `10`), after writing 3 to `0xB0700008`. That register survives
+    the reset; NationalChip's stage 2 clears it after programming, and `bootx`'s changelog calls it `boot_mode`.
+  - **Hypothesis: boot mode 3 starts the ROM USB loader without `BOOT`.** That would make the flash loop clip-free.
+- **The 160 MHz sequence in full** ([hardware.md](hardware.md#the-switch-to-160-mhz-in-detail-fw-113-2026-11-13-night)):
+  PMU voltage functions and eFuse trims, the regulator change in `wfi`, PLL, dividers and glitch-free source switching.
+- **M2 diag firmware** ([firmware/README.md](../firmware/README.md)): built (40 KiB), passes the emulator smoke test, and
+  was reviewed independently. Host tool: [`tools/c87-console.py`](../tools/c87-console.py).
 
 ## Next session: plan
 
@@ -33,25 +35,28 @@ leads stay connected (the user's choice) until there is a USB-only way to flash.
 `riscv.thead.sla` is missing), then use `tools/run-ghidra.sh` with `C87Decompile.java`, `C87Xrefs.java`, `C87CallArgs.java`
 (constant arguments at call sites) and `C87PeriphRefs.java` (peripheral addresses per function).
 
-**Done offline (2026-11-13, late):** clock frequencies and the PMU/eFuse (vendor runs at 160 MHz), the Rust toolchain in
-podman, `tools/abin.py wrap`, and the **M1 firmware** in [firmware/](../firmware/README.md). `tools/build-firmware.sh` builds
-`work/fwbuild/ctrl87-fw-abin.bin` (16 KiB, reproducible), checks that the bootloader would boot it from bank A, and runs an
-emulator smoke test. An independent review found nothing blocking.
+**Test the M2 diag build** (each step needs the user's approval; secure the cable first). While our firmware runs, the
+CTRL87 types only through our layer 0, so keep another input device at hand.
 
-**Tasks, in order:**
+1. ROM loader (`BOOT` + `RST`), then `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-fw-abin.bin --yes`. Release `BOOT`,
+   tap `RST`. Expect `1209:0001` "CTRL87 M2 diag (test)" with a HID keyboard and a `ttyACM` port.
+2. Read-only: `tools/c87-console.py info efuse scan`. The first line shows the pull calibration.
+3. **M2:** `tools/c87-console.py "hid off"`, then `tools/c87-console.py --log 30` while pressing keys in each row. The log
+   shows the key index and which drive direction saw it. Then `hid on` and type into a text editor.
+4. Read-only: `tools/c87-console.py --dump work/rom/rom.bin rom` (mask ROM, stays in `work/`). The ROM code would show how
+   it reads `0xB0700008`.
+5. **M1b:** `tools/c87-console.py hs`. Expect a disconnect, then `new high-speed USB device` in the kernel log, and the
+   `hs:` log line on the console. If it hangs: tap `RST` (the firmware starts at 24 MHz again).
+6. `tools/c87-console.py reboot`: expect a re-enumeration as `1209:0001` without touching `JP1`.
+7. Last, `tools/c87-console.py loader`. Two outcomes:
+   - `a700:0002` appears: the hypothesis holds. Run the way back below, which runs a `download` and so clears the boot mode.
+   - Our firmware comes back instead: run `info` to see whether `0xB0700008` kept the 3.
+8. **Way back:** in the ROM loader, `tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000 --yes`, then
+   tap `RST`. If the loader comes back after `RST`, the boot mode is still set. A successful `download` clears it, for
+   example a rewrite of the erased sector `0xD0000` with `0xFF` (see [safety.md](safety.md)).
 
-1. ~~Flash M1.~~ **Done 2026-11-13 21:13: it enumerates** as `1209:0001` at full speed; bank A was restored afterwards and
-   vendor 1.13 runs again ([analysis-log.md](analysis-log.md)).
-2. **A faster flash loop.** Each test needs the ROM loader twice (write, then restore). Consider leaving our firmware in bank A
-   between sessions only once it is a usable keyboard (M3), and a USB command in our firmware that reboots into a mode we can
-   write from (see "USB-only flashing" below).
-3. **M1b:** the vendor's clock sequence to 160 MHz (eFuse ID check, PMU voltage level 8, PLL), then high speed.
-4. **M2:** matrix scan by GPIO polling with a diagnostic report, testing both diode directions and both pad pull settings.
-
-**USB-only flashing (idea, not analysed):** the ROM loader is entered only with `BOOT` low at reset. Without the clip, our
-firmware would need its own update path: receive an image over USB, write it with the flash controller (`0xA1000000`, as the
-vendor OTA does), and keep the vendor image in the other bank as the fallback. Until that exists and is proven, keep the
-`JP1` leads connected.
+Then: **M3** (full keymap with the Fn layer). If step 7 works, also add stage 2's `reboot` to `xloader.py`, so that a whole
+flash cycle needs no clip.
 
 Optional, independent: the `kscan` register layout, the LED data format on the IODMA stream, the display interface.
 
@@ -237,4 +242,5 @@ The battery plugs `PH1`/`PH2` were too tight to pull safely (2026-11-13). C repl
 5. ~~**I** (first own image in bank A).~~ Done; it boots.
 6. ~~SLEIGH extension for XThead; USB base; key-matrix pins.~~ Done (2026-11-13).
 7. ~~Keymap, GPIO, USB init, clocks; firmware plan.~~ Done (2026-11-13 evening).
-8. Next: see [Next session: plan](#next-session-plan) at the top.
+8. ~~M2 diag firmware (M2, M1b command, reset/boot-mode test).~~ Written 2026-11-13 night.
+9. Next: see [Next session: plan](#next-session-plan) at the top.
