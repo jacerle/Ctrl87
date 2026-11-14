@@ -157,7 +157,7 @@ crate is not recompiled from scratch (then the storage is reset to the defaults;
               own clock was 4× off on the dongle (96 MHz in the loader); probe 0.5 measures it against USB frames
               (offline, not run yet). The keyboard's ROM also answers one session per loader entry, and the power
               switch (USB out) cuts the SoC's power, which clears boot mode 3.
-           4. **Probe 0.6 does it offline (14:10), next on the dongle with approval:** `radio host`, checked against a
+           4. **Probe 0.6 does it offline (13:45), next on the dongle with approval:** `radio host`, checked against a
               modelled keyboard in every build. Plan, as written before: answer the connect request (20 bytes,
               `10 01 00 00 00` + zeros, pipe 0, within the keyboard's receive window; it repeats every 1.35 ms), switch
               to base `0xAFA0CFA9`/`0x5D`, follow the hops (CSA #1 from the request's index, increment and map) on the

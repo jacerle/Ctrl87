@@ -1369,7 +1369,7 @@ Findings ([hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x01
   repeats every 1.35 ms) and then follow the connection; that answers the PID rule and shows the data packets of key
   presses. Needs transmitting from the probe (new code, offline first, then approval).
 
-## 2026-11-14 13:32–14:10 – probe 0.6: the SmartRF host role (offline)
+## 2026-11-14 13:32–13:45 – probe 0.6: the SmartRF host role (offline)
 
 Nothing was sent to the keyboard or the dongle.
 - **Receive timeout:** `0xA0200074` bits 23:8 are, by all evidence, the receive timeout in µs: the dongle's `0xFFFF`
