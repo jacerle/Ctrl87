@@ -1,8 +1,7 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14, morning (M4 0.4 built: RMK's own storage, emulator-tested; an all-SRAM build for the loop-rate
-comparison; the 2.4 GHz dongle's descriptors). **08:34: M4 0.4 runs on the keyboard** and keeps Vial settings across a
-restart. This is a snapshot for picking the work up
+Last updated 2026-11-14, 08:50 (**M4 0.4 runs on the keyboard**: RMK's own storage keeps Vial settings across a restart;
+XIP costs about 3 % of the polling loop; the radio analysed statically; the 2.4 GHz dongle's descriptors). This is a snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
 
@@ -60,9 +59,12 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
 
 ## Next session: plan
 
-**Where the keyboard is now:** M4 0.3 (RMK, commit `3a24965`) in bank A (boots, because `bin_boot_ver` 2 beats bank B's 1),
-with the user's keymap as record 7 in the partition `0x70000`–`0x78000`; vendor 1.13 is untouched in bank B. Whether it stays there between sessions
-is the user's decision. A new RMK image keeps the stored keymap (`keymap reset` returns to the defaults).
+**Where the keyboard is now:** M4 0.4 (RMK, commit `c4f0077`, image SHA-256 `d1fa42e1…e8fe`) in bank A (boots, because
+`bin_boot_ver` 2 beats bank B's 1), with RMK's storage in the partition `0x70000`–`0x78000` holding the user's Vial
+settings (CapsLock = Win, J = `TD0`); vendor 1.13 is untouched in bank B. Whether it stays there between sessions is the
+user's decision. A new RMK image keeps the storage as long as RMK's `BUILD_HASH` is unchanged, i.e. as long as the `rmk`
+crate is not recompiled from scratch (then the storage is reset to the defaults; keep a Vial layout backup).
+`keymap reset` erases it. An image of 0.3 or older does not read RMK's storage.
 
 **Quick start:**
 - Build: `tools/build-firmware.sh rmk` (or `m3`).
@@ -77,19 +79,14 @@ is the user's decision. A new RMK image keeps the stored keymap (`keymap reset` 
 
 **Tasks:**
 
-0. **Keyboard tests prepared on 2026-11-14 morning** (each write needs the user's approval and a secured cable):
-   - **Loop rate:** write `work/fwbuild/ctrl87-rmk-0.3-sram-abin.bin` (M4 0.3 without XIP patterns, `2cd40aa4…a0e0`),
-     run `info` a few times, compare with 0.3 from XIP (about 27300 passes/s), then go on with 0.4 (or back to
-     `ctrl87-rmk-0.3-abin.bin`). The stored keymap (record 7) stays, since both are 0.3.
-   - **M4 0.4** (`tools/build-firmware.sh rmk`, [firmware-plan.md](firmware-plan.md#code-in-xip-stage-2-rmks-storage-m4-04-2026-11-14)):
-     the first start migrates record 7 into RMK's storage (log `keymap: migrating record 7`, then `storage: 8 sectors
-     erased, …`). Check: the user's keymap is still there (CapsLock = Win); the start-up times in `keymap`; a Vial change
-     (a key, and a macro or a tap-hold setting) survives a replug; the stack watermark after Vial use. Ask the user to save
-     a Vial layout backup first. Note: a clean rebuild of the `rmk` crate changes its `BUILD_HASH` and resets the storage.
-     The image built on 2026-11-14 is `work/fwbuild/ctrl87-rmk-abin.bin`, SHA-256 `d1fa42e1…e8fe` (commit `c4f0077`).
-   - **Radio (offline, done 2026-11-14):** see [hardware.md](hardware.md#radio-static-analysis-2026-11-14). Next steps
-     there: read the RivieraWaves version registers (approval needed), decode the RF set-up, and find out whether the
-     dongle can be flashed like the keyboard.
+0. **Done on 2026-11-14 morning** (details in [analysis-log.md](analysis-log.md)): the loop-rate comparison (all-SRAM
+   0.3 about 28300 passes/s, XIP 27340), M4 0.4 on the keyboard (migration, Vial edits of a key and a tap dance, a
+   restart; 236 ms to read the storage at a normal start), and a read of the RivieraWaves registers (every address reads
+   `0x3130382A`, probably because the block is not clocked). Follow-ups:
+   - check that the tap dance (`TD0` on J) behaves as configured, and try a macro and a combo;
+   - **radio** ([hardware.md](hardware.md#radio-static-analysis-2026-11-14)): find the BLE block's clock ID in the
+     vendor's BLE start-up, then read the version registers again; decode the RF set-up; find out whether the dongle can
+     be flashed like the keyboard;
    - Optional: retime the flash clock like the vendor (clock ID 6 on the PLL), which should make misses cheaper.
 1. **Checks under RMK (M4)** (typing, the Fn layer, Vial, remote wake-up, the Esc loader entry and the BIOS/UEFI
    set-up are done):
