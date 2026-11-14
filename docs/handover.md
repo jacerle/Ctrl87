@@ -84,6 +84,10 @@ is the user's decision. A new RMK image keeps the stored keymap (`keymap reset` 
      erased, …`). Check: the user's keymap is still there (CapsLock = Win); the start-up times in `keymap`; a Vial change
      (a key, and a macro or a tap-hold setting) survives a replug; the stack watermark after Vial use. Ask the user to save
      a Vial layout backup first. Note: a clean rebuild of the `rmk` crate changes its `BUILD_HASH` and resets the storage.
+     The image built on 2026-11-14 is `work/fwbuild/ctrl87-rmk-abin.bin`, SHA-256 `d1fa42e1…e8fe` (commit `c4f0077`).
+   - **Radio (offline, done 2026-11-14):** see [hardware.md](hardware.md#radio-static-analysis-2026-11-14). Next steps
+     there: read the RivieraWaves version registers (approval needed), decode the RF set-up, and find out whether the
+     dongle can be flashed like the keyboard.
    - Optional: retime the flash clock like the vendor (clock ID 6 on the PLL), which should make misses cheaper.
 1. **Checks under RMK (M4)** (typing, the Fn layer, Vial, remote wake-up, the Esc loader entry and the BIOS/UEFI
    set-up are done):
