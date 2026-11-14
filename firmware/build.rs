@@ -1,8 +1,13 @@
 fn main() {
     let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     println!("cargo:rustc-link-search={dir}");
-    println!("cargo:rustc-link-arg-bins=-Tlink.x");
+    // The keyboard images boot from flash (link.x); the RAM probe is run by the ROM loader from SRAM (link-ram.x).
+    for bin in ["ctrl87-m3", "ctrl87-rmk"] {
+        println!("cargo:rustc-link-arg-bin={bin}=-Tlink.x");
+    }
+    println!("cargo:rustc-link-arg-bin=ctrl87-probe=-Tlink-ram.x");
     println!("cargo:rerun-if-changed=link.x");
+    println!("cargo:rerun-if-changed=link-ram.x");
     // Each binary chooses the code that runs from flash (link.x includes xip-sections.x from this directory).
     // CTRL87_ALL_SRAM=1 links every binary with link/sram (no patterns), for comparing the loop rate with XIP.
     println!("cargo:rerun-if-env-changed=CTRL87_ALL_SRAM");

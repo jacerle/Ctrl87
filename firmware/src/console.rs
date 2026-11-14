@@ -17,6 +17,10 @@ use crate::{matrix, rt, soc};
 /// What a firmware application adds to the console.
 #[allow(async_fn_in_trait)]
 pub trait App {
+    /// False for the RAM probe, which runs from the ROM loader on any Sagitta board (the 2.4 GHz dongle too): the
+    /// console then leaves out the commands that touch the SPI flash controller, the eFuse reader or the key matrix.
+    const KEYBOARD_IMAGE: bool = true;
+
     /// Shown by `info` and at start-up.
     fn version(&self) -> &'static str;
 
@@ -360,18 +364,28 @@ async fn cmd_scan() {
     out_line(&l).await;
 }
 
-async fn cmd_help(app: &impl App) {
+async fn cmd_help<A: App>(app: &A) {
     out(b"commands:\r\n\
-  info             clocks, PMU, boot-mode and USB registers, stack watermark, loop rate; measures mtime\r\n\
+  info             clocks, PMU, boot-mode and USB registers, stack watermark, loop rate; measures mtime\r\n")
+        .await;
+    if A::KEYBOARD_IMAGE {
+        out(b"\
   efuse            the 32 eFuse bytes (read only)\r\n\
   flash            SPI flash ID, status registers, controller set-up, storage partition\r\n\
-  xip              code in the flash XIP window; cache-miss cost of code and data in XIP and SRAM\r\n\
+  xip              code in the flash XIP window; cache-miss cost of code and data in XIP and SRAM\r\n")
+            .await;
+    }
+    out(b"\
   peek ADDR [LEN]  hex dump of memory below 0x40000000 (faults show as --------)\r\n\
   reg ADDR         read one 32-bit register at any address\r\n\
-  rom              peek 0 10000 (the mask ROM)\r\n\
+  rom              peek 0 10000 (the mask ROM)\r\n")
+        .await;
+    if A::KEYBOARD_IMAGE {
+        out(b"\
   scan             matrix statistics and keys down\r\n\
   log on|off       key event log (default off)\r\n")
-        .await;
+            .await;
+    }
     out(app.help()).await;
     out(b"\
   reboot           soft reset (CSR 0x7e1), boot-mode register unchanged\r\n\
@@ -379,11 +393,15 @@ async fn cmd_help(app: &impl App) {
         .await;
 }
 
-pub async fn run_command(line: &str, app: &impl App) {
+pub async fn run_command<A: App>(line: &str, app: &A) {
     let mut words = line.split_ascii_whitespace();
     let Some(cmd) = words.next() else { return };
     let a1 = words.next();
     let a2 = words.next();
+    if !A::KEYBOARD_IMAGE && matches!(cmd, "efuse" | "flash" | "xip" | "scan" | "log") {
+        outln!("{cmd}: not available in the RAM probe");
+        return;
+    }
     match cmd {
         "help" | "?" => cmd_help(app).await,
         "info" => cmd_info(app).await,

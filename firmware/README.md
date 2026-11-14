@@ -23,6 +23,10 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   **0.4 runs on the keyboard since 2026-11-14 08:23:** it replaces our keymap store by RMK's own storage, so all Vial
   settings survive a restart (tested with a key and a tap dance) ([settings storage](#settings-storage-m4-04)), and migrates a keymap saved by 0.2/0.3.
 - Neither has lighting, display, motor or wireless.
+- **RAM probe** (`src/bin/probe`): a USB console that the mask ROM's loader runs from SRAM (`tools/xloader.py run`), so
+  nothing is written to flash. It is meant for the 2.4 GHz dongle, which has no verified way back once its flash holds
+  code of ours ([docs/safety.md](../docs/safety.md)). **0.1 ran on the dongle on 2026-11-14 10:43** and enumerated at
+  full speed; a replug brought the vendor firmware back. See [below](#ram-probe).
 
 The board support is a library (`src/lib.rs`); each application is a binary on top of it.
 
@@ -30,6 +34,7 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 |---|---|
 | `link.x` | The SRAM part (code linked for the `0x3000` view, data for the `0x2000` view, loaded through the `0x1000` view; `.lowram` in the bootloader's 8 KiB below the image) and the XIP part at image offset `0x28000` (runs at `0x1302A000`) |
 | `link/<app>/xip-sections.x` | Per binary: which input sections (functions) go into the XIP part |
+| `link-ram.x` | The RAM probe: everything in SRAM from `0x20002980` (entered at `0x10002980`, where the loader's stage 1 jumps), at most up to `0x20011DB0`; no XIP part |
 | `src/xip.rs` | The start-up that must not depend on XIP (`early_start`: safe pins, matrix, Esc check, check that the XIP window shows our image), `Cold` and `Hot` (futures polled from a function of their own in XIP or in SRAM, so a state machine is not inlined into its caller), the cache-miss benchmark |
 | `src/rt.rs` | Entry stub, `.bss`, stack watermark (`_start` fills the free stack with a pattern), trap handler (recovers from faults in `probe_read` only), critical section, clock bookkeeping, `embassy-time` driver on `mtime`, panic handler |
 | `src/soc.rs` | Clock gates, pinmux, pads, GPIO, eFuse read, the safe pin states, the USB prelude, soft reset |
@@ -44,6 +49,7 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 | `src/bin/rmk/main.rs` | M4: the vendor keymap converted to RMK actions, the matrix scan as an RMK input device, RMK's USB transport plus our console, all in the same busy-polling loop |
 | `src/bin/rmk/store.rs` | M4: the flash partition as a `NorFlash` for RMK's storage, and the reader that migrates a keymap record of 0.2/0.3 |
 | `src/bin/rmk/vial.json` | Vial keyboard definition (layout from [docs/layout.md](../docs/layout.md)); `build.rs` compresses it into the image |
+| `src/bin/probe/main.rs` | The RAM probe: records the USB registers as the ROM left them, then a full-speed USB session with the console only |
 
 ## Behaviour of M3
 
@@ -106,6 +112,33 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 | `keymap reset` | M4 only: erase the storage partition (keymap and all Vial settings), then soft reset: the defaults | **yes** (flash) |
 | `reboot` | soft reset through CSR `0x7E1`; boot-mode register untouched | **yes** |
 | `loader` | `0xB0700008` = 3, then the soft reset: the ROM USB loader starts (confirmed 2026-11-13) | **yes** |
+
+The RAM probe answers `efuse`, `flash`, `xip`, `scan` and `log` with "not available" (`App::KEYBOARD_IMAGE`), and its
+`info` adds the USB-related registers as the ROM left them.
+
+## RAM probe
+
+`tools/build-firmware.sh probe` builds `work/fwbuild/ctrl87-probe.bin`, a raw image (no `ABIN` header) linked by
+`link-ram.x`. `tools/xloader.py run` uploads NationalChip's stage 1 unchanged and sends the probe in place of their stage 2;
+stage 1 stores it at `0x20002980` and jumps to `0x10002980` ([docs/xloader-protocol.md](../docs/xloader-protocol.md#stage-1)).
+The probe:
+
+- keeps the clocks, the PMU and every pin except the USB pads as the ROM left them, and never touches the SPI flash
+  controller or the eFuse reader;
+- records the USB-related registers before it changes anything (`info` lists them), soft-disconnects the ROM's
+  `a700:0002`, and enumerates as `1209:0001` at full speed with the console only;
+- `reboot` and `loader` reset the chip into the loader again, since the boot mode (3) that started the loader is still set.
+
+The build runs it in the emulator with `--allow-writes`: the run fails if the probe writes any peripheral register
+outside the USB start-up (USB clock, pinmux of pins 22/23 and the pad bit it sets, PHY, wrapper, DWC2) and the boot mode.
+A power loss ends it; on the bus-powered dongle, unplug and replug it, and its own firmware boots from flash.
+
+```sh
+tools/build-firmware.sh probe                       # -> work/fwbuild/ctrl87-probe.bin, emulator check
+sudo tools/vendor-loader.py --dongle                # needs approval: dongle -> ROM loader
+tools/xloader.py run work/fwbuild/ctrl87-probe.bin  # needs approval: run the probe from SRAM
+tools/c87-console.py --serial probe info            # the keyboard may be 1209:0001 too; then unplug and replug
+```
 
 ## Behaviour of M4 (RMK)
 
@@ -198,6 +231,7 @@ Build (see [tools/README.md](../tools/README.md#open-firmware-build-and-offline-
 tools/build-firmware.sh m3     # -> work/fwbuild/ctrl87-m3-abin.bin
 tools/build-firmware.sh rmk    # -> work/fwbuild/ctrl87-rmk-abin.bin
 tools/build-firmware.sh rmk --all-sram   # -> work/fwbuild/ctrl87-rmk-sram-abin.bin, for a loop-rate comparison
+tools/build-firmware.sh probe  # -> work/fwbuild/ctrl87-probe.bin (RAM only, see above)
 ```
 
 Writing the image to the keyboard needs the ROM loader and the user's approval for that specific write

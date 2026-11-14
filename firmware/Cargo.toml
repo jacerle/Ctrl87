@@ -25,6 +25,14 @@ required-features = ["rmk"]
 test = false
 bench = false
 
+# A USB console that the ROM loader runs from SRAM (tools/xloader.py run), for boards without a verified way back
+# such as the 2.4 GHz dongle: nothing is written to flash.
+[[bin]]
+name = "ctrl87-probe"
+path = "src/bin/probe/main.rs"
+test = false
+bench = false
+
 [features]
 rmk = ["dep:rmk", "dep:postcard", "dep:static_cell", "dep:xz2", "dep:embedded-storage-async"]
 

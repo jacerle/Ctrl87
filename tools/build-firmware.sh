@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Build one of the open firmware applications and wrap it into an ABIN image for bank A (docs/firmware-plan.md).
 #   tools/build-firmware.sh [m3|rmk] [--all-sram]   # default m3 -> work/fwbuild/ctrl87-<app>[-sram]-abin.bin
+#   tools/build-firmware.sh probe                   # the RAM probe -> work/fwbuild/ctrl87-probe.bin (raw, for
+#                                                   # tools/xloader.py run; never written to flash)
 # --all-sram links without the app's XIP patterns (link/sram), to compare the polling loop rate with the XIP build.
 # Runs cargo and objcopy in the podman container of tools/rust-env.sh, then tools/check-xip.py (the code that must stay
 # in SRAM does not reach the XIP part) and tools/abin.py on the host. If the flash
@@ -14,13 +16,14 @@ app="${1:-m3}"
 case "$app" in
   m3) features=""; profile=release ;;
   rmk) features="--features rmk"; profile=release-rmk ;;
-  *) echo "usage: $0 [m3|rmk] [--all-sram]" >&2; exit 2 ;;
+  probe) features=""; profile=release ;;
+  *) echo "usage: $0 [m3|rmk|probe] [--all-sram]" >&2; exit 2 ;;
 esac
 all_sram=0
 case "${2:-}" in
   "") ;;
-  --all-sram) all_sram=1 ;;
-  *) echo "usage: $0 [m3|rmk] [--all-sram]" >&2; exit 2 ;;
+  --all-sram) [[ "$app" != probe ]] || { echo "the probe always runs from SRAM" >&2; exit 2; }; all_sram=1 ;;
+  *) echo "usage: $0 [m3|rmk|probe] [--all-sram]" >&2; exit 2 ;;
 esac
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -43,6 +46,20 @@ elf=target/riscv32imafc-unknown-none-elf/$profile/$bin
   llvm-objdump -d --no-show-raw-insn $elf > /src/work/fwbuild/$name.asm
 "
 
+if [[ "$app" == probe ]]; then
+  # The probe may only write the registers of the USB start-up (src/soc.rs usb_prelude: USB clock, pinmux of pins
+  # 22/23 and the pad bit it sets, PHY, wrapper, DWC2) and the boot mode on a `reboot`/`loader` request.
+  allow=B2000000-B2040000,B2100004-B2100008,B220000C-B2200010,B06000C4-B06000C8,B0910058-B0910060
+  allow+=,B0700010-B0700014,B0700008-B070000C
+  if [[ -x "$root/work/venv/bin/python" ]] && "$root/work/venv/bin/python" -c 'import unicorn' 2>/dev/null; then
+    "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name.bin" --ram 0x20002980 \
+      --trap "0x$(cat "$out/$name.trap")" --bss-end "0x$(cat "$out/$name.bss_end")" --allow-writes "$allow" --log \
+      > "$out/emu-$app.txt" || { tail -40 "$out/emu-$app.txt"; echo "emulator smoke test FAILED" >&2; exit 1; }
+    grep -E "^deepest|settled" "$out/emu-$app.txt"
+  fi
+  sha256sum "$out/$name.bin"
+  exit 0
+fi
 # The code is linked for the 0x3000 view of SRAM; the bootloader enters through the 0x1000 view.
 entry=$(printf '0x%08x' $((0x$(cat "$out/$name.entry") - 0x20000000)))
 require=()

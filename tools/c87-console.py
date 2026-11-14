@@ -5,6 +5,7 @@
   tools/c87-console.py info scan             # run commands and print the answers
   tools/c87-console.py --dump work/rom/rom.bin rom          # save a hex dump (rom, peek) as a binary file
   tools/c87-console.py "log on" --log 30     # turn on the key event log, then print what the firmware logs for 30 s
+  tools/c87-console.py --serial probe info   # the RAM probe (on the dongle) while the keyboard runs our firmware too
 
 Commands that change the keyboard's state (reboot, loader) are sent like any other; run them only with approval
 (docs/safety.md). Output is also appended to work/console/<date>.txt.
@@ -24,7 +25,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HEX_LINE = re.compile(r"^([0-9a-f]{8}):((?: (?:[0-9a-f]{8}|-{8})){1,8})$")
 
 
-def find_port():
+def find_ports():
+    """(tty path, USB serial string) of every ttyACM device of 1209:0001."""
+    ports = []
     for dev in sorted(glob.glob("/sys/class/tty/ttyACM*")):
         usb = os.path.realpath(os.path.join(dev, "device", ".."))
         try:
@@ -33,8 +36,22 @@ def find_port():
         except OSError:
             continue
         if (vid, pid) == ("1209", "0001"):
-            return "/dev/" + os.path.basename(dev)
-    return None
+            try:
+                serial = open(os.path.join(usb, "serial")).read().strip()
+            except OSError:
+                serial = ""
+            ports.append(("/dev/" + os.path.basename(dev), serial))
+    return ports
+
+
+def find_port(serial=None):
+    """The one matching port. With several devices on 1209:0001 (the keyboard and the RAM probe on the dongle), refuse
+    to guess, so that a command such as `loader` cannot reach the wrong device."""
+    ports = [p for p in find_ports() if serial is None or p[1] == serial]
+    if len(ports) > 1:
+        listed = ", ".join(f"{tty} (serial {s!r})" for tty, s in ports)
+        raise SystemExit(f"several devices on 1209:0001: {listed}; choose one with --serial or --port")
+    return ports[0][0] if ports else None
 
 
 class Console:
@@ -98,13 +115,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("commands", nargs="*")
     ap.add_argument("--port", help="default: the ttyACM device of 1209:0001")
+    ap.add_argument("--serial", help="pick the 1209:0001 device by its USB serial string (the RAM probe: 'probe')")
     ap.add_argument("--dump", metavar="FILE", help="save the hex dump printed by the (last) command as binary")
     ap.add_argument("--log", type=float, metavar="SECONDS", help="after the commands, print the firmware's log for this long")
     args = ap.parse_args()
 
-    port = args.port or find_port()
+    port = args.port or find_port(args.serial)
     if not port:
-        raise SystemExit("no ttyACM device for 1209:0001 (is our firmware running?)")
+        raise SystemExit("no ttyACM device for 1209:0001" + (f" with serial {args.serial!r}" if args.serial else "")
+                         + " (is our firmware running?)")
     os.makedirs(os.path.join(ROOT, "work", "console"), exist_ok=True)
     logname = os.path.join(ROOT, "work", "console", datetime.date.today().isoformat() + ".txt")
     with open(logname, "a") as log:

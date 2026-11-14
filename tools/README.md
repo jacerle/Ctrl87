@@ -135,6 +135,7 @@ tools/rust-env.sh cargo build --release      # any command, run in firmware/
 tools/build-firmware.sh m3                   # M3 -> work/fwbuild/ctrl87-m3-abin.bin, check the bank choice, smoke test
 tools/build-firmware.sh rmk                  # M4 (RMK) -> work/fwbuild/ctrl87-rmk-abin.bin
 tools/build-firmware.sh rmk --all-sram       # the same without the XIP patterns -> work/fwbuild/ctrl87-rmk-sram-abin.bin
+tools/build-firmware.sh probe                # RAM probe -> work/fwbuild/ctrl87-probe.bin (raw, for xloader.py run)
 python3 -m venv work/venv && work/venv/bin/pip install unicorn   # once, for the smoke test
 ```
 
@@ -144,6 +145,9 @@ length = the SRAM part, `--copy-end`), `abin.py select` against the flash backup
 `--all-sram` sets `CTRL87_ALL_SRAM=1`, so `build.rs` links with `firmware/link/sram/xip-sections.x` (no patterns) instead of
 the app's, and the version string ends in ", all SRAM": only the `.xip.*` sections stay in flash. It is meant for
 comparing the polling loop rate (`info`) with the XIP build of the same version, and only fits while the code does.
+`probe` builds the RAM probe ([firmware/README.md](../firmware/README.md#ram-probe)) with `firmware/link-ram.x`: a raw
+image for `0x20002980` without an `ABIN` header, no XIP check and no bank check. Its emulator run uses `--ram` and
+`--allow-writes` (below), so the build fails if the probe writes a register outside the USB start-up.
 
 `check-xip.py` reads the disassembly and the symbol table (`work/fwbuild/<name>.asm`, `.nm`) and checks that the code
 which must not depend on the XIP window (the flash commands, `xip::early_start`, the trap handler, the clock switch, the
@@ -168,6 +172,10 @@ flash must only read (no erase, no write) and log the same keymap CRC; a flash w
 keymap, followed by a half-programmed header) must be migrated, the new storage holding the record's keymap (its CRC);
 and a start on the migrated flash must read it back without writing. The logs are `work/fwbuild/emu-rmk*.txt`.
 
+`--ram ADDR` runs a raw RAM image instead (the probe): it is stored at `ADDR` and entered at `ADDR - 0x10000000`, as the
+loader's stage 1 does, with the boot-mode register reading 3. `--allow-writes START-END,...` (hex, end exclusive) fails the
+run on any peripheral write outside the ranges, writes to the SPI flash controller included.
+
 ```sh
 B=work/fwbuild; T=0x$(cat $B/ctrl87-rmk.trap)
 work/venv/bin/python tools/emu-firmware.py $B/ctrl87-rmk-abin.bin --trap $T --log --max-insns 400000000 \
@@ -186,7 +194,11 @@ tools/c87-console.py                                   # interactive
 tools/c87-console.py info efuse scan                   # run commands, print the answers
 tools/c87-console.py --dump work/rom/rom.bin rom       # mask-ROM dump as a binary file (stops at the first fault)
 tools/c87-console.py "log on" --log 30                 # key event log (off by default) for 30 s
+tools/c87-console.py --serial probe info               # the RAM probe on the dongle, while the keyboard is 1209:0001 too
 ```
+
+With several `1209:0001` consoles present (our keyboard firmware and the RAM probe), it refuses to guess; pick one with
+`--serial` (the probe's is `probe`) or `--port`.
 
 `reboot` and `loader` change the keyboard's state (as did `hs` in the M2 diag build), and so does `keymap reset` in the
 RMK build (it erases the storage; M4 0.2/0.3 also had `keymap save`); send them only with approval ([docs/safety.md](../docs/safety.md)).
@@ -241,7 +253,15 @@ tools/xloader.py write 0xD0000 data.bin           # WRITES: erase + program, the
 tools/xloader.py restore work/xloader/flash-1.bin # WRITES: only the 4 KiB sectors that differ, then verify
 tools/xloader.py restore work/xloader/flash-1.bin --range 0xD0000:0xD1000
 tools/xloader.py dump 0 0x40000 work/xloader/dongle-flash-1.bin    # dongle (256 KiB, dumped 2026-11-14)
+tools/xloader.py run work/fwbuild/ctrl87-probe.bin                # our RAM probe in place of stage 2; no flash access
 ```
+
+`run` uploads stage 1 unchanged, then sends a raw RAM image of ours through `DOWNLOAD_STAGE2` to `0x20002980`; stage 1
+always jumps to `0x10002980` afterwards ([docs/xloader-protocol.md](../docs/xloader-protocol.md#stage-1)). It refuses an
+`ABIN` flash image and any image that reaches past `0x20011DB0` (the end of NationalChip's own stage 2; the ROM keeps data
+higher up while stage 1 receives). It then waits up to 10 s for `1209:0001` with serial `probe` to enumerate. No stage-2
+command is sent and the flash is never accessed, so a power loss restores the device's own firmware. **Tested on the
+dongle 2026-11-14 10:43:** the probe enumerated within a second; a replug brought back `36b0:2002`.
 
 `--reboot` (with `write` or `restore`) sends stage 2's `reboot` at the end, so the chip resets without an `RST` tap. Together
 with our firmware's `loader` command this is a flash cycle without `JP1` ([docs/safety.md](../docs/safety.md)):

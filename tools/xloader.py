@@ -27,6 +27,12 @@ Usage:
   tools/xloader.py restore flash.bin              # rewrite only the 4 KiB sectors that differ, then verify
   tools/xloader.py restore flash.bin --range 0xD0000:0xD1000
   tools/xloader.py write 0x2000 fw.bin --yes --reboot   # afterwards stage 2 resets the chip (no RST tap)
+  tools/xloader.py run work/fwbuild/ctrl87-probe.bin    # run our RAM probe instead of stage 2; no flash access
+
+run uploads stage 1 unchanged and then sends a RAM image of ours (firmware/link-ram.x) in place of stage 2, to
+0x20002980; stage 1 always jumps to 0x10002980 once DOWNLOAD_STAGE2 has succeeded. The image must not reach past
+0x20011DB0, the end of NationalChip's own stage 2. Nothing touches the flash, so a power loss restores the device's
+own firmware (the bus-powered dongle: unplug and replug).
 
 write and restore refuse the boot area (0x0-0x2000: BINH and BENV) without --allow-boot-area,
 and ask for confirmation unless --yes is given. They assume the keyboard's 1 MiB flash unless --flash-size says
@@ -64,6 +70,11 @@ DUMP_EACH = 0x2000
 MAX_DUMP = 0x1000000
 SPL_CONFIG_BAUD = 115200  # bootx's default; the UART setting is irrelevant over USB
 MAX_STAGE2_CMD = 64
+# `run`: stage 1 jumps to 0x10002980 (= 0x20002980 in the data view) after DOWNLOAD_STAGE2. The mask ROM keeps data
+# near 0x20023D48 while stage 1 receives; NationalChip's own stage 2 ends at 0x20011DB0 (firmware/link-ram.x).
+RAM_LOAD = 0x20002980
+RAM_LOAD_END = 0x20011DB0
+PROBE_VID, PROBE_PID, PROBE_SERIAL = 0x1209, 0x0001, "probe"  # the keyboard's own firmware is 1209:0001 too
 
 FLASH_SIZE = 0x100000  # the keyboard's P25Q80L; the default for write and restore
 SECTOR = 0x1000  # stage 2 erases whole 4 KiB sectors (64 KiB blocks where aligned)
@@ -171,6 +182,8 @@ class Usb:
         self.inbuf = ctypes.create_string_buffer(0x8000)
 
     def close(self):
+        if self.fd is None:
+            return
         try:
             fcntl.ioctl(self.fd, USBDEVFS_RELEASEINTERFACE, struct.pack("I", INTERFACE))
         except OSError as e:
@@ -178,6 +191,7 @@ class Usb:
                 raise
         finally:
             os.close(self.fd)
+            self.fd = None
 
     def write(self, data, timeout_ms=5000, quiet=False):
         buf = ctypes.create_string_buffer(bytes(data), len(data))
@@ -328,7 +342,8 @@ def load_boot(path):
     return hdr, blob[32:32 + s1_len], blob[32 + s1_len:]
 
 
-def boot_loader(u, log, hdr, stage1, stage2):
+def start_stage1(u, log, hdr, stage1):
+    """Upload NationalChip's stage 1 through the ROM and bring it up to the point where it takes a stage 2."""
     command(u, "START")
     u.write(struct.pack("<II", 1, 12))
     u.expect(b"HEAD")
@@ -360,16 +375,63 @@ def boot_loader(u, log, hdr, stage1, stage2):
     u.wait_for(b"DONE")
     result(u)
 
+
+def download_stage2(u, log, load, data):
+    """Stage 1's DOWNLOAD_STAGE2: store `data` at `load` (checked by a byte sum). Then stage 1 always jumps to
+    0x10002980, whatever the load address (docs/xloader-protocol.md)."""
     command(u, "DOWNLOAD_STAGE2")
-    u.write(hdr[16:24] + hdr[28:32] + struct.pack("<I", STAGE2_CHUNK))  # load address, length, byte sum, chunk
-    for off in range(0, len(stage2), STAGE2_CHUNK):
+    u.write(struct.pack("<IIII", load, len(data), sum(data) & 0xFFFFFFFF, STAGE2_CHUNK))
+    for off in range(0, len(data), STAGE2_CHUNK):
         u.expect(b"GOON", 10000)
-        u.write(stage2[off:off + STAGE2_CHUNK], 10000, quiet=True)
-        log(f"TX stage 2 [{off:#x}..{min(off + STAGE2_CHUNK, len(stage2)):#x})")
+        u.write(data[off:off + STAGE2_CHUNK], 10000, quiet=True)
+        log(f"TX stage 2 [{off:#x}..{min(off + STAGE2_CHUNK, len(data)):#x})")
     result(u)
+
+
+def boot_loader(u, log, hdr, stage1, stage2):
+    start_stage1(u, log, hdr, stage1)
+    load, length, byte_sum = struct.unpack("<III", hdr[16:24] + hdr[28:32])
+    if length != len(stage2) or byte_sum != sum(stage2) & 0xFFFFFFFF:
+        raise ProtocolError("stage 2 does not match the loader header")
+    download_stage2(u, log, load, stage2)
     u.wait_for(b"BOOT")
     u.write(b"ACK")
     log("stage 2 running")
+
+
+def check_ram_image(data):
+    """A RAM image for `run`: linked for RAM_LOAD (firmware/link-ram.x) and no larger than NationalChip's stage 2."""
+    if data[:4] == b"ABIN":
+        raise ValueError("this is an ABIN flash image; run takes a raw RAM image (tools/build-firmware.sh probe)")
+    if not data or RAM_LOAD + len(data) > RAM_LOAD_END:
+        raise ValueError(f"a RAM image must be 1..{RAM_LOAD_END - RAM_LOAD:#x} bytes (load {RAM_LOAD:#x}, "
+                         f"end at most {RAM_LOAD_END:#x}); this one is {len(data):#x}")
+
+
+def run_ram_image(u, log, hdr, stage1, data):
+    """Start a RAM image in place of stage 2. Nothing is written to flash."""
+    check_ram_image(data)
+    start_stage1(u, log, hdr, stage1)
+    download_stage2(u, log, RAM_LOAD, data)
+    log(f"RAM image stored at {RAM_LOAD:#x} ({len(data):#x} bytes, SHA-256 {hashlib.sha256(data).hexdigest()}); "
+        "stage 1 jumps to it")
+
+
+def wait_for_usb_device(vid, pid, seconds, serial=None):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        for dev in glob.glob("/sys/bus/usb/devices/*"):
+            try:
+                ids = (open(os.path.join(dev, "idVendor")).read().strip(), open(os.path.join(dev, "idProduct")).read().strip())
+                if ids != (f"{vid:04x}", f"{pid:04x}"):
+                    continue
+                if serial is not None and open(os.path.join(dev, "serial")).read().strip() != serial:
+                    continue
+            except OSError:
+                continue
+            return os.path.basename(dev)
+        time.sleep(0.1)
+    return None
 
 
 def read_flash(u, log, offset, length):
@@ -525,7 +587,10 @@ def main():
     r = sub.add_parser("restore", help="rewrite the sectors that differ from a whole-flash image, then verify")
     r.add_argument("image")
     r.add_argument("--range", type=parse_range, help="limit to START:END (4 KiB-aligned), default the whole flash")
-    for p in (d, w, r):
+    x = sub.add_parser("run", help="run a RAM image (the probe) from SRAM in place of stage 2; nothing is written "
+                                   "to flash")
+    x.add_argument("image", help="raw RAM image linked for 0x20002980 (tools/build-firmware.sh probe)")
+    for p in (d, w, r, x):
         p.add_argument("--boot", default=DEFAULT_BOOT, help="Sagitta loader container (default: %(default)s)")
     for p in (w, r):
         p.add_argument("--allow-boot-area", action="store_true", help="allow writing 0x0-0x2000 (BINH, BENV)")
@@ -550,6 +615,9 @@ def main():
                          "(declare the device's flash size with --flash-size)")
             start, end = args.range or (0, args.flash_size)
             check_write_range(start, end - start, flash_size=args.flash_size)
+        elif args.mode == "run":
+            ram_image = open(args.image, "rb").read()
+            check_ram_image(ram_image)
     except ValueError as e:
         sys.exit(str(e))
     if args.mode != "probe":
@@ -571,6 +639,20 @@ def main():
         if args.mode != "probe":
             if name != CHIP:
                 raise ProtocolError(f"ROM reports {name!r}, not {CHIP!r}; refusing to upload the loader")
+        if args.mode == "run":
+            run_ram_image(u, log, boot[0], boot[1], ram_image)
+            u.close()
+            dev = wait_for_usb_device(PROBE_VID, PROBE_PID, 10, PROBE_SERIAL)
+            if dev:
+                log(f"{PROBE_VID:04x}:{PROBE_PID:04x} serial {PROBE_SERIAL!r} enumerated at {dev}: talk to it with "
+                    f"tools/c87-console.py --serial {PROBE_SERIAL}")
+            else:
+                log(f"{PROBE_VID:04x}:{PROBE_PID:04x} serial {PROBE_SERIAL!r} did not appear within 10 s "
+                    "(see journalctl -k)")
+            log("The image runs from SRAM only. A power loss ends it: unplug and replug (dongle), or tap RST "
+                "(keyboard; boot mode 3 is still set if the loader was entered through it, so the ROM loader returns).")
+            return
+        if args.mode != "probe":
             boot_loader(u, log, *boot)
         if args.mode == "dump":
             data = read_flash(u, log, args.offset, args.length)
