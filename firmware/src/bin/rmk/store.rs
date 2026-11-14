@@ -1,9 +1,11 @@
-//! Keymap persistence for the RMK build. RMK's own storage (sequential-storage) does not fit into the SRAM next to
-//! RMK, so this module keeps only the keymap: Vial changes are saved as full keymap snapshots in the boot bank's flash
-//! partition (`ctrl87_fw::flash`), and at start-up the newest valid snapshot replaces the default keymap.
+//! Persistent settings for the RMK build: RMK's own storage (sequential-storage, every key and Vial setting as an
+//! item) on the boot bank's flash partition (`ctrl87_fw::flash`), through the `NorFlash` adapter `Partition`.
 //!
-//! The partition is a ring of 4 KiB sectors. Each sector holds records one after the other from its start; a record
-//! never crosses a sector. Record layout (little-endian; the next record starts at the next multiple of 4):
+//! M4 0.2 and 0.3 stored only the keymap, as full snapshots in a format of our own (`C87K` records, below). At
+//! start-up the newest such record is still read: it becomes the keymap that RMK writes into a new storage. RMK
+//! erases the partition when it starts a new storage, so a record is migrated once, and later starts find none.
+//!
+//! Legacy record layout (little-endian; records follow each other in a 4 KiB sector, 4-byte aligned):
 //!
 //! | Offset | Size | Field |
 //! |---|---|---|
@@ -14,20 +16,16 @@
 //! | 14 | 2 | 0 |
 //! | 16 | 4 | CRC-32 (zlib) of bytes 0–15 and the payload |
 //! | 20 | length | postcard encoding of every `KeyAction`, layer by layer, row by row |
-//!
-//! A new record goes right after the newest one. If it does not fit there, the next sector of the ring is erased and
-//! the record goes to its start. An interrupted write leaves a record with a bad CRC, so the previous one stays in
-//! effect; the newest record is never in the sector that gets erased.
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicU8, Ordering};
 
 use critical_section::Mutex;
-use ctrl87_fw::flash::{self, SECTOR};
-use ctrl87_fw::rt;
-use embassy_futures::yield_now;
+use ctrl87_fw::flash::{self, PARTITION_SIZE, SECTOR};
+use embedded_storage_async::nor_flash::{ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash};
 use postcard::experimental::max_size::MaxSize;
+use rmk::core_traits::Runnable;
 use rmk::keymap::KeyMap;
+use rmk::storage::Storage;
 use rmk::types::action::KeyAction;
 use static_cell::ConstStaticCell;
 
@@ -35,65 +33,200 @@ use crate::{COL, NUM_LAYER, ROW};
 
 pub type Layers = [[[KeyAction; COL]; ROW]; NUM_LAYER];
 
-const MAGIC: u32 = u32::from_le_bytes(*b"C87K");
-const FORMAT: u8 = 1;
-const HEADER: usize = 20;
-const MAX_PAYLOAD: usize = NUM_LAYER * ROW * COL * KeyAction::POSTCARD_MAX_SIZE;
-const MAX_RECORD: usize = HEADER + MAX_PAYLOAD;
-const _: () = assert!(MAX_RECORD <= SECTOR as usize, "a full keymap snapshot must fit into one sector");
-
-/// The record buffer, in the SRAM the bootloader leaves behind (link.x), next to the console's log ring.
-#[unsafe(link_section = ".lowram")]
-static BUF: ConstStaticCell<[u8; MAX_RECORD]> = ConstStaticCell::new([0; MAX_RECORD]);
-
-/// How often the keymap is compared with the saved one, and how long it has to stay unchanged before it is saved
-/// (Vial sends a layout file as many single-key changes).
-const POLL_MS: u64 = 250;
-const SETTLE_MS: u64 = 2000;
-
-/// A record found by the scan.
-#[derive(Clone, Copy)]
-pub struct Record {
-    pub sector: u32,
-    pub offset: u32,
-    pub seq: u32,
-    pub len: u16,
-    /// Same layout and format as this firmware.
-    pub matches: bool,
-}
-
 /// What the console shows.
 #[derive(Clone, Copy, Default)]
 pub struct Status {
     pub partition: Option<(u32, u32)>,
-    pub newest: Option<Record>,
-    /// Sequence number of the record the keymap was loaded from at start-up.
-    pub loaded: Option<u32>,
-    pub saves: u32,
+    /// Sequence number of the legacy record migrated at this start-up.
+    pub migrated: Option<u32>,
+    /// CRC-32 of the keymap's postcard encoding (the legacy record's payload format) after start-up.
+    pub keymap_crc: u32,
+    /// Flash operations at start-up (RMK's storage set-up and reading), and how long that took.
+    pub startup_erases: u32,
+    pub startup_writes: u32,
+    pub startup_reads: u32,
+    pub startup_ms: u32,
+    pub erases: u32,
+    pub writes: u32,
+    pub reads: u32,
+    pub errors: u32,
     pub last_error: Option<flash::Error>,
 }
 
 pub static STATUS: Mutex<RefCell<Status>> = Mutex::new(RefCell::new(Status {
     partition: None,
-    newest: None,
-    loaded: None,
-    saves: 0,
+    migrated: None,
+    keymap_crc: 0,
+    startup_erases: 0,
+    startup_writes: 0,
+    startup_reads: 0,
+    startup_ms: 0,
+    erases: 0,
+    writes: 0,
+    reads: 0,
+    errors: 0,
     last_error: None,
 }));
 
-/// Console requests to the store task (`REQ_SAVE`, `REQ_RESET`); the task answers with `REQ_DONE` or `REQ_FAILED`.
-pub static REQUEST: AtomicU8 = AtomicU8::new(REQ_IDLE);
-pub const REQ_IDLE: u8 = 0;
-/// Save the keymap now, even if it has not changed.
-pub const REQ_SAVE: u8 = 1;
-/// Erase the partition.
-pub const REQ_RESET: u8 = 2;
-pub const REQ_DONE: u8 = 3;
-pub const REQ_FAILED: u8 = 4;
+pub fn status() -> Status {
+    critical_section::with(|cs| *STATUS.borrow_ref(cs))
+}
 
 fn publish(f: impl FnOnce(&mut Status)) {
     critical_section::with(|cs| f(&mut STATUS.borrow_ref_mut(cs)));
 }
+
+#[derive(Clone, Copy)]
+pub struct Error(pub flash::Error);
+
+impl core::fmt::Debug for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl NorFlashError for Error {
+    fn kind(&self) -> NorFlashErrorKind {
+        match self.0 {
+            flash::Error::OutOfBounds => NorFlashErrorKind::OutOfBounds,
+            flash::Error::NotAligned => NorFlashErrorKind::NotAligned,
+            _ => NorFlashErrorKind::Other,
+        }
+    }
+}
+
+/// The boot bank's storage partition as a `NorFlash` of `PARTITION_SIZE` bytes. Without a known boot bank every
+/// operation fails, so RMK keeps the default keymap and saves nothing. The flash commands block (from SRAM) until
+/// the flash is ready, so no other task runs while a sector is erased or a page is programmed. Reads go through the
+/// data cache: RMK's uncached map scans all items for every lookup (about 22000 small reads at start-up), and an
+/// invalidated line costs about 7 µs to fetch again.
+pub struct Partition {
+    base: Option<u32>,
+}
+
+impl Partition {
+    pub fn new() -> Self {
+        let range = flash::partition_range();
+        if let Some(r) = &range {
+            flash::invalidate(r.start, PARTITION_SIZE as usize);
+        }
+        publish(|s| s.partition = range.as_ref().map(|r| (r.start, r.end)));
+        Self { base: range.map(|r| r.start) }
+    }
+
+    fn at(&self, offset: u32, len: usize) -> Result<u32, Error> {
+        let base = self.base.ok_or(Error(flash::Error::OutOfBounds))?;
+        match offset.checked_add(len as u32) {
+            Some(end) if end <= PARTITION_SIZE => Ok(base + offset),
+            _ => Err(Error(flash::Error::OutOfBounds)),
+        }
+    }
+}
+
+fn count<T>(result: Result<T, flash::Error>, f: impl FnOnce(&mut Status)) -> Result<T, Error> {
+    publish(|s| match &result {
+        Ok(_) => f(s),
+        Err(e) => {
+            s.errors += 1;
+            s.last_error = Some(*e);
+        }
+    });
+    result.map_err(Error)
+}
+
+impl ErrorType for Partition {
+    type Error = Error;
+}
+
+impl ReadNorFlash for Partition {
+    const READ_SIZE: usize = 1;
+
+    async fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Error> {
+        let at = self.at(offset, bytes.len())?;
+        // Every write to the partition goes through `flash::erase_sector`/`program`, so cached lines stay valid.
+        count(flash::read_cached(at, bytes), |s| s.reads += 1)
+    }
+
+    fn capacity(&self) -> usize {
+        PARTITION_SIZE as usize
+    }
+}
+
+impl NorFlash for Partition {
+    const WRITE_SIZE: usize = 4;
+    const ERASE_SIZE: usize = SECTOR as usize;
+
+    async fn erase(&mut self, from: u32, to: u32) -> Result<(), Error> {
+        if from % SECTOR != 0 || to % SECTOR != 0 || to < from {
+            return Err(Error(flash::Error::NotAligned));
+        }
+        let at = self.at(from, (to - from) as usize)?;
+        for sector in (at..at + (to - from)).step_by(SECTOR as usize) {
+            count(flash::erase_sector(sector), |s| s.erases += 1)?;
+        }
+        Ok(())
+    }
+
+    async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Error> {
+        if offset as usize % Self::WRITE_SIZE != 0 || bytes.len() % Self::WRITE_SIZE != 0 {
+            return Err(Error(flash::Error::NotAligned));
+        }
+        let at = self.at(offset, bytes.len())?;
+        count(flash::program(at, bytes), |s| s.writes += 1)
+    }
+}
+
+/// RMK's storage task. Its `run` is polled through `xip::Cold`: the task waits for a message from the Vial handler on
+/// almost every pass, and everything it does then (sequential-storage, postcard) runs from XIP.
+pub struct Task<'a>(pub &'a mut Storage<Partition, ROW, COL, NUM_LAYER>);
+
+impl Runnable for Task<'_> {
+    async fn run(&mut self) -> ! {
+        ctrl87_fw::xip::cold(self.0.run()).await
+    }
+}
+
+/// Note the flash operations of the start-up (RMK's storage set-up, `ms` long) and the keymap's CRC.
+pub fn startup_done(keymap: &KeyMap<'_>, ms: u32) {
+    let mut crc = !0u32;
+    let mut buf = [0u8; KeyAction::POSTCARD_MAX_SIZE];
+    for layer in 0..NUM_LAYER {
+        for row in 0..ROW {
+            for col in 0..COL {
+                if let Ok(bytes) = postcard::to_slice(&keymap.action_at_pos(layer, row as u8, col as u8), &mut buf) {
+                    crc = crc32_update(crc, bytes);
+                }
+            }
+        }
+    }
+    publish(|s| {
+        s.keymap_crc = !crc;
+        s.startup_erases = s.erases;
+        s.startup_writes = s.writes;
+        s.startup_reads = s.reads;
+        s.startup_ms = ms;
+    });
+}
+
+/// Erase the whole partition (the console's `keymap reset`); RMK sets up a new storage with the defaults at the next
+/// start.
+pub fn erase_all() -> Result<(), flash::Error> {
+    let range = flash::partition_range().ok_or(flash::Error::OutOfBounds)?;
+    for sector in range.step_by(SECTOR as usize) {
+        flash::erase_sector(sector)?;
+    }
+    Ok(())
+}
+
+const MAGIC: u32 = u32::from_le_bytes(*b"C87K");
+const FORMAT: u8 = 1;
+const HEADER: usize = 20;
+const MAX_PAYLOAD: usize = NUM_LAYER * ROW * COL * KeyAction::POSTCARD_MAX_SIZE;
+
+/// The payload buffer of the legacy reader, in the SRAM the bootloader leaves behind (link.x), next to the console's
+/// log ring.
+#[unsafe(link_section = ".lowram")]
+static BUF: ConstStaticCell<[u8; MAX_PAYLOAD]> = ConstStaticCell::new([0; MAX_PAYLOAD]);
 
 const CRC_TABLE: [u32; 256] = {
     let mut table = [0u32; 256];
@@ -119,23 +252,6 @@ fn crc32_update(mut state: u32, data: &[u8]) -> u32 {
     state
 }
 
-fn pad4(n: usize) -> u32 {
-    (n as u32 + 3) & !3
-}
-
-/// Encode every key action; returns the payload length.
-fn encode(action: impl Fn(usize, usize, usize) -> KeyAction, out: &mut [u8]) -> Option<usize> {
-    let mut len = 0;
-    for layer in 0..NUM_LAYER {
-        for row in 0..ROW {
-            for col in 0..COL {
-                len += postcard::to_slice(&action(layer, row, col), &mut out[len..]).ok()?.len();
-            }
-        }
-    }
-    Some(len)
-}
-
 /// Decode every key action; with `layers`, also store them (call it without first, to check the whole payload).
 fn decode(mut payload: &[u8], mut layers: Option<&mut Layers>) -> Option<()> {
     for layer in 0..NUM_LAYER {
@@ -152,203 +268,46 @@ fn decode(mut payload: &[u8], mut layers: Option<&mut Layers>) -> Option<()> {
     payload.is_empty().then_some(())
 }
 
-pub struct Store {
-    /// The partition's first flash offset and its number of sectors; `None` without a known boot bank.
-    partition: Option<(u32, u32)>,
-    newest: Option<Record>,
-    /// Payload CRC of the keymap that is in flash (the newest record, or what was there after a reset).
-    saved_crc: Option<u32>,
-    buf: &'static mut [u8; MAX_RECORD],
-}
-
-impl Store {
-    /// Only once: the store takes the record buffer.
-    pub fn new() -> Self {
-        Self { partition: None, newest: None, saved_crc: None, buf: BUF.take() }
-    }
-
-    fn sector_addr(&self, sector: u32) -> u32 {
-        self.partition.map_or(0, |(base, _)| base + sector * SECTOR)
-    }
-
-    /// Find the newest valid record in the partition.
-    pub fn open(&mut self) {
-        self.partition = flash::partition_range().map(|r| (r.start, (r.end - r.start) / SECTOR));
-        self.newest = None;
-        let Some((_, sectors)) = self.partition else { return };
-        for sector in 0..sectors {
-            let mut offset = 0u32;
-            while offset as usize + HEADER <= SECTOR as usize {
-                let addr = self.sector_addr(sector) + offset;
-                let mut h = [0u8; HEADER];
-                if flash::read_raw(addr, &mut h).is_err() {
-                    break;
-                }
-                let word = |i: usize| u32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]);
-                // Erased: the free space starts here. Anything else that is not a record ends the sector.
-                if word(0) != MAGIC {
-                    break;
-                }
-                let len = u16::from_le_bytes([h[12], h[13]]) as usize;
-                // A header that was only partly programmed can claim more than any record holds.
-                if len > MAX_PAYLOAD || offset as usize + HEADER + len > SECTOR as usize {
-                    break;
-                }
-                let payload = &mut self.buf[..len];
-                if flash::read_raw(addr + HEADER as u32, payload).is_ok()
-                    && !crc32_update(crc32_update(!0, &h[..16]), payload) == word(16)
-                {
-                    let seq = word(4);
-                    if self.newest.is_none_or(|n| seq > n.seq) {
-                        let matches = h[8..12] == [NUM_LAYER as u8, ROW as u8, COL as u8, FORMAT];
-                        self.newest = Some(Record { sector, offset, seq, len: len as u16, matches });
-                    }
-                }
-                offset += pad4(HEADER + len);
+/// Replace `layers` by the newest legacy record in the partition, if it matches this firmware's layout and decodes
+/// completely; returns its sequence number. RMK's storage starts every sector with a page marker, never `C87K`.
+pub fn load_legacy(layers: &mut Layers) -> Option<u32> {
+    let range = flash::partition_range()?;
+    let buf = BUF.take();
+    let mut newest: Option<(u32, u32, usize)> = None;
+    for sector in range.step_by(SECTOR as usize) {
+        let mut offset = 0u32;
+        while offset as usize + HEADER <= SECTOR as usize {
+            let addr = sector + offset;
+            let mut h = [0u8; HEADER];
+            if flash::read_raw(addr, &mut h).is_err() {
+                break;
             }
-        }
-        let (partition, newest) = (self.partition, self.newest);
-        publish(|s| {
-            s.partition = partition.map(|(base, n)| (base, base + n * SECTOR));
-            s.newest = newest;
-        });
-    }
-
-    /// Replace `layers` by the newest record, if it matches this firmware's layout and decodes completely.
-    pub fn load(&mut self, layers: &mut Layers) -> Option<u32> {
-        let r = self.newest.filter(|r| r.matches)?;
-        let addr = self.sector_addr(r.sector) + r.offset + HEADER as u32;
-        let payload = &mut self.buf[..r.len as usize];
-        flash::read_raw(addr, payload).ok()?;
-        decode(payload, None)?;
-        decode(payload, Some(layers))?;
-        self.saved_crc = Some(!crc32_update(!0, payload));
-        publish(|s| s.loaded = Some(r.seq));
-        Some(r.seq)
-    }
-
-    fn is_blank(addr: u32, len: u32) -> bool {
-        let mut chunk = [0u8; 64];
-        let mut done = 0;
-        while done < len {
-            let n = (len - done).min(chunk.len() as u32) as usize;
-            if flash::read_raw(addr + done, &mut chunk[..n]).is_err() || chunk[..n].iter().any(|&b| b != 0xFF) {
-                return false;
+            let word = |i: usize| u32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]);
+            // Erased: the free space starts here. Anything else that is not a record ends the sector.
+            if word(0) != MAGIC {
+                break;
             }
-            done += n as u32;
-        }
-        true
-    }
-
-    /// Write a record with the payload in `buf[HEADER..HEADER + len]`. Blocks while the flash is busy.
-    fn save(&mut self, len: usize, payload_crc: u32) -> Result<(), flash::Error> {
-        let (_, sectors) = self.partition.ok_or(flash::Error::OutOfBounds)?;
-        let seq = self.newest.map_or(1, |n| n.seq.wrapping_add(1));
-        let size = (HEADER + len) as u32;
-        let mut h = [0u8; 16];
-        h[0..4].copy_from_slice(&MAGIC.to_le_bytes());
-        h[4..8].copy_from_slice(&seq.to_le_bytes());
-        h[8..12].copy_from_slice(&[NUM_LAYER as u8, ROW as u8, COL as u8, FORMAT]);
-        h[12..14].copy_from_slice(&(len as u16).to_le_bytes());
-        let crc = !crc32_update(crc32_update(!0, &h), &self.buf[HEADER..HEADER + len]);
-        self.buf[..16].copy_from_slice(&h);
-        self.buf[16..20].copy_from_slice(&crc.to_le_bytes());
-
-        // After the newest record if it fits into the rest of its sector, else at the start of the next sector.
-        let mut place = self.newest.and_then(|n| {
-            let offset = n.offset + pad4(HEADER + n.len as usize);
-            (offset + size <= SECTOR).then_some((n.sector, offset))
-        });
-        if let Some((sector, offset)) = place
-            && !Self::is_blank(self.sector_addr(sector) + offset, size)
-        {
-            place = None;
-        }
-        let (sector, offset) = match place {
-            Some(p) => p,
-            None => {
-                let sector = self.newest.map_or(0, |n| (n.sector + 1) % sectors);
-                flash::erase_sector(self.sector_addr(sector))?;
-                (sector, 0)
+            let len = u16::from_le_bytes([h[12], h[13]]) as usize;
+            // A header that was only partly programmed can claim more than any record holds.
+            if len > MAX_PAYLOAD || offset as usize + HEADER + len > SECTOR as usize {
+                break;
             }
-        };
-        flash::program(self.sector_addr(sector) + offset, &self.buf[..size as usize])?;
-        self.newest = Some(Record { sector, offset, seq, len: len as u16, matches: true });
-        self.saved_crc = Some(payload_crc);
-        let newest = self.newest;
-        publish(|s| {
-            s.newest = newest;
-            s.saves += 1;
-        });
-        Ok(())
-    }
-
-    fn reset(&mut self) -> Result<(), flash::Error> {
-        let (_, sectors) = self.partition.ok_or(flash::Error::OutOfBounds)?;
-        for sector in 0..sectors {
-            flash::erase_sector(self.sector_addr(sector))?;
-        }
-        self.newest = None;
-        publish(|s| s.newest = None);
-        Ok(())
-    }
-
-    /// Encode the live keymap into `buf` after the header; returns its length and CRC.
-    fn snapshot(&mut self, keymap: &KeyMap<'_>) -> Option<(usize, u32)> {
-        let payload = &mut self.buf[HEADER..];
-        let len = encode(|layer, row, col| keymap.action_at_pos(layer, row as u8, col as u8), payload)?;
-        Some((len, !crc32_update(!0, &payload[..len])))
-    }
-
-    /// Save the keymap whenever it has changed and then stayed the same for `SETTLE_MS`; serve console requests.
-    pub async fn run(&mut self, keymap: &KeyMap<'_>) -> ! {
-        let ms = |n: u64| n * (rt::mtime_hz() / 1000) as u64;
-        let mut changed: Option<(u32, u64)> = None;
-        let mut last_poll = rt::mtime();
-        loop {
-            while rt::mtime().wrapping_sub(last_poll) < ms(POLL_MS) {
-                yield_now().await;
+            let payload = &mut buf[..len];
+            if h[8..12] == [NUM_LAYER as u8, ROW as u8, COL as u8, FORMAT]
+                && flash::read_raw(addr + HEADER as u32, payload).is_ok()
+                && !crc32_update(crc32_update(!0, &h[..16]), payload) == word(16)
+                && newest.is_none_or(|(seq, _, _)| word(4) > seq)
+            {
+                newest = Some((word(4), addr + HEADER as u32, len));
             }
-            last_poll = rt::mtime();
-            let snapshot = self.snapshot(keymap);
-            let request = REQUEST.load(Ordering::SeqCst);
-            if request == REQ_SAVE || request == REQ_RESET {
-                let result = match (request, snapshot) {
-                    (REQ_SAVE, Some((len, crc))) => self.save(len, crc),
-                    (REQ_SAVE, None) => Err(flash::Error::OutOfBounds),
-                    // The keymap in RAM stays as it is until the reboot; it counts as saved, so it is not written
-                    // back.
-                    _ => self.reset().inspect(|_| self.saved_crc = snapshot.map(|(_, crc)| crc)),
-                };
-                changed = None;
-                publish(|s| s.last_error = result.err());
-                REQUEST.store(if result.is_ok() { REQ_DONE } else { REQ_FAILED }, Ordering::SeqCst);
-                continue;
-            }
-            let Some((len, crc)) = snapshot else { continue };
-            // Nothing loaded at start-up: the keymap the keyboard started with is not written until it changes.
-            if self.partition.is_none() || self.saved_crc.is_none() {
-                self.saved_crc = Some(crc);
-                continue;
-            }
-            if Some(crc) == self.saved_crc {
-                changed = None;
-                continue;
-            }
-            match changed {
-                Some((c, since)) if c == crc => {
-                    if rt::mtime().wrapping_sub(since) >= ms(SETTLE_MS) {
-                        let result = self.save(len, crc);
-                        if let Err(e) = result {
-                            // Retry after the next change only, so a failing flash is not hammered.
-                            self.saved_crc = Some(crc);
-                            publish(|s| s.last_error = Some(e));
-                        }
-                        changed = None;
-                    }
-                }
-                _ => changed = Some((crc, rt::mtime())),
-            }
+            offset += (HEADER + len) as u32 + 3 & !3;
         }
     }
+    let (seq, addr, len) = newest?;
+    let payload = &mut buf[..len];
+    flash::read_raw(addr, payload).ok()?;
+    decode(payload, None)?;
+    decode(payload, Some(layers))?;
+    publish(|s| s.migrated = Some(seq));
+    Some(seq)
 }

@@ -162,14 +162,17 @@ it afterwards), and the DWC_ssi registers answer the commands our driver sends (
 4 KiB erase, page program; a write command without the chip select held, or without write enable, is an error). The boot
 bank's offset goes into header word `0x38` (`--bank`, default `0x2000`). `--poke ADDR=VALUE` writes a byte once the
 firmware has settled and waits until the firmware answers by changing it (`--pokes N` repeats that); `--log` prints the
-console log ring. For the RMK build, `build-firmware.sh` uses this to request one keymap save (`store::REQUEST` = 1),
-then starts the image again on the saved flash and checks that it loads record 1:
+console log ring. For the RMK build (M4 0.4 on), `build-firmware.sh` checks RMK's storage with four runs (about 3 minutes
+in total): the smoke test on an erased flash must set up the storage (8 sectors erased, no error); a second start on that
+flash must only read (no erase, no write) and log the same keymap CRC; a flash with a keymap record of M4 0.2/0.3 (a test
+keymap, followed by a half-programmed header) must be migrated, the new storage holding the record's keymap (its CRC);
+and a start on the migrated flash must read it back without writing. The logs are `work/fwbuild/emu-rmk*.txt`.
 
 ```sh
-B=work/fwbuild; R=0x$(cat $B/ctrl87-rmk.request); T=0x$(cat $B/ctrl87-rmk.trap)
-work/venv/bin/python tools/emu-firmware.py $B/ctrl87-rmk-abin.bin --trap $T --log \
-  --flash work/xloader/flash-1.bin --flash-out /tmp/flash.bin --poke $R=1 --pokes 40 --max-insns 400000000  # ~7 min
-work/venv/bin/python tools/emu-firmware.py $B/ctrl87-rmk-abin.bin --trap $T --log --flash /tmp/flash.bin  # loads record 40
+B=work/fwbuild; T=0x$(cat $B/ctrl87-rmk.trap)
+work/venv/bin/python tools/emu-firmware.py $B/ctrl87-rmk-abin.bin --trap $T --log --max-insns 400000000 \
+  --flash-out /tmp/flash.bin                                                               # sets up the storage, ~1 min
+work/venv/bin/python tools/emu-firmware.py $B/ctrl87-rmk-abin.bin --trap $T --log --flash /tmp/flash.bin  # reads it
 ```
 
 ## Console of our own firmware (Linux)
@@ -185,8 +188,8 @@ tools/c87-console.py --dump work/rom/rom.bin rom       # mask-ROM dump as a bina
 tools/c87-console.py "log on" --log 30                 # key event log (off by default) for 30 s
 ```
 
-`reboot` and `loader` change the keyboard's state (as did `hs` in the M2 diag build), and so do `keymap save` and
-`keymap reset` in the RMK build (they write flash); send them only with approval ([docs/safety.md](../docs/safety.md)).
+`reboot` and `loader` change the keyboard's state (as did `hs` in the M2 diag build), and so does `keymap reset` in the
+RMK build (it erases the storage; M4 0.2/0.3 also had `keymap save`); send them only with approval ([docs/safety.md](../docs/safety.md)).
 The ROM dump is NationalChip code: keep it in `work/` (git-ignored).
 
 ## Vial queries (Linux)

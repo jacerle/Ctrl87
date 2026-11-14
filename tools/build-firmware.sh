@@ -6,7 +6,8 @@
 # in SRAM does not reach the XIP part) and tools/abin.py on the host. If the flash
 # backup work/xloader/flash-1.bin exists, it also checks that the bootloader would boot the image from bank A, and with
 # a venv that has unicorn (work/venv), it runs tools/emu-firmware.py as a smoke test (trace in work/fwbuild/emu-<app>.txt);
-# for rmk it also saves the keymap once through the emulated flash and checks that a second start loads it.
+# for rmk it also checks RMK's storage in the emulated flash: set-up, reading back, and the migration of a keymap
+# record of M4 0.2/0.3.
 set -euo pipefail
 
 app="${1:-m3}"
@@ -38,7 +39,6 @@ elf=target/riscv32imafc-unknown-none-elf/$profile/$bin
   llvm-nm $elf | awk '\$3 == \"_entry\" { print \$1 }' > /src/work/fwbuild/$name.entry
   llvm-nm $elf | awk '\$3 == \"_trap\" { print \$1 }' > /src/work/fwbuild/$name.trap
   llvm-nm $elf | awk '\$3 == \"__bss_end\" { print \$1 }' > /src/work/fwbuild/$name.bss_end
-  llvm-nm -C $elf | awk '\$3 == \"ctrl87_rmk::store::REQUEST\" { print \$1 }' > /src/work/fwbuild/$name.request
   llvm-size -A $elf | awk '\$1 ~ /^\\.(xip|text|rodata|data|bss)\$/ { printf \"%s %d  \", \$1, \$2 } END { print \"\" }'
   llvm-objdump -d --no-show-raw-insn $elf > /src/work/fwbuild/$name.asm
 "
@@ -55,24 +55,46 @@ if [[ -f "$root/work/xloader/flash-1.bin" ]]; then
 fi
 if [[ -x "$root/work/venv/bin/python" ]] && "$root/work/venv/bin/python" -c 'import unicorn' 2>/dev/null; then
   "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")" \
-    --bss-end "0x$(cat "$out/$name.bss_end")" > "$out/emu-$app.txt" || { tail -40 "$out/emu-$app.txt"; echo "emulator smoke test FAILED" >&2; exit 1; }
-  tail -2 "$out/emu-$app.txt"
+    --bss-end "0x$(cat "$out/$name.bss_end")" --max-insns 400000000 --log --flash-out "$out/emu-flash.bin" > "$out/emu-$app.txt" || { tail -40 "$out/emu-$app.txt"; echo "emulator smoke test FAILED" >&2; exit 1; }
+  grep -E "^deepest|settled" "$out/emu-$app.txt"
   if [[ "$app" == rmk ]]; then
-    emu=("$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")" --log)
-    # store::REQUEST = 1 (save); the answer 3 means done.
-    "${emu[@]}" --poke "0x$(cat "$out/$name.request")=1" --flash-out "$out/emu-flash.bin" --max-insns 100000000 \
-      > "$out/emu-$app-save.txt" && grep -q "answers \[3\]" "$out/emu-$app-save.txt" &&
-      "${emu[@]}" --flash "$out/emu-flash.bin" > "$out/emu-$app-load.txt" &&
-      grep -q "log: keymap: stored record 1" "$out/emu-$app-load.txt" ||
-      { tail -20 "$out/emu-$app-save.txt" "$out/emu-$app-load.txt"; echo "emulated keymap store test FAILED" >&2; exit 1; }
-    # A half-programmed header after record 1 (magic intact, length too large) must be skipped, not hang the start-up.
-    python3 -c "import struct, sys; b = bytearray(open(sys.argv[1], 'rb').read()); \
-n = struct.unpack_from('<H', b, 0x7000C)[0]; struct.pack_into('<4sI4BHH', b, 0x70000 + (20 + n + 3) // 4 * 4, b'C87K', 2, 4, 6, 16, 1, 0xFE0, 0); \
-open(sys.argv[2], 'wb').write(b)" "$out/emu-flash.bin" "$out/emu-flash-bad.bin"
-    "${emu[@]}" --flash "$out/emu-flash-bad.bin" > "$out/emu-$app-bad.txt" &&
-      grep -q "log: keymap: stored record 1" "$out/emu-$app-bad.txt" ||
-      { tail -20 "$out/emu-$app-bad.txt"; echo "emulated keymap store test (bad header) FAILED" >&2; exit 1; }
-    echo "emulated keymap store: saved and loaded record 1, skipped a bad header"
+    emu=("$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")"
+      --log --max-insns 400000000)
+    crc() { grep -o "storage: .*" "$1" | grep -o "keymap crc [0-9a-f]*" | cut -d' ' -f3; }
+    fail() { tail -20 "$@"; echo "emulated storage test FAILED" >&2; exit 1; }
+    # The smoke test above started from an erased flash: RMK set up its storage there.
+    grep -q "log: storage: 8 sectors erased, [0-9]* writes, [0-9]* reads, 0 errors" "$out/emu-$app.txt" || fail "$out/emu-$app.txt"
+    defaults=$(crc "$out/emu-$app.txt")
+    # A second start reads the storage back: no erase, no write, the same keymap.
+    "${emu[@]}" --flash "$out/emu-flash.bin" > "$out/emu-$app-load.txt" &&
+      grep -q "log: storage: 0 sectors erased, 0 writes, [0-9]* reads, 0 errors.*keymap crc $defaults" "$out/emu-$app-load.txt" ||
+      fail "$out/emu-$app-load.txt"
+    # Migration: a keymap record of M4 0.2/0.3 (a test keymap, sequence 7), followed by a half-programmed header
+    # (magic intact, length too large), which must be skipped. RMK's new storage must hold the record's keymap.
+    legacy=$(python3 - "$out/emu-flash-legacy.bin" <<'PY'
+import struct, sys, zlib
+b = bytearray(b"\xff" * 0x100000)
+payload = bytearray()
+for layer in range(4):
+    for key in range(6 * 16):
+        payload += bytes([2, 1, 0, 0x04 + key % 0x60]) if layer == 0 else b"\x01"  # Single(Key(Hid)), Transparent
+h = struct.pack("<4sI4BHH", b"C87K", 7, 4, 6, 16, 1, len(payload), 0)
+rec = h + struct.pack("<I", zlib.crc32(h + payload)) + payload
+b[0x70000:0x70000 + len(rec)] = rec
+struct.pack_into("<4sI4BHH", b, 0x70000 + (len(rec) + 3) // 4 * 4, b"C87K", 8, 4, 6, 16, 1, 0xFE0, 0)
+open(sys.argv[1], "wb").write(b)
+print("%08x" % zlib.crc32(payload))
+PY
+)
+    "${emu[@]}" --flash "$out/emu-flash-legacy.bin" --flash-out "$out/emu-flash-migrated.bin" > "$out/emu-$app-migrate.txt" &&
+      grep -q "log: keymap: migrating record 7 " "$out/emu-$app-migrate.txt" &&
+      grep -q "log: storage: 8 sectors erased, [0-9]* writes, [0-9]* reads, 0 errors.*keymap crc $legacy" "$out/emu-$app-migrate.txt" &&
+      [[ "$legacy" != "$defaults" ]] || fail "$out/emu-$app-migrate.txt"
+    "${emu[@]}" --flash "$out/emu-flash-migrated.bin" > "$out/emu-$app-migrated.txt" &&
+      ! grep -q "migrating" "$out/emu-$app-migrated.txt" &&
+      grep -q "log: storage: 0 sectors erased, 0 writes, [0-9]* reads, 0 errors.*keymap crc $legacy" "$out/emu-$app-migrated.txt" ||
+      fail "$out/emu-$app-migrated.txt"
+    echo "emulated storage: set up and read back (keymap crc $defaults); migrated a legacy record (crc $legacy), skipped a bad header"
   fi
 fi
 sha256sum "$out/$name-abin.bin"

@@ -14,7 +14,7 @@ change the flash image and the XIP window. `th.dcache.ipa`, which Unicorn does n
 `mtime` advances by one tick per instruction, so tasks that wait for time run.
 
 --poke ADDR=VALUE writes a byte once the firmware has settled, waits until the firmware changes it (a request it
-has served), and repeats that --pokes times; e.g. the RMK build's keymap-store requests (`store::REQUEST`).
+has served), and repeats that --pokes times (M4 0.2/0.3 used it for keymap-store requests).
 --log prints the text in the console's log ring at the end.
 
   work/venv/bin/python tools/emu-firmware.py work/fwbuild/ctrl87-m3-abin.bin --trap 0x300020a4

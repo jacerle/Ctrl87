@@ -18,17 +18,14 @@
 /* Vial / VIA protocol. */
 *(.text.*3rmk4host3via*)
 
-/* Keymap store, except its polling task (Store::run), and its encoding. */
-*(.text.*5Store4open*)
-*(.text.*5Store4load*)
-*(.text.*5Store4save*)
-*(.text.*5Store5reset*)
-*(.text.*5Store8snapshot*)
-*(.text.*5Store8is_blank*)
-*(.text.*10ctrl87_rmk5store6decode*)
-*(.text.*10ctrl87_rmk5store6encode*)
-*(.text.*10ctrl87_rmk5store12crc32_update*)
-*(.text.*10ctrl87_rmk5store7publish*)
+/* RMK's storage: our NorFlash adapter and the legacy keymap reader (store.rs), RMK's storage module and the
+ * keymap's loading from it, and sequential-storage. The storage task's `run` is polled through xip::Cold. */
+*(.text.*10ctrl87_rmk5store*)
+*(.text.*3rmk7storage*)
+*(.text.*3rmk4host7storage*)
+*(.text.*3rmk30initialize_keymap_and_storage*)
+*(.text.*6KeyMap16new_from_storage*)
+*(.text.*18sequential_storage*)
 /* Only code defined in postcard and serde (and serde impls), not other crates' generics instantiated there: those end
  * in the instantiating crate's name, e.g. `copy_from_slice_impl::<u8>` ending in `_10serde_core`, which
  * console::Line::write_str (SRAM) calls. */
@@ -50,4 +47,4 @@
 *(.text.*3App7command*)
 *(.text.*3App4info*)
 *(.text.*10ctrl87_rmk13keymap_status*)
-*(.text.*10ctrl87_rmk14keymap_request*)
+*(.text.*10ctrl87_rmk12keymap_reset*)

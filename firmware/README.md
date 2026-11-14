@@ -17,9 +17,11 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
 - **M4** (`src/bin/rmk`), the same board support under [RMK](https://github.com/rmk-rs/rmk) 0.9 with Vial. **0.1 runs on
   the keyboard since 2026-11-14** (bank A): typing, the Fn layer, Vial (read and edit), remote wake-up, the Esc loader
   entry and the BIOS/UEFI set-up (boot protocol) work (see [below](#behaviour-of-m4-rmk)). **0.2 runs on the keyboard since
-  2026-11-14 01:18:** it saves Vial keymap changes in flash ([keymap storage](#keymap-storage-m4-02)); a changed key survived a
+  2026-11-14 01:18:** it saves Vial keymap changes in flash; a changed key survived a
   replug. **0.3 runs on the keyboard since 2026-11-14 01:56:** its event and start-up code runs from flash
   ([code in XIP](#code-in-xip-m4-03)); typing, Vial saves and the stored keymap work, and 34 KB of stack stay unused.
+  **0.4** (built 2026-11-14, emulator only) replaces our keymap store by RMK's own storage, so all Vial settings
+  survive a restart ([settings storage](#settings-storage-m4-04)), and migrates a keymap saved by 0.2/0.3.
 - Neither has lighting, display, motor or wireless.
 
 The board support is a library (`src/lib.rs`); each application is a binary on top of it.
@@ -40,7 +42,7 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 | `src/bin/m3/main.rs` | M3: start-up, then the USB session: HID interfaces, console, scan and report tasks, remote wake-up, in a busy-polling loop without interrupts |
 | `src/bin/m3/keyboard.rs` | M3: layer choice per key at press time; the boot, NKRO and consumer reports; the NKRO/consumer report descriptor |
 | `src/bin/rmk/main.rs` | M4: the vendor keymap converted to RMK actions, the matrix scan as an RMK input device, RMK's USB transport plus our console, all in the same busy-polling loop |
-| `src/bin/rmk/store.rs` | M4: keymap snapshots in the flash partition, loaded at start-up and saved after Vial changes |
+| `src/bin/rmk/store.rs` | M4: the flash partition as a `NorFlash` for RMK's storage, and the reader that migrates a keymap record of 0.2/0.3 |
 | `src/bin/rmk/vial.json` | Vial keyboard definition (layout from [docs/layout.md](../docs/layout.md)); `build.rs` compresses it into the image |
 
 ## Behaviour of M3
@@ -100,9 +102,8 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 | `scan` | idle row levels, scan and press counts, keys down | no |
 | `log on/off` | key event log (default off) | no |
 | `hid on/off`, `nkro on/off` | M3 only: HID reports, NKRO bitmap vs. the 6-key boot report | no |
-| `keymap` | M4 only: the keymap partition, the newest record, what was loaded, saves since start-up | no |
-| `keymap save` | M4 only: save the keymap now, even if unchanged | **yes** (flash) |
-| `keymap reset` | M4 only: erase the keymap partition, then soft reset: the default keymap | **yes** (flash) |
+| `keymap` | M4 only: the storage partition, a migration, flash operations at start-up and since, errors, the keymap's CRC | no |
+| `keymap reset` | M4 only: erase the storage partition (keymap and all Vial settings), then soft reset: the defaults | **yes** (flash) |
 | `reboot` | soft reset through CSR `0x7E1`; boot-mode register untouched | **yes** |
 | `loader` | `0xB0700008` = 3, then the soft reset: the ROM USB loader starts (confirmed 2026-11-13) | **yes** |
 
@@ -114,8 +115,8 @@ The same start-up (including Esc for the loader), scan, debounce and console as 
   usages become RMK's consumer keys, vendor functions do nothing. RMK has no consumer usage `0x183` (AL Consumer Control
   Configuration), so Fn+F6 does nothing. Layers 2 and 3 are transparent, for the user.
 - **Vial:** keyboard ID `a54b8e308e0715be`, definition `src/bin/rmk/vial.json` (the ANSI keys only). Unlock: hold Esc and
-  Enter. Keymap changes are saved in flash (0.2 on, see below); macros, combos and the other Vial settings stay in RAM
-  only. Linux needs
+  Enter. Keymap changes are saved in flash (0.2 on); from 0.4 on RMK's own storage keeps all Vial settings (see below).
+  Linux needs
   [tools/udev/70-ctrl87-vial.rules](../tools/udev/70-ctrl87-vial.rules) for the Vial app or vial.rocks (tested in Chromium,
   also as a Flatpak); `tools/vial-probe.py` reads the protocol versions, the definition and the keymap.
 - **USB (`1209:0001`, "CTRL87 RMK (test)", serial `vial:f64c2b3c;rmk:0.9.0`):** RMK's boot keyboard (interface 0, 6-key
@@ -123,7 +124,8 @@ The same start-up (including Esc for the loader), scan, debounce and console as 
   CDC-ACM console (3, 4). **No NKRO** (RMK 0.9 has none), and no full-speed fallback: RMK's USB stack is built once, so on a
   full-speed link the high-speed descriptors stay and the console logs it.
 - **Remote wake-up:** RMK requests it when a report is due while the bus is suspended (tested from S3, 2026-11-14).
-- **Size (0.3):** about 97 KB of code and data in SRAM plus about 33 KB of code in XIP, built with `opt-level = "z"`. The
+- **Size (0.4):** about 99 KB of code and data in SRAM plus about 58 KB of code in XIP (0.3: 97 KB and 33 KB), built with
+  `opt-level = "z"`. The emulated start-up of 0.4 leaves about 24.7 KB of stack unused (0.3: 35.8 KB). The
   RMK future and its first poll live on the stack. `info` shows the stack that has never been used since start-up (the
   watermark). 0.2 (everything in SRAM, 125 KB) had 5596 of 25684 bytes unused on the keyboard after start-up and 4960 after
   a Vial session; 0.3 had 35100 of 55636 unused after start-up and 34464 after a Vial session (2026-11-14).
@@ -146,27 +148,45 @@ Details in [docs/firmware-plan.md](../docs/firmware-plan.md#code-in-xip-stage-1-
 - `xip` on the console: the XIP range, whether the window shows our image, and the cycles for 1 KiB of code and 4 KiB of
   data after a cache invalidate and warm, from XIP and from SRAM. `info` shows the polling loop's passes per second.
 
-### Keymap storage (M4 0.2)
+### Settings storage (M4 0.4)
 
-RMK's own storage (`storage` feature: sequential-storage and postcard for every setting) does not fit: it made the image
-about 37 KB larger and needed about 27 KB of stack, against 160 KiB of SRAM. So `src/bin/rmk/store.rs` stores only the
-keymap:
+RMK's own storage (`storage` feature) keeps everything Vial can change: the keymap, macros, combos, forks, tap-hold
+(morse) settings, the behaviour timings and the layout options. Built 2026-11-14, tested in the emulator only.
 
-- **Where:** the last 32 KiB of the bank the firmware was booted from (bank A: `0x70000`–`0x78000`), eight 4 KiB sectors
-  used as a ring. The vendor settings and the other bank are never written ([docs/safety.md](../docs/safety.md#flash-writes-by-our-own-firmware-m4-02-on)).
-- **Record:** a 20-byte header (magic `C87K`, sequence number, layers/rows/columns/format, payload length, CRC-32) and
-  the postcard encoding of all 384 key actions (about 0.8 KB for the default keymap, at most 3.84 KB, so a record always
-  fits into a sector). Records follow each other inside a sector; when the next one does not fit, the next sector is erased
-  and the record goes there. The valid record with the highest sequence number wins; a record with a bad CRC (an
-  interrupted write) is skipped, so the one before it stays in effect.
-- **Saving:** every 250 ms the firmware encodes the live keymap and compares its CRC with the saved one. A change is saved
-  once it has stayed the same for 2 s (a Vial layout file arrives as many single-key changes). Erase and program yield to
-  the other tasks while the flash is busy. A start-up without a record does not write anything until the keymap changes.
-- **Loading:** at start-up the newest record replaces the default keymap if its layout and format match and it decodes
-  completely; otherwise the defaults stay. The start-up log says which (`keymap: stored record N` or `keymap: defaults`).
-- **Resetting:** `keymap reset` erases the partition and reboots. A stored keymap also hides changes to the defaults in a
-  newer firmware build, so reset after flashing one if the new defaults are wanted. Restoring bank A from the backup
-  erases the partition too.
+- **Where:** the last 32 KiB of the bank the firmware was booted from (bank A: `0x70000`–`0x78000`), 8 sectors, through
+  `store::Partition`, a `NorFlash` adapter over `ctrl87_fw::flash` (`READ_SIZE` 1, `WRITE_SIZE` 4, `ERASE_SIZE` 4 KiB).
+  The vendor settings and the other bank are never written ([docs/safety.md](../docs/safety.md#flash-writes-by-our-own-firmware-m4-02-on)).
+- **Format:** RMK stores every setting as an item of a sequential-storage map (one item per key, about 1160 items with the
+  defaults, about 6.5 KB). A Vial change appends an item; when a sector is full, the next one is erased and the live
+  items of the oldest sector move on.
+- **First start, and whenever RMK's `BUILD_HASH` changes:** RMK erases the partition and writes the default keymap and
+  settings (in the emulator: 8 sector erases, 1161 writes, about 62000 reads). **RMK 0.9 computes `BUILD_HASH` from the
+  time at which its own crate was compiled**, so the storage (all Vial changes) is reset whenever the `rmk` crate is
+  rebuilt from scratch (a clean `target/`, a new toolchain, a change of RMK features), not on our own incremental
+  builds. RMK's main branch replaces it with a hash of its commit and features. Keep a Vial layout backup (Vial: File →
+  Save current layout).
+- **Every start:** RMK reads all items (about 22000 small reads, because its map is uncached and every lookup scans all
+  items). Reads go through the data cache: every write goes through `flash::erase_sector`/`program`, whose read-back
+  leaves the written lines fresh (after an error they invalidate the whole range), and the partition's lines are
+  invalidated once at start-up.
+- **Migration from M4 0.2/0.3:** at start-up the newest valid keymap record of the old format (`C87K` records, see
+  `src/bin/rmk/store.rs`) becomes the default keymap that RMK writes into a new storage. RMK erases the partition when it
+  starts a new storage, so the record is migrated once (log: `keymap: migrating record N of M4 0.2/0.3`).
+- **Writes block** (from SRAM): no task runs while the flash erases a sector or programs a page, so a Vial change pauses
+  the scan briefly. The storage task, RMK's storage code, sequential-storage and the adapter run from XIP; the task is
+  polled through `xip::Cold`.
+- **Known RMK 0.9 limits:** VIA's EEPROM reset (`EepromReset`) erases the storage but does not reboot the chip (RMK's
+  `reboot_keyboard` does nothing on RISC-V, and the handler has a to-do for a reboot), so unplug once afterwards; and the bulk keymap write
+  (`DynamicKeymapSetBuffer`) drops changes when RMK's 4-entry flash queue is full (the Vial app sends single keys, which
+  wait for the queue).
+- **Console:** `keymap` shows the partition, a migration, the flash operations at start-up (erases, writes, reads, time)
+  and since then, flash errors, and the CRC-32 of the keymap after start-up (over the postcard encoding of all key
+  actions, the old record payload). `keymap reset` erases the partition and reboots: the defaults.
+- **Start-up log:** `storage: E sectors erased, W writes, R reads, N errors in T ms; keymap crc C`.
+
+M4 0.2 and 0.3 stored only the keymap, as full snapshots (`C87K` records) in a ring of the same 8 sectors, saved 2 s
+after the last change; RMK's storage did not fit into SRAM then (it made the image about 37 KB larger and needed about
+27 KB more stack). With the storage code in XIP, 0.4 uses about 1 KB more SRAM code than 0.3.
 
 ## Build and flash
 

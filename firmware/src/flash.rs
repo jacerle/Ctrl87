@@ -267,6 +267,28 @@ pub fn read_raw(offset: u32, buf: &mut [u8]) -> Result<(), Error> {
     Ok(())
 }
 
+/// Like `read_raw`, but through the data cache as it is, without invalidating the lines first. Only for ranges whose
+/// cached lines cannot be stale: `erase_sector` and `program` leave every line they touched fresh (their read-back
+/// invalidates and reloads it, and an error invalidates the whole range), so this holds for the storage partition once
+/// `invalidate` has run after start-up.
+pub fn read_cached(offset: u32, buf: &mut [u8]) -> Result<(), Error> {
+    if offset.checked_add(buf.len() as u32).is_none_or(|end| end > FLASH_SIZE) {
+        return Err(Error::OutOfBounds);
+    }
+    for (i, b) in buf.iter_mut().enumerate() {
+        // SAFETY: inside the XIP window of the first `FLASH_SIZE` bytes.
+        *b = unsafe { ((XIP_BASE + offset as usize + i) as *const u8).read_volatile() };
+    }
+    Ok(())
+}
+
+/// Invalidate the data-cache lines of a flash range (for `read_cached`).
+pub fn invalidate(offset: u32, len: usize) {
+    if offset.checked_add(len as u32).is_some_and(|end| end <= FLASH_SIZE) {
+        invalidate_xip(offset, len);
+    }
+}
+
 /// Compare `len` bytes at `offset` with `expected(i)`, through the XIP window.
 fn verify(offset: u32, len: u32, expected: impl Fn(usize) -> u8) -> Result<(), Error> {
     let mut chunk = [0u8; 64];
@@ -297,7 +319,8 @@ fn address(op: u8, offset: u32) -> [u8; 4] {
 }
 
 /// Erase one 4 KiB sector inside the partition (absolute flash offset) and check that it reads back as `0xFF`.
-/// Blocks until the flash is ready (typically tens of milliseconds).
+/// Blocks until the flash is ready (typically tens of milliseconds). On success the read-back has left every cache line
+/// of the sector fresh; on an error the whole sector is invalidated (`read_cached` relies on both).
 #[inline(never)]
 pub fn erase_sector(offset: u32) -> Result<(), Error> {
     if offset % SECTOR != 0 {
@@ -310,12 +333,15 @@ pub fn erase_sector(offset: u32) -> Result<(), Error> {
         command_write(&[&address(OP_SECTOR_ERASE, offset)])?;
         wait_ready(ERASE_TIMEOUT_US)
     };
-    erase().map_err(settle)?;
-    verify(offset, SECTOR, |_| 0xFF)
+    erase()
+        .map_err(settle)
+        .and_then(|()| verify(offset, SECTOR, |_| 0xFF))
+        .inspect_err(|_| invalidate_xip(offset, SECTOR as usize))
 }
 
 /// Program `data` inside the partition (absolute flash offset), one page program per 256-byte page, and compare the
-/// read-back. Bits can only go from 1 to 0, as with any NOR flash. Blocks until done (a few ms per page).
+/// read-back. Bits can only go from 1 to 0, as with any NOR flash. Blocks until done (a few ms per page). As with
+/// `erase_sector`, every cache line of the range is fresh afterwards, also after an error.
 #[inline(never)]
 pub fn program(offset: u32, data: &[u8]) -> Result<(), Error> {
     check_in_partition(offset, data.len() as u32)?;
@@ -332,8 +358,10 @@ pub fn program(offset: u32, data: &[u8]) -> Result<(), Error> {
         }
         Ok(())
     };
-    pages().map_err(settle)?;
-    verify(offset, data.len() as u32, |i| data[i])
+    pages()
+        .map_err(settle)
+        .and_then(|()| verify(offset, data.len() as u32, |i| data[i]))
+        .inspect_err(|_| invalidate_xip(offset, data.len()))
 }
 
 /// After an error in the middle of an erase or a program (a timeout, possibly after the command started), wait until

@@ -1,6 +1,7 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14, 02:05 (M4 0.3: code runs from flash (XIP, stage 1); keymap storage; 34 KB stack margin). This is a snapshot for picking the work up
+Last updated 2026-11-14, morning (M4 0.4 built: RMK's own storage, emulator-tested; an all-SRAM build for the loop-rate
+comparison; the 2.4 GHz dongle's descriptors). M4 0.3 is still on the keyboard. This is a snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
 
@@ -10,8 +11,9 @@ Done: a **verified way back to the vendor firmware**, the static analysis, and t
 ([firmware-plan.md](firmware-plan.md)): M1 (USB), M1b (160 MHz, high speed) and M2 (matrix) all work on the keyboard. M3, a
 usable daily keyboard (full keymap with the Fn layer, NKRO, media keys, remote wake-up), **works on the keyboard** (0.4).
 **M4, RMK 0.9 with Vial, runs on the keyboard**; since 0.2 it **stores the keymap in flash**, and since 0.3 (2026-11-14)
-**its event and start-up code runs from flash (XIP)**, which freed SRAM. Next: stage 2 of XIP (RMK's own storage), and the
-remaining checks under RMK.
+**its event and start-up code runs from flash (XIP)**, which freed SRAM. **M4 0.4 (RMK's own storage for all Vial
+settings) is built and passes the emulator tests**; it has not run on the keyboard. Next: test 0.4 and the loop-rate
+comparison on the keyboard, and the remaining checks under RMK.
 
 ## Results of the 2026-11-13 night (details in [analysis-log.md](analysis-log.md))
 
@@ -73,12 +75,15 @@ is the user's decision. A new RMK image keeps the stored keymap (`keymap reset` 
 
 **Tasks:**
 
-0. **XIP, stage 2 and follow-ups** ([firmware-plan.md](firmware-plan.md#code-in-xip-stage-1-m4-03-2026-11-14)):
-   - RMK's own storage (`storage` feature): its code in XIP, a `NorFlash` adapter on the blocking SRAM functions
-     (`flash::erase_sector`/`program`). It needs more erases at first start (and stores items one by one), so measure the
-     pauses. Decide whether to migrate the current keymap record (format `C87K`) or let the user re-enter it in Vial.
-   - A loop-rate comparison with an all-SRAM build of the same version (empty `link/rmk/xip-sections.x`), to see what
-     XIP costs on every pass; 0.3 runs at about 27300 passes/s.
+0. **Keyboard tests prepared on 2026-11-14 morning** (each write needs the user's approval and a secured cable):
+   - **Loop rate:** write `work/fwbuild/ctrl87-rmk-0.3-sram-abin.bin` (M4 0.3 without XIP patterns, `2cd40aa4…a0e0`),
+     run `info` a few times, compare with 0.3 from XIP (about 27300 passes/s), then go on with 0.4 (or back to
+     `ctrl87-rmk-0.3-abin.bin`). The stored keymap (record 7) stays, since both are 0.3.
+   - **M4 0.4** (`tools/build-firmware.sh rmk`, [firmware-plan.md](firmware-plan.md#code-in-xip-stage-2-rmks-storage-m4-04-2026-11-14)):
+     the first start migrates record 7 into RMK's storage (log `keymap: migrating record 7`, then `storage: 8 sectors
+     erased, …`). Check: the user's keymap is still there (CapsLock = Win); the start-up times in `keymap`; a Vial change
+     (a key, and a macro or a tap-hold setting) survives a replug; the stack watermark after Vial use. Ask the user to save
+     a Vial layout backup first. Note: a clean rebuild of the `rmk` crate changes its `BUILD_HASH` and resets the storage.
    - Optional: retime the flash clock like the vendor (clock ID 6 on the PLL), which should make misses cheaper.
 1. **Checks under RMK (M4)** (typing, the Fn layer, Vial, remote wake-up, the Esc loader entry and the BIOS/UEFI
    set-up are done):

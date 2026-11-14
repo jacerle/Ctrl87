@@ -2,8 +2,8 @@
 //! - Start-up as in M3: safe pin states, matrix set-up, then 160 MHz and USB high speed (full speed if the switch is
 //!   refused).
 //! - The matrix scan and debounce of M3 feed RMK's keyboard as key events; the default keymap is the vendor's layers 0
-//!   and 1 (Fn), plus two empty layers. Vial changes to the keymap are saved in flash (`store`) and loaded at
-//!   start-up.
+//!   and 1 (Fn), plus two empty layers. RMK's own storage keeps Vial changes (keymap, macros, combos and the other
+//!   settings) in flash (`store`); a keymap saved by M4 0.2/0.3 is migrated into it once.
 //! - USB: RMK's interfaces (boot keyboard, media/system, Vial) and our CDC-ACM console, which keeps the `loader` command,
 //!   so the next image can be flashed without `JP1`.
 //!
@@ -23,12 +23,12 @@ use ctrl87_fw::console::{self, App, Line, Request};
 use ctrl87_fw::keymap::{self as vendor, Action as VendorAction};
 use ctrl87_fw::{USB_ENDPOINTS, clock, matrix, rt, soc, usb, xip};
 use embassy_futures::block_on;
-use embassy_futures::join::join4;
+use embassy_futures::join::join3;
 use embassy_futures::select::{Either, select};
 use embassy_futures::yield_now;
 use embassy_usb::class::cdc_acm::{self, CdcAcmClass};
 use embassy_usb_synopsys_otg::StateStorage;
-use rmk::config::{BehaviorConfig, DeviceConfig, PositionalConfig, RmkConfig, VialConfig};
+use rmk::config::{BehaviorConfig, DeviceConfig, PositionalConfig, RmkConfig, StorageConfig, VialConfig};
 use rmk::core_traits::Runnable;
 use rmk::event::{KeyboardEvent, publish_event_async};
 use rmk::heapless::Vec;
@@ -37,10 +37,10 @@ use rmk::keyboard::Keyboard;
 use rmk::types::action::{Action, KeyAction};
 use rmk::types::keycode::{ConsumerKey, HidKeyCode, KeyCode};
 use rmk::usb::UsbTransport;
-use rmk::{KeymapData, initialize_keymap, run_all};
+use rmk::{KeymapData, initialize_keymap_and_storage, run_all};
 use static_cell::StaticCell;
 
-const VERSION: &str = concat!("M4 0.3 (RMK 0.9", env!("CTRL87_VARIANT"), ")");
+const VERSION: &str = concat!("M4 0.4 (RMK 0.9", env!("CTRL87_VARIANT"), ")");
 
 /// Row 6 of the matrix has no keys (docs/layout.md).
 const ROW: usize = 6;
@@ -64,68 +64,56 @@ impl App for M4 {
     async fn command(&self, cmd: &str, arg: Option<&str>) -> bool {
         match (cmd, arg) {
             ("keymap", None) => keymap_status().await,
-            ("keymap", Some("save")) => keymap_request(store::REQ_SAVE).await,
-            ("keymap", Some("reset")) => keymap_request(store::REQ_RESET).await,
+            ("keymap", Some("reset")) => keymap_reset().await,
             _ => return false,
         }
         true
     }
 
     fn help(&self) -> &'static [u8] {
-        b"  keymap           where the keymap is stored, the newest record, saves since start-up\r\n\
-  keymap save      save the keymap now (Vial changes are saved by themselves after 2 s)\r\n\
-  keymap reset     erase the stored keymap, then soft reset: the default keymap\r\n"
+        b"  keymap           the storage partition, flash writes since start-up, the keymap's CRC\r\n\
+  keymap reset     erase the storage (keymap and Vial settings), then soft reset: the defaults\r\n"
     }
 }
 
 async fn keymap_status() {
-    let s = critical_section::with(|cs| *store::STATUS.borrow_ref(cs));
+    let s = store::status();
     match s.partition {
-        Some((start, end)) => ctrl87_fw::outln!("keymap partition {start:#x}..{end:#x}"),
-        None => ctrl87_fw::outln!("keymap partition: none (unknown boot bank), changes are not saved"),
+        Some((start, end)) => ctrl87_fw::outln!("storage partition {start:#x}..{end:#x} (RMK storage)"),
+        None => ctrl87_fw::outln!("storage partition: none (unknown boot bank), changes are not saved"),
     }
-    match s.newest {
-        Some(r) => ctrl87_fw::outln!(
-            "newest record: seq {} at sector {} + {:#x}, {} bytes{}",
-            r.seq,
-            r.sector,
-            r.offset,
-            r.len,
-            if r.matches { "" } else { ", other layout or format (ignored)" }
-        ),
-        None => ctrl87_fw::outln!("no record"),
+    if let Some(seq) = s.migrated {
+        ctrl87_fw::outln!("migrated the M4 0.2/0.3 keymap record {seq} at start-up");
     }
-    match s.loaded {
-        Some(seq) => ctrl87_fw::outln!("loaded at start-up: record {seq}"),
-        None => ctrl87_fw::outln!("loaded at start-up: defaults"),
-    }
+    ctrl87_fw::outln!(
+        "start-up: {} sectors erased, {} writes, {} reads in {} ms",
+        s.startup_erases,
+        s.startup_writes,
+        s.startup_reads,
+        s.startup_ms
+    );
+    ctrl87_fw::outln!(
+        "since then: {} sectors erased, {} writes, {} reads",
+        s.erases - s.startup_erases,
+        s.writes - s.startup_writes,
+        s.reads - s.startup_reads
+    );
     match s.last_error {
-        Some(e) => ctrl87_fw::outln!("saves since start-up: {}; last error: {e}", s.saves),
-        None => ctrl87_fw::outln!("saves since start-up: {}; no error", s.saves),
+        Some(e) => ctrl87_fw::outln!("{} flash errors; last: {e}", s.errors),
+        None => ctrl87_fw::outln!("no flash error"),
     }
+    ctrl87_fw::outln!("keymap crc {:08x} at start-up", s.keymap_crc);
 }
 
-/// Hand a request to the store task and wait for its answer.
-async fn keymap_request(request: u8) {
-    store::REQUEST.store(request, Ordering::SeqCst);
-    let start = rt::mtime();
-    while store::REQUEST.load(Ordering::SeqCst) == request
-        && rt::mtime().wrapping_sub(start) < 30 * rt::mtime_hz() as u64
-    {
-        embassy_futures::yield_now().await;
-    }
-    let what = if request == store::REQ_SAVE { "save" } else { "erase" };
-    match store::REQUEST.swap(store::REQ_IDLE, Ordering::SeqCst) {
-        store::REQ_DONE if request == store::REQ_RESET => {
-            ctrl87_fw::outln!("stored keymap erased, rebooting");
+/// Erase the storage partition from here (the flash commands block, so the storage task cannot write in between),
+/// then reboot.
+async fn keymap_reset() {
+    match store::erase_all() {
+        Ok(()) => {
+            ctrl87_fw::outln!("storage erased, rebooting");
             console::finish_and_request(Request::Reboot).await;
         }
-        store::REQ_DONE => keymap_status().await,
-        store::REQ_FAILED => match critical_section::with(|cs| store::STATUS.borrow_ref(cs).last_error) {
-            Some(e) => ctrl87_fw::outln!("{what} failed: {e}"),
-            None => ctrl87_fw::outln!("{what} failed"),
-        },
-        _ => ctrl87_fw::outln!("{what} did not finish"),
+        Err(e) => ctrl87_fw::outln!("erase failed: {e}"),
     }
 }
 
@@ -222,27 +210,40 @@ async fn run(high_speed: bool) -> Request {
             ..Default::default()
         },
         vial_config: VialConfig::new(VIAL_KEYBOARD_ID, VIAL_KEYBOARD_DEF, VIAL_UNLOCK_KEYS),
+        // The whole partition (flash::PARTITION_SIZE): start address 0 means "the last num_sectors sectors".
+        storage_config: StorageConfig { start_addr: 0, num_sectors: 8, clear_storage: false, clear_layout: false },
     });
 
-    let mut store = store::Store::new();
-    store.open();
+    // The defaults for a new storage: the vendor keymap, or the keymap that M4 0.2/0.3 saved.
     let mut layers = [[[KeyAction::No; COL]; ROW]; NUM_LAYER];
     default_keymap(&mut layers);
-    let mut l = Line::new();
-    match store.load(&mut layers) {
-        Some(seq) => {
-            let _ = write!(l, "keymap: stored record {seq}");
-        }
-        None => {
-            let _ = write!(l, "keymap: defaults");
-        }
+    if let Some(seq) = store::load_legacy(&mut layers) {
+        let mut l = Line::new();
+        let _ = write!(l, "keymap: migrating record {seq} of M4 0.2/0.3");
+        console::log_line(&l);
     }
-    console::log_line(&l);
 
     let mut keymap_data = KeymapData::new(layers);
     let mut behavior_config = BehaviorConfig::default();
     let positional_config = PositionalConfig::default();
-    let keymap = initialize_keymap(&mut keymap_data, &mut behavior_config, &positional_config).await;
+    let start = rt::mtime();
+    let (keymap, mut storage) = initialize_keymap_and_storage(
+        &mut keymap_data,
+        store::Partition::new(),
+        &rmk_config.storage_config,
+        &mut behavior_config,
+        &positional_config,
+    )
+    .await;
+    store::startup_done(&keymap, (rt::mtime().wrapping_sub(start) / (rt::mtime_hz() / 1000) as u64) as u32);
+    let s = store::status();
+    let mut l = Line::new();
+    let _ = write!(
+        l,
+        "storage: {} sectors erased, {} writes, {} reads, {} errors in {} ms; keymap crc {:08x}",
+        s.startup_erases, s.startup_writes, s.startup_reads, s.errors, s.startup_ms, s.keymap_crc
+    );
+    console::log_line(&l);
 
     static EP_OUT_BUFFER: StaticCell<[u8; 1024]> = StaticCell::new();
     let driver = usb::Driver::new(&OTG_STATE, EP_OUT_BUFFER.init([0; 1024]), high_speed);
@@ -254,9 +255,10 @@ async fn run(high_speed: bool) -> Request {
 
     let mut scanner = Scanner;
     let mut keyboard = Keyboard::new(&keymap);
+    let mut storage = store::Task(&mut storage);
 
-    let rmk = run_all!(scanner, usb_transport, keyboard);
-    let session = join4(rmk, console::serve(cdc, &M4), usb::poll_interrupts(&OTG_STATE), store.run(&keymap));
+    let rmk = run_all!(scanner, usb_transport, keyboard, storage);
+    let session = join3(rmk, console::serve(cdc, &M4), usb::poll_interrupts(&OTG_STATE));
     // The session is polled on every pass: its state machine goes into xip::Hot's poll in SRAM, not into `run`'s in XIP.
     match xip::hot(select(session, wait_reboot_request())).await {
         Either::First(_) => unreachable!(),

@@ -73,9 +73,26 @@ loop's hot code stays in SRAM.
   Vial changes (including a sector erase), and leaves 34 KB of stack unused after a Vial session (0.2: 5 KB). A miss in
   XIP costs about 7.5 µs per 32-byte line; the polling loop runs at about 27300 passes/s
   ([hardware.md](hardware.md#executing-from-the-xip-window-measured-2026-11-14-m4-03)).
-- **Next stages:** RMK's own storage (stage 2, code in XIP, writes through the blocking SRAM functions), then more code
-  as needed, guided by the measurements. Retiming the flash clock like the vendor (clock ID 6 on the PLL) would make
-  misses cheaper.
+- **Next stages:** RMK's own storage (stage 2, below), then more code as needed, guided by the measurements. Retiming the
+  flash clock like the vendor (clock ID 6 on the PLL) would make misses cheaper.
+- **Loop-rate comparison:** `tools/build-firmware.sh rmk --all-sram` links the same code without the XIP patterns
+  (`firmware/link/sram/xip-sections.x`); its `info` loop rate against the XIP build's shows what XIP costs on every pass.
+  M4 0.3 fits that way with about 10 KB of stack at start-up (emulated); the images are kept as
+  `work/fwbuild/ctrl87-rmk-0.3-sram-abin.bin` (SHA-256 `2cd40aa4…a0e0`) and `ctrl87-rmk-0.3-abin.bin` (`0ba0bce3…a435`,
+  the image on the keyboard). Not measured yet. 0.4 does not fit into SRAM without XIP.
+
+## Code in XIP (stage 2: RMK's storage, M4 0.4, 2026-11-14)
+
+- RMK's `storage` feature on the same 32 KiB partition through a `NorFlash` adapter (`store::Partition`) over the
+  blocking SRAM flash commands; details in [firmware/README.md](../firmware/README.md#settings-storage-m4-04).
+- In XIP: the adapter, RMK's storage module and keymap loading, sequential-storage (patterns in
+  `firmware/link/rmk/xip-sections.x`). The storage task is polled through `xip::Cold`, so the only XIP code on every pass
+  is its idle check.
+- **Sizes:** SRAM code 84.6 KB (0.3: 83.5 KB), XIP 58 KB (0.3: 33 KB); the emulated start-up leaves 24.7 KB of stack
+  unused (0.3: 35.8 KB).
+- Not yet on the keyboard. To measure there: the start-up time of the first start (8 erases, about 1160 writes) and of a
+  normal start (about 22000 cached reads; the log line `storage: …` has both), the pause of a Vial change, and the stack
+  watermark after a Vial session.
 
 ## Hardware bring-up sequence (from the vendor code)
 
@@ -134,7 +151,7 @@ Each step is one image in bank A, written in the ROM loader after the user's app
 | M1b | The vendor's clock sequence to 160 MHz (PMU voltage first), then high speed. **Done 2026-11-13** (`hs` console command of the M2 diag build) | The kernel log shows a high-speed device | `RST`; restore bank A |
 | M2 | Matrix scan by GPIO polling, both diode directions. **Done 2026-11-13:** columns drive, rows read, pull-ups (pad mode 3) | Keys produce reports; the log tells which direction works | Restore bank A |
 | M3 | Full keymap layer 0 from [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13), Fn layer, NKRO and media keys, 160 MHz + high speed at start-up. **Done 2026-11-13** (0.2, [firmware/README.md](../firmware/README.md#behaviour-of-m3)) | Usable as a daily keyboard over USB | Restore bank A |
-| M4 | RMK on top (if M1–M3 were done outside RMK). **0.1 runs on the keyboard since 2026-11-14:** RMK 0.9 with Vial, M3's scan and console ([firmware/README.md](../firmware/README.md#behaviour-of-m4-rmk)). **0.2** (on the keyboard since 2026-11-14) stores the keymap in flash; RMK's own storage does not fit into SRAM. **0.3** (on the keyboard since 2026-11-14 01:56) runs its event and start-up code from flash ([code in XIP](#code-in-xip-stage-1-m4-03-2026-11-14)). Missing: NKRO (not in RMK 0.9), storage of the other Vial settings | Vial or RMK configuration works | Restore bank A |
+| M4 | RMK on top (if M1–M3 were done outside RMK). **0.1 runs on the keyboard since 2026-11-14:** RMK 0.9 with Vial, M3's scan and console ([firmware/README.md](../firmware/README.md#behaviour-of-m4-rmk)). **0.2** (on the keyboard since 2026-11-14) stores the keymap in flash; RMK's own storage does not fit into SRAM. **0.3** (on the keyboard since 2026-11-14 01:56) runs its event and start-up code from flash ([code in XIP](#code-in-xip-stage-1-m4-03-2026-11-14)). **0.4** (built 2026-11-14, emulator only) uses RMK's own storage for all Vial settings ([stage 2](#code-in-xip-stage-2-rmks-storage-m4-04-2026-11-14)). Missing: NKRO (not in RMK 0.9) | Vial or RMK configuration works | Restore bank A |
 
 M0 has no positive signal of its own; it mainly proves the boot contract with our own linker layout. It can be merged
 into M1.
@@ -159,7 +176,8 @@ into bank A, so bank B (vendor 1.13) boots.
 5. ~~Where our firmware may store settings without touching the vendor records at `0xEE000`–`0xFD000`.~~ In the last
    32 KiB of its own bank (`0x70000`–`0x78000` for bank A), erased in the vendor layout (M4 0.2, 2026-11-14). The only free
    space outside both banks and the vendor settings is `0xFE000`–`0x100000` (2 sectors): too small for RMK's storage
-   (about 7 KiB of keymap items plus a free sector), and a bank-local partition goes away with the bank's image.
+   (about 7 KiB of keymap items plus a free sector), and a bank-local partition goes away with the bank's image. M4 0.4
+   puts RMK's storage on the same 32 KiB (about 6.5 KB used with the defaults).
 6. ~~A flash loop without the clip.~~ Done 2026-11-13 (from the vendor firmware too, with its HID command `0xF0` through
    `tools/vendor-loader.py`): our firmware's `loader` command (boot mode 3) plus stage 2's
    `download` and `reboot` replace both `JP1` steps. Every image we flash must keep a way into the loader (the `loader`
