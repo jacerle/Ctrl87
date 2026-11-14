@@ -11,6 +11,7 @@ if it does not know the word. tools/test_thead_exec.py checks it against the vec
 tools/ghidra-thead/test_lang.py (encoded by binutils).
 """
 
+from unicorn import UcError
 from unicorn.riscv_const import (UC_RISCV_REG_MCAUSE, UC_RISCV_REG_MEPC, UC_RISCV_REG_MSTATUS, UC_RISCV_REG_SP,
                                  UC_RISCV_REG_X0)
 
@@ -44,18 +45,32 @@ class Regs:
             self.uc.reg_write(UC_RISCV_REG_X0 + i, v & M)
 
 
+class AccessError(Exception):
+    """A load or store here hit unmapped memory; `addr` is the address. Nothing was changed."""
+
+    def __init__(self, addr):
+        super().__init__(f"unmapped access at {addr:#010x}")
+        self.addr = addr
+
+
 def load(uc, addr, size, signed):
     addr &= M
     if on_load:
         on_load(uc, addr, size)
-    v = int.from_bytes(uc.mem_read(addr, size), "little")
+    try:
+        v = int.from_bytes(uc.mem_read(addr, size), "little")
+    except UcError:
+        raise AccessError(addr) from None
     return sx(v, 8 * size) & M if signed else v
 
 
 def store(uc, addr, size, value):
     addr &= M
     value &= (1 << 8 * size) - 1
-    uc.mem_write(addr, value.to_bytes(size, "little"))
+    try:
+        uc.mem_write(addr, value.to_bytes(size, "little"))
+    except UcError:
+        raise AccessError(addr) from None
     if on_store:
         on_store(uc, addr, size, value)
 

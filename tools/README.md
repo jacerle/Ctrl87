@@ -227,8 +227,17 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
 - A polled register only counts as polled while its reads follow each other within 2000 instructions. The CLINT is never
   answered, and an answered register gets its old value back as soon as other code reads it.
 - Loads and stores executed by `thead_exec` are passed to the same hooks, so they are traced and modelled too.
+- Unknown peripheral pages (above `0x40000000`) are mapped as plain memory on first access and listed at the end.
+- The flash model also handles the vendor driver's receive-only quad reads (`0x6B`, TMOD 2, the address as one word),
+  the data-register window `0x60`–`0xEC` and chip select through SER/SSIENR. The vendor's quad page program (`0x32`) is
+  logged and dropped, not applied.
+- `--dump-tx` prints the DMA buffer, channel and address registers at every SmartRF transmit start
+  (`0xA0200008` = 2). The end of the output lists all registers, which helps to find where a run stalls.
 
 ```sh
+# The keyboard's fw 1.13 in 2.4 GHz mode: kbd-113-bankA.bin = the keyboard's dump with 1.13 in bank A (no remap unit).
+#   ... kbd-113-bankA.bin --jedec 856014 --efuse $EF --set 0xA8000014=0x101 --poke 2000e52c=1@231120 --dump-tx \
+#       --time-scale 20 --irq 60:20000:a0200010=20,a0200190=1
 EF=128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613   # the keyboard's eFuse (console `efuse`)
 work/venv/bin/python tools/emu-vendor.py work/xloader/dongle-flash-1.bin --efuse $EF --max-insns 40000000 \
   --time-scale 20 --trace a0200000-a0210000 --irq 60:20000:a0200010=20,a0200190=1

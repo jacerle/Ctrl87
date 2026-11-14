@@ -802,6 +802,24 @@ first output, `0xAFA0CFA9`, is stored as a context field.
 Still open: the packet format (header, payload length, whitening), the channel hopping after pairing (`srf_afh.c`), the
 timing, and what the pairing exchange carries.
 
+**The keyboard's side (fw 1.13, emulated 2026-11-14).** `tools/emu-vendor.py` ran fw 1.13 from a flash image with the
+keyboard's own settings sector (1.13 placed in bank A, because the emulator has no remap unit) and the keyboard's eFuse:
+- **The work mode is a stored setting**, not a hardware switch: the byte `0x2000E52C` (0 = USB, 1 = 2.4 GHz, 2 = BLE)
+  comes from the settings (log line "kvs_init : %s Mode"); Esc held at power-up forces USB. With it set to 1, the
+  keyboard starts SmartRF.
+- Same PHY as the dongle (2 Mbit/s first, then 4 Mbit/s; `0xA0200074` field `0xC8` instead of `0xFFFF`), channel 4, base
+  `0xF5D7F4F2`, pipe 0 with prefix `0x5D`: the keyboard's own `pair_info` holds the same prefix as the dongle's.
+- **Transmission** (`0x3000A742`–`0x3000A7AA`, confirmed by trace):
+  - `0xA0200048` = 1 (the pipe to transmit on, hypothesis);
+  - `0xA0200020` bits 20:16 = 20 (payload length, hypothesis), `0xA020018C` = `0x30001`;
+  - DMA from SRAM: `0xA0208018` = buffer & `0x0FFFFFFF`, `0xA020801C` = 20 bytes, `0xA0208008` = 0 (memory to radio;
+    1 for reception), `0xA0208004` = 1;
+  - then `0xA0200004` = 0, `0xA0200008` = 2 (transmit; reception is 1 and 1).
+- **The first packet** (20 bytes, emulated): `10 00 00 00 00 A0 86 01 00 E8 FD 0F 10 00 05 40 00 10 00 01`. Its meaning
+  is open; bytes 5–8 read as 100 000 (an interval in µs, hypothesis).
+- With "done without a valid packet" injected, it sent nothing more for several simulated seconds; further traffic
+  probably needs an acknowledgement or a key press (hypothesis).
+
 **Our port (2026-11-14, offline):** `firmware/src/radio.rs` reproduces the whole SmartRF PHY start: the radio clock, the
 vendor's early `0xB4030050` step, the mode-0 RF set-up, the synthesizer and I/Q calibrations, the packet engine, the output
 power and the channel, plus the address, pipe and reception steps. It follows the machine code access by access; the

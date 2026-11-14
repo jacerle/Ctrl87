@@ -1254,6 +1254,31 @@ Nothing was sent to the dongle or the keyboard.
   the keyboard sends over 2.4 GHz. That needs vendor firmware on the keyboard; with our RMK image the keyboard has no
   radio.
 
+## 2026-11-14 (14:00–) – the keyboard's first SmartRF packet (emulated)
+
+Nothing was sent to the dongle or the keyboard. `tools/emu-vendor.py` ran the keyboard's fw 1.13: a flash image from the
+keyboard's dump with 1.13 in bank A (no remap unit in the emulator), the keyboard's eFuse, JEDEC `85 60 14`.
+Emulator additions:
+- unknown peripheral pages are mapped on first access (the keyboard uses a block at `0xA8000000`; its status
+  `0xA8000014` was preset to `0x101` so that a start-up read loop ends);
+- the flash model handles the vendor driver's receive-only quad reads (`0x6B` with the address as one word, TMOD 2),
+  the data-register window `0x60`–`0xEC`, and chip select through SER/SSIENR. The vendor's quad page program is
+  logged and dropped, not decoded;
+- `--dump-tx` prints each transmission's DMA buffer, channel and address registers; the final register dump helps
+  find stalls.
+
+Findings ([hardware.md](hardware.md#smartrf-on-the-dongle-bring-up-phy-and-addressing-fw-0x0102-2026-11-14)):
+- The work mode is the stored byte `0x2000E52C` (0 = USB, 1 = 2.4 GHz, 2 = BLE). Poked to 1 after the settings were
+  read, the keyboard started SmartRF.
+- It uses the same set-up as the dongle: 4 Mbit/s, channel 4, base `0xF5D7F4F2`, pipe 0 prefix `0x5D`.
+- The transmit sequence is decoded down to the registers.
+- The first packet is 20 bytes: `10 00 00 00 00 A0 86 01 00 E8 FD 0F 10 00 05 40 00 10 00 01`.
+- Without an acknowledgement it sent nothing more.
+- Next:
+  - the packet's fields, from the keyboard's link layer (`srf_link_layer_device.c`) and the dongle's RX handling;
+  - an emulated acknowledgement, to follow the connection further;
+  - on hardware, with approval: probe 0.3 as a receiver while the keyboard runs vendor firmware.
+
 ## Open questions
 
 Highest priority first:

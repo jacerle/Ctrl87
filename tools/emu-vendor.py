@@ -46,7 +46,8 @@ _spec.loader.exec_module(emu_firmware)
 SRAM_SIZE = 0x40000
 XIP, XIP_SIZE = 0x13000000, 0x100000
 SSI, SSI_SIZE = 0xA1000000, 0x2000
-PERIPH = [(0xA0000000, 0x01000000), (0xA1002000, 0x00FFE000), (0xB0000000, 0x06000000), (0xE0000000, 0x01000000),
+PERIPH = [(0xA0000000, 0x01000000), (0xA1002000, 0x00FFE000), (0xA2000000, 0x0E000000), (0xB0000000, 0x06000000),
+          (0xE0000000, 0x01000000),
           (0xF0000000, 0x01000000)]
 MTIME = 0xE000BFF8
 MTIMECMP = 0xE0004000
@@ -73,10 +74,44 @@ class Flash(emu_firmware.SpiFlash):
         return super().response(cmd, n)
 
     def command(self, cmd):
+        if cmd[0] == 0x32:  # the vendor's quad page program is not decoded: logged, not applied
+            self.log.append(f"quad page program dropped ({len(cmd)} bytes sent)")
+            return
         if cmd[0] in (0x01, 0x31, 0x50, 0x66, 0x99, 0xAB, 0xB9):  # status writes, resets, power: logged, no effect
             self.log.append(f"command {bytes(cmd[:4]).hex()}")
             return
         super().command(cmd)
+
+    def write(self, off, value):
+        # The data register is a window: every offset in 0x60-0xEC is the same FIFO.
+        if 0x60 <= off < 0xF0:
+            off = self.DR
+        tmod = self.regs.get(self.CTRLR0, 0) >> 10 & 3
+        if off == self.DR and tmod == 2 and self.regs.get(self.SSIENR, 1):
+            # Receive-only transfer (the vendor's quad reads): the instruction, then the address as one word, then
+            # NDF + 1 data bytes come back.
+            self.tx.append(value)
+            if len(self.tx) == 2:
+                op, addr = self.tx[0] & 0xFF, self.tx[1] & 0xFFFFFF
+                n = self.regs.get(self.CTRLR1, 0) + 1
+                if op in (0x03, 0x0B, 0x3B, 0x6B, 0xBB, 0xEB):
+                    self.rx += list(self.flash[addr:addr + n])
+                    self.reads = getattr(self, "reads", 0) + 1
+                else:
+                    self.errors.append(f"unexpected receive-only command {op:#04x}")
+                self.tx = []
+            return
+        # Our driver holds chip select with 0xA1001080 = 2; the vendor's selects through SER and ends a command by
+        # disabling the controller. Status and ID reads (one opcode, EEPROM mode) work the same in both.
+        vendor_cs = self.regs.get(self.CS) != 2
+        if off == self.DR and vendor_cs and self.regs.get(self.SSIENR, 1):
+            if not (tmod == 3 and not self.tx and value & 0xFF in (0x9F, 0x05, 0x35, 0x15)):
+                self.tx.append(value & 0xFF)
+                return
+        if off == self.SSIENR and value == 0 and self.tx and vendor_cs:
+            self.command(self.tx)
+            self.tx = []
+        super().write(off, value)
 
 
 def parse_ranges(s):
@@ -149,6 +184,9 @@ def main():
     ap.add_argument("--read-seq", action="append", default=[], metavar="ADDR:N:VALUE",
                     help="the register reads 0 N times, then VALUE once, and again (repeatable); replaces the polled "
                          "answers for it, the same for every reading instruction")
+    ap.add_argument("--dump-tx", action="store_true",
+                    help="at every SmartRF transmit start (0xA0200008 = 2), print the DMA buffer, the channel, base "
+                         "address and the pipe registers")
     ap.add_argument("--irq", action="append", default=[], metavar="N:PERIOD[:ADDR=VALUE,...]",
                     help="every PERIOD instructions, preset the registers and set interrupt N pending (repeatable); "
                          "e.g. 60:20000:a0200010=20,a0200190=1 for a SmartRF 'done' without a valid packet")
@@ -203,6 +241,7 @@ def main():
     answered = collections.Counter()
     writes = collections.Counter()
     events = []
+    mapped_late = []
 
     def on_write(uc, access, addr, size, value, _):
         st["idle"] = 0
@@ -214,6 +253,13 @@ def main():
                               f"{value:#010x} ({size})")
             return
         writes[addr & ~0xFFF] += 1
+        if args.dump_tx and addr == 0xA0200008 and value == 2:
+            word = lambda a: struct.unpack("<I", uc.mem_read(a, 4))[0]
+            buf, n = 0x20000000 | word(0xA0208018), word(0xA020801C)
+            data = bytes(uc.mem_read(buf, min(n, 255)))
+            events.append(f"{st['insns']:>10}  TX ch {word(0xA0200134) & 0xFF} base {word(0xA0200024):#010x} "
+                          f"a0200048 {word(0xA0200048):#x} a0200020 {word(0xA0200020):#010x} "
+                          f"{n} bytes @{buf:#010x}: {data.hex(' ')}")
         if traced(addr):
             pc = uc.reg_read(UC_RISCV_REG_PC)
             events.append(f"{st['insns']:>10}  pc {pc:#010x}  W {addr:#010x} = {value:#010x} ({size})")
@@ -290,15 +336,36 @@ def main():
     def on_intr(uc, intno, _):
         pc = uc.reg_read(UC_RISCV_REG_PC) - 4
         word = int.from_bytes(uc.mem_read(pc, 4), "little")
-        nxt = thead_exec.execute(uc, word, csrs, pc) if intno == 2 else None
+        for _attempt in range(3):
+            try:
+                nxt = thead_exec.execute(uc, word, csrs, pc) if intno == 2 else None
+                break
+            except thead_exec.AccessError as e:
+                if not map_on_demand(e.addr):
+                    st["unhandled"] = ("thead_exec", hex(pc), hex(word), hex(e.addr))
+                    uc.emu_stop()
+                    return
+        else:
+            nxt = None
         if nxt is not None:
             uc.reg_write(UC_RISCV_REG_PC, nxt)
             return
         st["unhandled"] = (intno, pc, word, uc.reg_read(UC_RISCV_REG_MCAUSE))
         uc.emu_stop()
 
+    def map_on_demand(addr):
+        """Map an unknown peripheral page (64 KiB) as plain memory; anything below 0x40000000 is a real fault."""
+        if addr < 0x40000000:
+            return False
+        page = addr & ~0xFFFF
+        uc.mem_map(page, 0x10000)
+        mapped_late.append(page)
+        return True
+
     def on_unmapped(uc, access, addr, size, value, _):
-        st["unhandled"] = ("unmapped", uc.reg_read(UC_RISCV_REG_PC), addr, access)
+        if map_on_demand(addr):
+            return True
+        st["unhandled"] = ("unmapped", hex(uc.reg_read(UC_RISCV_REG_PC)), hex(addr), access)
         return False
 
     uc.hook_add(UC_HOOK_MEM_WRITE, on_write, begin=0x40000000, end=0xFFFFFFFF)
@@ -367,6 +434,8 @@ def main():
     print("answered polls (pc, register, times):")
     for (p, a), n in sorted(answered.items(), key=lambda kv: -kv[1])[:40]:
         print(f"  pc {p:#010x}  {a:#010x}  {n}")
+    if mapped_late:
+        print("peripheral pages mapped on first access:", ", ".join(hex(p) for p in mapped_late))
     print("writes per 4 KiB page:", ", ".join(f"{a:#x}:{n}" for a, n in sorted(writes.items())))
     if st["unhandled"]:
         end = st["unhandled"]
@@ -376,6 +445,8 @@ def main():
         end = "idle (no peripheral access)"
     print(f"stopped: {end}; about {st['insns']} instructions; last block {st['last_pc']:#010x}; "
           f"sp {uc.reg_read(UC_RISCV_REG_SP):#010x} ra {uc.reg_read(UC_RISCV_REG_RA):#010x}")
+    names = "zero ra sp gp tp t0 t1 t2 s0 s1 a0 a1 a2 a3 a4 a5 a6 a7 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 t3 t4 t5 t6".split()
+    print("registers:", " ".join(f"{n}={uc.reg_read(UC_RISCV_REG_X0 + i):#x}" for i, n in enumerate(names) if i))
     print("T-Head CSRs:", ", ".join(f"{k:#x}={v:#x}" for k, v in sorted(csrs.items())))
     table = uc.mem_read(CLIC_INT, 4 * CLIC_COUNT)
     print(f"mtime {struct.unpack('<Q', uc.mem_read(MTIME, 8))[0]:#x}, mtimecmp "
