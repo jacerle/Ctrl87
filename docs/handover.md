@@ -1,10 +1,11 @@
 # Handover: where we are and the options for the next step
 
 Last updated 2026-11-14 15:45 (**M3 0.7 runs on the keyboard (bank A) and connects to the real vendor dongle**, but
-drifts out of sync about every 8 s, so typing through the dongle is laggy and bursty; leading hypothesis: our engine
-timer's rate; radio is off now, the keyboard types over USB; before that: **M3 0.7 got the SmartRF device role,
-offline:** in the emulator it connects to a modelled dongle, sends reports between events and reconnects after a link
-loss, and its two radio starts equal vendor 1.13's write for write; before that: **why the real dongle is fast is
+drifts out of sync about every 8 s, so typing through the dongle is laggy and bursty; two causes found statically: no
+re-anchoring of events and PID reuse (item 6); radio is off now, the keyboard types over USB; before that: **M3 0.7
+got the SmartRF device role, offline:** in the emulator it connects to a modelled dongle, sends reports between events
+and reconnects after a link loss, and its two radio starts equal vendor 1.13's write for write; before that: **why the
+real dongle is fast is
 explained** — the keyboard sends reports between events on the last event's channel, where the dongle keeps
 listening; **probe 0.7** does the same and **answered every report between events on the dongle at 14:26**; before
 that: **M4 0.4 ran on the keyboard** until 13:14: RMK's own storage keeps Vial settings across a restart;
@@ -121,16 +122,30 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
      `0xA0200094` + interval (host transport `0x3000AD4E`) and in practice does not re-anchor on our packets; our
      engine µs timer under our 160 MHz set-up may run about 100–150 ppm off, so we leave the dongle's window after a
      few seconds. On the dongle in the ROM loader, probe 0.4 measured the engine timer correct to about 6 ppm.
-6. **Next: fix the drift.** Work in progress in `firmware/` (uncommitted, another session): `radio timer` (engine
-   ticks against `mtime`, in ppm), `radio log` (a per-event diagnostic ring), and a reading of how fw 1.13 keeps sync
-   (what `0xA0200094` latches on the device side). Steps:
-   1. measure the engine timer's rate with `radio timer` on the keyboard;
-   2. compare our clock set-up with the vendor's (the engine timer's clock source under 160 MHz);
-   3. fix: correct the clock source, or scale our event grid;
-   4. rebuild (`tools/build-firmware.sh m3`), flash with approval as in item 5 (`tools/c87-console.py loader`, then
+6. **Next: fix the link.** No code written yet; the tree is clean at the committed M3 0.7. Found afterwards by a static
+   re-read ([analysis-log.md](analysis-log.md)):
+   - **No re-anchoring.** Vendor fw 1.13 sets each next event as read(`0xA0200094`) + 100 000 (`0x3000A6BC` →
+     `0x3000A70C`), read after every transmit start and again after the answer. On air its events came every
+     100.06–100.32 ms, never exactly 100.00, so `0xA0200094` probably latches a transmit or receive moment and both
+     sides re-anchor on every exchange (inference). M3 0.7 keeps a strict grid from the connect response, which falls
+     out of step with a dongle that anchors on received packets; that fits the regular 8 s cycle. The timer-rate
+     theory is not ruled out: measure against `mtime` **and** USB frames (a PLL error would fool `mtime`).
+   - **PID reuse** (confirmed: `srf.rs`). `event_try` chooses the packet content on every try, so a keep-alive and a
+     report can go out under the same PID (also between events after an unanswered event). The dongle (`0x3000A24E`)
+     drops a packet whose PID equals the last accepted one, but still answers it; M3 then removes the report from its
+     queue. A lost release makes the PC auto-repeat the key: this explains the repeated characters.
+
+   Steps, in order:
+   1. re-anchor every event on the vendor's rule: next event = time of this event's exchange + 100 000 (from the
+      answer time `0xA02000A4`, or our transmit start plus an offset);
+   2. one packet per PID: once a content has gone out under a PID, resend that same content until it is answered;
+   3. after each connect, send a keep-alive first; do not reset the PID blindly;
+   4. diagnostics: `radio timer` (engine timer against `mtime` and USB SOF), a 64-event ring printed by `radio log`,
+      per-channel counts;
+   5. rebuild (`tools/build-firmware.sh m3`), flash with approval as in item 5 (`tools/c87-console.py loader`, then
       `xloader.py write 0x2000 …`);
-   5. `radio on`, check `radio log` and that events stop failing (no more link losses);
-   6. then type through the dongle and judge the latency.
+   6. `radio on`: check `radio log` and that events stop failing (no more link losses); then type through the dongle
+      and judge the latency.
 7. Unchanged and independent: the RMK checks (battery charging under our firmware), the M4 next steps, the ideas list.
 
 

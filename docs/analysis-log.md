@@ -1526,9 +1526,18 @@ Approved by the user.
   the keyboard (under our 160 MHz clock set-up) may run about 100–150 ppm off, so we drift out of the dongle's window
   after a few seconds. On the dongle in the ROM loader, probe 0.4 measured the engine timer correct to about 6 ppm.
 - `radio off` at about 15:40; the keyboard types over USB with M3 0.7.
-- Next: measure the timer (`radio timer`: engine ticks against `mtime`, in ppm), a per-event ring (`radio log`), and
-  how fw 1.13 keeps sync (what `0xA0200094` latches on the device side); then fix the clock source or scale our grid
-  ([handover.md](handover.md)).
+- **Found afterwards (static):** two causes for the unstable link.
+  - *No re-anchoring:* fw 1.13 sets each next event as read(`0xA0200094`) + 100 000 (`0x3000A6BC` → `0x3000A70C`),
+    read after every transmit start and again after the answer; its events on air came every 100.06–100.32 ms, never
+    exactly 100.00, so `0xA0200094` probably latches a transmit or receive moment and both sides re-anchor on every
+    exchange (inference). M3 0.7 keeps a strict grid from the connect response, which falls out of step with the
+    dongle; that fits the 8 s cycle. The timer-rate theory is not ruled out (measure against `mtime` and USB frames).
+  - *PID reuse* (confirmed: `srf.rs`): `event_try` chooses the content on every try, so a keep-alive and a report can
+    go out under the same PID (also between events after an unanswered event). The dongle (`0x3000A24E`) drops a
+    packet whose PID equals the last accepted one but still answers it, and M3 then removes the report from its
+    queue. A lost release makes the PC auto-repeat the key: the repeated characters.
+- Next: re-anchor every event, one content per PID, a keep-alive first after each connect, and diagnostics (`radio
+  timer`, `radio log`) ([handover.md](handover.md)).
 
 ## Open questions
 
@@ -1585,4 +1594,4 @@ Highest priority first:
    firmware has the device role** (M3 0.7, offline): in the emulator it connects to the modelled dongle, sends reports
    between events and reconnects after a link loss. Its two radio starts equal the vendor's write for write. **Since
    15:30 it runs on the keyboard and connects to the real dongle** (answer turnaround and cache instructions work), but
-   it drifts out of sync about every 8 s. Open: the cause (timebase rate mismatch, hypothesis) and the fix.
+   it drifts out of sync about every 8 s. Found statically since: no re-anchoring of events and PID reuse; open: the fix.
