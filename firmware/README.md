@@ -175,6 +175,7 @@ Build (see [tools/README.md](../tools/README.md#open-firmware-build-and-offline-
 ```sh
 tools/build-firmware.sh m3     # -> work/fwbuild/ctrl87-m3-abin.bin
 tools/build-firmware.sh rmk    # -> work/fwbuild/ctrl87-rmk-abin.bin
+tools/build-firmware.sh rmk --all-sram   # -> work/fwbuild/ctrl87-rmk-sram-abin.bin, for a loop-rate comparison
 ```
 
 Writing the image to the keyboard needs the ROM loader and the user's approval for that specific write

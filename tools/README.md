@@ -134,12 +134,16 @@ from `docker.io/library/rust:1-slim` plus the target and `llvm-tools`). The carg
 tools/rust-env.sh cargo build --release      # any command, run in firmware/
 tools/build-firmware.sh m3                   # M3 -> work/fwbuild/ctrl87-m3-abin.bin, check the bank choice, smoke test
 tools/build-firmware.sh rmk                  # M4 (RMK) -> work/fwbuild/ctrl87-rmk-abin.bin
+tools/build-firmware.sh rmk --all-sram       # the same without the XIP patterns -> work/fwbuild/ctrl87-rmk-sram-abin.bin
 python3 -m venv work/venv && work/venv/bin/pip install unicorn   # once, for the smoke test
 ```
 
 `build-firmware.sh` runs `cargo build` (profile `release` for M3, `release-rmk` with `opt-level = "z"` for RMK),
 `llvm-objcopy` (SRAM part and XIP part), `check-xip.py`, `abin.py wrap` (entry = `_entry` in the `0x1000` view; copy
 length = the SRAM part, `--copy-end`), `abin.py select` against the flash backup, and `emu-firmware.py`. It prints the section sizes. The build is reproducible (the header has no time stamp).
+`--all-sram` sets `CTRL87_ALL_SRAM=1`, so `build.rs` links with `firmware/link/sram/xip-sections.x` (no patterns) instead of
+the app's, and the version string ends in ", all SRAM": only the `.xip.*` sections stay in flash. It is meant for
+comparing the polling loop rate (`info`) with the XIP build of the same version, and only fits while the code does.
 
 `check-xip.py` reads the disassembly and the symbol table (`work/fwbuild/<name>.asm`, `.nm`) and checks that the code
 which must not depend on the XIP window (the flash commands, `xip::early_start`, the trap handler, the clock switch, the

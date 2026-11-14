@@ -4,8 +4,14 @@ fn main() {
     println!("cargo:rustc-link-arg-bins=-Tlink.x");
     println!("cargo:rerun-if-changed=link.x");
     // Each binary chooses the code that runs from flash (link.x includes xip-sections.x from this directory).
+    // CTRL87_ALL_SRAM=1 links every binary with link/sram (no patterns), for comparing the loop rate with XIP.
+    println!("cargo:rerun-if-env-changed=CTRL87_ALL_SRAM");
+    let all_sram = std::env::var("CTRL87_ALL_SRAM").is_ok_and(|v| v == "1");
+    println!("cargo:rustc-env=CTRL87_VARIANT={}", if all_sram { ", all SRAM" } else { "" });
+    println!("cargo:rerun-if-changed=link/sram/xip-sections.x");
     for (bin, app) in [("ctrl87-m3", "m3"), ("ctrl87-rmk", "rmk")] {
-        println!("cargo:rustc-link-arg-bin={bin}=-L{dir}/link/{app}");
+        let link = if all_sram { "sram" } else { app };
+        println!("cargo:rustc-link-arg-bin={bin}=-L{dir}/link/{link}");
         println!("cargo:rerun-if-changed=link/{app}/xip-sections.x");
     }
     #[cfg(feature = "rmk")]

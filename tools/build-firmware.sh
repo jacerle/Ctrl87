@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build one of the open firmware applications and wrap it into an ABIN image for bank A (docs/firmware-plan.md).
-#   tools/build-firmware.sh [m3|rmk]       # default m3 -> work/fwbuild/ctrl87-<app>-abin.bin
+#   tools/build-firmware.sh [m3|rmk] [--all-sram]   # default m3 -> work/fwbuild/ctrl87-<app>[-sram]-abin.bin
+# --all-sram links without the app's XIP patterns (link/sram), to compare the polling loop rate with the XIP build.
 # Runs cargo and objcopy in the podman container of tools/rust-env.sh, then tools/check-xip.py (the code that must stay
 # in SRAM does not reach the XIP part) and tools/abin.py on the host. If the flash
 # backup work/xloader/flash-1.bin exists, it also checks that the bootloader would boot the image from bank A, and with
@@ -12,17 +13,25 @@ app="${1:-m3}"
 case "$app" in
   m3) features=""; profile=release ;;
   rmk) features="--features rmk"; profile=release-rmk ;;
-  *) echo "usage: $0 [m3|rmk]" >&2; exit 2 ;;
+  *) echo "usage: $0 [m3|rmk] [--all-sram]" >&2; exit 2 ;;
+esac
+all_sram=0
+case "${2:-}" in
+  "") ;;
+  --all-sram) all_sram=1 ;;
+  *) echo "usage: $0 [m3|rmk] [--all-sram]" >&2; exit 2 ;;
 esac
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="$root/work/fwbuild"
 mkdir -p "$out"
-name="ctrl87-$app"
-elf=target/riscv32imafc-unknown-none-elf/$profile/$name
+bin="ctrl87-$app"
+name="$bin"
+[[ $all_sram == 1 ]] && name="$bin-sram"
+elf=target/riscv32imafc-unknown-none-elf/$profile/$bin
 
 "$root/tools/rust-env.sh" bash -ec "
-  cargo build --profile $profile --bin $name $features
+  CTRL87_ALL_SRAM=$all_sram cargo build --profile $profile --bin $bin $features
   llvm-objcopy -O binary -j .text -j .rodata -j .data -j .xip $elf /src/work/fwbuild/$name.bin
   llvm-nm $elf | awk '\$3 == \"_image_end_load\" { print \$1 }' > /src/work/fwbuild/$name.copy_end
   llvm-nm -S -C -n --defined-only $elf > /src/work/fwbuild/$name.nm
