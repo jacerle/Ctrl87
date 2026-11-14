@@ -16,7 +16,9 @@ link against. Today that means nRF52/nRF54, ESP32, Pi Pico W and SF32LB52. The `
 that list. The vendor firmware uses NimBLE (host) on top of a proprietary controller, plus a
 proprietary "SmartRF" 2.4 GHz stack for the dongle (see [hardware.md](hardware.md#soc)). So every
 wireless item below (BLE and 2.4 GHz) depends on solving the radio first. A wired-only first
-version is likely.
+version is likely. Since 2026-11-14 we know more ([hardware.md](hardware.md#radio-static-analysis-2026-11-14)): the BLE
+hardware is a CEVA RivieraWaves core, both stacks are code in the flash image (not in ROM), and SmartRF is a BLE-like
+link of NationalChip's own.
 
 ## Battery and charging
 

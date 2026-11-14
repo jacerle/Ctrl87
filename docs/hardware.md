@@ -96,12 +96,15 @@ the keyboard running our firmware, so the radio link was idle.
 | `0xB0D00000` | **IODMA** (named in its error strings): streams a word buffer from RAM to a pin with a programmable delay. Drives the per-key LEDs (pin 3). Interrupt 47, clock ID `0x16`. | Supported (app, 2026-11-13) |
 | `0xB2200000` | USB PHY/pad configuration (hypothesis): before each USB start, `0x13010E90` enables clock ID `0x10`, sets pins 22/23 to function 1 and writes `0x47` to the low byte of `+0x0C`. | Supported (both USB start-up paths call it) |
 | `0xB5000000` | Unknown, possibly analog (ADC/charger): shut down together with pin 25 and clock ID `0x19` (`0x13028E48`). | Hypothesis |
-| `0xA0200000`, `0xA0208000` | Radio baseband (2.4 GHz / BLE) and its timer: many small status/control accessors in the SRAM code. | Hypothesis |
+| `0xA0200000`, `0xA0208000` | **SmartRF packet engine** (the vendor's 2.4 GHz link) and probably its timer. Used by the SmartRF code in both the keyboard and the dongle, not by the BLE controller. See [Radio](#radio-static-analysis-2026-11-14). | Supported (static) |
+| `0xB4000000` | **CEVA RivieraWaves BLE IP**: common registers at `+0x000` (interrupts, deep sleep, AES, timer targets, `SLOTCLK`, `ACTSCHCNTL` at `+0x100`), BLE core at `+0x800`. See [Radio](#radio-static-analysis-2026-11-14). | Strongly supported (register offsets) |
+| `0xB4020000` | Probably the BLE exchange memory (event table, control structures). | Hypothesis |
+| `0xB4030000`, `0xB4040000`, `0xB4060000` | Radio/RF front end, shared by BLE and SmartRF (both images use them). | Supported (static) |
 | `0xB0800000` | **Key-scan controller (`kscan`)**: configuration at `+0x04`–`+0x38`, enable bit 0 of `+0x28`, row status words from `+0x3C`, a second block at `+0x1004`–`+0x103C`. Interrupt 45. | Confirmed (app `kscan` driver) |
 | `0xB0900000`, `0xB0910000` | **Pinmux**, one word per pin (`+4·pin`, pins 0–44). `0xB0910000`: function in bits 2:0; value 4 selects an extended function, which is then in bits 7:0 of `0xB0900000`. Driver function codes ≥ 8 mean extended function (code − 8). | Confirmed (app pinmux function `0x1301091C`) |
 | `0xB2000000` | **USB device controller, Synopsys DWC2 (DesignWare HS OTG)**, core 4.30a. The driver uses DCTL `+0x804`, DSTS `+0x808`, PCGCCTL `+0xE00`, and compares GSNPSID `+0x40` with `0x4F54300A`–`0x4F54430A`. **One-way endpoints:** 1–6 IN only, 7–12 OUT only, 13–15 both (GHWCFG1). | Confirmed (app USB driver; registers read 2026-11-13) |
 | `0xB2100000` | USB wrapper/PHY control: `+4` is written `0x102`/`0x103` around suspend and resume | Supported; meaning unknown |
-| `0xB0300000`–`0xB0500000`, `0xB0A00000`–`0xB0B00000`, `0xB4000000`–`0xB4230000`, `0xF0000000` | Peripheral register blocks (frequent `lui` bases). Not yet identified. | Hypothesis |
+| `0xB0300000`–`0xB0500000`, `0xB0A00000`–`0xB0B00000`, `0xB4230000`, `0xF0000000` | Peripheral register blocks (frequent `lui` bases). Not yet identified. | Hypothesis |
 
 So the image is linked for two places at once: the first `hdr[0x1C]` bytes for SRAM at `0x30002000` (and `0x1000`/`0x2000`
 aliases), the rest for flash at `0x13002000`. Calls between the two use `auipc` with a `0x1D000000` distance.
@@ -455,6 +458,75 @@ the soft reset re-enumerates within 1 s, and boot mode 3 starts the ROM USB load
 - **`0xF0` confirmed from the host (2026-11-13 22:55):** a 64-byte output report `F0 00 …` on interface 1 (hidraw, no report
   ID) made fw 1.13 reset into the ROM USB loader (`a700:0002`) within a second. Before the reset the handler sends a 1-byte
   input report `0x80` and waits 10 ms (disassembly at `0x130273F8`). Tool: `tools/vendor-loader.py`.
+
+## Radio (static analysis, 2026-11-14)
+
+From fw 1.13 (Ghidra project `work/ghidra`), the dongle image 1.05 (a scan for `lui` constants), and public register
+headers of CEVA's RivieraWaves IP. Nothing was run on the keyboard. Function addresses are fw 1.13.
+
+**Everything is in the flash image.** The app calls only one mask-ROM routine (`0x4AC0`, from ten places), so the BLE controller and the SmartRF stack are code in the image, running on the main core. There is no
+separate radio core or ROM stack.
+
+**Three software parts:**
+
+| Part | Where (approximate) | Evidence |
+|---|---|---|
+| BLE host: Apache NimBLE ("Apus NimBLE") | flash, among others `0x13017000`–`0x1301C000` | NimBLE pool and function names in strings; open source, Apache 2.0 |
+| BLE controller (link layer), vendor or licensed code | flash `0x13032B36`–`0x13045000`, time-critical parts in SRAM `0x30004444`–`0x30004AA4` | The only code that uses the `0xB4000000` block; programs the exchange table (below) |
+| SmartRF 2.4 GHz stack (NationalChip, `subsys/wireless/smartrf/src/srf_*.c`, "/SmartRF/GX83xx") | flash `0x13030F6A`–`0x13032AE4`; link layer in SRAM `0x3000993A`–`0x3000A960` | Assert paths `srf_afh.c`, `srf_link_layer.c`, `srf_link_layer_device.c`, `srf_mac.c`, `srf_phy.c`, `srf_transport.c` |
+
+- **Controller ↔ host interface:** at start-up (`0x1301BD60`, task "gxble") the firmware registers two host callbacks
+  with the controller, `0x1301A562` ("_ble_controller_send_evt_2_host") and `0x13017ADA` ("…_send_acl_2_host"), and a
+  pool "gxbb_transport_pool". So the controller hands HCI events and ACL data to NimBLE through an internal HCI
+  transport. The same function sets the BLE address: a key-value item `def_mac_addr`, else one derived from a chip
+  value and a random number, stored on first use.
+- **"gxbb fmw":** the strings "rf version is incompatible with gxbb fmw, please update rf lib" and "gxbb fmw need rf
+  version min: …" (image offset `0x517B8`) have no code reference that Ghidra found. Their meaning is open.
+
+**The BLE hardware is a CEVA RivieraWaves BLE core (strongly supported).** The registers the controller uses at
+`0xB4000000` match the RivieraWaves 5.x register map at the same offsets (from headers in public vendor SDKs, e.g.
+Beken's BK7231N SDK): `INTCNTL1`/`INTSTAT1`/`INTACK1` `+0x18/0x1C/0x20`, `ACTFIFOSTAT` `+0x24`, deep-sleep control,
+status and clock corrections `+0x30/0x38/0x40/0x44`, `RADIOCNTL0/1` `+0x70/0x74`, the AES block `+0xB0`–`+0xC4`, the
+timer targets `TIMGENCNTL`…`HMICROSECTGT2` `+0xE0`–`+0xF4`, `SLOTCLK`/`FINETIMECNT` `+0xF8/0xFC` and `ACTSCHCNTL` `+0x100`;
+and in the BLE core block at `+0x800`: `RWBLECNTL`, `INTCNTL0`/`INTSTAT0`/`INTACK0`, `CURRENTRXDESCPTR`/`ETPTR`,
+`DIAGCNTL`, `RADIOCNTL0`–`3`, `RADIOPWRUPDN0`, `RADIOTXRXTIM0/1`, `RFTESTCNTL`.
+
+- `0x1304088C` programs an activity: it fills one of 16 entries (16 bytes each) of an event table with a 28-bit slot
+  clock (raw timestamp), a fine timestamp counted down from 624 (`0x270 − x`, half-µs within a 625 µs slot), a
+  control-structure pointer `(n · 0x74 + 0x158) / 4` (control structures of `0x74` bytes), a duration in half-slots or,
+  with bit 15, in slots (`/ 0x271`), and 5-bit priorities; then it writes `index | 0x80000000` to `0xB4000100`
+  (`ACTSCHCNTL`: start activity). This is the RivieraWaves exchange-table scheme.
+- The version registers (`IP_VERSION` `0xB4000004`, `BLE_VERSION` `0xB4000804`) would name the exact core version.
+  Reading them needs the user's approval, and probably the block's clock on (our firmware does not enable it).
+
+**SmartRF (the 2.4 GHz link to the dongle):**
+
+- Uses the `0xA0200000` block (registers up to `+0x19C`) and `0xA0208000`, plus the RF blocks `0xB4030000`/`0xB4040000`.
+  The dongle image uses the same blocks (`0xA0200000` 42 `lui`s, `0xB4030000` 19, `0xB4040000` 16, `0xB4060000` 5) and
+  `0xB4000000` only once; the keyboard uses `0xB4000000` 66 times. So `0xA0200000` belongs to SmartRF, `0xB4000000` to
+  BLE, and the RF blocks are shared.
+- PHY set-up (`srf_phy.c`, `0x13031A2E`) from a configuration in `.data` at `0x2000D53C` (fw 1.13 defaults: `4`,
+  `0x555555`, `2`, `0xC8`, `9`, `0x618`): `0x555555` goes to `0xA0200058` (it is BLE's CRC initial value for advertising
+  packets), field 3 (`2`) is probably the data rate in Mbit/s (the code computes `(rate + 63) / rate` µs, the time for 64
+  bits), `0xC8` goes to bits 23:8 of `0xA0200074`. It logs `tx_rampup_us`, `preamble_bytes`, `txen_sync_offset_us`.
+  Hypotheses, apart from the register writes.
+- Adaptive frequency hopping (`srf_afh.c`, `0x13030F6A`): a 5-byte channel map (up to 40 channels) and a hop increment of
+  5–16. Those are the parameters of BLE's channel selection algorithm #1, so SmartRF looks like a BLE-style link layer
+  with its own pairing (key-value item `/srf/pair_info`) and events (`SRF_EVENT_PAIR_START`, `…_CONNECTED`, …).
+- The dongle's strings name its chip "GX831x" ("GX831x KBD-MS-USB-Dongle") and its project `apps/RDM8312G4_C87`; it uses
+  the same peripheral bases as the keyboard (USB `0xB2000000`, pinmux, SPI flash `0xA1000000`, clocks), so it is
+  probably the same chip family. It has `srf_link_layer_host.c` where the keyboard has `srf_link_layer_device.c`.
+
+**What this means for open firmware (assessment):**
+
+- **BLE:** RMK needs a controller behind `bt-hci`. Options: (a) a new open link layer for a RivieraWaves core (large:
+  exchange table, control structures, descriptors, the radio set-up); (b) the vendor's controller as a binary blob behind
+  its internal HCI transport (not redistributable, and its interface is undocumented). Neither exists today.
+- **2.4 GHz:** the protocol is NationalChip's own, BLE-like. Talking to the stock dongle means reimplementing SmartRF's
+  link layer and pairing. The alternative is our own firmware on both sides: the dongle is probably a Sagitta-family chip
+  with the same USB loader path (to be verified; its update path in the web driver is `dongle-iap`).
+- **Either way** the RF set-up (the `0xB4030000`/`0xB4040000` register sequences, partly in the SRAM function
+  `0x30004AA4`, about 2.5 KB of code) has to be reproduced as register values.
 
 ## Key combinations (printed quick-start card)
 

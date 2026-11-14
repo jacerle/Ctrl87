@@ -773,7 +773,7 @@ Approved by the user, cable secured. Every flash went through the console's `loa
   `build-std` with `optimize_for_size` and `panic = immediate-abort` saved 14.5 KB, not enough. The user chose a small
   keymap-only store of our own (option A) over code in XIP (option B, later) or squeezing (option C).
 - **Flash driver** (`firmware/src/flash.rs`) and **keymap store** (`firmware/src/bin/rmk/store.rs`, M4 0.2), see
-  [firmware/README.md](../firmware/README.md#keymap-storage-m4-02). Partition: the last 32 KiB of the boot bank (user's
+  [firmware/README.md](../firmware/README.md#settings-storage-m4-04). Partition: the last 32 KiB of the boot bank (user's
   choice; bank A `0x70000`–`0x78000`). A `KeyAction` encodes to at most 10 bytes with postcard (`MaxSize`), so a full
   snapshot (at most 3.86 KB with the header) always fits into one sector; the default keymap takes 813 bytes.
 - **Console:** `flash` (JEDEC ID, status registers, controller registers, a write-enable/disable test), `keymap`,
@@ -879,6 +879,60 @@ which does not use the radio, so no link was expected. Nothing was sent to the d
 - The web driver selects `0xFF00`/1 collections for its own protocol and has a separate QMK path for `0xFF60`/`0x61`.
 - The dongle's hidraw nodes are root-only on this host.
 
+## 2026-11-14 (06:20–) – loop-rate comparison build, and RMK's own storage (M4 0.4, offline)
+
+The user was away; nothing was sent to the keyboard.
+
+- **All-SRAM build:** `tools/build-firmware.sh rmk --all-sram` (`CTRL87_ALL_SRAM=1` in `build.rs`, empty
+  `link/sram/xip-sections.x`, version suffix ", all SRAM"). M4 0.3 links that way: SRAM code 109 KB, 10 KB of stack left
+  at the emulated start-up. The normal 0.3 build is still byte-identical to the image on the keyboard (`0ba0bce3…a435`).
+  Both images are kept in `work/fwbuild/` for a measurement of the loop rate with `info` (0.3 from XIP: about 27300
+  passes/s).
+- **RMK 0.9 storage, read in its source:** sequential-storage map with one item per key and setting, uncached (every
+  lookup scans all items); at start-up `Storage::new` erases the whole range and writes the defaults unless an item
+  `StorageConfig` with `enable` and the current `BUILD_HASH` exists. RMK 0.9's `build.rs` computes `BUILD_HASH` from
+  `git rev-parse` (here "unknown") and the current time, so the storage is reset whenever the `rmk` crate is recompiled
+  from scratch; RMK's main branch now hashes its commit and features instead. A read error at start-up erases the storage;
+  `reboot_keyboard` does nothing on RISC-V (so VIA's EEPROM reset erases without a reboot). Vial's bulk keymap write uses
+  `try_send` on the 4-entry flash queue and drops changes when it is full; single-key changes wait.
+- **M4 0.4:** RMK's storage on the 32 KiB partition through `store::Partition` (`NorFlash`: read 1, write 4, erase 4 KiB);
+  a keymap record of 0.2/0.3 becomes the default keymap for a new storage (migration, once). Console: `keymap` (partition,
+  migration, flash operations at start-up and since, errors, keymap CRC) and `keymap reset`; `keymap save` is gone.
+  XIP patterns for sequential-storage, `rmk::storage`, our adapter and the keymap loading; the storage task is polled
+  through `xip::Cold`. SRAM code 84.6 KB (0.3: 83.5 KB), XIP 58 KB (33 KB); emulated stack margin 24.7 KB (35.8 KB).
+- **Emulator (each build):** erased flash: 8 sectors erased, 1161 writes, about 62000 reads, no error, about 6.5 KB used;
+  second start: no erase or write, about 22000 reads, the same keymap CRC; a test keymap record (sequence 7) with a
+  half-programmed header after it: migrated, the new storage holds that keymap (CRC of the record payload); a start on
+  the migrated flash reads it back without writing.
+- **Cached reads:** the adapter reads through the data cache without invalidating each line (`flash::read_cached`). All
+  partition writes go through `erase_sector`/`program`, whose read-back invalidates and reloads the written lines, and the
+  partition is invalidated once at start-up. A review found that their error paths (a timeout after the command
+  started, a read-back mismatch) returned before the whole range was reloaded; they now invalidate the range on any
+  error. Without this, every small read would cost a line fill (about 7 µs, measured
+  with 0.3), about 0.15 s per start. The emulator does not model the cache; this rests on the reasoning above and needs
+  the keyboard test (the keymap CRC and Vial changes after a replug).
+- Not on the keyboard yet.
+
+## 2026-11-14 (07:00–) – radio, static analysis (fw 1.13 and dongle 1.05)
+
+Offline only. Details in [hardware.md](hardware.md#radio-static-analysis-2026-11-14).
+
+- Only one mask-ROM routine is called by the app (`0x4AC0`); the BLE controller and SmartRF are code in the image.
+- Register blocks by user: `0xB4000000` only by the BLE controller (66 `lui`s in the keyboard, 1 in the dongle);
+  `0xA0200000`/`0xA0208000` by SmartRF (both images); `0xB4030000`/`0xB4040000`/`0xB4060000` by both (`C87PeriphRefs`
+  over `0x80000000`+, and a `lui` scan of the dongle image).
+- **`0xB4000000` is a CEVA RivieraWaves BLE core:** every offset the controller uses matches the RivieraWaves 5.x IP and
+  BLE-core register maps in public vendor SDK headers (`ACTSCHCNTL` `+0x100`, timer targets `+0xE0`–`+0xF4`, AES
+  `+0xB0`–`+0xC4`, BLE core at `+0x800`, …); `0x1304088C` fills a 16-entry exchange table (625 µs slots, half-µs fine
+  timestamps, `0x74`-byte control structures) and starts the activity through `+0x100`.
+- The controller hands HCI events and ACL data to NimBLE through two callbacks registered in `0x1301BD60` ("gxble").
+- SmartRF PHY defaults (`.data` `0x2000D53C`): `0x555555` to `0xA0200058` (BLE's advertising CRC initial value), a data
+  rate of probably 2 Mbit/s; AFH with a 5-byte channel map and a hop increment of 5–16 (BLE channel selection #1
+  parameters). The dongle has `srf_link_layer_host.c`, the keyboard `srf_link_layer_device.c`; the dongle's chip is
+  "GX831x" (`apps/RDM8312G4_C87`) with the keyboard's peripheral bases.
+- Assessment: no open path to BLE without a new RivieraWaves link layer or the vendor blob; 2.4 GHz needs either a
+  SmartRF-compatible link layer or our own firmware on the dongle too.
+
 ## Open questions
 
 Highest priority first:
@@ -887,8 +941,9 @@ Highest priority first:
    (RMK 0.9 with Vial) runs on the keyboard** (2026-11-14), with remote wake-up, the Esc loader entry and Vial editing
    tested, and it works in the PC's BIOS/UEFI set-up. Still to test: the full-speed fallback (needs a USB 1.1 hub), and whether the battery charges under our
    firmware. **M4 0.2 stores the keymap in flash** (2026-11-14 01:18; a Vial change survived a replug), and **M4 0.3 runs
-   its event and start-up code from XIP** (01:56); the stack margin went from about 5 KB to 34 KB. Next: RMK's own
-   storage (stage 2), and a loop-rate comparison with an all-SRAM build. Open: whether boot mode survives `RST`; what powers the SoC in
+   its event and start-up code from XIP** (01:56); the stack margin went from about 5 KB to 34 KB. **Ready to test on
+   the keyboard:** M4 0.4 (RMK's own storage, emulator-tested), and the loop-rate comparison (0.3 all-SRAM image). Open
+   for RMK 0.9: the storage reset whenever its `BUILD_HASH` changes. Open: whether boot mode survives `RST`; what powers the SoC in
    each position of the power switch (a replug restarted it on 2026-11-13 and 2026-11-14).
 2. **Key matrix, the rest:** the `kscan` register layout; whether row 6 and key indices 112–114 are used; the unit of the
    vendor's time function `0x30006EF4` (the debounce tick). The vendor functions in layer 1 (`0x50` entries) are not decoded.
@@ -905,4 +960,7 @@ Highest priority first:
    - Tilt mechanism: end-stop switches, a position sensor, or motor current sensing? The vendor runs the motor only while a
      button is held and has no time limit in that handler.
    - The display driver and bus, the per-key LED type, and how the Esc LED is driven.
-   - Radio: can BLE and 2.4 GHz be driven without the vendor's proprietary stacks?
+   - Radio: can BLE and 2.4 GHz be driven without the vendor's proprietary stacks? (2026-11-14: BLE is a RivieraWaves
+     core with the vendor's controller in the image; SmartRF is a BLE-like link of NationalChip's own. Next: the
+     RivieraWaves version registers (`0xB4000004`, `0xB4000804`, needs approval), the RF set-up sequence, and whether
+     the dongle can be flashed like the keyboard.)
