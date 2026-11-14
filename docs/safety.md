@@ -33,6 +33,32 @@ restored from the backup, both verified. Every write still needs the user's appr
 Keep copies of `work/xloader/flash-1.bin` outside the repo (it contains vendor code, so it must not be committed). A copy is in
 `~/Documents/ctrl87-backup/` on the Linux host.
 
+### Flash writes by our own firmware (M4 0.2 on)
+
+The RMK build saves Vial keymap changes in flash itself ([firmware/README.md](../firmware/README.md#settings-storage-m4-04);
+on the keyboard since 2026-11-14 01:18, first write by our firmware at 01:19, a Vial change survived a replug). From
+M4 0.3 on, most of this code runs from flash, but the commands themselves run from SRAM and block until the flash is
+idle (`tools/check-xip.py`); if 0.3 fails to start, Esc at start-up still reaches the ROM loader, because that check runs
+from SRAM before any code in flash. From M4 0.4 on, RMK's own storage (sequential-storage) writes the same partition
+through the same driver ([firmware/README.md](../firmware/README.md#settings-storage-m4-04)): at its first start it erases
+all 8 sectors and writes about 1160 small items (tested in the emulator only, not yet on the keyboard).
+The driver (`firmware/src/flash.rs`) limits the risk:
+
+- It erases and programs only inside a 32 KiB partition at the end of the bank it was booted from: `0x70000`–`0x78000` for
+  bank A, `0xE6000`–`0xEE000` for bank B (both erased in the backup). The bank offset comes from the header word the
+  bootloader sets (`0x38`); any value other than `0x2000` or `0x78000` disables writing. The bootloader, `BENV`, the other
+  bank and the vendor settings (`0xEE000`+) are outside every range it accepts.
+- It sends only these opcodes: `9F`, `05`, `35`, `15` (reads), `06`/`04` (write enable/disable), `20` (4 KiB sector erase),
+  `02` (page program). No status-register write (`01`), block or chip erase.
+- Every erase and program is read back through the XIP window and compared.
+- `tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000` also erases the bank A partition (it is
+  erased in the backup), so the way back to vendor 1.13 is unchanged. `keymap reset` on the console erases the partition
+  from our firmware.
+- An image of M4 0.3 or older after 0.4 finds no keymap record in RMK's storage and starts with the default keymap; its
+  first save erases one sector of RMK's storage. Going forward to 0.4 again is not handled cleanly (RMK may still find
+  parts of its old storage), so run `keymap reset` on 0.4 after such a round trip. Nothing outside the partition is
+  affected either way.
+
 ### What we know
 
 - Official firmware 1.13 is downloadable from the vendor and hash-checked (see [firmware-image.md](firmware-image.md)).

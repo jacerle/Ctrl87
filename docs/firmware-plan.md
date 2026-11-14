@@ -43,6 +43,58 @@ image, so the bootloader copies everything and the code never depends on XIP or 
 | SRAM end | `0x20028000` (vendor `sp` = `0x20027F00`) | Confirmed 2026-11-14; 152 KiB above the bootloader, plus its 8 KiB below `0x20002000` once it has jumped to us |
 | Flash XIP | `0x13002000` = bank A, raw | In bank A the vendor remap is the identity, so code linked for `0x13002000` would also run without the remap, if the image grows |
 
+## Code in XIP (stage 1, M4 0.3, 2026-11-14)
+
+The RMK build no longer fits into SRAM with room to grow (M4 0.2 left about 5 KB of stack), so part of its code runs in
+place from flash, as the vendor's does. Stage 1 moves only code that runs on events or once at start-up; the polling
+loop's hot code stays in SRAM.
+
+- **Image:** the SRAM part as before (the bootloader copies the header and this part, `hdr[0x1C]`), then the XIP part at
+  the fixed image offset `0x28000`, which runs at `0x1302A000` (flash `0x2A000` in bank A). It may grow up to the keymap
+  partition at flash `0x70000` (`link.x` asserts both limits). `abin.py wrap --copy-end` sets the copy length.
+- **What goes there:** `firmware/link/<app>/xip-sections.x` lists input-section patterns per binary (v0-mangled names).
+  For M4 0.3: everything after `xip::early_start` in `main` (the session start-up and the `block_on` loop), the Vial
+  protocol, the keymap store except its polling task, postcard/serde, the USB descriptor builder and the console
+  commands (polled through `xip::Cold`, a future whose `poll` is a function of its own in `.xip.text.cold`). About
+  33 KB. The session itself (scan, RMK, USB driver, console task, store polling) is polled through `xip::Hot`, whose
+  `poll` sits in `.sram.text.hot`, so its state machine is not inlined into `main_xip`. M3 has only its console commands
+  (through `xip::Cold`) and the 1 KiB cache probe in XIP, about 9 KB.
+- **What must stay in SRAM:** the start-up up to the Esc check and the XIP check (`xip::early_start`), the trap handler,
+  the clock switch, the soft reset, and every function that reconfigures the SPI controller or waits for a busy flash
+  (`flash::command_read`, `command_write`, `erase_sector`, `program`). Flash writes therefore block: the keyboard does not
+  scan during an erase (tens of ms) or a page program (a few ms). If an erase or program fails part-way (a timeout), the
+  driver still waits from SRAM until the flash is idle before it returns, and resets the chip if that does not happen
+  within 10 s. `tools/check-xip.py` checks the call graph from these roots in every build and fails if one reaches XIP
+  code or an indirect call it cannot resolve, or if `xip::Hot`'s poll is missing or in XIP.
+- **Bank A only:** the XIP code is linked for bank A with the vendor's remap unit off. `early_start` compares the `ABIN`
+  header seen through the XIP window with the SRAM copy and checks the boot bank; if either differs, it reboots into the
+  ROM loader before anything runs from XIP.
+- **Result:** SRAM code 114 KB → 84 KB. On the keyboard (2026-11-14 01:56) 0.3 boots, loads the stored keymap, saves
+  Vial changes (including a sector erase), and leaves 34 KB of stack unused after a Vial session (0.2: 5 KB). A miss in
+  XIP costs about 7.5 µs per 32-byte line; the polling loop runs at about 27300 passes/s
+  ([hardware.md](hardware.md#executing-from-the-xip-window-measured-2026-11-14-m4-03)).
+- **Next stages:** RMK's own storage (stage 2, below), then more code as needed, guided by the measurements. Retiming the
+  flash clock like the vendor (clock ID 6 on the PLL) would make misses cheaper.
+- **Loop-rate comparison:** `tools/build-firmware.sh rmk --all-sram` links the same code without the XIP patterns
+  (`firmware/link/sram/xip-sections.x`); its `info` loop rate against the XIP build's shows what XIP costs on every pass.
+  M4 0.3 fits that way with about 10 KB of stack at start-up (emulated); the images are kept as
+  `work/fwbuild/ctrl87-rmk-0.3-sram-abin.bin` (SHA-256 `2cd40aa4…a0e0`) and `ctrl87-rmk-0.3-abin.bin` (`0ba0bce3…a435`,
+  the image on the keyboard until 0.4). **Measured 2026-11-14:** all-SRAM 28180–28540 passes/s, XIP 27340: XIP costs
+  about 3 % (about 200 cycles per pass). 0.4 does not fit into SRAM without XIP.
+
+## Code in XIP (stage 2: RMK's storage, M4 0.4, 2026-11-14)
+
+- RMK's `storage` feature on the same 32 KiB partition through a `NorFlash` adapter (`store::Partition`) over the
+  blocking SRAM flash commands; details in [firmware/README.md](../firmware/README.md#settings-storage-m4-04).
+- In XIP: the adapter, RMK's storage module and keymap loading, sequential-storage (patterns in
+  `firmware/link/rmk/xip-sections.x`). The storage task is polled through `xip::Cold`, so the only XIP code on every pass
+  is its idle check.
+- **Sizes:** SRAM code 84.6 KB (0.3: 83.5 KB), XIP 58 KB (0.3: 33 KB); the emulated start-up leaves 24.7 KB of stack
+  unused (0.3: 35.8 KB).
+- **On the keyboard since 2026-11-14 08:23:** first start 2955 ms (8 erases, 1161 writes), normal start 236 ms (21912
+  cached reads), no pause noticed while editing in Vial, 24196 bytes of stack never used after a Vial session, 29670
+  passes/s.
+
 ## Hardware bring-up sequence (from the vendor code)
 
 1. **CPU**: set `mstatus.FS` (the vendor enables the FPU), set the T-Head CSR `0x7E1` bit 2 like the vendor, set `mtvec`
@@ -100,7 +152,7 @@ Each step is one image in bank A, written in the ROM loader after the user's app
 | M1b | The vendor's clock sequence to 160 MHz (PMU voltage first), then high speed. **Done 2026-11-13** (`hs` console command of the M2 diag build) | The kernel log shows a high-speed device | `RST`; restore bank A |
 | M2 | Matrix scan by GPIO polling, both diode directions. **Done 2026-11-13:** columns drive, rows read, pull-ups (pad mode 3) | Keys produce reports; the log tells which direction works | Restore bank A |
 | M3 | Full keymap layer 0 from [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13), Fn layer, NKRO and media keys, 160 MHz + high speed at start-up. **Done 2026-11-13** (0.2, [firmware/README.md](../firmware/README.md#behaviour-of-m3)) | Usable as a daily keyboard over USB | Restore bank A |
-| M4 | RMK on top (if M1–M3 were done outside RMK). **0.1 runs on the keyboard since 2026-11-14:** RMK 0.9 with Vial, M3's scan and console ([firmware/README.md](../firmware/README.md#behaviour-of-m4-rmk)). Missing: flash storage for Vial changes, NKRO (not in RMK 0.9) | Vial or RMK configuration works | Restore bank A |
+| M4 | RMK on top (if M1–M3 were done outside RMK). **0.1 runs on the keyboard since 2026-11-14:** RMK 0.9 with Vial, M3's scan and console ([firmware/README.md](../firmware/README.md#behaviour-of-m4-rmk)). **0.2** (on the keyboard since 2026-11-14) stores the keymap in flash; RMK's own storage does not fit into SRAM. **0.3** (on the keyboard since 2026-11-14 01:56) runs its event and start-up code from flash ([code in XIP](#code-in-xip-stage-1-m4-03-2026-11-14)). **0.4** (built 2026-11-14, emulator only) uses RMK's own storage for all Vial settings ([stage 2](#code-in-xip-stage-2-rmks-storage-m4-04-2026-11-14)). Missing: NKRO (not in RMK 0.9) | Vial or RMK configuration works | Restore bank A |
 
 M0 has no positive signal of its own; it mainly proves the boot contract with our own linker layout. It can be merged
 into M1.
@@ -122,9 +174,16 @@ into bank A, so bank B (vendor 1.13) boots.
    vendor uses DMA). Non-DMA mode works (M1–M3). Version 0.4.0 needs three fixes that upstream made later (OUT re-arm, IN
    transfers stopped on a bus reset, control stages ended on a bus reset); `firmware/src/usb.rs` back-ports them until a
    release has them.
-5. Where our firmware may store settings later without touching the vendor records at `0xEE000`–`0xFD000`.
+5. ~~Where our firmware may store settings without touching the vendor records at `0xEE000`–`0xFD000`.~~ In the last
+   32 KiB of its own bank (`0x70000`–`0x78000` for bank A), erased in the vendor layout (M4 0.2, 2026-11-14). The only free
+   space outside both banks and the vendor settings is `0xFE000`–`0x100000` (2 sectors): too small for RMK's storage
+   (about 7 KiB of keymap items plus a free sector), and a bank-local partition goes away with the bank's image. M4 0.4
+   puts RMK's storage on the same 32 KiB (about 6.5 KB used with the defaults).
 6. ~~A flash loop without the clip.~~ Done 2026-11-13 (from the vendor firmware too, with its HID command `0xF0` through
    `tools/vendor-loader.py`): our firmware's `loader` command (boot mode 3) plus stage 2's
    `download` and `reboot` replace both `JP1` steps. Every image we flash must keep a way into the loader (the `loader`
    command or an equivalent), or the next change needs `JP1` again.
 7. The DWC2 core has one-way endpoints (1–6 IN, 7–12 OUT). Any USB stack, including RMK's, must pick endpoint numbers to match.
+8. **SRAM is the limit.** M4 0.2 used about 125 KB of the 152 KiB above the bootloader. Stage 1 of code in XIP (M4 0.3,
+   [above](#code-in-xip-stage-1-m4-03-2026-11-14)) moves about 33 KB of event and start-up code to flash; RMK's own
+   storage, lighting, the display or wireless can follow the same way.

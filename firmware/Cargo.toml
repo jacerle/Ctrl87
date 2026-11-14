@@ -26,7 +26,7 @@ test = false
 bench = false
 
 [features]
-rmk = ["dep:rmk", "dep:static_cell", "dep:xz2"]
+rmk = ["dep:rmk", "dep:postcard", "dep:static_cell", "dep:xz2", "dep:embedded-storage-async"]
 
 [dependencies]
 critical-section = { version = "1.2.0", features = ["restore-state-bool"] }
@@ -35,7 +35,9 @@ embassy-time-driver = "0.2.2"
 embassy-usb = "0.6.0"
 embassy-usb-synopsys-otg = "0.4.0"
 usbd-hid = "0.10.2"
-rmk = { version = "0.9.0", default-features = false, features = ["vial", "host_lock"], optional = true }
+rmk = { version = "0.9.0", default-features = false, features = ["vial", "host_lock", "storage"], optional = true }
+embedded-storage-async = { version = "0.4", optional = true }
+postcard = { version = "1", default-features = false, features = ["experimental-derive"], optional = true }
 static_cell = { version = "2", optional = true }
 
 [build-dependencies]

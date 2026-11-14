@@ -1,43 +1,100 @@
 #!/usr/bin/env bash
 # Build one of the open firmware applications and wrap it into an ABIN image for bank A (docs/firmware-plan.md).
-#   tools/build-firmware.sh [m3|rmk]       # default m3 -> work/fwbuild/ctrl87-<app>-abin.bin
-# Runs cargo and objcopy in the podman container of tools/rust-env.sh, then tools/abin.py on the host. If the flash
+#   tools/build-firmware.sh [m3|rmk] [--all-sram]   # default m3 -> work/fwbuild/ctrl87-<app>[-sram]-abin.bin
+# --all-sram links without the app's XIP patterns (link/sram), to compare the polling loop rate with the XIP build.
+# Runs cargo and objcopy in the podman container of tools/rust-env.sh, then tools/check-xip.py (the code that must stay
+# in SRAM does not reach the XIP part) and tools/abin.py on the host. If the flash
 # backup work/xloader/flash-1.bin exists, it also checks that the bootloader would boot the image from bank A, and with
-# a venv that has unicorn (work/venv), it runs tools/emu-firmware.py as a smoke test (trace in work/fwbuild/emu-<app>.txt).
+# a venv that has unicorn (work/venv), it runs tools/emu-firmware.py as a smoke test (trace in work/fwbuild/emu-<app>.txt);
+# for rmk it also checks RMK's storage in the emulated flash: set-up, reading back, and the migration of a keymap
+# record of M4 0.2/0.3.
 set -euo pipefail
 
 app="${1:-m3}"
 case "$app" in
   m3) features=""; profile=release ;;
   rmk) features="--features rmk"; profile=release-rmk ;;
-  *) echo "usage: $0 [m3|rmk]" >&2; exit 2 ;;
+  *) echo "usage: $0 [m3|rmk] [--all-sram]" >&2; exit 2 ;;
+esac
+all_sram=0
+case "${2:-}" in
+  "") ;;
+  --all-sram) all_sram=1 ;;
+  *) echo "usage: $0 [m3|rmk] [--all-sram]" >&2; exit 2 ;;
 esac
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="$root/work/fwbuild"
 mkdir -p "$out"
-name="ctrl87-$app"
-elf=target/riscv32imafc-unknown-none-elf/$profile/$name
+bin="ctrl87-$app"
+name="$bin"
+[[ $all_sram == 1 ]] && name="$bin-sram"
+elf=target/riscv32imafc-unknown-none-elf/$profile/$bin
 
 "$root/tools/rust-env.sh" bash -ec "
-  cargo build --profile $profile --bin $name $features
-  llvm-objcopy -O binary -j .text -j .rodata -j .data $elf /src/work/fwbuild/$name.bin
+  CTRL87_ALL_SRAM=$all_sram cargo build --profile $profile --bin $bin $features
+  llvm-objcopy -O binary -j .text -j .rodata -j .data -j .xip $elf /src/work/fwbuild/$name.bin
+  llvm-nm $elf | awk '\$3 == \"_image_end_load\" { print \$1 }' > /src/work/fwbuild/$name.copy_end
+  llvm-nm -S -C -n --defined-only $elf > /src/work/fwbuild/$name.nm
   llvm-nm $elf | awk '\$3 == \"_entry\" { print \$1 }' > /src/work/fwbuild/$name.entry
   llvm-nm $elf | awk '\$3 == \"_trap\" { print \$1 }' > /src/work/fwbuild/$name.trap
   llvm-nm $elf | awk '\$3 == \"__bss_end\" { print \$1 }' > /src/work/fwbuild/$name.bss_end
-  llvm-size -A $elf | awk '\$1 ~ /^\\.(text|rodata|data|bss)\$/ { printf \"%s %d  \", \$1, \$2 } END { print \"\" }'
+  llvm-size -A $elf | awk '\$1 ~ /^\\.(xip|text|rodata|data|bss)\$/ { printf \"%s %d  \", \$1, \$2 } END { print \"\" }'
   llvm-objdump -d --no-show-raw-insn $elf > /src/work/fwbuild/$name.asm
 "
 
 # The code is linked for the 0x3000 view of SRAM; the bootloader enters through the 0x1000 view.
 entry=$(printf '0x%08x' $((0x$(cat "$out/$name.entry") - 0x20000000)))
-python3 "$root/tools/abin.py" wrap "$out/$name.bin" "$out/$name-abin.bin" --entry "$entry" --boot-ver 2
+require=()
+[[ "$app" == rmk ]] && require=(--require "<ctrl87_fw::xip::Hot<.*> as core::future::future::Future>::poll")
+python3 "$root/tools/check-xip.py" "$out/$name.asm" "$out/$name.nm" "${require[@]}"
+python3 "$root/tools/abin.py" wrap "$out/$name.bin" "$out/$name-abin.bin" --entry "$entry" --boot-ver 2 \
+  --copy-end "0x$(cat "$out/$name.copy_end")"
 if [[ -f "$root/work/xloader/flash-1.bin" ]]; then
   python3 "$root/tools/abin.py" select "$root/work/xloader/flash-1.bin" --bank-a "$out/$name-abin.bin"
 fi
 if [[ -x "$root/work/venv/bin/python" ]] && "$root/work/venv/bin/python" -c 'import unicorn' 2>/dev/null; then
   "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")" \
-    --bss-end "0x$(cat "$out/$name.bss_end")" > "$out/emu-$app.txt" || { tail -40 "$out/emu-$app.txt"; echo "emulator smoke test FAILED" >&2; exit 1; }
-  tail -2 "$out/emu-$app.txt"
+    --bss-end "0x$(cat "$out/$name.bss_end")" --max-insns 400000000 --log --flash-out "$out/emu-flash.bin" > "$out/emu-$app.txt" || { tail -40 "$out/emu-$app.txt"; echo "emulator smoke test FAILED" >&2; exit 1; }
+  grep -E "^deepest|settled" "$out/emu-$app.txt"
+  if [[ "$app" == rmk ]]; then
+    emu=("$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")"
+      --log --max-insns 400000000)
+    crc() { grep -o "storage: .*" "$1" | grep -o "keymap crc [0-9a-f]*" | cut -d' ' -f3; }
+    fail() { tail -20 "$@"; echo "emulated storage test FAILED" >&2; exit 1; }
+    # The smoke test above started from an erased flash: RMK set up its storage there.
+    grep -q "log: storage: 8 sectors erased, [0-9]* writes, [0-9]* reads, 0 errors" "$out/emu-$app.txt" || fail "$out/emu-$app.txt"
+    defaults=$(crc "$out/emu-$app.txt")
+    # A second start reads the storage back: no erase, no write, the same keymap.
+    "${emu[@]}" --flash "$out/emu-flash.bin" > "$out/emu-$app-load.txt" &&
+      grep -q "log: storage: 0 sectors erased, 0 writes, [0-9]* reads, 0 errors.*keymap crc $defaults" "$out/emu-$app-load.txt" ||
+      fail "$out/emu-$app-load.txt"
+    # Migration: a keymap record of M4 0.2/0.3 (a test keymap, sequence 7), followed by a half-programmed header
+    # (magic intact, length too large), which must be skipped. RMK's new storage must hold the record's keymap.
+    legacy=$(python3 - "$out/emu-flash-legacy.bin" <<'PY'
+import struct, sys, zlib
+b = bytearray(b"\xff" * 0x100000)
+payload = bytearray()
+for layer in range(4):
+    for key in range(6 * 16):
+        payload += bytes([2, 1, 0, 0x04 + key % 0x60]) if layer == 0 else b"\x01"  # Single(Key(Hid)), Transparent
+h = struct.pack("<4sI4BHH", b"C87K", 7, 4, 6, 16, 1, len(payload), 0)
+rec = h + struct.pack("<I", zlib.crc32(h + payload)) + payload
+b[0x70000:0x70000 + len(rec)] = rec
+struct.pack_into("<4sI4BHH", b, 0x70000 + (len(rec) + 3) // 4 * 4, b"C87K", 8, 4, 6, 16, 1, 0xFE0, 0)
+open(sys.argv[1], "wb").write(b)
+print("%08x" % zlib.crc32(payload))
+PY
+)
+    "${emu[@]}" --flash "$out/emu-flash-legacy.bin" --flash-out "$out/emu-flash-migrated.bin" > "$out/emu-$app-migrate.txt" &&
+      grep -q "log: keymap: migrating record 7 " "$out/emu-$app-migrate.txt" &&
+      grep -q "log: storage: 8 sectors erased, [0-9]* writes, [0-9]* reads, 0 errors.*keymap crc $legacy" "$out/emu-$app-migrate.txt" &&
+      [[ "$legacy" != "$defaults" ]] || fail "$out/emu-$app-migrate.txt"
+    "${emu[@]}" --flash "$out/emu-flash-migrated.bin" > "$out/emu-$app-migrated.txt" &&
+      ! grep -q "migrating" "$out/emu-$app-migrated.txt" &&
+      grep -q "log: storage: 0 sectors erased, 0 writes, [0-9]* reads, 0 errors.*keymap crc $legacy" "$out/emu-$app-migrated.txt" ||
+      fail "$out/emu-$app-migrated.txt"
+    echo "emulated storage: set up and read back (keymap crc $defaults); migrated a legacy record (crc $legacy), skipped a bad header"
+  fi
 fi
 sha256sum "$out/$name-abin.bin"

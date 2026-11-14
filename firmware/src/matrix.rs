@@ -56,9 +56,9 @@ fn row_mask(inputs: u64) -> u8 {
     ROW_PINS.iter().enumerate().fold(0, |m, (i, &p)| m | (((inputs >> p) & 1) as u8) << i)
 }
 
-/// Make every matrix line a pulled-up GPIO input, preset the columns' output level to low, and check that the rows
-/// idle high. Appends to `log`.
-pub fn init(log: &mut Line) {
+/// Make every matrix line a pulled-up GPIO input, preset the columns' output level to low, and record the rows' idle
+/// levels (see `describe`). Part of the start-up that runs before anything in XIP, so it does not format text.
+pub fn init() {
     soc::clock_on(soc::CLK_PAD);
     for pin in ROW_PINS.into_iter().chain(COL_PINS) {
         soc::gpio_make_input(pin);
@@ -70,9 +70,14 @@ pub fn init(log: &mut Line) {
     }
     rt::delay_us(500);
     let idle = row_mask(soc::gpio_inputs());
+    critical_section::with(|cs| MATRIX.borrow_ref_mut(cs).idle_rows = idle);
+}
+
+/// Append the idle row levels found by `init` to `log`.
+pub fn describe(log: &mut Line) {
+    let idle = critical_section::with(|cs| MATRIX.borrow_ref(cs).idle_rows);
     let all = (1u8 << ROWS) - 1;
     let _ = write!(log, "matrix: rows idle {idle:#04x}{}", if idle == all { "" } else { " (expected 0x7f: a row is held low)" });
-    critical_section::with(|cs| MATRIX.borrow_ref_mut(cs).idle_rows = idle);
 }
 
 /// Drive each column low in turn and return, per column, the rows that followed it (bit set = key closed).

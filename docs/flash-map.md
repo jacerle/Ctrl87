@@ -11,16 +11,20 @@ flash offsets. The CPU sees raw flash at `0x13000000` + offset; the app remaps i
 |---|---|---|---|
 | `0x00000`–`0x01000` | 4 KiB | **Bootloader**, magic `BINH`. The mask ROM loads it into SRAM. It boots the valid `ABIN` bank with the higher `bin_boot_ver` (see below). | Confirmed (flash dump and disassembly, 2026-11-13) |
 | `0x01000`–`0x02000` | 4 KiB | **`bootenv`**, magic `BENV`, version 1. Bank A `0x2000`, bank B `0x78000`. CRC-32 at `0x1FFC`. | Confirmed (dump, disassembly) |
-| `0x02000`–`0x51DD0` | ~320 KiB | **Bank A**: factory firmware (`ABIN`, built 2026-06-16, `bin_boot_ver` 0). | Confirmed (dump) |
+| `0x02000`–`0x51DD0` | ~320 KiB | **Bank A**: factory firmware (`ABIN`, built 2026-06-16, `bin_boot_ver` 0). Our images go here too: from M4 0.3 an SRAM part from `0x2000` and an XIP part from `0x2A000` (image offset `0x28000`, running at `0x1302A000`), which may reach up to `0x70000`. | Confirmed (dump) |
 | `0x51DD0`–`0x78000` | | Erased | Confirmed (dump) |
+| `0x70000`–`0x78000` | 32 KiB | Inside bank A, after any image: **our firmware's settings storage** when it runs from bank A (keymap records in M4 0.2/0.3, RMK's storage from 0.4 on, see [firmware/README.md](../firmware/README.md#settings-storage-m4-04)) | Our choice; in use since 2026-11-14 |
 | `0x78000`–`0xC99A4` | ~327 KiB | **Bank B**: firmware 1.13 (`ABIN`, payload identical to the vendor file, `bin_boot_ver` 1, active) | Confirmed (dump) |
 | `0xC99A4`–`0xEE000` | | Erased | Confirmed (dump) |
+| `0xE6000`–`0xEE000` | 32 KiB | Inside bank B: our firmware's keymap store if it ever runs from bank B (the last 32 KiB of the boot bank) | Our choice (2026-11-14) |
 | `0xEE000`–`0xF0000` | 8 KiB | **EasyFlash KV store** (settings/NVS), RAM-cached at `0x20018D00` | Confirmed (`ef_port_load`/`sync`, address `0xEE000`, cache size `0x2000`) |
 | `0xF0000`–`0xFD000` | 13 × 4 KiB | **Settings records, one sector per record type**, see below. | Confirmed (loader `0x13024AD6`, dump) |
 | `0xFA000` | 0x400 | Config block, magic `AA 55` (older note; the sector is erased in the 2026-11-13 dump) | Weak |
 | `0xFD000` | 0x180 records | Lighting / profile config | Strong |
+| `0xFE000`–`0x100000` | 8 KiB | Erased in the dump; no flash-offset constant in 1.13 points there (`lui` survey, 2026-11-14) | Probably unused |
 
-Flash total size is at least `0x100000` (1 MiB). The JEDEC ID has not been read yet.
+The flash is a Puya P25Q80L, **1 MiB** (JEDEC ID `85 60 14`, read by our `flash` console command on 2026-11-14; the vendor's
+part table lists it as `p25q80l`, size `0x100000`).
 
 ### Settings records `0xF0000`–`0xFD000` (fw 1.13, confirmed 2026-11-13)
 

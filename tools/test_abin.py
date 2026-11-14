@@ -69,6 +69,15 @@ class AbinTest(unittest.TestCase):
         self.assertEqual((abin.word(img, 0x14), abin.word(img, 0x18), abin.word(img, 0x20)), (0x10002040, 0, 0x10002000))
         self.assertEqual(abin.select(make_flash(img, make_abin(self.payload, 1)))[0], "A")
 
+    def test_wrap_copies_only_the_sram_part(self):
+        payload = b"\x13\x00\x00\x00" * 8 + b"\0" * 0x28000 + b"\x01" * 0x20  # SRAM part, gap, XIP part
+        img = abin.wrap(payload, 0x10002040, 0x10002000, 2, 0x1000, copy_end=0x10002059)
+        self.assertEqual(abin.check_abin(img), [])
+        self.assertEqual(abin.word(img, 0x1C), 0x60)  # header + SRAM part, rounded up to 16
+        self.assertEqual(abin.word(img, 0x0C), len(payload))
+        with self.assertRaises(ValueError):
+            abin.wrap(payload, 0x10002040, 0x10002000, 2, 0, copy_end=0x10002000)
+
     def test_wrap_rejects_bad_entry_and_oversize(self):
         with self.assertRaises(ValueError):
             abin.wrap(b"\0" * 16, 0x10002000 + 0x60, 0x10002000, 2, 0)

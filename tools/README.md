@@ -134,18 +134,46 @@ from `docker.io/library/rust:1-slim` plus the target and `llvm-tools`). The carg
 tools/rust-env.sh cargo build --release      # any command, run in firmware/
 tools/build-firmware.sh m3                   # M3 -> work/fwbuild/ctrl87-m3-abin.bin, check the bank choice, smoke test
 tools/build-firmware.sh rmk                  # M4 (RMK) -> work/fwbuild/ctrl87-rmk-abin.bin
+tools/build-firmware.sh rmk --all-sram       # the same without the XIP patterns -> work/fwbuild/ctrl87-rmk-sram-abin.bin
 python3 -m venv work/venv && work/venv/bin/pip install unicorn   # once, for the smoke test
 ```
 
 `build-firmware.sh` runs `cargo build` (profile `release` for M3, `release-rmk` with `opt-level = "z"` for RMK),
-`llvm-objcopy`, `abin.py wrap` (entry = `_entry` in the `0x1000` view), `abin.py select` against the flash backup, and
-`emu-firmware.py`. It prints the section sizes. The build is reproducible (the header has no time stamp).
+`llvm-objcopy` (SRAM part and XIP part), `check-xip.py`, `abin.py wrap` (entry = `_entry` in the `0x1000` view; copy
+length = the SRAM part, `--copy-end`), `abin.py select` against the flash backup, and `emu-firmware.py`. It prints the section sizes. The build is reproducible (the header has no time stamp).
+`--all-sram` sets `CTRL87_ALL_SRAM=1`, so `build.rs` links with `firmware/link/sram/xip-sections.x` (no patterns) instead of
+the app's, and the version string ends in ", all SRAM": only the `.xip.*` sections stay in flash. It is meant for
+comparing the polling loop rate (`info`) with the XIP build of the same version, and only fits while the code does.
 
-`emu-firmware.py` runs the ABIN image in Unicorn (RV32) with SRAM mapped at all three views, reports the keyboard's GHWCFG1–4
+`check-xip.py` reads the disassembly and the symbol table (`work/fwbuild/<name>.asm`, `.nm`) and checks that the code
+which must not depend on the XIP window (the flash commands, `xip::early_start`, the trap handler, the clock switch, the
+soft reset) cannot reach XIP code or an unresolved indirect call; the build stops otherwise
+([firmware-plan.md](../docs/firmware-plan.md#code-in-xip-stage-1-m4-03-2026-11-14)). `-v` lists the functions it reached.
+
+`emu-firmware.py` writes the image into the emulated flash at the boot bank and runs it in Unicorn (RV32) with SRAM
+mapped at all three views and the XIP part in the flash window, reports the keyboard's GHWCFG1–4
 and idle-high matrix rows, fakes the DWC2 reset/flush and device-mode bits, and prints every peripheral register write in order
 (`work/fwbuild/emu-<app>.txt`). It fails if the code traps, touches unmapped memory or never settles into its USB polling
 loop. With `--bss-end` it reports the deepest stack pointer, i.e. how much of the stack the start-up path left unused. It
 does not emulate USB itself, so it proves the start-up path and the register sequence, not enumeration.
+
+It also models the SPI flash: the XIP window holds a 1 MiB image (`--flash FILE`, default erased; `--flash-out FILE` saves
+it afterwards), and the DWC_ssi registers answer the commands our driver sends (JEDEC ID, status, write enable/disable,
+4 KiB erase, page program; a write command without the chip select held, or without write enable, is an error). The boot
+bank's offset goes into header word `0x38` (`--bank`, default `0x2000`). `--poke ADDR=VALUE` writes a byte once the
+firmware has settled and waits until the firmware answers by changing it (`--pokes N` repeats that); `--log` prints the
+console log ring. For the RMK build (M4 0.4 on), `build-firmware.sh` checks RMK's storage with four runs (about 3 minutes
+in total): the smoke test on an erased flash must set up the storage (8 sectors erased, no error); a second start on that
+flash must only read (no erase, no write) and log the same keymap CRC; a flash with a keymap record of M4 0.2/0.3 (a test
+keymap, followed by a half-programmed header) must be migrated, the new storage holding the record's keymap (its CRC);
+and a start on the migrated flash must read it back without writing. The logs are `work/fwbuild/emu-rmk*.txt`.
+
+```sh
+B=work/fwbuild; T=0x$(cat $B/ctrl87-rmk.trap)
+work/venv/bin/python tools/emu-firmware.py $B/ctrl87-rmk-abin.bin --trap $T --log --max-insns 400000000 \
+  --flash-out /tmp/flash.bin                                                               # sets up the storage, ~1 min
+work/venv/bin/python tools/emu-firmware.py $B/ctrl87-rmk-abin.bin --trap $T --log --flash /tmp/flash.bin  # reads it
+```
 
 ## Console of our own firmware (Linux)
 
@@ -160,7 +188,8 @@ tools/c87-console.py --dump work/rom/rom.bin rom       # mask-ROM dump as a bina
 tools/c87-console.py "log on" --log 30                 # key event log (off by default) for 30 s
 ```
 
-`reboot` and `loader` change the keyboard's state (as did `hs` in the M2 diag build); send them only with approval ([docs/safety.md](../docs/safety.md)).
+`reboot` and `loader` change the keyboard's state (as did `hs` in the M2 diag build), and so does `keymap reset` in the
+RMK build (it erases the storage; M4 0.2/0.3 also had `keymap save`); send them only with approval ([docs/safety.md](../docs/safety.md)).
 The ROM dump is NationalChip code: keep it in `work/` (git-ignored).
 
 ## Vial queries (Linux)

@@ -21,6 +21,36 @@ the vendor web driver, and static analysis of the vendor firmware v1.13.
   - MI_02: mouse, system control, consumer control, NKRO keyboard, and a vendor collection.
 - The 2.4 GHz dongle is PID `0x2002`. The web driver lists it as "C87 2.4G Dongle".
 
+## 2.4 GHz dongle USB identity (confirmed, read from Linux sysfs, 2026-11-14)
+
+Read without opening the device (`/sys/bus/usb/devices/<port>/descriptors` and each interface's `report_descriptor`), with
+the keyboard running our firmware, so the radio link was idle.
+
+- VID `0x36B0`, PID `0x2002`, `bcdDevice` `0x0102`, manufacturer `RDMCTMZT`, product `wireless 2.4G Dongle`, serial
+  `199712170414` (the same serial string as the keyboard's vendor firmware). Device firmware 1.05 is the latest on the vendor
+  server, so `bcdDevice` is probably not the firmware version here (unlike the keyboard).
+- **High speed** (480 Mbit/s), `bDeviceClass` `0xEF/0x02/0x01` (IAD class codes, although there is no IAD), bus powered,
+  remote wake-up, 100 mA, one configuration.
+- Three HID interfaces, each with one interrupt IN and one interrupt OUT endpoint, all at `bInterval` 1 (125 µs, 8 kHz):
+
+  | Interface | Class | Endpoints | Report descriptor | Content |
+  |---|---|---|---|---|
+  | 0 | HID boot keyboard (`03/01/01`) | IN `0x81`, OUT `0x07`, 64 bytes | 68 bytes | Standard 8-byte boot keyboard report, LED output report. No report IDs. |
+  | 1 | HID (`03/00/00`) | IN `0x82`, OUT `0x08`, 32 bytes | 34 bytes | Usage page `0xFF60`, usage `0x61`; 32-byte input (usage `0x62`) and output (usage `0x63`). These are the usage page and usages of QMK's raw HID (used by VIA). |
+  | 2 | HID boot mouse (`03/01/02`) | IN `0x83`, OUT `0x09`, 64 bytes | 211 bytes | Report IDs: `2` mouse (8 buttons, X/Y, wheel, AC Pan, 8 bits each); `3` system control (16-bit usage); `4` consumer control (16-bit usage up to `0x2A0`); `6` NKRO keyboard (modifiers + a 240-bit bitmap for usages `0x00`–`0xEF`, LED output); `0x3F` vendor page `0xFF00` usage 1, 63-byte input and output. |
+
+- The endpoint numbers follow the same one-way pattern as the keyboard's DWC2 core (IN 1–3, OUT 7–9), which suggests the same
+  USB IP, and so probably a Sagitta-family chip in the dongle as well (hypothesis; its firmware image also loads at
+  `0x10004000`, see [firmware-image.md](firmware-image.md)).
+- Linux binds `usbhid` to all three interfaces. The hidraw nodes are root-only on this host (no udev rule).
+- The keyboard's vendor interface 1 (the OTA channel below) uses 64-byte reports, so the dongle's 32-byte `0xFF60` interface
+  is a different channel. The vendor web driver selects devices by a collection with usage page `0xFF00` usage 1 for its own
+  protocol (here: report `0x3F` on interface 2), and has a separate "QMK" code path for collections with `0xFF60`/`0x61`. So
+  report `0x3F` is probably the web driver's channel to the dongle, and interface 1 a VIA-style raw HID port (hypothesis;
+  nothing was sent).
+- Both vendor report descriptors occur in the dongle image 1.05 (the `0xFF60` one at file offset `0x11AC0`, the `0x3F` one
+  at `0x11A76`), consistent with the dongle running 1.05.
+
 ## SoC
 
 - **Main SoC: `RDM8312B4` (confirmed by package marking, 2026-11-01).** QFN/LQFP with about 48 pins, reference
@@ -55,7 +85,7 @@ the vendor web driver, and static analysis of the vendor firmware v1.13.
 | `0x20000000`–`0x20028000` | SRAM, 160 KiB. `gp = 0x2000E1E0` (= end of the copy), initial `sp = 0x20027F00` (fw 1.13). The bootloader runs from the first 8 KiB (its stack ends just below `0x20002000`) and leaves them unused after the jump; our firmware puts its log ring there. | Confirmed (reset code; the end by reading with our console, 2026-11-14: `0x20027F00`–`0x20027FFF` holds random RAM contents, `0x20028000`+ repeats one word, `0x2002FFF0` faults) |
 | `0xE0004000`, `0xE000BFF8` | CLINT `mtimecmp` / `mtime` | Strongly supported |
 | `0xE0800000` | CLIC: `cliccfg` at `+0`, then 4 bytes per interrupt from `+0x1000`: pending (`+0`), enable (`+1`), attributes (`+2`). The reset code sets attributes 1 on all 64 interrupts and enables interrupt 3. Interrupt 7 = machine timer, 11 = PMU regulator done. | Supported (reset code `0x3000269A`, enable/disable `0x300032DA`/`0x300032F8`) |
-| `0xA1000000`, `0xA1000100` | SPI flash controller and its XIP configuration (used by the bootloader) | Confirmed (bootloader) |
+| `0xA1000000`, `0xA1000100`, `0xA1001080` | **SPI flash controller**, a DesignWare DWC_ssi: manual registers, its XIP configuration at `+0x100`, and a chip-select control word at `+0x1080`. See [SPI flash controller](#spi-flash-controller-dwc_ssi-2026-11-14). | Confirmed (bootloader); details supported (vendor app) |
 | `0xB0700000` | Boot/system block and PMU: `+4` holds the ROM's boot source and UART number; **`+8` is a register kept across a soft reset (boot mode, see [Reset](#reset-and-boot-mode-fw-113-2026-11-13-night))**; `+0x14`, `+0x18`, `+0x20`, `+0x24` hold core-voltage settings | Supported (stage-2 loader, app PMU and reset code) |
 | `0xB0710000` | Always-on PMU block: reset/wake reasons (`+0x04`–`+0x0C`), regulator mode `+0xB8` (changed around a `wfi`), handshake `+0x90`; writing 2 to `+0x00` is one of the vendor's reset paths | Supported (app `0x3000730C`, `0x1301AC4C`) |
 | `0xB0C00000` | **eFuse/OTP** reader, 32 bytes: chip ID in word 0, PMU trims at bytes 15–24. Clock ID `0x0C`. | Supported (app `0x3000B308`) |
@@ -66,12 +96,15 @@ the vendor web driver, and static analysis of the vendor firmware v1.13.
 | `0xB0D00000` | **IODMA** (named in its error strings): streams a word buffer from RAM to a pin with a programmable delay. Drives the per-key LEDs (pin 3). Interrupt 47, clock ID `0x16`. | Supported (app, 2026-11-13) |
 | `0xB2200000` | USB PHY/pad configuration (hypothesis): before each USB start, `0x13010E90` enables clock ID `0x10`, sets pins 22/23 to function 1 and writes `0x47` to the low byte of `+0x0C`. | Supported (both USB start-up paths call it) |
 | `0xB5000000` | Unknown, possibly analog (ADC/charger): shut down together with pin 25 and clock ID `0x19` (`0x13028E48`). | Hypothesis |
-| `0xA0200000`, `0xA0208000` | Radio baseband (2.4 GHz / BLE) and its timer: many small status/control accessors in the SRAM code. | Hypothesis |
+| `0xA0200000`, `0xA0208000` | **SmartRF packet engine** (the vendor's 2.4 GHz link) and probably its timer. Used by the SmartRF code in both the keyboard and the dongle, not by the BLE controller. See [Radio](#radio-static-analysis-2026-11-14). | Supported (static) |
+| `0xB4000000` | **CEVA RivieraWaves BLE IP**: common registers at `+0x000` (interrupts, deep sleep, AES, timer targets, `SLOTCLK`, `ACTSCHCNTL` at `+0x100`), BLE core at `+0x800`. See [Radio](#radio-static-analysis-2026-11-14). | Strongly supported (register offsets) |
+| `0xB4020000` | Probably the BLE exchange memory (event table, control structures). | Hypothesis |
+| `0xB4030000`, `0xB4040000`, `0xB4060000` | Radio/RF front end, shared by BLE and SmartRF (both images use them). | Supported (static) |
 | `0xB0800000` | **Key-scan controller (`kscan`)**: configuration at `+0x04`–`+0x38`, enable bit 0 of `+0x28`, row status words from `+0x3C`, a second block at `+0x1004`–`+0x103C`. Interrupt 45. | Confirmed (app `kscan` driver) |
 | `0xB0900000`, `0xB0910000` | **Pinmux**, one word per pin (`+4·pin`, pins 0–44). `0xB0910000`: function in bits 2:0; value 4 selects an extended function, which is then in bits 7:0 of `0xB0900000`. Driver function codes ≥ 8 mean extended function (code − 8). | Confirmed (app pinmux function `0x1301091C`) |
 | `0xB2000000` | **USB device controller, Synopsys DWC2 (DesignWare HS OTG)**, core 4.30a. The driver uses DCTL `+0x804`, DSTS `+0x808`, PCGCCTL `+0xE00`, and compares GSNPSID `+0x40` with `0x4F54300A`–`0x4F54430A`. **One-way endpoints:** 1–6 IN only, 7–12 OUT only, 13–15 both (GHWCFG1). | Confirmed (app USB driver; registers read 2026-11-13) |
 | `0xB2100000` | USB wrapper/PHY control: `+4` is written `0x102`/`0x103` around suspend and resume | Supported; meaning unknown |
-| `0xB0300000`–`0xB0500000`, `0xB0A00000`–`0xB0B00000`, `0xB4000000`–`0xB4230000`, `0xF0000000` | Peripheral register blocks (frequent `lui` bases). Not yet identified. | Hypothesis |
+| `0xB0300000`–`0xB0500000`, `0xB0A00000`–`0xB0B00000`, `0xB4230000`, `0xF0000000` | Peripheral register blocks (frequent `lui` bases). Not yet identified. | Hypothesis |
 
 So the image is linked for two places at once: the first `hdr[0x1C]` bytes for SRAM at `0x30002000` (and `0x1000`/`0x2000`
 aliases), the rest for flash at `0x13002000`. Calls between the two use `auipc` with a `0x1D000000` distance.
@@ -203,6 +236,63 @@ endpoint counts `6`/`6` from the bytes `06 06`), and run a core and device init 
 
 The core runs at **high speed** (confirmed 2026-11-13: Linux logs `new high-speed USB device` for `36b0:2009`).
 That is needed for 8 kHz polling.
+
+## SPI flash controller: DWC_ssi (2026-11-14)
+
+Decoded from the bootloader (`0x10000044` command with read, `0x100000D2` command with write, set-up at `0x100001EC`) and
+the vendor app's `gx_nor`/SPI driver (set-up `0x3000585C`, transfer set-up `0x30002BD4`, FIFO transfer `0x30002A2A`, page
+program `0x30005492`, 4 KiB erase `0x30005440`, read `0x30005A36`). The register layout and the values match Synopsys'
+**DWC_ssi** (the newer SSI with XIP), not the older DW_apb_ssi: the transfer mode is in `CTRLR0` bits 11:10, and there is an
+`SPI_CTRLR0` and an XIP register block.
+
+| Offset | Register | Use seen |
+|---|---|---|
+| `+0x00` | `CTRLR0` | Bootloader: `0x407` (8-bit frames, transmit only) for commands that write, `0xC07` (EEPROM read: send, then receive) for commands that read. The app also sets bit 31 and the SPI mode in bits 9:8 (both 0 in effect). |
+| `+0x04` | `CTRLR1` | Number of frames to receive − 1 |
+| `+0x08` | `SSIENR` | 0 while the registers are changed, 1 afterwards |
+| `+0x10` | `SER` | 1 (chip select 0) |
+| `+0x14` | `BAUDR` | Bootloader: 4 for its first commands, then 2 for XIP |
+| `+0x18` | `TXFTLR` | Bits 23:16 = how many frames must be queued before the transfer starts; the bootloader sets it to the data length |
+| `+0x28` | `SR` | Bit 0 busy, bit 1 transmit FIFO not full, bit 2 transmit FIFO empty, bit 3 receive FIFO not empty |
+| `+0x2C`, `+0x4C` | `IMR`, `DMACR` | 0 |
+| `+0x60` | `DR` | Data, one byte per frame |
+| `+0xF0` | `RX_SAMPLE_DLY` | 1 |
+| `+0xF4` | `SPI_CTRLR0` | 0 for standard SPI commands |
+| `+0x100`, `+0x104` | `XIP_INCR_INST`, `XIP_WRAP_INST` | `0xEB` (quad I/O read) |
+| `+0x108` | `XIP_CTRL` | `0x28C09406` plus the address length |
+| `+0x10C`, `+0x114` | `XIP_SER`, `XIP_CNT_TIME_OUT` | 1, `0xFF` |
+| `+0x1000`, `+0x1004` | Version/configuration words | The app compares `+0x1000` with `0x30200` and `0x30100` |
+| `+0x1080` | **Chip-select control**, 2 bits per chip select | 1 = driven by the controller (XIP and the bootloader's commands); 2 = held low; 3 = held high. The app holds it low around a page program, so a transmit-FIFO underrun cannot end the command early, then writes 3 and 1 (`0x3000325E`, `0x300031FC`). Confirmed by our driver on the keyboard (2026-11-14). |
+
+- **XIP reads are cached.** Before it copies from the XIP window `0x13000000`, the app invalidates every 32-byte data-cache
+  line of the range with `th.dcache.ipa` (`0x1300E40E`). The app keeps a 4 KiB RAM copy of the sector it writes.
+- The app's flash commands: `9F` JEDEC ID, `05`/`35` status, `06` write enable, `20` 4 KiB erase, `D8` 64 KiB erase, `02`
+  page program (256-byte pages), `01` status write. At start-up (`0x30006088`) it reads the JEDEC ID, looks it up in a table
+  of parts (the first entry is `p25q21u`), and sets the QE bit if it is clear.
+- **Our driver** (`firmware/src/flash.rs`, 2026-11-14) follows the bootloader's register values: commands that read use
+  EEPROM-read mode with the controller's chip select; commands that write use transmit-only mode with the chip select held
+  low through `+0x1080`, like the app's page program. It saves `CTRLR0`, `CTRLR1`, `SER`, `TXFTLR`, `DMACR`, `SPI_CTRLR0`,
+  `+0x1080` and `SSIENR` before every command and restores them afterwards, so XIP keeps working. It reads through the XIP
+  window after `th.dcache.ipa`, like the app. It does not change `BAUDR` or the flash clock (clock ID 6 stays on the
+  crystal in our firmware, so SCLK is probably 12 MHz).
+- **On the keyboard (M4 0.2, 2026-11-14):** JEDEC ID `85 60 14` = Puya, `p25q80l` with 1 MiB in the vendor's part table.
+  SR1 `00`, SR2 `02` (QE), SR3 `00`. At run time the controller holds the bootloader's values (`CTRLR0` `0xC07`, `BAUDR` 2,
+  `XIP_CTRL` `0x28C09466`, `0xA1001080` = 1). Write enable sent with the chip select held low set WEL, write disable
+  cleared it, and sector erase and page program through the same path worked and read back correctly through the XIP
+  window. So the meaning of `0xA1001080` values 2 and 3 is confirmed in use.
+
+### Executing from the XIP window (measured 2026-11-14, M4 0.3)
+
+Our firmware runs code in place from `0x1302A000`+ (bank A) with the bootloader's XIP set-up (quad I/O read `EB`, flash
+clock on the 24 MHz crystal, `BAUDR` 2) and the caches it enabled:
+
+- An instruction-cache miss in XIP costs about 1190 CPU cycles at 160 MHz (7.5 µs) per 32-byte line; a data-cache miss
+  about 1070. A cached line runs as fast as SRAM.
+- SRAM code took the same time right after `th.icache.iall` as warm, so SRAM fetches do not go through the instruction
+  cache, or never miss (hypothesis: SRAM is not cacheable, or tightly coupled).
+- The remap unit's enable mask (`0xF0200000`) reads 0 at our start-up, after a reset from our own firmware through the
+  ROM loader.
+- Retiming the flash clock like the vendor (clock ID 6 on the PLL, `0x30003430`) should make misses cheaper; not tried.
 
 ## Clock controller (fw 1.13, 2026-11-13)
 
@@ -369,6 +459,77 @@ the soft reset re-enumerates within 1 s, and boot mode 3 starts the ROM USB load
   ID) made fw 1.13 reset into the ROM USB loader (`a700:0002`) within a second. Before the reset the handler sends a 1-byte
   input report `0x80` and waits 10 ms (disassembly at `0x130273F8`). Tool: `tools/vendor-loader.py`.
 
+## Radio (static analysis, 2026-11-14)
+
+From fw 1.13 (Ghidra project `work/ghidra`), the dongle image 1.05 (a scan for `lui` constants), and public register
+headers of CEVA's RivieraWaves IP. Nothing was run on the keyboard. Function addresses are fw 1.13.
+
+**Everything is in the flash image.** The app calls only one mask-ROM routine (`0x4AC0`, from ten places), so the BLE controller and the SmartRF stack are code in the image, running on the main core. There is no
+separate radio core or ROM stack.
+
+**Three software parts:**
+
+| Part | Where (approximate) | Evidence |
+|---|---|---|
+| BLE host: Apache NimBLE ("Apus NimBLE") | flash, among others `0x13017000`–`0x1301C000` | NimBLE pool and function names in strings; open source, Apache 2.0 |
+| BLE controller (link layer), vendor or licensed code | flash `0x13032B36`–`0x13045000`, time-critical parts in SRAM `0x30004444`–`0x30004AA4` | The only code that uses the `0xB4000000` block; programs the exchange table (below) |
+| SmartRF 2.4 GHz stack (NationalChip, `subsys/wireless/smartrf/src/srf_*.c`, "/SmartRF/GX83xx") | flash `0x13030F6A`–`0x13032AE4`; link layer in SRAM `0x3000993A`–`0x3000A960` | Assert paths `srf_afh.c`, `srf_link_layer.c`, `srf_link_layer_device.c`, `srf_mac.c`, `srf_phy.c`, `srf_transport.c` |
+
+- **Controller ↔ host interface:** at start-up (`0x1301BD60`, task "gxble") the firmware registers two host callbacks
+  with the controller, `0x1301A562` ("_ble_controller_send_evt_2_host") and `0x13017ADA` ("…_send_acl_2_host"), and a
+  pool "gxbb_transport_pool". So the controller hands HCI events and ACL data to NimBLE through an internal HCI
+  transport. The same function sets the BLE address: a key-value item `def_mac_addr`, else one derived from a chip
+  value and a random number, stored on first use.
+- **"gxbb fmw":** the strings "rf version is incompatible with gxbb fmw, please update rf lib" and "gxbb fmw need rf
+  version min: …" (image offset `0x517B8`) have no code reference that Ghidra found. Their meaning is open.
+
+**The BLE hardware is a CEVA RivieraWaves BLE core (strongly supported).** The registers the controller uses at
+`0xB4000000` match the RivieraWaves 5.x register map at the same offsets (from headers in public vendor SDKs, e.g.
+Beken's BK7231N SDK): `INTCNTL1`/`INTSTAT1`/`INTACK1` `+0x18/0x1C/0x20`, `ACTFIFOSTAT` `+0x24`, deep-sleep control,
+status and clock corrections `+0x30/0x38/0x40/0x44`, `RADIOCNTL0/1` `+0x70/0x74`, the AES block `+0xB0`–`+0xC4`, the
+timer targets `TIMGENCNTL`…`HMICROSECTGT2` `+0xE0`–`+0xF4`, `SLOTCLK`/`FINETIMECNT` `+0xF8/0xFC` and `ACTSCHCNTL` `+0x100`;
+and in the BLE core block at `+0x800`: `RWBLECNTL`, `INTCNTL0`/`INTSTAT0`/`INTACK0`, `CURRENTRXDESCPTR`/`ETPTR`,
+`DIAGCNTL`, `RADIOCNTL0`–`3`, `RADIOPWRUPDN0`, `RADIOTXRXTIM0/1`, `RFTESTCNTL`.
+
+- `0x1304088C` programs an activity: it fills one of 16 entries (16 bytes each) of an event table with a 28-bit slot
+  clock (raw timestamp), a fine timestamp counted down from 624 (`0x270 − x`, half-µs within a 625 µs slot), a
+  control-structure pointer `(n · 0x74 + 0x158) / 4` (control structures of `0x74` bytes), a duration in half-slots or,
+  with bit 15, in slots (`/ 0x271`), and 5-bit priorities; then it writes `index | 0x80000000` to `0xB4000100`
+  (`ACTSCHCNTL`: start activity). This is the RivieraWaves exchange-table scheme.
+- The version registers (`IP_VERSION` `0xB4000004`, `BLE_VERSION` `0xB4000804`) would name the exact core version. Read
+  under our firmware (2026-11-14 08:32, approved), every address of the block tried (`+0x000`, `+0x004`, `+0x800`,
+  `+0x804`, `+0x808`) returns `0x3130382A`, without a fault or hang: probably the value of an unclocked block. Its
+  clock ID is still to be found in the vendor's BLE start-up.
+
+**SmartRF (the 2.4 GHz link to the dongle):**
+
+- Uses the `0xA0200000` block (registers up to `+0x19C`) and `0xA0208000`, plus the RF blocks `0xB4030000`/`0xB4040000`.
+  The dongle image uses the same blocks (`0xA0200000` 42 `lui`s, `0xB4030000` 19, `0xB4040000` 16, `0xB4060000` 5) and
+  `0xB4000000` only once; the keyboard uses `0xB4000000` 66 times. So `0xA0200000` belongs to SmartRF, `0xB4000000` to
+  BLE, and the RF blocks are shared.
+- PHY set-up (`srf_phy.c`, `0x13031A2E`) from a configuration in `.data` at `0x2000D53C` (fw 1.13 defaults: `4`,
+  `0x555555`, `2`, `0xC8`, `9`, `0x618`): `0x555555` goes to `0xA0200058` (it is BLE's CRC initial value for advertising
+  packets), field 3 (`2`) is probably the data rate in Mbit/s (the code computes `(rate + 63) / rate` µs, the time for 64
+  bits), `0xC8` goes to bits 23:8 of `0xA0200074`. It logs `tx_rampup_us`, `preamble_bytes`, `txen_sync_offset_us`.
+  Hypotheses, apart from the register writes.
+- Adaptive frequency hopping (`srf_afh.c`, `0x13030F6A`): a 5-byte channel map (up to 40 channels) and a hop increment of
+  5–16. Those are the parameters of BLE's channel selection algorithm #1, so SmartRF looks like a BLE-style link layer
+  with its own pairing (key-value item `/srf/pair_info`) and events (`SRF_EVENT_PAIR_START`, `…_CONNECTED`, …).
+- The dongle's strings name its chip "GX831x" ("GX831x KBD-MS-USB-Dongle") and its project `apps/RDM8312G4_C87`; it uses
+  the same peripheral bases as the keyboard (USB `0xB2000000`, pinmux, SPI flash `0xA1000000`, clocks), so it is
+  probably the same chip family. It has `srf_link_layer_host.c` where the keyboard has `srf_link_layer_device.c`.
+
+**What this means for open firmware (assessment):**
+
+- **BLE:** RMK needs a controller behind `bt-hci`. Options: (a) a new open link layer for a RivieraWaves core (large:
+  exchange table, control structures, descriptors, the radio set-up); (b) the vendor's controller as a binary blob behind
+  its internal HCI transport (not redistributable, and its interface is undocumented). Neither exists today.
+- **2.4 GHz:** the protocol is NationalChip's own, BLE-like. Talking to the stock dongle means reimplementing SmartRF's
+  link layer and pairing. The alternative is our own firmware on both sides: the dongle is probably a Sagitta-family chip
+  with the same USB loader path (to be verified; its update path in the web driver is `dongle-iap`).
+- **Either way** the RF set-up (the `0xB4030000`/`0xB4040000` register sequences, partly in the SRAM function
+  `0x30004AA4`, about 2.5 KB of code) has to be reproduced as register values.
+
 ## Key combinations (printed quick-start card)
 
 The card in the box (Korean text) lists:
@@ -378,7 +539,9 @@ The card in the box (Korean text) lists:
 | Fn + Shift + I | 원클릭 웹 드라이버 실행 | "One-click web driver launch". Opens the vendor web driver. |
 | Fn + (key drawn with a red mark) | 키 입력 맵핑 기능 ON / OFF | "Key input mapping ON/OFF". Exact key and function unclear from the drawing. |
 
-The power switch (slide type) is under the magnetic cover next to the display.
+The power switch (slide type) is under the magnetic cover next to the display. **With the switch on, the battery keeps
+the SoC running when USB is unplugged** (confirmed 2026-11-14 08:33 under M4 0.4: a replug did not restart the chip).
+What the off position does is not confirmed.
 
 Firmware cross-check: the web-driver URL `https://focuslab.rdmctmzt.com/` is referenced from the
 main key-event handler `FUN_10007fca` (`0x10008178`). That fits a shortcut that opens or types the
@@ -430,7 +593,8 @@ Photos are in `work/photos/` (not committed). Some had to be rotated to read the
 
 - **SOP-8 `U4`:** **not flash.** It sits with a 3.3 µH inductor (`L5`, marked `3R3`), a feedback
   divider (`RA7`–`RA10`), `CA1`/`CA2` and a diode, so it is a **DC-DC converter**, e.g. a boost for the LEDs (hypothesis).
-- No separate SPI flash chip has been seen. The flash is probably inside the SoC package (hypothesis).
+- No separate SPI flash chip has been seen. The flash is probably inside the SoC package (hypothesis). It answers as a Puya
+  P25Q80L, 1 MiB (JEDEC ID `85 60 14`, 2026-11-14, [SPI flash controller](#spi-flash-controller-dwc_ssi-2026-11-14)).
 - **Two FPC connectors.** One goes to the USB/power daughterboard (`CON1` there).
 - **Bare copper test pads:** a group of 5 next to the right-hand FPC connector, and about 7 next to the lower FPC connector.
 

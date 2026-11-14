@@ -722,7 +722,7 @@ Approved by the user, cable secured. Every flash went through the console's `loa
 - **Full-speed fallback:** not testable; the PC has no USB 1.1 hub (every port is on an xHCI root hub).
 - **Battery charging:** not checked; there is no charge indicator without our own display driver.
 
-## 2026-11-14 (00:00–00:25) – M4: RMK 0.9 with Vial on the keyboard
+## 2026-11-14 (00:00–00:30) – M4: RMK 0.9 with Vial on the keyboard
 
 - **Code structure:** the firmware crate is now a board-support library (`rt`, `soc`, `clock`, `matrix`, `keymap`, `usb`,
   `console`) with two binaries: M3 (`src/bin/m3`) and M4 (`src/bin/rmk`, feature `rmk`). `tools/build-firmware.sh m3|rmk`.
@@ -755,6 +755,210 @@ Approved by the user, cable secured. Every flash went through the console's `loa
   `xloader.py write … --yes --reboot`, verified) to clear boot mode 3; it booted with `b0700008` = 0.
 - **Vial editing (00:25, user):** vial.rocks in Chromium (a Flatpak) found "CTRL87 RMK (test)", showed the layout, and a
   changed key worked at once.
+- **BIOS/UEFI (00:30, user):** after a PC restart, Del on the CTRL87 (M4 0.1) entered the firmware set-up, and the arrow keys
+  and other keys worked there. So RMK's boot keyboard on interface 0 works in boot protocol on this PC's UEFI (high speed,
+  our endpoint numbers).
+
+## 2026-11-14 (00:35–01:20) – flash driver and keymap storage for M4 (offline)
+
+- **SPI flash controller decoded** ([hardware.md](hardware.md#spi-flash-controller-dwc_ssi-2026-11-14)): a DesignWare
+  DWC_ssi (transfer mode in `CTRLR0` bits 11:10, `SPI_CTRLR0` at `+0xF4`, XIP registers from `+0x100`). From the bootloader's
+  two command routines and the vendor app's driver (`0x30002BD4`, `0x30002A2A`, `0x30005492`, `0x30005440`, `0x30005A36`).
+  New: `+0x1080` is a chip-select control word (1 = controller, 2 = held low, 3 = held high); the app holds the chip select
+  low around a page program. The app reads the XIP window after `th.dcache.ipa` on every 32-byte line (`0x1300E40E`).
+- **Free flash:** in the backup, `0xFE000`–`0x100000` is erased and no flash-offset constant in 1.13 points there; `0xFA000`
+  is erased but is a vendor record sector; `0xFD000` holds data. The record loader `0x13024AD6` covers `0xF0000`–`0xFC000`.
+- **RMK's storage does not fit** (built and measured): with `storage` the image grew from about 113 KB to 150 KB of code and
+  data, and the stack need from about 18 KB to 27 KB (`main` 16.6 KB plus an 8.7 KB poll frame), against 152 KiB of SRAM.
+  `build-std` with `optimize_for_size` and `panic = immediate-abort` saved 14.5 KB, not enough. The user chose a small
+  keymap-only store of our own (option A) over code in XIP (option B, later) or squeezing (option C).
+- **Flash driver** (`firmware/src/flash.rs`) and **keymap store** (`firmware/src/bin/rmk/store.rs`, M4 0.2), see
+  [firmware/README.md](../firmware/README.md#settings-storage-m4-04). Partition: the last 32 KiB of the boot bank (user's
+  choice; bank A `0x70000`–`0x78000`). A `KeyAction` encodes to at most 10 bytes with postcard (`MaxSize`), so a full
+  snapshot (at most 3.86 KB with the header) always fits into one sector; the default keymap takes 813 bytes.
+- **Console:** `flash` (JEDEC ID, status registers, controller registers, a write-enable/disable test), `keymap`,
+  `keymap save`, `keymap reset`; `info` shows a stack watermark (`_start` paints the free stack). The log ring shrank to
+  3.75 KiB to make room for the record buffer in `.lowram`.
+- **Emulator:** `tools/emu-firmware.py` now models the XIP window and a SPI NOR behind the DWC_ssi registers, lets `mtime`
+  run, and can poke a request byte. Tests run: 40 forced saves from the backup image (all succeeded; the ring wrapped;
+  only `0x70000`–`0x78000` changed; the next start loaded record 40), a corrupted newest record (record 39 loaded), an
+  unknown boot bank (no write, save refused), bank B (partition `0xE6000`), and `keymap reset` (all 8 sectors erased, the
+  next start used the defaults). `build-firmware.sh rmk` runs a save-and-reload test on every build.
+- **Stack:** the emulated start-up of M4 0.2 leaves about 6 KB of stack unused (0.1: 22 KB), because the image is 14.5 KB
+  larger (driver, store, postcard). The watermark in `info` will show the real margin after Vial use on the keyboard.
+- **Review fix:** a header with an intact magic but a length between the largest record (3840) and the sector size (for
+  example a header whose program was interrupted) made the start-up panic before the CRC check, so the keyboard would have
+  hung on every start. Such headers now end the sector's scan; `build-firmware.sh rmk` checks it (the old code did not
+  settle in the emulator, the fixed one loads record 1).
+
+## 2026-11-14 (01:18–01:23) – M4 0.2 on the keyboard: flash driver and keymap storage work
+
+All steps approved by the user, cable secured.
+
+- **01:18:44, loader** from M4 0.1 (`c87-console.py loader`). Its log ring still held an earlier event: at 447 s after its
+  start (about the time of the BIOS test) a bus reset at **full speed**, then a suspend 6 ms later and a high-speed reset 3 s
+  later. So some host phase (probably the PC's restart) reset the port at full speed without enumerating there.
+- **01:18:53, M4 0.2 written** to bank A (`xloader.py write 0x2000 … --yes --reboot`, SHA-256 `d38ced48…3e0e`, verified).
+  It enumerated at high speed as before.
+- **`flash` (read only, apart from write enable/disable):** JEDEC ID **`85 60 14`**: Puya, the vendor's part table names it
+  `p25q80l` with size `0x100000` (table entry at image offset `0xB710`), so the flash is **1 MiB**. SR1 `00` (no block
+  protection), SR2 `02` (QE set), SR3 `00`. Controller as the bootloader left it: `CTRLR0` `0xC07`, `BAUDR` 2,
+  `RX_SAMPLE_DLY` 1, `XIP_CTRL` `0x28C09466`, `0xA1001080` = 1. **Write-enable test ok:** SR1 `02` after `06`, `00` after
+  `04`. So a command sent with the chip select held low through `0xA1001080` reaches the flash, and XIP kept working.
+- **01:19:14, `keymap save`:** the first flash write by our own firmware. It erased `0x70000`, programmed record 1 (813
+  bytes) and verified it; `peek 13070000` showed the `C87K` header and the encoded Esc, F1, F2, ….
+- **Vial (user, 01:20):** CapsLock changed to Win. After 2 s the firmware saved record 2 (814 bytes, at `0x70000` +
+  `0x344`). The user unplugged and replugged the cable (01:20:59–01:21:05): the chip restarted, the log said
+  `keymap: stored record 2`, and the changed key was still there.
+- **Stack watermark:** 5596 of 25684 bytes never used after start-up and enumeration; 4960 after the Vial session and a
+  restart. The emulator's start-up path left 6340.
+- The stored keymap (CapsLock = Win) stays; `keymap reset` was not run.
+
+## 2026-11-14 (01:30–) – code in XIP, stage 1 (M4 0.3, offline)
+
+The user chose to move code to flash in stages (option B), starting with code that runs only on events or at start-up.
+
+- **Image and linker:** `.xip` output section at image offset `0x28000` (VMA `0x1302A000`, LMA `0x1002A000`), listed
+  first in `link.x` so that its patterns win over `.text.*`. lld accepts `INCLUDE` inside an output section; `build.rs`
+  adds `link/<app>/` to the search path per binary. `abin.py wrap --copy-end` copies only the SRAM part.
+- **Section names** are `.text.<v0-mangled symbol>`. Globs must allow for v0 back-references: `xip::Cold<…>` appears as
+  `3xipINtB2_4Cold`, not `3xip4Cold`. Generic functions of other crates instantiated inside a crate end in that crate's
+  name (`copy_from_slice_impl::<u8>` ending in `_10serde_core`), so `*10serde_core*` also moved a function that
+  `console::Line::write_str` uses; the patterns now require a module after the crate (`*_10serde_core2de*`, …).
+- **Inlining:** `#[inline(never)]` on an async fn only affects the constructor; its state machine is still inlined into
+  the caller's poll. `xip::Cold` wraps a future in a `poll` of its own. `run` and `Store::open` were inlined into `main`,
+  so `main` now calls `xip::early_start` (SRAM) and then `main_xip` (XIP).
+- **`tools/check-xip.py`:** static call graph from the disassembly (direct jumps, `auipc`/`lui`+`addi` before `jalr`,
+  the SRAM `0x1000` view, `jr t0` returns of the machine outliner). Roots: `_trap`, `xip::early_start`,
+  `soc::system_reset`, the four flash command functions and `clock::switch_to_160mhz` (only that one may use `core::fmt`'s
+  indirect calls). On its first run it found the `copy_from_slice` case above. Moving `flash::wait_ready` to XIP as a test
+  failed the build, as it should.
+- **Flash writes block** (no yield while the flash is busy), because other tasks may now run from XIP.
+- **Review fixes:** (1) `block_on(run(..))` and the whole session (select, join, console task, USB interrupt polling,
+  store polling) had been inlined into `main_xip`, so the hot loop ran from XIP; the session is now polled through
+  `xip::Hot`, whose `poll` is in `.sram.text.hot` (`#[link_section]` works on generic functions), and the checker
+  requires it in SRAM. `xip::Cold` likewise uses `.xip.text.cold` instead of a name pattern (a pattern on `Cold` also
+  matched `Hot<…Cold…>`). (2) A timeout in `erase_sector`/`program` after the command had started returned into
+  `Store::save` (XIP) while the flash could still be busy; errors now wait from SRAM until the flash is idle, and reset
+  the chip after 10 s.
+- **Sizes (M4 0.3):** SRAM code 84 KB (0.2: 114 KB), XIP 33 KB; the emulated start-up leaves about 36 KB of stack unused
+  (0.2: 6 KB). M3 has only its console commands (`xip::Cold`) and the cache probe in XIP (9 KB).
+- **Emulator:** writes the whole image into the flash model at the boot bank. Bank B: `early_start` writes boot mode 3 and
+  resets (the window shows a different image). The keymap save/load test passes.
+
+## 2026-11-14 (01:55–02:00) – M4 0.3 on the keyboard: code runs from XIP
+
+All steps approved by the user, cable secured. The work up to here was committed first (`3a24965`).
+
+- **01:56:16, M4 0.3 written** to bank A (from M4 0.2's `loader`; SHA-256 `0ba0bce3…a435`, verified). It enumerated at high
+  speed and loaded the stored keymap (record 2). So the bootloader copies only the SRAM part, and code at `0x1302A000`+
+  runs in place from flash.
+- **`xip`:** the window shows our image; the remap unit's enable mask (`0xF0200000`) reads 0. 1 KiB of code (32 lines)
+  right after `th.icache.iall`: **38461 cycles from XIP, 274 warm**; from SRAM 267 and 267. So an instruction-cache miss
+  in XIP costs about **1190 cycles (7.5 µs at 160 MHz)** with the flash clock on the crystal, a warm line is as fast as
+  SRAM, and SRAM code is not affected by the instruction-cache invalidate (it is not cached, or does not need to be). Data:
+  4 KiB through the window after `th.dcache.ipa` 136922 cycles (about 1070 per line), warm 5132.
+- **`info`:** 35100 of 55636 stack bytes never used (0.2: 5596 of 25684); the polling loop makes about **27300 passes/s**
+  (5850 cycles, 37 µs per pass). There is no measurement of 0.2 to compare with. Since SRAM code does not compete for
+  the instruction cache, the few XIP lines run on every pass (the `block_on` loop and `run`'s dispatch in `main_xip`)
+  should stay cached.
+- **User test:** typing, modifiers and media keys as before. Vial changes were saved as records 3–7 (record 5 needed the
+  erase of sector 1, so an erase ran through the blocking SRAM path from XIP code); the user noticed no pause while
+  editing. After a replug (01:59:05–01:59:10) the firmware loaded record 7 and the change was there. The stack watermark
+  after the session: 34464 bytes unused.
+
+## 2026-11-14 (06:15–) – 2.4 GHz dongle descriptors (read only)
+
+The user plugged in the dongle and turned on the keyboard's power switch (and Bluetooth on the PC). The keyboard runs M4 0.3,
+which does not use the radio, so no link was expected. Nothing was sent to the dongle or the keyboard.
+
+- From sysfs: `36b0:2002`, `bcdDevice` `0x0102`, high speed, class `0xEF/02/01`, serial `199712170414`, three HID
+  interfaces at 8 kHz (boot keyboard; `0xFF60`/`0x61` 32-byte raw HID; mouse, system, consumer, NKRO keyboard and a
+  63-byte vendor report `0x3F` on page `0xFF00`). Details in [hardware.md](hardware.md#24-ghz-dongle-usb-identity-confirmed-read-from-linux-sysfs-2026-11-14).
+- Both vendor report descriptors are byte-identical to ones in the dongle image 1.05.
+- The web driver selects `0xFF00`/1 collections for its own protocol and has a separate QMK path for `0xFF60`/`0x61`.
+- The dongle's hidraw nodes are root-only on this host.
+
+## 2026-11-14 (06:20–) – loop-rate comparison build, and RMK's own storage (M4 0.4, offline)
+
+The user was away; nothing was sent to the keyboard.
+
+- **All-SRAM build:** `tools/build-firmware.sh rmk --all-sram` (`CTRL87_ALL_SRAM=1` in `build.rs`, empty
+  `link/sram/xip-sections.x`, version suffix ", all SRAM"). M4 0.3 links that way: SRAM code 109 KB, 10 KB of stack left
+  at the emulated start-up. The normal 0.3 build is still byte-identical to the image on the keyboard (`0ba0bce3…a435`).
+  Both images are kept in `work/fwbuild/` for a measurement of the loop rate with `info` (0.3 from XIP: about 27300
+  passes/s).
+- **RMK 0.9 storage, read in its source:** sequential-storage map with one item per key and setting, uncached (every
+  lookup scans all items); at start-up `Storage::new` erases the whole range and writes the defaults unless an item
+  `StorageConfig` with `enable` and the current `BUILD_HASH` exists. RMK 0.9's `build.rs` computes `BUILD_HASH` from
+  `git rev-parse` (here "unknown") and the current time, so the storage is reset whenever the `rmk` crate is recompiled
+  from scratch; RMK's main branch now hashes its commit and features instead. A read error at start-up erases the storage;
+  `reboot_keyboard` does nothing on RISC-V (so VIA's EEPROM reset erases without a reboot). Vial's bulk keymap write uses
+  `try_send` on the 4-entry flash queue and drops changes when it is full; single-key changes wait.
+- **M4 0.4:** RMK's storage on the 32 KiB partition through `store::Partition` (`NorFlash`: read 1, write 4, erase 4 KiB);
+  a keymap record of 0.2/0.3 becomes the default keymap for a new storage (migration, once). Console: `keymap` (partition,
+  migration, flash operations at start-up and since, errors, keymap CRC) and `keymap reset`; `keymap save` is gone.
+  XIP patterns for sequential-storage, `rmk::storage`, our adapter and the keymap loading; the storage task is polled
+  through `xip::Cold`. SRAM code 84.6 KB (0.3: 83.5 KB), XIP 58 KB (33 KB); emulated stack margin 24.7 KB (35.8 KB).
+- **Emulator (each build):** erased flash: 8 sectors erased, 1161 writes, about 62000 reads, no error, about 6.5 KB used;
+  second start: no erase or write, about 22000 reads, the same keymap CRC; a test keymap record (sequence 7) with a
+  half-programmed header after it: migrated, the new storage holds that keymap (CRC of the record payload); a start on
+  the migrated flash reads it back without writing.
+- **Cached reads:** the adapter reads through the data cache without invalidating each line (`flash::read_cached`). All
+  partition writes go through `erase_sector`/`program`, whose read-back invalidates and reloads the written lines, and the
+  partition is invalidated once at start-up. A review found that their error paths (a timeout after the command
+  started, a read-back mismatch) returned before the whole range was reloaded; they now invalidate the range on any
+  error. Without this, every small read would cost a line fill (about 7 µs, measured
+  with 0.3), about 0.15 s per start. The emulator does not model the cache; this rests on the reasoning above and needs
+  the keyboard test (the keymap CRC and Vial changes after a replug).
+- Not on the keyboard yet.
+
+## 2026-11-14 (07:00–) – radio, static analysis (fw 1.13 and dongle 1.05)
+
+Offline only. Details in [hardware.md](hardware.md#radio-static-analysis-2026-11-14).
+
+- Only one mask-ROM routine is called by the app (`0x4AC0`); the BLE controller and SmartRF are code in the image.
+- Register blocks by user: `0xB4000000` only by the BLE controller (66 `lui`s in the keyboard, 1 in the dongle);
+  `0xA0200000`/`0xA0208000` by SmartRF (both images); `0xB4030000`/`0xB4040000`/`0xB4060000` by both (`C87PeriphRefs`
+  over `0x80000000`+, and a `lui` scan of the dongle image).
+- **`0xB4000000` is a CEVA RivieraWaves BLE core:** every offset the controller uses matches the RivieraWaves 5.x IP and
+  BLE-core register maps in public vendor SDK headers (`ACTSCHCNTL` `+0x100`, timer targets `+0xE0`–`+0xF4`, AES
+  `+0xB0`–`+0xC4`, BLE core at `+0x800`, …); `0x1304088C` fills a 16-entry exchange table (625 µs slots, half-µs fine
+  timestamps, `0x74`-byte control structures) and starts the activity through `+0x100`.
+- The controller hands HCI events and ACL data to NimBLE through two callbacks registered in `0x1301BD60` ("gxble").
+- SmartRF PHY defaults (`.data` `0x2000D53C`): `0x555555` to `0xA0200058` (BLE's advertising CRC initial value), a data
+  rate of probably 2 Mbit/s; AFH with a 5-byte channel map and a hop increment of 5–16 (BLE channel selection #1
+  parameters). The dongle has `srf_link_layer_host.c`, the keyboard `srf_link_layer_device.c`; the dongle's chip is
+  "GX831x" (`apps/RDM8312G4_C87`) with the keyboard's peripheral bases.
+- Assessment: no open path to BLE without a new RivieraWaves link layer or the vendor blob; 2.4 GHz needs either a
+  SmartRF-compatible link layer or our own firmware on the dongle too.
+
+## 2026-11-14 (08:23–08:34) – on the keyboard: loop rate without XIP, M4 0.4 (RMK's storage), RivieraWaves registers
+
+All steps approved by the user, cable secured, Vial layout backup saved. The power switch was on.
+
+- **08:23:03, baseline (M4 0.3, XIP):** 27340 passes/s (5852 cycles per pass).
+- **08:23:14, M4 0.3 all-SRAM written** (`2cd40aa4…a0e0`, verified): 28540, 28230, 28180 passes/s (about 5650 cycles).
+  So code in XIP costs about 3 % of the loop (about 200 cycles per pass). Stack: 9212 bytes never used. Record 7 loaded.
+- **08:23:42, M4 0.4 written** (`d1fa42e1…e8fe`, verified), enumerated at high speed 3.5 s later. Log: `keymap: migrating
+  record 7 of M4 0.2/0.3`, `storage: 8 sectors erased, 1161 writes, 63327 reads, 0 errors in 2955 ms; keymap crc
+  0f2fba5a`. That CRC is the default keymap's (the same as in the emulator): record 7 was 813 bytes long like the default
+  record 1 (the CapsLock = Win record 2 was 814), so the user had probably reverted the change during the 0.3 test.
+  Vial showed CapsLock as `0x39`. Loop rate 29670 passes/s (faster than 0.3, which polled its own store task); stack
+  24644 bytes never used.
+- **Vial (user):** CapsLock → Win, and J → `TD0` (tap dance). No pause noticed. `keymap`: 20 writes, 1239 reads, no
+  error; stack 24196 bytes never used.
+- **RivieraWaves registers (`reg`):** `0xB4000000`, `+0x004`, `+0x800`, `+0x804`, `+0x808` all read `0x3130382A`, and the
+  chip kept running. So the block answers every read with one constant while it is (probably) not clocked; the version
+  needs the block's clock, which our firmware does not enable.
+- **Replug (08:33:01–08:33:06):** the chip did **not** restart: the counters and `383 OUT packets` continued. With the power
+  switch on, the battery keeps the SoC running when USB is unplugged (on 2026-11-13 and 2026-11-14 night a replug did
+  restart it; the switch position then is not recorded).
+- **08:33:38, `reboot`:** `storage: 0 sectors erased, 0 writes, 21912 reads, 0 errors in 236 ms; keymap crc fab27864`; no
+  migration; Vial shows CapsLock = Win (`0xE3`) and J = `TD0` (`0x5700`). So RMK's storage keeps the keymap and the tap
+  dance across a restart, and the cached reads make a normal start 236 ms (the emulator, which has no cache cost model,
+  reported 715 ms at its slower instruction rate). Whether the TD0 behaviour itself is right was not checked.
+- The keyboard stays on M4 0.4.
 
 ## Open questions
 
@@ -762,13 +966,17 @@ Highest priority first:
 
 1. **M3 works as a daily keyboard over USB** (2026-11-13), including F5–F9, the Fn layer and remote wake-up (0.4). **M4
    (RMK 0.9 with Vial) runs on the keyboard** (2026-11-14), with remote wake-up, the Esc loader entry and Vial editing
-   tested. Still to test: the boot protocol in a BIOS, the full-speed fallback (needs a USB 1.1 hub), and whether the battery charges under our
-   firmware. Next for M4: flash storage for Vial changes (needs a flash driver and a free region). Open: whether boot mode
-   survives `RST`; what powers the SoC in each position of the power switch (a replug restarted it on 2026-11-13).
+   tested, and it works in the PC's BIOS/UEFI set-up. Still to test: the full-speed fallback (needs a USB 1.1 hub), and whether the battery charges under our
+   firmware. **M4 0.2 stores the keymap in flash** (2026-11-14 01:18; a Vial change survived a replug), and **M4 0.3 runs
+   its event and start-up code from XIP** (01:56); the stack margin went from about 5 KB to 34 KB. **M4 0.4 runs on the
+   keyboard** (08:23): RMK's own storage keeps keymap and tap dance across a restart; XIP costs about 3 % of the loop.
+   Open for RMK 0.9: the storage reset whenever its `BUILD_HASH` changes. Open: whether boot mode survives `RST`; what powers the SoC in
+   each position of the power switch (a replug restarted it on 2026-11-13 and 2026-11-14 night; with the switch on, it
+   did not, 2026-11-14 08:33).
 2. **Key matrix, the rest:** the `kscan` register layout; whether row 6 and key indices 112–114 are used; the unit of the
    vendor's time function `0x30006EF4` (the debounce tick). The vendor functions in layer 1 (`0x50` entries) are not decoded.
-3. **Flash:** the JEDEC ID and the original write-protect state (`download` clears the protect bits, non-volatile). The total size
-   is at least 1 MiB.
+3. **Flash:** ~~the JEDEC ID~~ `85 60 14`, Puya P25Q80L, 1 MiB (2026-11-14). The original write-protect state is unknown
+   (`download` clears the protect bits, non-volatile; SR1 reads `00` now).
 4. **USB:** the meaning of `0xB220000C` = `0x47` and of GCCFG bit 23 on this core; the FIFO RAM size (`GHWCFG3`).
 5. **Peripherals:** the per-key LED data format on the IODMA stream, the display interface (maybe the same LED stream), the
    UARTs (clock IDs 8/9?) and their pads, the blocks at `0xB0C00000` and `0xB5000000`.
@@ -780,4 +988,8 @@ Highest priority first:
    - Tilt mechanism: end-stop switches, a position sensor, or motor current sensing? The vendor runs the motor only while a
      button is held and has no time limit in that handler.
    - The display driver and bus, the per-key LED type, and how the Esc LED is driven.
-   - Radio: can BLE and 2.4 GHz be driven without the vendor's proprietary stacks?
+   - Radio: can BLE and 2.4 GHz be driven without the vendor's proprietary stacks? (2026-11-14: BLE is a RivieraWaves
+     core with the vendor's controller in the image; SmartRF is a BLE-like link of NationalChip's own. Next: the
+     RivieraWaves version registers (`0xB4000004`, `0xB4000804`; unclocked they read a constant `0x3130382A`, so first
+     find the block's clock ID), the RF set-up sequence, and whether
+     the dongle can be flashed like the keyboard.)
