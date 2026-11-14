@@ -960,6 +960,44 @@ All steps approved by the user, cable secured, Vial layout backup saved. The pow
   reported 715 ms at its slower instruction rate). Whether the TD0 behaviour itself is right was not checked.
 - The keyboard stays on M4 0.4.
 
+## 2026-11-14 – 2.4 GHz dongle: update path and ROM loader access (static)
+
+Offline only. The work covered the web driver's dongle module and the dongle image 1.05 (Ghidra project
+`work/ghidra-dongle`). Nothing was sent to the dongle or the keyboard. Details are in
+[update-protocol.md](update-protocol.md#dongle-iap-the-24-ghz-dongle-0x36b00x2002) and
+[hardware.md](hardware.md#dongle-firmware-static-analysis-of-image-105-2026-11-14).
+
+- **Web driver, dongle-iap** (`DongleFirmwareUpgradeModal`):
+  - The driver picks it by dongle PID, ahead of the "键盘8K" protocol field.
+  - It uses the keyboard-8k FF 64/FF 68/FF 70 protocol with 28-byte chunks, in 32-byte reports with report ID 0 on
+    interface 1 (`0xFF60`/`0x61`).
+  - There is no boot command and no re-enumeration, and the driver does not check the file header.
+  - The driver offers the update only while no keyboard is linked, and afterwards asks the user to re-pair.
+  - This settles the earlier guess: the "28-byte variant" in the update modal is this component, and the driver's channel
+    to the dongle is interface 1, not report `0x3F` on interface 2.
+- **Dongle 1.05, OTA receiver:**
+  - Status codes `00`–`03`, errors `80`–`85`.
+  - It writes to the other bank (`0x2000` ↔ `0x20000`, `0x1E000` bytes each), checks the magic, both CRCs and the length
+    (no chip ID or version), and sets `bin_boot_ver` to 1 in the new bank and 0 in the old one.
+  - It then erases the KV store `0x3E000`–`0x40000` and resets through the PMU.
+- **Dongle 1.05, interface 1 command `0xF0`:** the same reboot into the ROM USB loader as the keyboard's (3 →
+  `0xB0700008`, CSR `0x7E1` bits 1:0 = `10`; `0x1300E8B4`/`0x1300E934`). Other interface-1 reports are answered locally
+  (`AA D0`, `AA D1`, `CC`/`DD`) or forwarded to the keyboard over RF. Interface 2 OUT data is dropped.
+- **Flash layout** of the dongle: boot `0x0`–`0x2000`, bank A `0x2000`–`0x20000`, bank B `0x20000`–`0x3E000`, KV
+  `0x3E000`–`0x40000`; the app assumes 256 KiB. The "16 KiB boot stage" read from the load address `0x10004000` was wrong:
+  those 16 KiB are SRAM.
+- **Chip:** "GX831x", `apps/RDM8312G4_C87`. It is very probably the keyboard's die (Sagitta): the same ROM CRC routine,
+  SRAM top, peripheral map, boot contract and boot-mode register.
+- **Correction:** the plugged-in dongle reports `bcdDevice 0x0102`, while 1.05's descriptor has `0x0105` and another product
+  string. So it does not run 1.05, but probably 1.02. The handler addresses above are for 1.05.
+- **Proposed first experiment** (not done; needs the user's approval):
+  1. Send `0xF0` on interface 1.
+  2. Run `tools/xloader.py probe`.
+  3. Run `dump 0 0x40000` twice.
+  4. Unplug and replug the dongle.
+
+  No writes. `tools/vendor-loader.py --dongle` is being added for step 1.
+
 ## Open questions
 
 Highest priority first:
@@ -991,5 +1029,7 @@ Highest priority first:
    - Radio: can BLE and 2.4 GHz be driven without the vendor's proprietary stacks? (2026-11-14: BLE is a RivieraWaves
      core with the vendor's controller in the image; SmartRF is a BLE-like link of NationalChip's own. Next: the
      RivieraWaves version registers (`0xB4000004`, `0xB4000804`; unclocked they read a constant `0x3130382A`, so first
-     find the block's clock ID), the RF set-up sequence, and whether
-     the dongle can be flashed like the keyboard.)
+     find the block's clock ID) and the RF set-up sequence.)
+8. **Dongle:** does the installed firmware (probably 1.02) have the `0xF0` loader command too? Does its ROM enumerate as
+   `a700:0002` "Sagitta"? Which flash part and size does it have, which bank is active, and does a replug clear boot mode 3?
+   Is `/srf/pair_info` in the KV store at `0x3E000`? All of these wait for the dump experiment above.

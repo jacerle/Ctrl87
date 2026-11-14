@@ -1,7 +1,8 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14, 08:50 (**M4 0.4 runs on the keyboard**: RMK's own storage keeps Vial settings across a restart;
-XIP costs about 3 % of the polling loop; the radio analysed statically; the 2.4 GHz dongle's descriptors). This is a snapshot for picking the work up
+Last updated 2026-11-14 (**M4 0.4 runs on the keyboard**: RMK's own storage keeps Vial settings across a restart;
+XIP costs about 3 % of the polling loop; the radio analysed statically; the 2.4 GHz dongle's descriptors, its vendor update
+path and its `0xF0` route into the ROM loader, all static). This is a snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
 
@@ -85,8 +86,18 @@ crate is not recompiled from scratch (then the storage is reset to the defaults;
    `0x3130382A`, probably because the block is not clocked). Follow-ups:
    - check that the tap dance (`TD0` on J) behaves as configured, and try a macro and a combo;
    - **radio** ([hardware.md](hardware.md#radio-static-analysis-2026-11-14)): find the BLE block's clock ID in the
-     vendor's BLE start-up, then read the version registers again; decode the RF set-up; find out whether the dongle can
-     be flashed like the keyboard;
+     vendor's BLE start-up, then read the version registers again; decode the RF set-up;
+   - **dongle** ([hardware.md](hardware.md#dongle-firmware-static-analysis-of-image-105-2026-11-14)). Static analysis of
+     dongle 1.05 says it can probably be flashed like the keyboard: interface 1 command `0xF0` reboots into the ROM USB
+     loader with the same sequence. Its flash layout is boot `0x0`, bank A `0x2000`, bank B `0x20000`, KV `0x3E000`,
+     probably 256 KiB. Caveat: the plugged-in dongle runs older firmware (`bcdDevice 0x0102`), not the analysed 1.05.
+     - Proposed first experiment, **read only; needs the user's approval**:
+       1. Keyboard not using the dongle; dongle in a direct port.
+       2. Send `0xF0` on interface 1 and wait for `a700:0002`. `tools/vendor-loader.py --dongle` is being added for this.
+       3. `tools/xloader.py probe`; continue only if `ID` = `Sagitta`.
+       4. `tools/xloader.py dump 0 0x40000 …` twice, and compare the dumps.
+       5. Unplug and replug (not `--reboot`), and check that `36b0:2002` comes back and still works.
+     - No writes. `xloader.py restore` assumes 1 MiB and must not be used on the dongle as is.
    - Optional: retime the flash clock like the vendor (clock ID 6 on the PLL), which should make misses cheaper.
 1. **Checks under RMK (M4)** (typing, the Fn layer, Vial, remote wake-up, the Esc loader entry and the BIOS/UEFI
    set-up are done):

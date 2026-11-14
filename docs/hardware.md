@@ -27,8 +27,9 @@ Read without opening the device (`/sys/bus/usb/devices/<port>/descriptors` and e
 the keyboard running our firmware, so the radio link was idle.
 
 - VID `0x36B0`, PID `0x2002`, `bcdDevice` `0x0102`, manufacturer `RDMCTMZT`, product `wireless 2.4G Dongle`, serial
-  `199712170414` (the same serial string as the keyboard's vendor firmware). Device firmware 1.05 is the latest on the vendor
-  server, so `bcdDevice` is probably not the firmware version here (unlike the keyboard).
+  `199712170414` (the same serial string as the keyboard's vendor firmware). The image 1.05 has a static device descriptor
+  with `bcdDevice` `0x0105` (file offset `0x7F68`) and the product string `Ctrl 87 2.4G` (confirmed). So `bcdDevice` *is*
+  the firmware version, as on the keyboard, and this dongle runs an older firmware than 1.05, probably 1.02 (hypothesis).
 - **High speed** (480 Mbit/s), `bDeviceClass` `0xEF/0x02/0x01` (IAD class codes, although there is no IAD), bus powered,
   remote wake-up, 100 mA, one configuration.
 - Three HID interfaces, each with one interrupt IN and one interrupt OUT endpoint, all at `bInterval` 1 (125 µs, 8 kHz):
@@ -40,16 +41,79 @@ the keyboard running our firmware, so the radio link was idle.
   | 2 | HID boot mouse (`03/01/02`) | IN `0x83`, OUT `0x09`, 64 bytes | 211 bytes | Report IDs: `2` mouse (8 buttons, X/Y, wheel, AC Pan, 8 bits each); `3` system control (16-bit usage); `4` consumer control (16-bit usage up to `0x2A0`); `6` NKRO keyboard (modifiers + a 240-bit bitmap for usages `0x00`–`0xEF`, LED output); `0x3F` vendor page `0xFF00` usage 1, 63-byte input and output. |
 
 - The endpoint numbers follow the same one-way pattern as the keyboard's DWC2 core (IN 1–3, OUT 7–9), which suggests the same
-  USB IP, and so probably a Sagitta-family chip in the dongle as well (hypothesis; its firmware image also loads at
-  `0x10004000`, see [firmware-image.md](firmware-image.md)).
+  USB IP, and so probably a Sagitta-family chip in the dongle as well (hypothesis; more evidence in
+  [Dongle firmware](#dongle-firmware-static-analysis-of-image-105-2026-11-14)).
 - Linux binds `usbhid` to all three interfaces. The hidraw nodes are root-only on this host (no udev rule).
-- The keyboard's vendor interface 1 (the OTA channel below) uses 64-byte reports, so the dongle's 32-byte `0xFF60` interface
-  is a different channel. The vendor web driver selects devices by a collection with usage page `0xFF00` usage 1 for its own
-  protocol (here: report `0x3F` on interface 2), and has a separate "QMK" code path for collections with `0xFF60`/`0x61`. So
-  report `0x3F` is probably the web driver's channel to the dongle, and interface 1 a VIA-style raw HID port (hypothesis;
-  nothing was sent).
-- Both vendor report descriptors occur in the dongle image 1.05 (the `0xFF60` one at file offset `0x11AC0`, the `0x3F` one
-  at `0x11A76`), consistent with the dongle running 1.05.
+- **The web driver's channel to the dongle is interface 1** (`0xFF60`/`0x61`), with report ID `0` and 32-byte reports
+  (confirmed, driver: its device list keeps `0xFF60`/`0x61` collections, and dongle PIDs use 33-byte writes including the
+  report ID). The driver uses the `0xFF00`/1 filter only for the keyboard-iap boot device `0x36B0:0x33FF`. Dongle 1.05
+  ignores OUT data on interface 2: it re-arms the endpoint and drops the data, and SET_REPORT is only acknowledged
+  (confirmed, static). An earlier note here guessed report `0x3F` on interface 2; that was wrong.
+- All three report descriptors are byte-identical to the ones in the image 1.05 (file offsets `0x11940`, `0x11AC0`,
+  `0x119C0`); the device descriptor and product string are not (see above).
+
+### Dongle firmware (static analysis of image 1.05, 2026-11-14)
+
+Ghidra project `work/ghidra-dongle`. All addresses are for 1.05; the installed (older) firmware was not read. Nothing was sent
+to the dongle.
+
+**Image layout (confirmed):**
+- The whole file sits in flash bank A, at flash offset `0x2000` (XIP `0x13002000`), as on the keyboard.
+- The first `0x8B80` bytes are copied to SRAM at `0x10004000`, with the aliases `0x20004000` (data) and `0x30004000` (code).
+- `gp` = `0x2000CB80`; the initial `sp` = `0x20027F00`, the same SRAM top as the keyboard.
+
+**Flash layout implied by the code:**
+
+| Flash offset | Content | Status |
+|---|---|---|
+| `0x00000`–`0x02000` | Boot area (`BINH`/`BENV` as on the keyboard); the app never reads it | Hypothesis (that bank A starts at `0x2000` is confirmed) |
+| `0x02000`–`0x20000` | Bank A, `0x1E000` bytes | Confirmed (backup-bank logic, the remap code at `0x300046A8`) |
+| `0x20000`–`0x3E000` | Bank B, `0x1E000` bytes | Confirmed |
+| `0x3E000`–`0x40000` | Key-value store, 8 KiB (pairing, probably) | Confirmed (the KV functions refuse other addresses) |
+
+- **Flash size:** the app assumes 256 KiB (it clamps lengths to `0x40000`). The flash driver's part table is the SDK's
+  generic one, so the actual part is unknown; a 256 KiB part such as the P25Q21U is likely (hypothesis).
+- Which bank the installed firmware runs from is unknown.
+- The vendor OTA into the other bank is described in [update-protocol.md](update-protocol.md#dongle-iap-the-24-ghz-dongle-0x36b00x2002).
+
+**Interface-1 OUT dispatch** (`0x1300E8B4`, confirmed), by the first byte of the 32-byte report:
+
+| First byte(s) | Action |
+|---|---|
+| `F0` | **Reboot into the ROM USB loader** (handler `0x1300E8B4`, reset sequence at `0x1300E934`), see below |
+| `FF`, `F1` | Posted to the OTA queue. Only `FF 64` (START) and `FF 68` (DATA) are handled; `F1` is ignored. |
+| `AA D0` | Reply: dongle and link info (RF status, `4` = connected) |
+| `AA D1` | Reply: 24 bytes from a RAM structure (the driver reads the dongle version from it) |
+| `CC`, `DD` | Reply `CC CC` + 30 bytes of constant data (probably pairing info; hypothesis) |
+| Anything else, including other `AA xx` | Forwarded **to the keyboard over 2.4 GHz** while the link is up. Without a link the dongle answers itself. |
+
+The `F0` handler does the following:
+1. Sends a 1-byte input report `0x80`.
+2. Waits about 10 ms and disables interrupts.
+3. Runs the shutdown hooks and cleans the D-cache.
+4. **Writes 3 to `0xB0700008` and sets CSR `0x7E1` bits 1:0 to `10`**, then spins.
+
+This is the same sequence as the keyboard's `0xF0` handler (`0x130273F8`, see [Reset and boot mode](#reset-and-boot-mode-fw-113-2026-11-13-night)).
+It is the dongle's only store to `0xB0700008`. Whether the mask ROM then enumerates as `a700:0002` has not been tested.
+
+The other interfaces:
+- Interface 0: the OUT LED byte is sent to the keyboard over RF.
+- Interface 2: OUT data is dropped.
+- Messages from the keyboard over RF trigger no reset.
+- `F0`, `FF` and `F1` are consumed by the dongle and never reach the keyboard.
+
+**Chip identity:**
+- Strings (confirmed): `GX831x KBD-MS-USB-Dongle`, `platform/soc/gx831x/…`, `/SmartRF/GX83xx`, `apps/RDM8312G4_C87`.
+- The image has no "Sagitta" string, no eFuse access and no chip-ID check (confirmed).
+- The same die as the keyboard's RDM8312B4 is a strong hypothesis. Evidence:
+  - "8312" appears in both project names;
+  - the same single mask-ROM call (CRC-32 at `0x4AC0`);
+  - the same SRAM top;
+  - the same peripheral map (DWC2, SPI flash, remap unit, PMU, pinmux, CLIC);
+  - the same `ABIN`/`BINH` boot contract;
+  - the same boot-mode register and reset sequence;
+  - the same endpoint numbering.
+- "GX831x" would then be NationalChip's family name for the Sagitta keyboard SoC (hypothesis).
 
 ## SoC
 
@@ -454,7 +518,8 @@ the soft reset re-enumerates within 1 s, and boot mode 3 starts the ROM USB load
 - **Vendor OTA channel:** the HID OUT handler `0x13010F92` (EP 8 OUT, interface 1, 64-byte reports, no report ID) passes each
   report to `0x1302739A`: first byte `0xF0` = the reset above; `0xFF`/`0xF1` = OTA messages for the OTA task; anything else is
   copied to a buffer for the settings code. The web driver has a command 240 = `0xF0` named `OTA_UPGRADE_PRE_CMD` ("upgrade
-  preparation command"), sent only in its screen-OTA flow; how its `sendHidCommand` frames it was not checked.
+  preparation command"). It is sent only in its screen-OTA flow, framed as `AA F0` and addressed to the screen's own OTA
+  device (VID/PID `0x1919:0x1919`), not to the keyboard (`KeyboardSettings-*.js`, `sendOtaUpgradeCommand0xf0`).
 - **`0xF0` confirmed from the host (2026-11-13 22:55):** a 64-byte output report `F0 00 …` on interface 1 (hidraw, no report
   ID) made fw 1.13 reset into the ROM USB loader (`a700:0002`) within a second. Before the reset the handler sends a 1-byte
   input report `0x80` and waits 10 ms (disassembly at `0x130273F8`). Tool: `tools/vendor-loader.py`.
@@ -526,7 +591,8 @@ and in the BLE core block at `+0x800`: `RWBLECNTL`, `INTCNTL0`/`INTSTAT0`/`INTAC
   its internal HCI transport (not redistributable, and its interface is undocumented). Neither exists today.
 - **2.4 GHz:** the protocol is NationalChip's own, BLE-like. Talking to the stock dongle means reimplementing SmartRF's
   link layer and pairing. The alternative is our own firmware on both sides: the dongle is probably a Sagitta-family chip
-  with the same USB loader path (to be verified; its update path in the web driver is `dongle-iap`).
+  with the same USB loader path. Dongle 1.05 has the keyboard's `0xF0` reboot-into-ROM-loader command on interface 1
+  (static, not yet tried; see [Dongle firmware](#dongle-firmware-static-analysis-of-image-105-2026-11-14)).
 - **Either way** the RF set-up (the `0xB4030000`/`0xB4040000` register sequences, partly in the SRAM function
   `0x30004AA4`, about 2.5 KB of code) has to be reproduced as register values.
 
