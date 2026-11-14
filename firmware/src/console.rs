@@ -4,7 +4,7 @@
 
 use core::cell::RefCell;
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
 use critical_section::Mutex;
 use embassy_futures::join::join;
@@ -59,8 +59,8 @@ impl Write for Line {
     }
 }
 
-/// Ring buffer size: what fits into `.lowram` (8 KiB) with the ring's other fields.
-const RING_BYTES: usize = 0x1F00;
+/// Ring buffer size: about half of `.lowram` (8 KiB); the RMK build keeps its keymap record buffer in the rest.
+const RING_BYTES: usize = 0xF00;
 
 struct Ring {
     buf: [u8; RING_BYTES],
@@ -163,6 +163,8 @@ pub enum Request {
 static REQUEST: AtomicU8 = AtomicU8::new(Request::None as u8);
 /// Key event log. Off by default: anyone who can open the console could read what is typed.
 pub static LOG_KEYS: AtomicBool = AtomicBool::new(false);
+/// Passes through the polling loop; the applications' scan tasks count them (every pass polls every task once).
+pub static LOOPS: AtomicU32 = AtomicU32::new(0);
 
 pub fn request() -> Request {
     match REQUEST.load(Ordering::SeqCst) {
@@ -190,7 +192,7 @@ pub async fn wait_request() -> Request {
 }
 
 /// Let the CDC writer send what is queued (up to about 1 s), then ask the main loop to end the session.
-async fn finish_and_request(r: Request) {
+pub async fn finish_and_request(r: Request) {
     let start = rt::mcycle();
     while pending() > 0 && rt::mcycle().wrapping_sub(start) < rt::sysclk_hz() {
         yield_now().await;
@@ -242,6 +244,15 @@ async fn cmd_info(app: &impl App) {
         rt::mtime_hz(),
         crate::usb::RX_PACKETS.load(Ordering::Relaxed)
     );
+    let (unused, stack) = rt::stack_unused();
+    outln!("stack: {unused} of {stack} bytes never used");
+    // Passes through the polling loop in 100 ms, while this task waits in it.
+    let (l0, t0) = (LOOPS.load(Ordering::Relaxed), rt::mtime());
+    while rt::mtime().wrapping_sub(t0) < rt::mtime_hz() as u64 / 10 {
+        yield_now().await;
+    }
+    let loops = LOOPS.load(Ordering::Relaxed).wrapping_sub(l0);
+    outln!("polling loop: {} passes/s, {} cycles per pass", loops * 10, rt::sysclk_hz() / 10 / loops.max(1));
     let dsts = read(USB_OTG + 0x808);
     let speed = match dsts >> 1 & 3 {
         0 => "high",
@@ -294,6 +305,28 @@ async fn cmd_info(app: &impl App) {
     out_line(&l).await;
 }
 
+async fn cmd_xip() {
+    let (start, end) = crate::xip::range();
+    outln!(
+        "xip: code {start:#x}..{end:#x} ({} bytes); window shows our image: {}",
+        end - start,
+        crate::xip::image_in_window()
+    );
+    let b = crate::xip::bench();
+    outln!(
+        "1 KiB of code (32 lines), cycles cold/warm: xip {}/{}, sram {}/{}",
+        b.xip_cold,
+        b.xip_warm,
+        b.sram_cold,
+        b.sram_warm
+    );
+    outln!("4 KiB read through the xip window, cycles cold/warm: {}/{}", b.read_cold, b.read_warm);
+    match rt::probe_read(0xF020_0000) {
+        Some(v) => outln!("remap unit f0200000 (enable mask): {v:#x}"),
+        None => outln!("remap unit f0200000: fault"),
+    }
+}
+
 async fn cmd_efuse() {
     let mut e = [0u8; 32];
     match soc::efuse_read(0, &mut e) {
@@ -329,8 +362,10 @@ async fn cmd_scan() {
 
 async fn cmd_help(app: &impl App) {
     out(b"commands:\r\n\
-  info             clocks, PMU, boot-mode and USB registers; measures mtime\r\n\
+  info             clocks, PMU, boot-mode and USB registers, stack watermark, loop rate; measures mtime\r\n\
   efuse            the 32 eFuse bytes (read only)\r\n\
+  flash            SPI flash ID, status registers, controller set-up, storage partition\r\n\
+  xip              code in the flash XIP window; cache-miss cost of code and data in XIP and SRAM\r\n\
   peek ADDR [LEN]  hex dump of memory below 0x40000000 (faults show as --------)\r\n\
   reg ADDR         read one 32-bit register at any address\r\n\
   rom              peek 0 10000 (the mask ROM)\r\n\
@@ -353,6 +388,8 @@ pub async fn run_command(line: &str, app: &impl App) {
         "help" | "?" => cmd_help(app).await,
         "info" => cmd_info(app).await,
         "efuse" => cmd_efuse().await,
+        "flash" => crate::flash::report().await,
+        "xip" => cmd_xip().await,
         "scan" => cmd_scan().await,
         "rom" => hexdump(0, 0x10000).await,
         "peek" => match (a1.and_then(parse_num), a2.map(parse_num).unwrap_or(Some(0x40))) {
@@ -435,7 +472,7 @@ pub async fn serve<'d, D: Driver<'d>>(class: CdcAcmClass<'d, D>, app: &impl App)
                     b'\r' | b'\n' => {
                         out(b"\r\n").await;
                         if let Ok(s) = core::str::from_utf8(&line[..len]) {
-                            run_command(s, app).await;
+                            crate::xip::cold(run_command(s, app)).await;
                         }
                         len = 0;
                     }

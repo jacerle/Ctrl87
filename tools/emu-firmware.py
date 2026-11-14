@@ -1,16 +1,28 @@
 #!/usr/bin/env python3
 """Offline smoke test of a firmware ABIN image in an emulator (Unicorn, RV32). Nothing is sent to the keyboard.
 
-It loads the image like the bootloader (whole ABIN at 0x10002000, SRAM aliased at 0x1000/0x2000/0x3000_0000), starts
-at the entry point, fakes the few peripheral behaviours the start-up waits for (DWC2 reset/flush bits, device mode),
-and prints every peripheral register write in order. It fails if the code reaches the trap handler, runs into an
-unmapped address, or never settles into its polling loop.
+It writes the whole image into the emulated flash at the boot bank (--bank, default bank A), then loads it like the
+bootloader (the first hdr[0x1C] bytes to 0x10002000, SRAM aliased at 0x1000/0x2000/0x3000_0000, the boot bank's offset
+in header word 0x38; the rest runs from the XIP window), starts at the entry point, fakes the few peripheral behaviours the start-up waits
+for (DWC2 reset/flush bits, device mode), and prints every peripheral register write in order. It fails if the code
+reaches the trap handler, runs into an unmapped address, or never settles into its polling loop.
+
+The SPI flash is modelled too: the XIP window 0x13000000 holds a 1 MiB flash image (--flash, default all 0xFF), and
+the DWC_ssi controller at 0xA1000000 answers the commands our driver sends (JEDEC ID, status, write enable/disable,
+4 KiB erase, page program), with chip select held by 0xA1001080 or ending with each read command. Erase and program
+change the flash image and the XIP window. `th.dcache.ipa`, which Unicorn does not know, is replaced by a nop.
+`mtime` advances by one tick per instruction, so tasks that wait for time run.
+
+--poke ADDR=VALUE writes a byte once the firmware has settled, waits until the firmware changes it (a request it
+has served), and repeats that --pokes times; e.g. the RMK build's keymap-store requests (`store::REQUEST`).
+--log prints the text in the console's log ring at the end.
 
   work/venv/bin/python tools/emu-firmware.py work/fwbuild/ctrl87-m3-abin.bin --trap 0x300020a4
 Needs `pip install unicorn` (use a venv, e.g. work/venv).
 """
 import argparse
 import ctypes
+import re
 import struct
 import sys
 
@@ -20,6 +32,8 @@ from unicorn.riscv_const import UC_RISCV_REG_MCYCLE, UC_RISCV_REG_PC, UC_RISCV_R
 
 SRAM_SIZE = 0x40000
 PERIPH = [(0xA0000000, 0x01000000), (0xB0000000, 0x06000000), (0xE0000000, 0x01000000)]
+SSI, SSI_SIZE = 0xA1000000, 0x2000
+XIP, FLASH_SIZE = 0x13000000, 0x100000
 OTG = 0xB2000000
 GRSTCTL, GINTSTS, GHWCFG1, GHWCFG2, GHWCFG3, GHWCFG4 = (OTG + 0x10, OTG + 0x14, OTG + 0x44, OTG + 0x48, OTG + 0x4C,
                                                     OTG + 0x50)
@@ -36,6 +50,13 @@ def main():
                     help="endpoint directions to report (default: the keyboard's, IN 1-6, OUT 7-12)")
     ap.add_argument("--ghwcfg2", type=lambda v: int(v, 0), default=0x228F7152,
                     help="GHWCFG2 to report (default: the keyboard's, 12 device endpoints)")
+    ap.add_argument("--flash", help="1 MiB flash image for the XIP window and the SPI flash model (default: erased)")
+    ap.add_argument("--flash-out", help="write the flash image after the run to this file")
+    ap.add_argument("--bank", type=lambda v: int(v, 0), default=0x2000,
+                    help="flash offset of the boot bank, stored in header word 0x38 (default bank A, 0x2000)")
+    ap.add_argument("--poke", help="ADDR=VALUE: byte to write after settling, until the firmware answers")
+    ap.add_argument("--pokes", type=int, default=1, help="how many times to poke (default 1)")
+    ap.add_argument("--log", action="store_true", help="print the console log ring's text at the end")
     args = ap.parse_args()
 
     img = open(args.image, "rb").read()
@@ -48,7 +69,21 @@ def main():
         uc.mem_map_ptr(base, SRAM_SIZE, UC_PROT_ALL, ctypes.addressof(sram))
     for base, size in PERIPH:
         uc.mem_map(base, size)
-    uc.mem_write(load, img[:copy])
+    uc.mem_map(SSI, SSI_SIZE)
+    flash = bytearray(open(args.flash, "rb").read() if args.flash else b"\xff" * FLASH_SIZE)
+    assert len(flash) == FLASH_SIZE, "the flash image must be 1 MiB"
+    code = bytearray(img)
+    # th.dcache.ipa rs1 (0x02A0000B | rs1 << 15) -> nop; code is 2-byte aligned (compressed instructions).
+    for i in range(0x40, len(code) - 3, 2):
+        if struct.unpack_from("<I", code, i)[0] & 0xFFF07FFF == 0x02A0000B:
+            struct.pack_into("<I", code, i, 0x00000013)
+    flash[args.bank:args.bank + len(code)] = code
+    uc.mem_map(XIP, FLASH_SIZE)
+    uc.mem_write(XIP, bytes(flash))
+    code = code[:copy]
+    struct.pack_into("<I", code, 0x38, args.bank)
+    uc.mem_write(load, bytes(code))
+    spi = SpiFlash(uc, flash)
     # GPIO inputs: every line idles high (pulled up), so the matrix sees no key.
     uc.mem_write(0xB0200020, struct.pack("<I", 0xFFFFFFFF))
     uc.mem_write(0xB0201020, struct.pack("<I", 0xFFFFFFFF))
@@ -58,15 +93,20 @@ def main():
     uc.mem_write(GHWCFG3, struct.pack("<I", 0x09C806E8))
     uc.mem_write(GHWCFG4, struct.pack("<I", 0xDA10BA20))
 
-    writes, stats = [], {"gintsts_reads": 0, "insns": 0, "min_sp": 0xFFFFFFFF}
+    writes, stats = [], {"gintsts_reads": 0, "insns": 0, "min_sp": 0xFFFFFFFF, "pokes": 0, "answers": []}
+    poke = tuple(int(v, 0) for v in args.poke.split("=")) if args.poke else None
 
     def on_write(uc, access, addr, size, value, _):
         pc = uc.reg_read(UC_RISCV_REG_PC)
-        if not (0x20000000 <= addr < 0x20000000 + SRAM_SIZE):
+        if SSI <= addr < SSI + SSI_SIZE:
+            spi.write(addr - SSI, value)
+        elif not (0x20000000 <= addr < 0x20000000 + SRAM_SIZE):
             writes.append((pc, addr, value))
 
     def on_read(uc, access, addr, size, value, _):
-        if addr == GRSTCTL:  # AHB idle; reset and FIFO flushes complete at once
+        if SSI <= addr < SSI + SSI_SIZE:
+            spi.read(addr - SSI)
+        elif addr == GRSTCTL:  # AHB idle; reset and FIFO flushes complete at once
             v = struct.unpack("<I", uc.mem_read(GRSTCTL, 4))[0]
             uc.mem_write(GRSTCTL, struct.pack("<I", (v & ~0x31) | 0x80000000 | (0x20000000 if v & 1 else 0)))
         elif addr == GINTSTS:
@@ -78,13 +118,26 @@ def main():
         sp = uc.reg_read(UC_RISCV_REG_SP)
         if sp >= 0x20000000:  # once `_start` has set it
             stats["min_sp"] = min(stats["min_sp"], sp)
-        if stats["insns"] % 64 == 0:  # let mcycle advance for the busy-wait delays
+        if stats["insns"] % 64 == 0:  # let mcycle and mtime advance for the busy-wait delays
             uc.reg_write(UC_RISCV_REG_MCYCLE, uc.reg_read(UC_RISCV_REG_MCYCLE) + 64 * 50)
+            mtime = struct.unpack("<Q", uc.mem_read(0xE000BFF8, 8))[0] + 64
+            uc.mem_write(0xE000BFF8, struct.pack("<Q", mtime))
         if addr == args.trap:
             print(f"TRAP reached after {stats['insns']} instructions")
             uc.emu_stop()
         if stats["gintsts_reads"] > 2000:
-            uc.emu_stop()
+            if poke is None:
+                uc.emu_stop()
+            elif stats["insns"] % 64 == 0:
+                value = uc.mem_read(poke[0], 1)[0]
+                if stats["pokes"] and value != poke[1]:
+                    stats["answers"].append(value)
+                if not stats["pokes"] or value != poke[1]:
+                    if stats["pokes"] == args.pokes:
+                        uc.emu_stop()
+                    else:
+                        stats["pokes"] += 1
+                        uc.mem_write(poke[0], bytes([poke[1]]))
 
     def on_unmapped(uc, access, addr, size, value, _):
         print(f"UNMAPPED access {addr:#010x} at pc {uc.reg_read(UC_RISCV_REG_PC):#010x}")
@@ -100,7 +153,11 @@ def main():
     try:
         uc.emu_start(start, 0, count=args.max_insns)
     except UcError as e:
-        print(f"emulation error: {e} at pc {uc.reg_read(UC_RISCV_REG_PC):#010x}")
+        modes = [v for _, a, v in writes if a == 0xB0700008]
+        if modes:  # soc::system_reset: boot mode written, then th.dcache.call, which Unicorn does not know
+            print(f"reset requested with boot mode {modes[-1]} (3 = ROM USB loader) at pc {uc.reg_read(UC_RISCV_REG_PC):#010x}")
+        else:
+            print(f"emulation error: {e} at pc {uc.reg_read(UC_RISCV_REG_PC):#010x}")
         sys.exit(1)
 
     last = None
@@ -111,10 +168,105 @@ def main():
         last = key
     if args.bss_end is not None:
         print(f"deepest stack pointer {stats['min_sp']:#010x}: {stats['min_sp'] - args.bss_end} bytes above the end of .bss")
-    settled = stats["gintsts_reads"] > 2000
+    if poke:
+        print(f"pokes {stats['pokes']}, answers {stats['answers']}")
+    for line in spi.log:
+        print(f"  flash: {line}")
+    if args.log:
+        ring = bytes(uc.mem_read(0x20000000, 0x2000))
+        for text in re.findall(rb"[\x20-\x7e]{8,}", ring):
+            print(f"  log: {text.decode()}")
+    if spi.errors:
+        print(f"flash model errors: {spi.errors}")
+    if args.flash_out:
+        open(args.flash_out, "wb").write(bytes(flash))
+    settled = stats["gintsts_reads"] > 2000 and not spi.errors and len(stats["answers"]) == (args.pokes if poke else 0)
     print(f"{stats['insns']} instructions, {len(writes)} peripheral writes, "
           f"{'settled in the USB polling loop' if settled else 'did NOT settle'}")
     sys.exit(0 if settled else 1)
+
+
+class SpiFlash:
+    """The DWC_ssi registers our driver uses, and a SPI NOR flash behind them."""
+    SR, DR, SSIENR, CTRLR0, CTRLR1, CS = 0x28, 0x60, 0x08, 0x00, 0x04, 0x1080
+
+    def __init__(self, uc, flash):
+        self.uc, self.flash = uc, flash
+        self.regs = {}
+        self.tx, self.rx = [], []
+        self.wel = False
+        self.log, self.errors = [], []
+        self.erases = self.programs = 0
+
+    def write(self, off, value):
+        self.regs[off] = value
+        if off == self.CS:
+            if value == 3 and self.tx:  # chip select released: the command ends
+                self.command(self.tx)
+                self.tx = []
+        elif off == self.DR and self.regs.get(self.SSIENR, 1):
+            self.tx.append(value & 0xFF)
+            tmod = self.regs.get(self.CTRLR0, 0) >> 10 & 3
+            if tmod == 3:  # EEPROM read: opcode out, NDF + 1 bytes in, chip select ends with it
+                self.rx += self.response(self.tx, self.regs.get(self.CTRLR1, 0) + 1)
+                self.tx = []
+            elif tmod == 1 and self.regs.get(self.CS, 1) != 2:
+                self.errors.append(f"transmit without chip select held: {self.tx}")
+        elif off == self.SSIENR and value == 0:
+            self.rx = []
+
+    def read(self, off):
+        if off == self.SR:  # transmit FIFO empty and not full, not busy, receive FIFO not empty if data waits
+            self.uc.mem_write(SSI + off, struct.pack("<I", 0x6 | (0x8 if self.rx else 0)))
+        elif off == self.DR:
+            self.uc.mem_write(SSI + off, struct.pack("<I", self.rx.pop(0) if self.rx else 0))
+
+    def response(self, cmd, n):
+        op = cmd[0]
+        if op == 0x9F:
+            data = [0x85, 0x60, 0x14]
+        elif op == 0x05:
+            data = [0x02 if self.wel else 0x00]
+        elif op == 0x35:
+            data = [0x02]
+        elif op == 0x15:
+            data = [0x00]
+        else:
+            self.errors.append(f"unexpected read command {op:#04x}")
+            data = []
+        return (data + [0] * n)[:n]
+
+    def command(self, cmd):
+        op = cmd[0]
+        if op == 0x06:
+            self.wel = True
+        elif op == 0x04:
+            self.wel = False
+        elif op in (0x20, 0x02):
+            if not self.wel:
+                self.errors.append(f"command {op:#04x} without write enable")
+                return
+            self.wel = False
+            addr = cmd[1] << 16 | cmd[2] << 8 | cmd[3]
+            if op == 0x20:
+                addr &= ~0xFFF
+                self.flash[addr:addr + 0x1000] = b"\xff" * 0x1000
+                self.uc.mem_write(XIP + addr, bytes(self.flash[addr:addr + 0x1000]))
+                self.erases += 1
+                self.log.append(f"erase {addr:#07x}")
+            else:
+                data = cmd[4:]
+                if (addr & 0xFF) + len(data) > 0x100:
+                    self.errors.append(f"page program crosses a page: {addr:#x} + {len(data)}")
+                for i, b in enumerate(data):
+                    a = addr & ~0xFF | (addr + i) & 0xFF
+                    self.flash[a] &= b
+                    self.uc.mem_write(XIP + a, bytes([self.flash[a]]))
+                self.programs += 1
+                if self.programs <= 3 or self.programs % 100 == 0:
+                    self.log.append(f"program #{self.programs} {addr:#07x} +{len(data)}")
+        else:
+            self.errors.append(f"unexpected command {bytes(cmd[:8]).hex()}")
 
 
 if __name__ == "__main__":

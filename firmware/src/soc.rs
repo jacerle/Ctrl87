@@ -243,7 +243,8 @@ pub fn usb_fifo_words() -> u16 {
 
 /// Reset the whole chip like the vendor firmware (`0x130273F8`): optionally write the boot-mode register, clean the
 /// data cache (`th.dcache.call`), then request a reset through the T-Head CSR `0x7E1` (bits 1:0 = 2; presumably
-/// MEXSTATUS.RSTMD = system reset).
+/// MEXSTATUS.RSTMD = system reset). Not inlined: it stays in SRAM (`tools/check-xip.py`).
+#[inline(never)]
 pub fn system_reset(boot_mode: Option<u32>) -> ! {
     // SAFETY: interrupts off; the remaining instructions only touch the boot-mode register and CSRs.
     unsafe {

@@ -256,9 +256,11 @@ fn check_chip(log: &mut Line) -> Result<Trims, ()> {
 /// The PLL is found running when our firmware starts (2026-11-13: `0xD0411055`, left by the mask ROM or the
 /// bootloader). The vendor's early init switches it off first thing (`0x30002604`), and so do we.
 ///
-/// Deviations from the vendor: clock ID 6 (flash XIP) stays on the crystal, because our code never runs from flash
-/// and the vendor retimes the flash controller afterwards (`0x30003430`); clock ID 7 is only switched if it is
-/// gated off, which is the state the vendor's early init leaves it in.
+/// Deviations from the vendor: clock ID 6 (flash XIP) stays on the crystal, so the flash controller keeps the
+/// bootloader's timing (the vendor retimes it afterwards, `0x30003430`); clock ID 7 is only switched if it is gated
+/// off, which is the state the vendor's early init leaves it in. Runs from SRAM (not inlined into callers that may
+/// be in XIP); `tools/check-xip.py` checks that it does not call into XIP.
+#[inline(never)]
 pub fn switch_to_160mhz(log: &mut Line) -> Result<(), ()> {
     let pll = read(PLL);
     let on_pll = [ID_CPU.offset, 0x80, ID_7.offset, 0xC4].into_iter().find(|&off| read(CLOCK_BASE + off) & 1 != 0);

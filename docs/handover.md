@@ -1,6 +1,6 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14, 00:30 (M4: RMK with Vial runs on the keyboard; wake-up, Esc loader entry, Vial editing and BIOS tested). This is a snapshot for picking the work up
+Last updated 2026-11-14, 01:25 (M4 0.2: flash driver and keymap storage run on the keyboard; a Vial change survived a replug). This is a snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
 
@@ -9,7 +9,8 @@ again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [har
 Done: a **verified way back to the vendor firmware**, the static analysis, and the first milestones of **our own firmware**
 ([firmware-plan.md](firmware-plan.md)): M1 (USB), M1b (160 MHz, high speed) and M2 (matrix) all work on the keyboard. M3, a
 usable daily keyboard (full keymap with the Fn layer, NKRO, media keys, remote wake-up), **works on the keyboard** (0.4).
-**M4, RMK 0.9 with Vial, runs on the keyboard** (0.1). Next: the remaining checks under RMK, then flash storage for Vial.
+**M4, RMK 0.9 with Vial, runs on the keyboard**, and since 0.2 (2026-11-14) it **stores the keymap in flash**. Next: the
+remaining checks under RMK, the stack margin, and code in XIP for anything bigger.
 
 ## Results of the 2026-11-13 night (details in [analysis-log.md](analysis-log.md))
 
@@ -39,11 +40,19 @@ usable daily keyboard (full keymap with the Fn layer, NKRO, media keys, remote w
 - **2026-11-14, M4:** the firmware is now a board-support library with two binaries (M3, RMK). RMK 0.9 runs on our scan,
   USB wrapper and console in the same polling loop; Vial reads the keymap. It fits into SRAM with `opt-level = "z"` and the
   log ring in the bootloader's 8 KiB. Holding Esc at start-up enters the ROM loader in both builds.
+- **2026-11-14 night, M4 0.2 (offline):** SPI flash controller decoded (DWC_ssi, chip-select control at `0xA1001080`), a
+  flash driver that writes only in the last 32 KiB of the boot bank (`0x70000`–`0x78000`), and a keymap store of our own
+  (RMK's storage does not fit into SRAM). The emulator now models the flash; save, reload, ring wrap, corruption, reset and
+  bank B were tested there. Stack margin at start-up is now about 6 KB; `info` shows a watermark.
+- **2026-11-14 01:18–01:23, M4 0.2 on the keyboard:** flash is a Puya P25Q80L, 1 MiB (JEDEC `85 60 14`), SR1 `00`, SR2 `02`;
+  the chip-select control works; `keymap save` wrote and verified record 1; a Vial change (CapsLock → Win) was saved as
+  record 2 and survived a replug. Stack watermark after Vial use: 4960 bytes never used.
 
 ## Next session: plan
 
-**Where the keyboard is now:** M4 0.1 (RMK) in bank A (boots, because `bin_boot_ver` 2 beats bank B's 1); vendor 1.13 is untouched
-in bank B. Whether it stays there between sessions is the user's decision.
+**Where the keyboard is now:** M4 0.2 (RMK) in bank A (boots, because `bin_boot_ver` 2 beats bank B's 1), with the user's
+keymap (CapsLock = Win) as record 2 in `0x70000`; vendor 1.13 is untouched in bank B. Whether it stays there between sessions
+is the user's decision. A new RMK image keeps the stored keymap (`keymap reset` returns to the defaults).
 
 **Quick start:**
 - Build: `tools/build-firmware.sh rmk` (or `m3`).
@@ -58,14 +67,25 @@ in bank B. Whether it stays there between sessions is the user's decision.
 
 **Tasks:**
 
-1. **Checks under RMK (M4 0.1)** (typing, the Fn layer, Vial, remote wake-up, the Esc loader entry and the BIOS/UEFI
+0. ~~**M4 0.2 on the keyboard**~~ (done 2026-11-14 01:18–01:23, all steps but `keymap reset`; for reference):
+   1. `tools/c87-console.py loader`, then `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-rmk-abin.bin --yes --reboot`.
+   2. `tools/c87-console.py flash keymap info` (read only, apart from the write-enable test): note the JEDEC ID and the status
+      registers, check `write enable test … (ok)` and `partition 0x70000..0x78000`, and the stack watermark.
+   3. `keymap save` (the first flash write by our firmware: one sector erase and about 1 KB programmed, verified), then
+      `keymap`; optionally `peek 13070000 40`.
+   4. Change a key in Vial, wait 3 s, `keymap` (one more save), then `reboot` or a replug: the change must survive; the log
+      says `keymap: stored record N`.
+   5. `keymap reset`: the defaults are back. Then `info` again for the stack watermark after the Vial session.
+   If the write-enable test fails, nothing is written (every write needs the latch); report the status registers.
+1. **Checks under RMK (M4)** (typing, the Fn layer, Vial, remote wake-up, the Esc loader entry and the BIOS/UEFI
    set-up are done):
    - whether the battery still charges under our firmware, since the firmware does not touch the charger and never sleeps.
      There is no charge indicator yet; and a replug restarted the chip once, so first find out what the power switch does;
    - optional: the full-speed fallback behind a USB 1.1 hub (this PC has none).
 2. **M4 next steps:**
-   - flash storage for Vial changes: a `NorFlash` driver for the SPI flash controller (code that runs from SRAM, which
-     ours does) and a free region outside the vendor's settings (`0xEE000`–`0xFD000`) and both banks;
+   - ~~flash storage for Vial changes~~: keymap only, in M4 0.2 (above). The other Vial settings (macros, combos) and
+     RMK's own storage need code in XIP first ([firmware-plan.md](firmware-plan.md#open-questions-that-affect-the-plan), 8);
+   - the stack margin (about 5 KB): watch `info` after heavy Vial use; XIP code would also free SRAM for it;
    - NKRO and consumer usage `0x183` are missing in RMK 0.9 (RMK's `MediaSelect` sends `0xB2`); candidates for upstream
      changes;
    - the full-speed fallback (RMK's USB stack is built once; a reboot into full speed would need a flag that survives

@@ -251,6 +251,7 @@ dependencies = [
  "embassy-time-driver",
  "embassy-usb",
  "embassy-usb-synopsys-otg",
+ "postcard",
  "rmk",
  "static_cell",
  "usbd-hid",

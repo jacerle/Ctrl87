@@ -55,7 +55,7 @@ the vendor web driver, and static analysis of the vendor firmware v1.13.
 | `0x20000000`–`0x20028000` | SRAM, 160 KiB. `gp = 0x2000E1E0` (= end of the copy), initial `sp = 0x20027F00` (fw 1.13). The bootloader runs from the first 8 KiB (its stack ends just below `0x20002000`) and leaves them unused after the jump; our firmware puts its log ring there. | Confirmed (reset code; the end by reading with our console, 2026-11-14: `0x20027F00`–`0x20027FFF` holds random RAM contents, `0x20028000`+ repeats one word, `0x2002FFF0` faults) |
 | `0xE0004000`, `0xE000BFF8` | CLINT `mtimecmp` / `mtime` | Strongly supported |
 | `0xE0800000` | CLIC: `cliccfg` at `+0`, then 4 bytes per interrupt from `+0x1000`: pending (`+0`), enable (`+1`), attributes (`+2`). The reset code sets attributes 1 on all 64 interrupts and enables interrupt 3. Interrupt 7 = machine timer, 11 = PMU regulator done. | Supported (reset code `0x3000269A`, enable/disable `0x300032DA`/`0x300032F8`) |
-| `0xA1000000`, `0xA1000100` | SPI flash controller and its XIP configuration (used by the bootloader) | Confirmed (bootloader) |
+| `0xA1000000`, `0xA1000100`, `0xA1001080` | **SPI flash controller**, a DesignWare DWC_ssi: manual registers, its XIP configuration at `+0x100`, and a chip-select control word at `+0x1080`. See [SPI flash controller](#spi-flash-controller-dwc_ssi-2026-11-14). | Confirmed (bootloader); details supported (vendor app) |
 | `0xB0700000` | Boot/system block and PMU: `+4` holds the ROM's boot source and UART number; **`+8` is a register kept across a soft reset (boot mode, see [Reset](#reset-and-boot-mode-fw-113-2026-11-13-night))**; `+0x14`, `+0x18`, `+0x20`, `+0x24` hold core-voltage settings | Supported (stage-2 loader, app PMU and reset code) |
 | `0xB0710000` | Always-on PMU block: reset/wake reasons (`+0x04`–`+0x0C`), regulator mode `+0xB8` (changed around a `wfi`), handshake `+0x90`; writing 2 to `+0x00` is one of the vendor's reset paths | Supported (app `0x3000730C`, `0x1301AC4C`) |
 | `0xB0C00000` | **eFuse/OTP** reader, 32 bytes: chip ID in word 0, PMU trims at bytes 15–24. Clock ID `0x0C`. | Supported (app `0x3000B308`) |
@@ -203,6 +203,50 @@ endpoint counts `6`/`6` from the bytes `06 06`), and run a core and device init 
 
 The core runs at **high speed** (confirmed 2026-11-13: Linux logs `new high-speed USB device` for `36b0:2009`).
 That is needed for 8 kHz polling.
+
+## SPI flash controller: DWC_ssi (2026-11-14)
+
+Decoded from the bootloader (`0x10000044` command with read, `0x100000D2` command with write, set-up at `0x100001EC`) and
+the vendor app's `gx_nor`/SPI driver (set-up `0x3000585C`, transfer set-up `0x30002BD4`, FIFO transfer `0x30002A2A`, page
+program `0x30005492`, 4 KiB erase `0x30005440`, read `0x30005A36`). The register layout and the values match Synopsys'
+**DWC_ssi** (the newer SSI with XIP), not the older DW_apb_ssi: the transfer mode is in `CTRLR0` bits 11:10, and there is an
+`SPI_CTRLR0` and an XIP register block.
+
+| Offset | Register | Use seen |
+|---|---|---|
+| `+0x00` | `CTRLR0` | Bootloader: `0x407` (8-bit frames, transmit only) for commands that write, `0xC07` (EEPROM read: send, then receive) for commands that read. The app also sets bit 31 and the SPI mode in bits 9:8 (both 0 in effect). |
+| `+0x04` | `CTRLR1` | Number of frames to receive − 1 |
+| `+0x08` | `SSIENR` | 0 while the registers are changed, 1 afterwards |
+| `+0x10` | `SER` | 1 (chip select 0) |
+| `+0x14` | `BAUDR` | Bootloader: 4 for its first commands, then 2 for XIP |
+| `+0x18` | `TXFTLR` | Bits 23:16 = how many frames must be queued before the transfer starts; the bootloader sets it to the data length |
+| `+0x28` | `SR` | Bit 0 busy, bit 1 transmit FIFO not full, bit 2 transmit FIFO empty, bit 3 receive FIFO not empty |
+| `+0x2C`, `+0x4C` | `IMR`, `DMACR` | 0 |
+| `+0x60` | `DR` | Data, one byte per frame |
+| `+0xF0` | `RX_SAMPLE_DLY` | 1 |
+| `+0xF4` | `SPI_CTRLR0` | 0 for standard SPI commands |
+| `+0x100`, `+0x104` | `XIP_INCR_INST`, `XIP_WRAP_INST` | `0xEB` (quad I/O read) |
+| `+0x108` | `XIP_CTRL` | `0x28C09406` plus the address length |
+| `+0x10C`, `+0x114` | `XIP_SER`, `XIP_CNT_TIME_OUT` | 1, `0xFF` |
+| `+0x1000`, `+0x1004` | Version/configuration words | The app compares `+0x1000` with `0x30200` and `0x30100` |
+| `+0x1080` | **Chip-select control**, 2 bits per chip select | 1 = driven by the controller (XIP and the bootloader's commands); 2 = held low; 3 = held high. The app holds it low around a page program, so a transmit-FIFO underrun cannot end the command early, then writes 3 and 1 (`0x3000325E`, `0x300031FC`). Confirmed by our driver on the keyboard (2026-11-14). |
+
+- **XIP reads are cached.** Before it copies from the XIP window `0x13000000`, the app invalidates every 32-byte data-cache
+  line of the range with `th.dcache.ipa` (`0x1300E40E`). The app keeps a 4 KiB RAM copy of the sector it writes.
+- The app's flash commands: `9F` JEDEC ID, `05`/`35` status, `06` write enable, `20` 4 KiB erase, `D8` 64 KiB erase, `02`
+  page program (256-byte pages), `01` status write. At start-up (`0x30006088`) it reads the JEDEC ID, looks it up in a table
+  of parts (the first entry is `p25q21u`), and sets the QE bit if it is clear.
+- **Our driver** (`firmware/src/flash.rs`, 2026-11-14) follows the bootloader's register values: commands that read use
+  EEPROM-read mode with the controller's chip select; commands that write use transmit-only mode with the chip select held
+  low through `+0x1080`, like the app's page program. It saves `CTRLR0`, `CTRLR1`, `SER`, `TXFTLR`, `DMACR`, `SPI_CTRLR0`,
+  `+0x1080` and `SSIENR` before every command and restores them afterwards, so XIP keeps working. It reads through the XIP
+  window after `th.dcache.ipa`, like the app. It does not change `BAUDR` or the flash clock (clock ID 6 stays on the
+  crystal in our firmware, so SCLK is probably 12 MHz).
+- **On the keyboard (M4 0.2, 2026-11-14):** JEDEC ID `85 60 14` = Puya, `p25q80l` with 1 MiB in the vendor's part table.
+  SR1 `00`, SR2 `02` (QE), SR3 `00`. At run time the controller holds the bootloader's values (`CTRLR0` `0xC07`, `BAUDR` 2,
+  `XIP_CTRL` `0x28C09466`, `0xA1001080` = 1). Write enable sent with the chip select held low set WEL, write disable
+  cleared it, and sector erase and page program through the same path worked and read back correctly through the XIP
+  window. So the meaning of `0xA1001080` values 2 and 3 is confirmed in use.
 
 ## Clock controller (fw 1.13, 2026-11-13)
 
@@ -430,7 +474,8 @@ Photos are in `work/photos/` (not committed). Some had to be rotated to read the
 
 - **SOP-8 `U4`:** **not flash.** It sits with a 3.3 µH inductor (`L5`, marked `3R3`), a feedback
   divider (`RA7`–`RA10`), `CA1`/`CA2` and a diode, so it is a **DC-DC converter**, e.g. a boost for the LEDs (hypothesis).
-- No separate SPI flash chip has been seen. The flash is probably inside the SoC package (hypothesis).
+- No separate SPI flash chip has been seen. The flash is probably inside the SoC package (hypothesis). It answers as a Puya
+  P25Q80L, 1 MiB (JEDEC ID `85 60 14`, 2026-11-14, [SPI flash controller](#spi-flash-controller-dwc_ssi-2026-11-14)).
 - **Two FPC connectors.** One goes to the USB/power daughterboard (`CON1` there).
 - **Bare copper test pads:** a group of 5 next to the right-hand FPC connector, and about 7 next to the lower FPC connector.
 

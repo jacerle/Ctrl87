@@ -3,6 +3,11 @@ fn main() {
     println!("cargo:rustc-link-search={dir}");
     println!("cargo:rustc-link-arg-bins=-Tlink.x");
     println!("cargo:rerun-if-changed=link.x");
+    // Each binary chooses the code that runs from flash (link.x includes xip-sections.x from this directory).
+    for (bin, app) in [("ctrl87-m3", "m3"), ("ctrl87-rmk", "rmk")] {
+        println!("cargo:rustc-link-arg-bin={bin}=-L{dir}/link/{app}");
+        println!("cargo:rerun-if-changed=link/{app}/xip-sections.x");
+    }
     #[cfg(feature = "rmk")]
     vial_definition(&dir);
 }

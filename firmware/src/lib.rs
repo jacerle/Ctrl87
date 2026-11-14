@@ -1,5 +1,5 @@
 //! Board support for the Focus Lab CTRL87 (NationalChip Sagitta SoC), shared by the firmware applications in `src/bin`:
-//! start-up and runtime, clocks, pins, the key-matrix scan, the USB driver wrapper and the CDC console.
+//! start-up and runtime, clocks, pins, the key-matrix scan, the SPI flash, the USB driver wrapper and the CDC console.
 
 #![no_std]
 
@@ -7,10 +7,12 @@ pub mod rt;
 #[macro_use]
 pub mod console;
 pub mod clock;
+pub mod flash;
 pub mod keymap;
 pub mod matrix;
 pub mod soc;
 pub mod usb;
+pub mod xip;
 
 /// Endpoint numbers 0–15: the core's OUT endpoints have high numbers (see `usb::endpoint_candidates`).
 pub const USB_ENDPOINTS: usize = 16;

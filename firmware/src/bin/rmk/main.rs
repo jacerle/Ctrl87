@@ -2,7 +2,8 @@
 //! - Start-up as in M3: safe pin states, matrix set-up, then 160 MHz and USB high speed (full speed if the switch is
 //!   refused).
 //! - The matrix scan and debounce of M3 feed RMK's keyboard as key events; the default keymap is the vendor's layers 0
-//!   and 1 (Fn), plus two empty layers. Vial can change the keymap while the keyboard runs (not stored yet).
+//!   and 1 (Fn), plus two empty layers. Vial changes to the keymap are saved in flash (`store`) and loaded at
+//!   start-up.
 //! - USB: RMK's interfaces (boot keyboard, media/system, Vial) and our CDC-ACM console, which keeps the `loader` command,
 //!   so the next image can be flashed without `JP1`.
 //!
@@ -11,15 +12,18 @@
 #![no_std]
 #![no_main]
 
+mod store;
+
 use core::fmt::Write;
+use core::sync::atomic::Ordering;
 use core::future::poll_fn;
 use core::task::Poll;
 
 use ctrl87_fw::console::{self, App, Line, Request};
 use ctrl87_fw::keymap::{self as vendor, Action as VendorAction};
-use ctrl87_fw::{USB_ENDPOINTS, clock, matrix, rt, soc, usb};
+use ctrl87_fw::{USB_ENDPOINTS, clock, matrix, rt, soc, usb, xip};
 use embassy_futures::block_on;
-use embassy_futures::join::join3;
+use embassy_futures::join::join4;
 use embassy_futures::select::{Either, select};
 use embassy_futures::yield_now;
 use embassy_usb::class::cdc_acm::{self, CdcAcmClass};
@@ -36,7 +40,7 @@ use rmk::usb::UsbTransport;
 use rmk::{KeymapData, initialize_keymap, run_all};
 use static_cell::StaticCell;
 
-const VERSION: &str = "M4 0.1 (RMK 0.9)";
+const VERSION: &str = "M4 0.3 (RMK 0.9)";
 
 /// Row 6 of the matrix has no keys (docs/layout.md).
 const ROW: usize = 6;
@@ -56,6 +60,73 @@ impl App for M4 {
     fn version(&self) -> &'static str {
         VERSION
     }
+
+    async fn command(&self, cmd: &str, arg: Option<&str>) -> bool {
+        match (cmd, arg) {
+            ("keymap", None) => keymap_status().await,
+            ("keymap", Some("save")) => keymap_request(store::REQ_SAVE).await,
+            ("keymap", Some("reset")) => keymap_request(store::REQ_RESET).await,
+            _ => return false,
+        }
+        true
+    }
+
+    fn help(&self) -> &'static [u8] {
+        b"  keymap           where the keymap is stored, the newest record, saves since start-up\r\n\
+  keymap save      save the keymap now (Vial changes are saved by themselves after 2 s)\r\n\
+  keymap reset     erase the stored keymap, then soft reset: the default keymap\r\n"
+    }
+}
+
+async fn keymap_status() {
+    let s = critical_section::with(|cs| *store::STATUS.borrow_ref(cs));
+    match s.partition {
+        Some((start, end)) => ctrl87_fw::outln!("keymap partition {start:#x}..{end:#x}"),
+        None => ctrl87_fw::outln!("keymap partition: none (unknown boot bank), changes are not saved"),
+    }
+    match s.newest {
+        Some(r) => ctrl87_fw::outln!(
+            "newest record: seq {} at sector {} + {:#x}, {} bytes{}",
+            r.seq,
+            r.sector,
+            r.offset,
+            r.len,
+            if r.matches { "" } else { ", other layout or format (ignored)" }
+        ),
+        None => ctrl87_fw::outln!("no record"),
+    }
+    match s.loaded {
+        Some(seq) => ctrl87_fw::outln!("loaded at start-up: record {seq}"),
+        None => ctrl87_fw::outln!("loaded at start-up: defaults"),
+    }
+    match s.last_error {
+        Some(e) => ctrl87_fw::outln!("saves since start-up: {}; last error: {e}", s.saves),
+        None => ctrl87_fw::outln!("saves since start-up: {}; no error", s.saves),
+    }
+}
+
+/// Hand a request to the store task and wait for its answer.
+async fn keymap_request(request: u8) {
+    store::REQUEST.store(request, Ordering::SeqCst);
+    let start = rt::mtime();
+    while store::REQUEST.load(Ordering::SeqCst) == request
+        && rt::mtime().wrapping_sub(start) < 30 * rt::mtime_hz() as u64
+    {
+        embassy_futures::yield_now().await;
+    }
+    let what = if request == store::REQ_SAVE { "save" } else { "erase" };
+    match store::REQUEST.swap(store::REQ_IDLE, Ordering::SeqCst) {
+        store::REQ_DONE if request == store::REQ_RESET => {
+            ctrl87_fw::outln!("stored keymap erased, rebooting");
+            console::finish_and_request(Request::Reboot).await;
+        }
+        store::REQ_DONE => keymap_status().await,
+        store::REQ_FAILED => match critical_section::with(|cs| store::STATUS.borrow_ref(cs).last_error) {
+            Some(e) => ctrl87_fw::outln!("{what} failed: {e}"),
+            None => ctrl87_fw::outln!("{what} failed"),
+        },
+        _ => ctrl87_fw::outln!("{what} did not finish"),
+    }
 }
 
 /// The vendor's action as an RMK key action. Vendor functions (lighting, wireless and the like) do nothing, like in
@@ -73,8 +144,8 @@ fn key_action(a: VendorAction) -> KeyAction {
     }
 }
 
-fn default_keymap() -> [[[KeyAction; COL]; ROW]; NUM_LAYER] {
-    let mut layers = [[[KeyAction::No; COL]; ROW]; NUM_LAYER];
+/// Fill in the default keymap in place (a keymap is about 2.7 KB, and the stack is short).
+fn default_keymap(layers: &mut store::Layers) {
     for (layer, vendor_layer) in layers.iter_mut().zip(vendor::LAYERS) {
         for (row, vendor_row) in layer.iter_mut().zip(vendor_layer) {
             for (key, action) in row.iter_mut().zip(vendor_row) {
@@ -83,10 +154,9 @@ fn default_keymap() -> [[[KeyAction; COL]; ROW]; NUM_LAYER] {
         }
     }
     // Layers 2 and 3 are free for the user.
-    for layer in &mut layers[2..] {
-        *layer = [[KeyAction::Transparent; COL]; ROW];
+    for key in layers[2..].iter_mut().flatten().flatten() {
+        *key = KeyAction::Transparent;
     }
-    layers
 }
 
 /// M3's scan and debounce as an RMK input device.
@@ -97,6 +167,7 @@ impl Runnable for Scanner {
         let mut events: Vec<KeyboardEvent, { matrix::KEYS }> = Vec::new();
         let mut last_tick = rt::mtime();
         loop {
+            console::LOOPS.fetch_add(1, Ordering::Relaxed);
             let period = (rt::mtime_hz() / 1_000_000 * matrix::SCAN_PERIOD_US) as u64;
             if rt::mtime().wrapping_sub(last_tick) < period {
                 yield_now().await;
@@ -153,7 +224,22 @@ async fn run(high_speed: bool) -> Request {
         vial_config: VialConfig::new(VIAL_KEYBOARD_ID, VIAL_KEYBOARD_DEF, VIAL_UNLOCK_KEYS),
     });
 
-    let mut keymap_data = KeymapData::new(default_keymap());
+    let mut store = store::Store::new();
+    store.open();
+    let mut layers = [[[KeyAction::No; COL]; ROW]; NUM_LAYER];
+    default_keymap(&mut layers);
+    let mut l = Line::new();
+    match store.load(&mut layers) {
+        Some(seq) => {
+            let _ = write!(l, "keymap: stored record {seq}");
+        }
+        None => {
+            let _ = write!(l, "keymap: defaults");
+        }
+    }
+    console::log_line(&l);
+
+    let mut keymap_data = KeymapData::new(layers);
     let mut behavior_config = BehaviorConfig::default();
     let positional_config = PositionalConfig::default();
     let keymap = initialize_keymap(&mut keymap_data, &mut behavior_config, &positional_config).await;
@@ -170,8 +256,9 @@ async fn run(high_speed: bool) -> Request {
     let mut keyboard = Keyboard::new(&keymap);
 
     let rmk = run_all!(scanner, usb_transport, keyboard);
-    let session = join3(rmk, console::serve(cdc, &M4), usb::poll_interrupts(&OTG_STATE));
-    match select(session, wait_reboot_request()).await {
+    let session = join4(rmk, console::serve(cdc, &M4), usb::poll_interrupts(&OTG_STATE), store.run(&keymap));
+    // The session is polled on every pass: its state machine goes into xip::Hot's poll in SRAM, not into `run`'s in XIP.
+    match xip::hot(select(session, wait_reboot_request())).await {
         Either::First(_) => unreachable!(),
         Either::Second(r) => r,
     }
@@ -179,12 +266,17 @@ async fn run(high_speed: bool) -> Request {
 
 #[unsafe(no_mangle)]
 extern "C" fn main() -> ! {
-    soc::safe_pins();
+    xip::early_start();
+    main_xip()
+}
+
+/// Everything after the SRAM-only start-up; it runs from XIP (link/rmk/xip-sections.x).
+#[inline(never)]
+fn main_xip() -> ! {
     let mut l = Line::new();
     let _ = write!(l, "{VERSION}: ");
-    matrix::init(&mut l);
+    matrix::describe(&mut l);
     console::log_line(&l);
-    matrix::loader_if_esc_held();
 
     // As in M3: the vendor's early init clears the USB clock register before the switch to 160 MHz.
     soc::usb_clock_reset();

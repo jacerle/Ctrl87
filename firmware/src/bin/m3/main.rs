@@ -20,7 +20,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use core::task::Poll;
 
 use ctrl87_fw::console::{self, App, Line, Request};
-use ctrl87_fw::{USB_ENDPOINTS, clock, matrix, outln, rt, soc, usb};
+use ctrl87_fw::{USB_ENDPOINTS, clock, matrix, outln, rt, soc, usb, xip};
 use embassy_futures::block_on;
 use embassy_futures::join::{join, join4};
 use embassy_futures::select::{Either, select};
@@ -35,7 +35,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::Action;
 
-const VERSION: &str = "M3 0.5";
+const VERSION: &str = "M3 0.6";
 
 /// One driver state per USB session: the first one, and a full-speed one if the host turns out to be full speed only.
 static OTG_STATES: [StateStorage<USB_ENDPOINTS>; 2] = [StateStorage::new(), StateStorage::new()];
@@ -209,6 +209,7 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
         let period = (rt::mtime_hz() / 1_000_000 * matrix::SCAN_PERIOD_US) as u64;
         let mut last_tick = rt::mtime();
         loop {
+            console::LOOPS.fetch_add(1, Ordering::Relaxed);
             if rt::mtime().wrapping_sub(last_tick) < period {
                 yield_now().await;
                 continue;
@@ -288,12 +289,11 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
 
 #[unsafe(no_mangle)]
 extern "C" fn main() -> ! {
-    soc::safe_pins();
+    xip::early_start();
     let mut l = Line::new();
     let _ = write!(l, "{VERSION}: ");
-    matrix::init(&mut l);
+    matrix::describe(&mut l);
     console::log_line(&l);
-    matrix::loader_if_esc_held();
 
     // The vendor's early init clears the USB clock register before anything else; the switch refuses to run while a
     // clock it does not handle runs from the PLL.

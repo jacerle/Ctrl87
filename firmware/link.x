@@ -1,18 +1,28 @@
-/* Link the CTRL87 firmware to run entirely from SRAM.
+/* Link the CTRL87 firmware: an SRAM part and an XIP part.
  *
- * The bootloader copies the whole ABIN image (64-byte header + this payload) to 0x10002000 and jumps to hdr[0x14].
- * The same SRAM is visible at 0x10000000 (entry), 0x30000000 (code) and 0x20000000 (data), like the vendor firmware
- * uses it (docs/hardware.md, "Memory map"). Code is linked for the 0x3000 view and everything else for the 0x2000 view;
- * the load addresses (LMA) are the 0x1000 view, so `objcopy -O binary` yields the payload that starts at 0x10002040.
+ * SRAM part: the bootloader copies the ABIN image's first hdr[0x1C] bytes (64-byte header + this part) to 0x10002000
+ * and jumps to hdr[0x14]. The same SRAM is visible at 0x10000000 (entry), 0x30000000 (code) and 0x20000000 (data),
+ * like the vendor firmware uses it (docs/hardware.md, "Memory map"). Code is linked for the 0x3000 view and everything
+ * else for the 0x2000 view; the load addresses (LMA) are the 0x1000 view, so `objcopy -O binary` yields the payload
+ * that starts at 0x10002040.
+ *
+ * XIP part: code that runs in place from flash, at a fixed image offset beyond any SRAM part. In bank A (flash
+ * 0x2000) the image is visible at 0x13002000, so image offset o runs at 0x13002000 + o. Its LMA continues the
+ * 0x1000 view (0x10002000 + o), so objcopy puts it at the right image offset (the gap is zero-filled). Which input
+ * sections go there is chosen per binary in link/<app>/xip-sections.x (build.rs adds that directory to the search
+ * path), plus every `.xip.*` section (src/xip.rs).
  */
 ENTRY(_entry)
 
 ALIAS_CODE_TO_LOAD = 0x20000000;   /* 0x3000_xxxx - 0x1000_xxxx */
 ALIAS_DATA_TO_LOAD = 0x10000000;   /* 0x2000_xxxx - 0x1000_xxxx */
 _stack_top = 0x20027F00;           /* the vendor firmware's initial sp */
+XIP_IMAGE_OFFSET = 0x28000;        /* past the end of SRAM (0x28000 - 0x2000 bytes from 0x10002000) */
+XIP_END_LIMIT = 0x13070000;        /* bank A's keymap partition starts at flash 0x70000 (src/flash.rs) */
 
 PHDRS
 {
+  xip PT_LOAD;
   text PT_LOAD;
   rodata PT_LOAD;
   data PT_LOAD;
@@ -20,10 +30,20 @@ PHDRS
 
 SECTIONS
 {
+  /* First, so that its input section patterns take precedence over `.text.*` below. */
+  .xip 0x13002000 + XIP_IMAGE_OFFSET : AT(0x10002000 + XIP_IMAGE_OFFSET)
+  {
+    __xip_start = .;
+    *(.xip .xip.*)
+    INCLUDE xip-sections.x
+    . = ALIGN(4);
+    __xip_end = .;
+  } :xip
+
   .text 0x30002040 : AT(0x10002040)
   {
     KEEP(*(.text.entry))
-    *(.text .text.*)
+    *(.text .text.* .sram.text.*)
   } :text
 
   .rodata ALIGN(ADDR(.text) + SIZEOF(.text) - ALIAS_DATA_TO_LOAD, 16) : AT(ADDR(.rodata) - ALIAS_DATA_TO_LOAD)
@@ -64,3 +84,5 @@ SECTIONS
 
 ASSERT(__bss_end < _stack_top - 0x4000, "RAM full: less than 16 KiB left for the stack")
 ASSERT(__lowram_end <= 0x20002000, ".lowram is larger than the bootloader's 8 KiB")
+ASSERT(_image_end_load <= 0x10002000 + XIP_IMAGE_OFFSET, "the SRAM part runs into the XIP part")
+ASSERT(__xip_end <= XIP_END_LIMIT, "the XIP part runs into the keymap partition")

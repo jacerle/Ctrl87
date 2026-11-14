@@ -1,6 +1,6 @@
 //! Start-up code and the small runtime pieces that a bare-metal Rust program needs: entry, `.bss` zeroing, trap
-//! handler (with fault-tolerant probing for the console's memory reads), critical sections, clock bookkeeping, an
-//! `embassy-time` driver and a panic handler.
+//! handler (with fault-tolerant probing for the console's memory reads), a stack watermark, critical sections, clock
+//! bookkeeping, an `embassy-time` driver and a panic handler.
 
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -49,9 +49,16 @@ _start:
     sw zero, 0(t0)
     addi t0, t0, 4
     j 3b
-4:  call main
-5:  wfi
+4:  la t0, __bss_end
+    li t1, {stack_paint}
+    addi t2, sp, -256
+5:  bgeu t0, t2, 6f
+    sw t1, 0(t0)
+    addi t0, t0, 4
     j 5b
+6:  call main
+7:  wfi
+    j 7b
 
     .section .text._trap, "ax"
     .balign 64
@@ -77,8 +84,31 @@ _trap:
     addi sp, sp, 16
     mret
 9:  j 9b
-"#
+"#,
+    stack_paint = const STACK_PAINT,
 );
+
+/// `_start` fills the free stack (from the end of `.bss` to 256 bytes below the initial `sp`) with this word, so the
+/// deepest use so far can be measured (`stack_unused`).
+const STACK_PAINT: u32 = 0xC87A_CC87;
+
+unsafe extern "C" {
+    static __bss_end: u32;
+    static _stack_top: u32;
+}
+
+/// Stack bytes above the end of `.bss` that still hold `_start`'s fill pattern, i.e. that have never been used, and
+/// the size of the whole stack area.
+pub fn stack_unused() -> (usize, usize) {
+    let start = &raw const __bss_end as usize;
+    let top = &raw const _stack_top as usize;
+    let mut p = start;
+    // SAFETY: reads of SRAM between the end of .bss and the stack pointer's lowest address so far.
+    while p < top && unsafe { (p as *const u32).read_volatile() } == STACK_PAINT {
+        p += 4;
+    }
+    (p - start, top - start)
+}
 
 #[unsafe(no_mangle)]
 static PROBE_ARMED: AtomicU32 = AtomicU32::new(0);
