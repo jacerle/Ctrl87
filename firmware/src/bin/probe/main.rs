@@ -25,7 +25,7 @@ use embassy_usb::class::cdc_acm::{self, CdcAcmClass};
 use embassy_usb::{Builder, Config as UsbConfig};
 use embassy_usb_synopsys_otg::StateStorage;
 
-const VERSION: &str = "RAM probe 0.5";
+const VERSION: &str = "RAM probe 0.6";
 
 static OTG_STATE: StateStorage<USB_ENDPOINTS> = StateStorage::new();
 
@@ -50,8 +50,8 @@ struct Probe;
 
 /// For the emulator (`tools/emu-firmware.py --poke`): writing 2 or 4 here runs the radio start (set-up, both
 /// calibrations, the SmartRF engine) on channel 24 from the polling loop, without a host, as the vendor's dongle does:
-/// 2 = its first start (2 Mbit/s, transmit direction), 4 = its start once paired (4 Mbit/s, receive direction). The
-/// probe answers with 0x80.
+/// 2 = its first start (2 Mbit/s, transmit direction), 4 = its start once paired (4 Mbit/s, receive direction);
+/// `0x48` runs the start at 4 Mbit/s and then a one-second host session (`radio host`). The probe answers with 0x80.
 #[unsafe(no_mangle)]
 static RADIO_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
@@ -179,6 +179,38 @@ async fn radio_command(args: &str) {
             }
             radio_rx(ch, base, &pipes[..n], seconds).await;
         }
+        Some("host") => {
+            // radio host [SECONDS] [DELAY_US] [prev]
+            let mut cfg = HostConfig { seconds: 20, delay_us: 20, prefix: 0x5D, pid_prev: false };
+            let mut numbers = 0;
+            for w in words {
+                if w == "prev" {
+                    cfg.pid_prev = true;
+                } else if let Ok(v) = w.parse::<u32>() {
+                    match numbers {
+                        0 => cfg.seconds = v.clamp(1, 120),
+                        _ => cfg.delay_us = v.min(1000),
+                    }
+                    numbers += 1;
+                }
+            }
+            if radio_state().rate != 4 {
+                return outln!("radio host: run radio cal (4 Mbit/s) first");
+            }
+            outln!(
+                "radio host: {} s, answer delay {} us, PID {}; USB is not served until the end",
+                cfg.seconds,
+                cfg.delay_us,
+                if cfg.pid_prev { "of the previous packet" } else { "as received" }
+            );
+            // Let the line go out before the session blocks the polling loop.
+            let t = rt::mtime() + rt::mtime_hz() as u64 / 20;
+            while rt::mtime() < t {
+                yield_now().await;
+            }
+            let n = host_session(&cfg);
+            print_host_log(n).await;
+        }
         Some("off") => {
             radio_state().stop();
             outln!("radio stopped, clock off (b06000c0 = 0xff, b0600104 = 0)");
@@ -197,8 +229,305 @@ async fn radio_command(args: &str) {
                 console::hexdump(base, len).await;
             }
         }
-        _ => outln!("usage: radio cal [4|2] [rx|tx] | rx CHANNEL BASE PIPE:PREFIX... [SECONDS] | off | regs"),
+        _ => outln!(
+            "usage: radio cal [4|2] [rx|tx] | rx CHANNEL BASE PIPE:PREFIX... [SECONDS] | host [SECONDS] [DELAY_US] [prev] | off | regs"
+        ),
     }
+}
+
+/// The SmartRF host role (the dongle's `srf_link_layer_host.c`, docs/hardware.md "SmartRF link layer"): answer the
+/// paired keyboard's connect request on the pairing address, then follow the connection's hops and answer every data
+/// packet with an empty data packet.
+struct HostConfig {
+    seconds: u32,
+    /// µs between a reception and the start of our answer.
+    delay_us: u32,
+    /// Pipe 0's prefix: the low byte of the fourth `pair_info` word.
+    prefix: u8,
+    /// Answer data with the PID of the previous data packet, as the dongle's code reads; else with the received PID.
+    pid_prev: bool,
+}
+
+const PAIR_BASE: u32 = 0xF5D7_F4F2;
+const PAIR_PREFIX: u8 = 0xF4;
+const CONN_BASE: u32 = 0xAFA0_CFA9;
+/// How long after the expected time of a connection event we wait before counting it as missed.
+const EVENT_MARGIN_US: u32 = 10_000;
+/// How long we keep listening on an event's channel after answering, for retransmissions and further packets.
+const EVENT_TAIL_US: u16 = 1_000;
+/// Missed events after which the keyboard gives up the link (its connect request carries 16).
+const MISSES_LOST: u32 = 16;
+
+/// One entry of the session log, printed after the session: printing during it would delay the answers.
+#[derive(Clone, Copy)]
+struct HostEvent {
+    /// The engine's timer (µs) at the reception, relative to the session start.
+    time: u32,
+    /// `C` connect request answered, `D` data answered, `r` a further packet of the same event answered, `M` event
+    /// missed, `L` link given up, `X` an unexpected or bad reception, `T` our transmission did not finish.
+    kind: u8,
+    ch: u8,
+    len: u8,
+    pid: u8,
+    status: u32,
+    /// µs from the reception time (`0xA02000A4`) to our transmit start, and from there to its end.
+    latency: u16,
+    tx_us: u16,
+    data: [u8; 20],
+}
+
+const HOST_LOG: usize = 700;
+static mut HOST_EVENTS: [HostEvent; HOST_LOG] =
+    [HostEvent { time: 0, kind: 0, ch: 0, len: 0, pid: 0, status: 0, latency: 0, tx_us: 0, data: [0; 20] }; HOST_LOG];
+static mut TX_BUF: [u8; 64] = [0; 64];
+
+struct Connection {
+    hop: radio::Hop,
+    interval: u32,
+    /// The expected time of the next event (engine timer, absolute).
+    next: u32,
+    misses: u32,
+    last_pid: u8,
+}
+
+fn le32(b: &[u8]) -> u32 {
+    u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+}
+
+/// Signed distance from now to `t` on the engine's wrapping µs timer.
+fn until(t: u32) -> i32 {
+    t.wrapping_sub(radio::timer()) as i32
+}
+
+/// One reception with a timeout; `None` if the engine did not finish within the timeout and a margin (then stopped).
+fn rx_once(r: &radio::Radio, buf: &mut [u8; 256], timeout_us: u16) -> Option<radio::RxInfo> {
+    r.set_rx_timeout(timeout_us);
+    buf[0] = 0;
+    r.rx_start(buf);
+    let limit = radio::timer().wrapping_add(timeout_us as u32 + 5_000);
+    loop {
+        if let Some(i) = r.rx_poll() {
+            return Some(i);
+        }
+        if until(limit) < 0 {
+            soc::write(0xA020_0008, 0xC);
+            soc::write(0xA020_8004, 0);
+            return None;
+        }
+    }
+}
+
+/// Transmit `data` (in SRAM) after waiting until `at`; returns (start, end) on the engine timer.
+fn tx_once(r: &radio::Radio, data: &[u8], pipe: u8, pid: u8, flag: bool, at: u32) -> Option<(u32, u32)> {
+    while until(at) > 0 {}
+    let start = radio::timer();
+    r.tx_start(data, pipe, pid, flag);
+    loop {
+        if r.done_poll().is_some() {
+            return Some((start, radio::timer()));
+        }
+        if radio::timer().wrapping_sub(start) > 5_000 {
+            soc::write(0xA020_0008, 0xC);
+            soc::write(0xA020_8004, 0);
+            return None;
+        }
+    }
+}
+
+/// Run the host role for `cfg.seconds`, blocking the polling loop; returns the number of log entries (they may exceed
+/// the log's size; the rest are counted only).
+fn host_session(cfg: &HostConfig) -> usize {
+    let r = radio_state();
+    // SAFETY: the log and the buffers are only used by this session and the printing after it.
+    let (events, buf, tx) = unsafe { (&mut *&raw mut HOST_EVENTS, &mut *&raw mut RX_BUF, &mut *&raw mut TX_BUF) };
+    let mut n = 0usize;
+    radio::timer_start();
+    let t0 = radio::timer();
+    let end = cfg.seconds * 1_000_000;
+    let mut log = |e: HostEvent| {
+        if n < HOST_LOG {
+            events[n] = HostEvent { time: e.time.wrapping_sub(t0), ..e };
+        }
+        n += 1;
+    };
+    let event = |kind, i: &radio::RxInfo, buf: &[u8; 256], ch, data_from: usize| {
+        let mut data = [0u8; 20];
+        let len = i.len().min(255);
+        for (k, d) in data.iter_mut().enumerate() {
+            *d = if data_from + k < len { buf[data_from + k] } else { 0 };
+        }
+        let time = if i.time != 0 { i.time } else { radio::timer() };
+        HostEvent { time, kind, ch, len: len as u8, pid: i.pid() as u8, status: i.status, latency: 0, tx_us: 0, data }
+    };
+    let mark = |ch| HostEvent {
+        time: radio::timer(),
+        kind: 0,
+        ch,
+        len: 0,
+        pid: 0,
+        status: 0,
+        latency: 0,
+        tx_us: 0,
+        data: [0; 20],
+    };
+    let mut conn: Option<Connection> = None;
+    while radio::timer().wrapping_sub(t0) < end {
+        let Some(c) = conn.as_mut() else {
+            r.set_address(PAIR_BASE, &[(0, cfg.prefix), (6, PAIR_PREFIX)]);
+            r.set_channel(4);
+            tx[0] = 0x10;
+            tx[1..20].fill(0);
+            tx[1] = 1;
+            let Some(i) = rx_once(r, buf, 0xFFFF) else { continue };
+            if i.status & 0x4_0000 != 0 {
+                continue; // an empty reception
+            }
+            let request = i.valid() && i.pipe() == 0 && i.len() == 20 && buf[0] & 0x1F == 0x10 && le32(&buf[1..5]) == 0;
+            if !request {
+                log(event(b'X', &i, buf, 4, 0));
+                continue;
+            }
+            let rx_time = if i.time != 0 { i.time } else { radio::timer() };
+            let Some((start, done)) = tx_once(r, &tx[..20], 0, 0, false, rx_time.wrapping_add(cfg.delay_us)) else {
+                log(event(b'T', &i, buf, 4, 0));
+                continue;
+            };
+            log(HostEvent {
+                latency: start.wrapping_sub(rx_time) as u16,
+                tx_us: done.wrapping_sub(start) as u16,
+                ..event(b'C', &i, buf, 4, 0)
+            });
+            conn = Some(Connection {
+                hop: radio::Hop { index: buf[13] % 37, increment: buf[14], map: [buf[15], buf[16], buf[17], buf[18], buf[19]] },
+                interval: le32(&buf[5..9]),
+                next: done.wrapping_add(u16::from_le_bytes([buf[9], buf[10]]) as u32),
+                misses: 0,
+                last_pid: 0,
+            });
+            r.set_address(CONN_BASE, &[(0, cfg.prefix)]);
+            continue;
+        };
+        let ch = radio::rf_channel(c.hop.mapped(), r.rate);
+        r.set_channel(ch);
+        let deadline = c.next.wrapping_add(EVENT_MARGIN_US);
+        let mut got = false;
+        while until(deadline) > 0 {
+            let left = until(deadline).clamp(100, 0xFFFF) as u16;
+            let Some(i) = rx_once(r, buf, left) else { continue };
+            if i.status & 0x4_0000 != 0 {
+                continue;
+            }
+            if !(i.valid() && i.pipe() == 0 && i.len() >= 1 && buf[0] & 0x1F == 0x12) {
+                log(event(b'X', &i, buf, ch, 0));
+                continue;
+            }
+            // A data packet: answer it, then stay on the channel for the rest of the event.
+            let mut info = i;
+            let mut kind = b'D';
+            loop {
+                let pid = if cfg.pid_prev { c.last_pid } else { info.pid() as u8 };
+                tx[0] = 0x12 | buf[0] & 0x80;
+                let rx_time = if info.time != 0 { info.time } else { radio::timer() };
+                let sent = tx_once(r, &tx[..1], 0, pid, true, rx_time.wrapping_add(cfg.delay_us));
+                let e = event(kind, &info, buf, ch, 0);
+                match sent {
+                    Some((start, done)) => log(HostEvent {
+                        latency: start.wrapping_sub(rx_time) as u16,
+                        tx_us: done.wrapping_sub(start) as u16,
+                        pid: e.pid | pid << 4,
+                        ..e
+                    }),
+                    None => log(HostEvent { kind: b'T', ..e }),
+                }
+                c.last_pid = info.pid() as u8;
+                if !got {
+                    c.next = rx_time.wrapping_add(c.interval);
+                    got = true;
+                }
+                kind = b'r';
+                match rx_once(r, buf, EVENT_TAIL_US) {
+                    Some(i) if i.valid() && i.pipe() == 0 && i.len() >= 1 && buf[0] & 0x1F == 0x12 => info = i,
+                    _ => break,
+                }
+            }
+            break;
+        }
+        c.hop.advance();
+        if got {
+            c.misses = 0;
+        } else {
+            log(HostEvent { kind: b'M', ..mark(ch) });
+            c.next = c.next.wrapping_add(c.interval);
+            c.misses += 1;
+            if c.misses >= MISSES_LOST {
+                log(HostEvent { kind: b'L', ..mark(ch) });
+                conn = None;
+            }
+        }
+    }
+    r.set_rx_timeout(0xFFFF);
+    n
+}
+
+async fn print_host_log(n: usize) {
+    // SAFETY: the session has ended.
+    let events = unsafe { &*&raw const HOST_EVENTS };
+    let mut counts = [0u32; 7];
+    for e in &events[..n.min(HOST_LOG)] {
+        let mut l = Line::new();
+        let _ = write!(l, "{} {:>9} us ch {:2}", e.kind as char, e.time, e.ch);
+        match e.kind {
+            b'C' => {
+                let d = &e.data;
+                let _ = write!(
+                    l,
+                    " lat {} tx {}: request interval {} first {} index {} hop {} map {:02x} {:02x} {:02x} {:02x} {:02x}",
+                    e.latency,
+                    e.tx_us,
+                    le32(&d[5..9]),
+                    u16::from_le_bytes([d[9], d[10]]),
+                    d[13],
+                    d[14],
+                    d[15],
+                    d[16],
+                    d[17],
+                    d[18],
+                    d[19]
+                );
+            }
+            b'D' | b'r' | b'T' | b'X' => {
+                let _ = write!(
+                    l,
+                    " len {:2} pid {} ans {} status {:#x} lat {} tx {}:",
+                    e.len,
+                    e.pid & 3,
+                    e.pid >> 4,
+                    e.status,
+                    e.latency,
+                    e.tx_us
+                );
+                for b in &e.data[..(e.len as usize).clamp(1, 20)] {
+                    let _ = write!(l, " {b:02x}");
+                }
+            }
+            _ => {}
+        }
+        console::out_line(&l).await;
+        if let Some(k) = b"CDrMLXT".iter().position(|&k| k == e.kind) {
+            counts[k] += 1;
+        }
+    }
+    outln!(
+        "radio host: {n} log entries ({} shown): C {} D {} r {} M {} L {} X {} T {}",
+        n.min(HOST_LOG),
+        counts[0],
+        counts[1],
+        counts[2],
+        counts[3],
+        counts[4],
+        counts[5],
+        counts[6]
+    );
 }
 
 /// Receive on one channel for a while and print every reception the engine reports: the time (mtime in µs and the
@@ -317,6 +646,15 @@ fn run_session() -> Request {
         loop {
             console::LOOPS.fetch_add(1, Ordering::Relaxed);
             let rate = RADIO_SELFTEST.load(Ordering::Relaxed);
+            if rate == 0x48 {
+                // The host role against tools/emu-vendor.py --srf-device.
+                radio_start(4, 24, true);
+                let n = host_session(&HostConfig { seconds: 1, delay_us: 0, prefix: 0x5D, pid_prev: false });
+                let mut l = Line::new();
+                let _ = write!(l, "radio host selftest: {n} log entries");
+                console::log_line(&l);
+                RADIO_SELFTEST.store(0x80, Ordering::Relaxed);
+            }
             if rate == 2 || rate == 4 {
                 radio_start(rate as u32, 24, rate == 4);
                 let r = radio_state();

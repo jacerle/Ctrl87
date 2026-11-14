@@ -29,8 +29,9 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   full speed; a replug brought the vendor firmware back. **0.2** (offline) adds `efuse` and the RF set-up with the
   synthesizer calibration; **0.3** the I/Q calibration, the SmartRF engine and a receiver (`radio rx`; ran on the
   dongle 2026-11-14 12:37); **0.4** time stamps and decoded fields in `radio rx`, and the engine's timer (received the keyboard's connect
-  requests on 2026-11-14 13:17); **0.5** (offline) measures `mtime` against USB frames in `radio cal` (the dongle runs
-  at about 96 MHz in the loader, not the assumed 24 MHz).
+  requests on 2026-11-14 13:17); **0.5** measures `mtime` against USB frames in `radio cal` (the dongle runs at about 96 MHz in
+  the loader, not the assumed 24 MHz); **0.6** (offline) the SmartRF host role (`radio host`), checked in every build
+  against a modelled keyboard (`tools/emu-vendor.py --srf-device`).
   See [below](#ram-probe).
 
 The board support is a library (`src/lib.rs`); each application is a binary on top of it.
@@ -126,13 +127,15 @@ The RAM probe answers `flash`, `xip`, `scan` and `log` with "not available" (`Ap
 |---|---|---|
 | `radio cal [4\|2] [rx\|tx]` | (0.5) first measures `mtime` against USB frames; then the vendor's SmartRF PHY start (default 4 Mbit/s, receive direction) on channel 24: radio clock on, RF set-up, synthesizer and I/Q calibrations, packet engine, +8 dBm; prints the 81 synthesizer values, the I/Q table, timeouts and the time taken | radio registers, radio clock, `0xB070002C` |
 | `radio rx CH BASE P:X... [S]` | after `radio cal`: base address `BASE` and pipes `P` with prefixes `X` (hex), channel `CH`, start the engine's timer, then receive for `S` seconds (default 10); print each reception (time in µs and the engine's timer, status, length, pipe, PID, CRC, the payload) and at the end the timer ticks per elapsed time | radio registers; it does not transmit (the vendor's link layers answer in software, so the engine probably sends no acknowledgements by itself) |
+| `radio host [S] [DELAY] [prev]` | after `radio cal` (4 Mbit/s): act as the paired dongle for `S` seconds (default 20): answer the keyboard's connect request on channel 4 (base `0xF5D7F4F2`, pipe 0 prefix `0x5D`) after `DELAY` µs (default 20), then follow the connection (base `0xAFA0CFA9`, BLE CSA #1 hops from the request) and answer each data packet with an empty data packet, with the received PID (`prev`: the previous packet's PID, as the dongle's code reads). The session blocks the USB polling loop; its log (up to 700 entries: time, kind, channel, PID, status, answer latency, payload) is printed afterwards, so read it with `--log` | radio registers; **transmits** (+8 dBm, like the dongle) |
 | `radio off` | stop the engine, radio clock off (the vendor's stop values) | radio registers, radio clock |
 | `radio regs` | the radio clock registers, the AON word `0xB07100CC`, and the register blocks `0xA0200000`, `0xA0208000`, `0xB4030000`, `0xB4040000`, `0xB4060000` | no (reads) |
 
 For the paired dongle's own link: `radio cal`, then `radio rx 4 f5d7f4f2 0:5d 6:f4` (channel 4, the pairing base address,
 pipe 0 with the prefix from this dongle's `pair_info`, pipe 6 with the pairing prefix;
 [docs/hardware.md](../docs/hardware.md#smartrf-on-the-dongle-bring-up-phy-and-addressing-fw-0x0102-2026-11-14)).
-The keyboard's connection, once established: `radio rx 16 afa0cfa9 0:5d` (also channels 44 and 68;
+As the dongle: `radio cal`, then `radio host 20` (read the log with `tools/c87-console.py --serial probe "radio cal"
+"radio host 20" --log 40`). Listening to an established connection: `radio rx 16 afa0cfa9 0:5d` (also channels 44 and 68;
 [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14)).
 
 ## RAM probe

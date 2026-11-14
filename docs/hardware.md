@@ -884,6 +884,13 @@ Control and pairing packets carry a 32-bit little-endian opcode in bytes 1–4.
   ((index >> 1) + 1) · 4 at 4 Mbit/s, index · 2 + 2 at 2 Mbit/s (`0x3000A644`). The emulated sequence with the
   keyboard's map: 16, 68, 44, 16, 44, 44, 16, … The keyboard's configured map uses only three indices; whether the
   dongle changes it is not known.
+- **Receive timeout:** `0xA0200074` bits 23:8 are the time a reception waits for a packet, in µs (strong
+  hypothesis: the dongle's `0xFFFF` matches the 65.5 ms after which its empty receptions ended on air; the keyboard's
+  `0xC8` gives it 200 µs to hear an answer, which fits its request every 1352 µs). So a host has to start its answer
+  within roughly 200 µs of the device's packet; the dongle does it in software (interrupt, link layer, `0x3000A7CE`).
+- The dongle firmware sets three GPIOs around the radio (`0xB0200000` +`0x18` set, +`0x1C` clear; hooks registered at
+  `0x1300E36A`): pin 13 while its radio interrupt runs, pin 8 while transmitting, pin 12 while receiving. They look like
+  timing probes for a logic analyser, not an RF switch: receiving works without them (probe 0.3/0.4).
 - **The timer** (confirmed: code): `0xA0200090` counts, `0xA02000A8` is the compare value (`0xFFFFFFFF` = off),
   `0xA0200094` holds the time of the last compare and `0xA02000A4` the time of the last reception; status and enable
   bit 14. **It counts microseconds** (confirmed on air, below): the connection interval is 100 ms and the first event

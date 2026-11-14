@@ -242,6 +242,13 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
     without an answer it ends as "done without a valid packet";
   - the engine's timer is modelled: `0xA0200090` counts `--time-scale` ticks per instruction, and a compare value in
     `0xA02000A8` raises status bit 14. Status bits are cleared by writing them to `0xA0200014`.
+- `--srf-device` is the mirror image, for a host image (the probe's `radio host`, self-test value `0x48`): a modelled
+  keyboard sends its connect request every 1352 µs on channel 4 until an answer starts within `--srf-window` µs
+  (default 200), then one data packet per connection event (every 100 ms, BLE CSA #1 hops from index 10, increment 5,
+  the keyboard's map; every fourth with a key report), retried until answered with its PID. A reception of the image
+  gets the packet that falls into its timeout (`0xA0200074` bits 23:8) on its channel and address. Times are engine
+  timer µs, so use `--time-scale 1`; the summary line `srf device:` counts connects, events, rejected and late answers.
+  `tools/build-firmware.sh probe` runs it and requires a connection with at least 8 events.
 
 ```sh
 # The keyboard's fw 1.13 in 2.4 GHz mode: kbd-113-bankA.bin = the keyboard's dump with 1.13 in bank A (no remap unit).

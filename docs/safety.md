@@ -167,7 +167,9 @@ Use only the values the vendor uses: 3 (app) and 0 (stage 2). The ROM also knows
     (`0xB06000C0`, `0xB0600104`) and `0xB070002C`, in the same sequence the vendor firmware runs at every start
     (checked in the emulator), with the vendor's output power (+8 dBm). `radio rx` only receives (since 0.4 it also
     starts the engine's timer, as the vendor's link-layer init does); the vendor's link layers answer in software, so
-    the engine probably sends no acknowledgements by itself (hypothesis). `efuse` only reads.
+    the engine probably sends no acknowledgements by itself (hypothesis). `efuse` only reads. Since 0.6, `radio host`
+    **transmits**: a connect response and 1-byte data packets on the pairing and connection addresses, at the vendor's +8 dBm, only in answer to the keyboard
+    and only for the given seconds; that is what the dongle sends anyway. The session does not serve USB until it ends.
   - Any code run this way must not write the SPI flash, the eFuse or the PMU. A RAM program that erased flash would
     leave the dongle without a loader entry.
   - Sequence (each step needs approval): `sudo tools/vendor-loader.py --dongle`, then

@@ -67,6 +67,17 @@ if [[ "$app" == probe ]]; then
     if [[ -f "$root/work/xloader/dongle-flash-1.bin" ]]; then
       "$root/work/venv/bin/python" "$root/tools/compare-radio.py" "$out/$name.bin" "$out/$name.nm" \
         "$root/work/xloader/dongle-flash-1.bin"
+      # The host role (`radio host`, self-test 0x48) against a modelled keyboard: it must connect and answer the
+      # connection events on the hopped channels within the keyboard's 200 us window.
+      "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$root/work/xloader/dongle-flash-1.bin" \
+        --ram 0x20002980 --image "$out/$name.bin" --poke "0x$sym=0x48@600000" \
+        --no-answer b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0200200,a0208000-a0208020,b070002c-b0700030 \
+        --read-seq b40400a0:9:0xda8 --read-seq b40400cc:3:0x8 --read-seq b4040264:5:0x3 \
+        --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
+        --set 0xB2000050=0xDA10BA20 --time-scale 1 --srf-device --max-insns 15000000 > "$out/emu-$app-host.txt"
+      grep "srf device" "$out/emu-$app-host.txt"
+      grep -qE "'connects': 1, .*'events': ([89]|[1-9][0-9])" "$out/emu-$app-host.txt" \
+        || { echo "host role check FAILED (see $out/emu-$app-host.txt)" >&2; exit 1; }
     fi
   fi
   sha256sum "$out/$name.bin"

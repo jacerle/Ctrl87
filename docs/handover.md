@@ -1,6 +1,6 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14 13:29 (**M4 0.4 ran on the keyboard** until 13:14, now parked in bank A: RMK's own storage keeps Vial settings across a restart;
+Last updated 2026-11-14 13:45 (**M4 0.4 ran on the keyboard** until 13:14, now parked in bank A: RMK's own storage keeps Vial settings across a restart;
 XIP costs about 3 % of the polling loop; the radio analysed statically; **the 2.4 GHz dongle's flash read through the ROM
 loader** after its vendor `0xF0` command, 256 KiB, backed up; a replug leaves the loader; **our RAM probe ran on the
 dongle from SRAM** through the loader, without a flash write; **probe 0.3 reproduces the vendor's whole SmartRF start**,
@@ -157,7 +157,8 @@ crate is not recompiled from scratch (then the storage is reset to the defaults;
               own clock was 4× off on the dongle (96 MHz in the loader); probe 0.5 measures it against USB frames
               (offline, not run yet). The keyboard's ROM also answers one session per loader entry, and the power
               switch (USB out) cuts the SoC's power, which clears boot mode 3.
-           4. **Next: the probe as a host** (offline first, then approval): answer the connect request (20 bytes,
+           4. **Probe 0.6 does it offline (14:10), next on the dongle with approval:** `radio host`, checked against a
+              modelled keyboard in every build. Plan, as written before: answer the connect request (20 bytes,
               `10 01 00 00 00` + zeros, pipe 0, within the keyboard's receive window; it repeats every 1.35 ms), switch
               to base `0xAFA0CFA9`/`0x5D`, follow the hops (CSA #1 from the request's index, increment and map) on the
               engine's µs timer (first event 65 ms after the answer, then every 100 ms), and answer each data packet.

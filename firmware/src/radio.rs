@@ -252,6 +252,49 @@ pub fn timer_start() {
     write(SRF + 0xA8, 0xFFFF_FFFF);
 }
 
+/// SmartRF's channel selection (`srf_afh.c`, BLE's algorithm #1): the hop state of a connection.
+pub struct Hop {
+    /// The unmapped channel index (0–36) of the next connection event.
+    pub index: u8,
+    pub increment: u8,
+    /// Bit n set: channel index n is used (40 bits).
+    pub map: [u8; 5],
+}
+
+impl Hop {
+    fn used(&self, i: u8) -> bool {
+        i < 40 && self.map[i as usize / 8] >> (i % 8) & 1 != 0
+    }
+
+    /// The channel index of the next event: the index itself if the map uses it, else the (index mod used)-th used
+    /// index (`0x3000993A`).
+    pub fn mapped(&self) -> u8 {
+        if self.used(self.index) {
+            return self.index;
+        }
+        let count = (0..40).filter(|&i| self.used(i)).count() as u8;
+        if count == 0 {
+            return self.index;
+        }
+        let n = self.index % count;
+        (0..40).filter(|&i| self.used(i)).nth(n as usize).unwrap_or(0)
+    }
+
+    /// Move to the next event (`0x300099DC` with 0): index ← (index + increment) mod 37.
+    pub fn advance(&mut self) {
+        self.index = ((self.index as u16 + self.increment as u16) % 37) as u8;
+    }
+}
+
+/// The RF channel (`0xA0200134`) of a channel index at `rate` Mbit/s (`0x3000A644`).
+pub fn rf_channel(index: u8, rate: u32) -> u8 {
+    match rate {
+        4 => ((index >> 1) + 1) * 4,
+        1 | 2 => index * 2 + 2,
+        _ => 2,
+    }
+}
+
 impl Radio {
     pub const fn new() -> Self {
         Radio {
@@ -523,6 +566,44 @@ impl Radio {
             }
         }
         write(SRF + 0x4C, mask);
+    }
+
+    /// How long a reception waits for a packet before it ends with status bit 18 (`0xA0200074` bits 23:8, in µs; the
+    /// dongle uses `0xFFFF`, the keyboard 200; on the dongle `0xFFFF` ended empty receptions after 65.5 ms).
+    pub fn set_rx_timeout(&self, us: u16) {
+        modify(SRF + 0x74, |v| v & 0xFF00_00FF | (us as u32) << 8);
+    }
+
+    /// Transmit `data` (1–255 bytes in SRAM) on pipe `pipe` with PID `pid` and the flag `0xA020018C` bit 0, as the
+    /// vendor's host does (`0x3000A7A0`, then `0x3000A7CE` with the DMA set before the engine starts). The address is the
+    /// base plus the pipe's prefix (`set_address`). Finish with `done_poll`.
+    pub fn tx_start(&self, data: &[u8], pipe: u8, pid: u8, flag: bool) {
+        write(SRF + 0x48, 1 << (pipe & 7));
+        modify(SRF + 0x20, |v| v & 0xFF00_FFFF | (data.len() as u32 & 0xFF) << 16);
+        modify(SRF + 0x18C, |v| v & 0xFFFF_8000 | flag as u32 | (pid as u32 & 3) << 1);
+        write(CLK_RADIO_EN, 1);
+        write(CLK_RADIO, self.saved_clock);
+        // The DMA reads SRAM; the probe runs without a data cache, so the bytes are in memory once the stores retire.
+        // SAFETY: a fence has no memory-safety effect.
+        unsafe { core::arch::asm!("fence") };
+        write(SRF_DMA + 0x18, data.as_ptr() as u32 & 0x0FFF_FFFF);
+        write(SRF_DMA + 0x1C, data.len() as u32 & 0xFF);
+        write(SRF_DMA + 0x08, 0);
+        write(SRF_DMA + 0x04, 1);
+        write(SRF + 0x04, 0);
+        write(SRF + 0x08, 2);
+    }
+
+    /// The status of a finished transmission or reception (bit 5), acknowledged, with the DMA stopped; `None` while the
+    /// engine is busy.
+    pub fn done_poll(&self) -> Option<u32> {
+        let status = read(SRF + 0x10);
+        if status & 0x20 == 0 {
+            return None;
+        }
+        modify(SRF + 0x14, |v| v | status);
+        write(SRF_DMA + 0x04, 0);
+        Some(status)
     }
 
     /// Start one reception into `buf` (at most 255 bytes, SRAM), as `0x3000A88A`: the radio clock back to its value

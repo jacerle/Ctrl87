@@ -1369,6 +1369,28 @@ Findings ([hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x01
   repeats every 1.35 ms) and then follow the connection; that answers the PID rule and shows the data packets of key
   presses. Needs transmitting from the probe (new code, offline first, then approval).
 
+## 2026-11-14 13:32–14:10 – probe 0.6: the SmartRF host role (offline)
+
+Nothing was sent to the keyboard or the dongle.
+- **Receive timeout:** `0xA0200074` bits 23:8 are, by all evidence, the receive timeout in µs: the dongle's `0xFFFF`
+  equals the 65.5 ms after which empty receptions ended on air, and the keyboard's `0xC8` (200 µs) fits its connect
+  request every 1352 µs. A host must therefore answer within about 200 µs.
+- The dongle's radio hooks only toggle three GPIOs (pins 8, 12, 13: transmit, receive, interrupt); probably timing
+  probes, not an RF switch.
+- `firmware/src/radio.rs`: transmission (`tx_start`, the vendor's `0x3000A7A0` + `0x3000A7CE`), `done_poll`,
+  `set_rx_timeout`, and the hop state (`Hop`: CSA #1 remap and advance, `rf_channel`).
+- **Probe 0.6, `radio host [S] [DELAY] [prev]`:** a blocking session that answers the connect request (20 bytes,
+  opcode 1, pipe 0, PID 0, flag 0), switches to `0xAFA0CFA9`, follows the hops on the engine's µs timer (first event
+  65 ms after the answer, then every 100 ms, an event counted as missed 10 ms after its time, the link given up after
+  16 misses), answers each data packet with `12` (PID as received, or `prev`), listens 1 ms more on the event's channel
+  for further packets, and logs everything to RAM (700 entries), printed after the session.
+- **`tools/emu-vendor.py --srf-device`** models the keyboard for a host image. The probe's host self-test connected and
+  answered 11 events in one emulated second on the right channels (44, 16, 44, 44, 16, 68, …), each answer about 120
+  instructions after the packet (about 1.3 µs at 96 MHz). It is part of every probe build now.
+- The probe image is 62 200 bytes of the 62 512 that stage 1 is known to load safely: there is little room left.
+- Next, with approval: run `radio host` on the dongle while the keyboard (vendor 1.13, 2.4 GHz) is near; this answers
+  the PID rule and shows key reports on air.
+
 ## Open questions
 
 Highest priority first:
