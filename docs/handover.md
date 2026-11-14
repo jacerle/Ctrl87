@@ -108,10 +108,15 @@ crate is not recompiled from scratch (then the storage is reset to the defaults;
      - Next options, each with approval:
        - Update the dongle to vendor 1.05 (OTA, or bank B via the loader). Either way the KV store, and so the pairing, is
          erased.
-       - **Own firmware on the dongle is now feasible with a verified way back**, but only while some firmware in flash
-         still enters the loader: the dongle has no `BOOT` pad. So put ours in bank B with a higher `bin_boot_ver`,
-         keep the vendor app in bank A, and make sure ours implements an `0xF0`-style loader entry before relying on it.
-         A bad `BINH`/`BENV`/bank write that leaves no bootable USB app still bricks the dongle.
+       - **Own firmware on the dongle:** the sector write and restore are verified, but there is no fallback once our
+         image boots. Only firmware in flash enters the loader, since the dongle has no known `BOOT` pad. `BINH` boots the
+         valid bank with the higher `bin_boot_ver` and has no runtime fallback, so an image of ours that passes the CRCs
+         but hangs before its loader entry bricks the dongle, whichever bank it is in.
+         - Keeping the vendor app in bank A only means it stays in flash for a restore once we are in the loader.
+         - Precondition: our image must reach its loader entry under all conditions. For example, write boot mode 3 and
+           reset at the very start of the reset handler, like the keyboard's Esc check. Test it in `tools/emu-firmware.py`
+           first.
+         - Open: whether the dongle PCB has a `BOOT` test pad (needs opening).
    - Optional: retime the flash clock like the vendor (clock ID 6 on the PLL), which should make misses cheaper.
 1. **Checks under RMK (M4)** (typing, the Fn layer, Vial, remote wake-up, the Esc loader entry and the BIOS/UEFI
    set-up are done):

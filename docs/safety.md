@@ -140,10 +140,19 @@ Use only the values the vendor uses: 3 (app) and 0 (stage 2). The ROM also knows
 
   Before a restore, check the list of differing ranges before confirming. If the KV store (`0x3E000`+) differs, the app
   wrote it since the backup; restoring it would roll back the pairing. Use `--range` to leave it alone.
-- **Still unrecoverable without opening it:** since only the vendor app's `0xF0` leads into the loader, a write that
-  leaves no bootable USB app (bank A, `BINH`, `BENV`) would brick the dongle. Whether the flash could be reprogrammed
-  externally is unknown. Our own firmware on the dongle would therefore need its own way into the loader (as the
-  keyboard's Esc entry), tested from bank B first, with the vendor app left in bank A.
+- **Still unrecoverable without opening it:** only firmware in flash leads into the loader (`0xF0`). So any write that
+  leaves the dongle booting an image without a working loader entry bricks it. That includes `BINH`, `BENV`, bank A, and
+  also **an image of ours in bank B**. `BINH` boots the valid bank with the higher `bin_boot_ver` and has no runtime
+  fallback ([flash-map.md](flash-map.md#boot-flow-bootloader-binh-confirmed-by-disassembly-2026-11-13)), so an image that
+  passes the CRCs but hangs before its loader entry bricks the dongle just the same.
+
+  Keeping the vendor app in bank A only means it is still in flash for a restore, *once we are in the loader*. The real
+  precondition for our own firmware is that it reaches its loader entry under all conditions: for example, write boot mode
+  3 and reset at the very start of the reset handler, before anything else, as the keyboard's Esc check does. Test that in
+  `tools/emu-firmware.py` first.
+
+  Open: whether the dongle PCB has a `BOOT` test pad (needs opening), and whether its flash could be reprogrammed
+  externally.
 
 ## Rules
 
