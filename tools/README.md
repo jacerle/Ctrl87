@@ -233,11 +233,23 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
   logged and dropped, not applied.
 - `--dump-tx` prints the DMA buffer, channel and address registers at every SmartRF transmit start
   (`0xA0200008` = 2). The end of the output lists all registers, which helps to find where a run stalls.
+- `--srf-host [ADDR:GEN]` models a paired SmartRF host (the dongle) for a device image
+  ([docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14)):
+  - every transmission ends with a "done" interrupt after `--srf-delay` instructions (default 200), and the
+    host logs the packet;
+  - the next reception gets the host's answer: connect, disconnect and pair responses (the pair record uses the host
+    address and generator word `ADDR:GEN`, default the dongle's), or a 1-byte data packet with the received PID;
+    without an answer it ends as "done without a valid packet";
+  - the engine's timer is modelled: `0xA0200090` counts `--time-scale` ticks per instruction, and a compare value in
+    `0xA02000A8` raises status bit 14. Status bits are cleared by writing them to `0xA0200014`.
 
 ```sh
 # The keyboard's fw 1.13 in 2.4 GHz mode: kbd-113-bankA.bin = the keyboard's dump with 1.13 in bank A (no remap unit).
 #   ... kbd-113-bankA.bin --jedec 856014 --efuse $EF --set 0xA8000014=0x101 --poke 2000e52c=1@231120 --dump-tx \
 #       --time-scale 20 --irq 60:20000:a0200010=20,a0200190=1
+# The same, connected to the modelled dongle (connect request, response, then one connection event per interval):
+#   ... kbd-113-bankA.bin --jedec 856014 --efuse $EF --set 0xA8000014=0x101 --poke 2000e52c=1@231120 \
+#       --time-scale 20 --srf-host --trace a0200024-a0200028 --watch 0x30008e46 --max-insns 30000000
 EF=128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613   # the keyboard's eFuse (console `efuse`)
 work/venv/bin/python tools/emu-vendor.py work/xloader/dongle-flash-1.bin --efuse $EF --max-insns 40000000 \
   --time-scale 20 --trace a0200000-a0210000 --irq 60:20000:a0200010=20,a0200190=1

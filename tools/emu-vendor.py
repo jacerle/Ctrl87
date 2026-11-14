@@ -14,7 +14,8 @@ few small numbers), so loops that wait for a bit, or for a small field value, en
 modelled as in tools/emu-firmware.py, with the dongle's JEDEC ID by default. Interrupts are delivered from a small
 CLIC model (enable and pending bytes at 0xE0801000, the machine timer from mtimecmp), so an RTOS scheduler runs;
 peripheral interrupts only fire if the code itself sets their pending bit. `wfi` continues at once. The run ends
-after --max-insns or when the code runs --idle-blocks blocks without touching a peripheral.
+after --max-insns or when the code runs --idle-blocks blocks without touching a peripheral. --srf-host adds a model
+of a paired SmartRF host (the dongle) that ends transmissions, answers the device and runs the engine's timer.
 
 Output: every peripheral write in order, with the PC (only addresses inside --trace ranges if given), the polled
 registers, and the last PC. Vendor code: keep traces in work/ (git-ignored); commit findings in our own words.
@@ -153,6 +154,27 @@ def take_interrupt(uc, n, pc, csrs):
     return mtvec or struct.unpack("<I", uc.mem_read(mtvt, 4))[0]
 
 
+def srf_host_answer(pkt, pipe, pid, host_addr, gen):
+    """The answer of a paired SmartRF host (dongle fw 0x0102, srf_link_layer_host.c) to a device's packet, as
+    (payload, pid, pipe), or None. Byte 0 is the link-layer header: bits 4:0 the type (0x10 control, 0x11 pairing,
+    0x12 data), bit 7 a mode flag the host follows. Control and pairing packets carry an opcode word at bytes 1-4."""
+    if not pkt:
+        return None
+    kind = pkt[0] & 0x1F
+    op = int.from_bytes(pkt[1:5], "little") if len(pkt) >= 5 else None
+    if kind == 0x10 and op == 0 and pipe == 0:  # connect request -> connect response (20 bytes, 0x130118B4)
+        return bytes([0x10]) + (1).to_bytes(4, "little") + bytes(15), 0, 0
+    if kind == 0x10 and op == 2:  # disconnect request -> disconnect response (5 bytes, 0x13011962)
+        return bytes([0x10]) + (3).to_bytes(4, "little"), 0, 0
+    if kind == 0x11 and op == 0 and pipe == 6 and len(pkt) >= 9:  # pair request -> pair response (0x13011EB2)
+        dev = int.from_bytes(pkt[5:9], "little")
+        info = struct.pack("<5I", 0xF180D485, dev, host_addr, gen, dev ^ host_addr ^ gen)
+        return bytes([0x11]) + (1).to_bytes(4, "little") + info, 0, 6
+    if kind == 0x12:  # data -> empty data packet (1 byte); the PID echo is our model choice, see docs/hardware.md
+        return bytes([0x12 | (pkt[0] & 0x80)]), pid, 0
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("flash", help="flash dump (the dongle's 256 KiB or the keyboard's 1 MiB)")
@@ -190,6 +212,14 @@ def main():
     ap.add_argument("--irq", action="append", default=[], metavar="N:PERIOD[:ADDR=VALUE,...]",
                     help="every PERIOD instructions, preset the registers and set interrupt N pending (repeatable); "
                          "e.g. 60:20000:a0200010=20,a0200190=1 for a SmartRF 'done' without a valid packet")
+    ap.add_argument("--srf-host", nargs="?", const="ed31ac4a:afa0cfa9", metavar="ADDR:GEN",
+                    help="model a paired SmartRF host (the dongle) for a device image: every transmission gets its "
+                         "'done' interrupt, and the next reception gets the host's answer (or a 'done' without a "
+                         "valid packet): connect and disconnect responses, a pair response with the host address and "
+                         "generator word ADDR:GEN (hex, default the dongle's), and a 1-byte acknowledgement with the "
+                         "transmitted PID for data packets")
+    ap.add_argument("--srf-delay", type=int, default=200,
+                    help="instructions from a transmit or receive start to its interrupt under --srf-host")
     args = ap.parse_args()
 
     dump = open(args.flash, "rb").read()
@@ -234,6 +264,11 @@ def main():
         regs = [tuple(int(x, 16) for x in kv.split("=")) for kv in parts[2].split(",")] if len(parts) > 2 else []
         injected.append({"n": int(parts[0]), "period": int(parts[1]), "next": int(parts[1]), "regs": regs})
     st = {"insns": 0, "idle": 0, "last_pc": 0, "unhandled": None}
+    srf = None
+    if args.srf_host:
+        host_addr, gen = (int(x, 16) for x in args.srf_host.split(":"))
+        srf = {"mode": None, "due": None, "answer": None, "crc": 0x3A5C11, "host": (host_addr, gen),
+               "timer_events": 0}
     csrs = {0x7E1: 0x14}
     polls = collections.Counter()
     last_read = {}
@@ -253,6 +288,15 @@ def main():
                               f"{value:#010x} ({size})")
             return
         writes[addr & ~0xFFF] += 1
+        if srf is not None and addr == 0xA0200008:
+            # 2 = transmit, 1 = receive; anything else (0xC) stops the engine. The buffer and the DMA registers may
+            # be written after the start, so the packet is read when the interrupt is due.
+            srf["mode"] = {2: "tx", 1: "rx"}.get(value)
+            srf["due"] = st["insns"] + args.srf_delay if srf["mode"] else None
+        if srf is not None and addr == 0xA0200014:
+            # Acknowledge: clear the written status bits (the register reads 0, see on_read).
+            status = struct.unpack("<I", uc.mem_read(0xA0200010, 4))[0]
+            uc.mem_write(0xA0200010, struct.pack("<I", status & ~value))
         if args.dump_tx and addr == 0xA0200008 and value == 2:
             word = lambda a: struct.unpack("<I", uc.mem_read(a, 4))[0]
             buf, n = 0x20000000 | word(0xA0208018), word(0xA020801C)
@@ -269,6 +313,12 @@ def main():
             spi.read(addr - SSI)
             return
         if MTIME <= addr < MTIME + 8 or CLINT <= addr < CLINT + 0x10000:
+            return
+        if srf is not None and addr & ~3 == 0xA0200090:
+            uc.mem_write(0xA0200090, struct.pack("<I", srf_now()))
+            return
+        if srf is not None and addr & ~3 == 0xA0200014:
+            uc.mem_write(0xA0200014, bytes(4))
             return
         if addr & ~3 in read_seq:
             n, value, count = read_seq[addr & ~3]
@@ -307,6 +357,60 @@ def main():
             v = int.from_bytes(uc.mem_read(addr, size), "little")
             events.append(f"{st['insns']:>10}  pc {pc:#010x}  R {addr:#010x} -> {v:#010x} ({size})")
 
+    def srf_interrupt():
+        """--srf-host: end the current transmission or reception with SmartRF interrupt 60. Status bit 5 = done;
+        a valid reception also has bits 2, 4 and 6 (the device's RX callback requires them)."""
+        word = lambda a: struct.unpack("<I", uc.mem_read(a, 4))[0]
+        put = lambda a, v: uc.mem_write(a, struct.pack("<I", v))
+        status = lambda bits: put(0xA0200010, word(0xA0200010) | bits)
+        buf = 0x20000000 | (word(0xA0208018) & 0x0FFFFFFF)
+        ch, base = word(0xA0200134) & 0xFF, word(0xA0200024)
+        if srf["mode"] == "tx":
+            pkt = bytes(uc.mem_read(buf, word(0xA020801C) & 0xFF))
+            pipe, pid = max(word(0xA0200048).bit_length() - 1, 0), (word(0xA020018C) >> 1) & 3
+            srf["answer"] = srf_host_answer(pkt, pipe, pid, *srf["host"])
+            events.append(f"{st['insns']:>10}  host heard ch {ch} base {base:#010x} pipe {pipe} pid {pid}: "
+                          f"{pkt.hex(' ')}")
+            status(0x20)
+            put(0xA0200190, 0)
+        elif srf["answer"]:
+            data, pid, pipe = srf["answer"]
+            uc.mem_write(buf, data)
+            srf["crc"] = (srf["crc"] * 0x343FD + 0x269EC3) & 0xFFFFFF
+            put(0xA0200114, len(data) << 16 | pipe << 1)
+            put(0xA0200190, pid << 1)
+            put(0xA020005C, srf["crc"])
+            put(0xA02000A4, srf_now())
+            status(0x74)
+            events.append(f"{st['insns']:>10}  host answered ch {ch} pipe {pipe} pid {pid}: {data.hex(' ')}")
+        else:
+            put(0xA0200114, 0)
+            put(0xA0200190, 1)
+            status(0x20)
+            events.append(f"{st['insns']:>10}  host silent on ch {ch} (done without a valid packet)")
+        srf["answer"] = None if srf["mode"] == "rx" else srf["answer"]
+        srf["mode"] = srf["due"] = None
+        uc.mem_write(CLIC_INT + 4 * 60, b"\1")
+
+    def srf_now():
+        """The SmartRF engine's time counter (0xA0200090), modelled as time-scale ticks per instruction."""
+        return st["insns"] * args.time_scale & 0xFFFFFFFF
+
+    def srf_timer():
+        """--srf-host: the engine's compare timer. With interrupt bit 14 enabled (0xA020000C) and a compare value in
+        0xA02000A8 that the counter has reached, latch it in 0xA0200094 and raise status bit 14."""
+        word = lambda a: struct.unpack("<I", uc.mem_read(a, 4))[0]
+        due = word(0xA02000A8)
+        if not word(0xA020000C) & 0x4000 or due == 0xFFFFFFFF or (srf_now() - due) & 0xFFFFFFFF >= 0x80000000:
+            return
+        uc.mem_write(0xA0200094, struct.pack("<I", due))
+        uc.mem_write(0xA02000A8, struct.pack("<I", 0xFFFFFFFF))
+        uc.mem_write(0xA0200010, struct.pack("<I", word(0xA0200010) | 0x4000))
+        uc.mem_write(CLIC_INT + 4 * 60, b"\1")
+        srf["timer_events"] += 1
+        if srf["timer_events"] <= 20:
+            events.append(f"{st['insns']:>10}  srf timer at {due:#x}")
+
     def on_block(uc, addr, size, _):
         st["insns"] += max(size // 3, 1)
         st["idle"] += 1
@@ -325,6 +429,10 @@ def main():
                 for a, v in item["regs"]:
                     uc.mem_write(a, struct.pack("<I", v))
                 uc.mem_write(CLIC_INT + 4 * item["n"], b"\1")
+        if srf is not None and srf["due"] is not None and st["insns"] >= srf["due"]:
+            srf_interrupt()
+        if srf is not None:
+            srf_timer()
         if st["insns"] > args.max_insns or st["idle"] > args.idle_blocks:
             uc.emu_stop()
         elif uc.reg_read(UC_RISCV_REG_MSTATUS) & 8:
