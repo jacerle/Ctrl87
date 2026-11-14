@@ -21,6 +21,36 @@ the vendor web driver, and static analysis of the vendor firmware v1.13.
   - MI_02: mouse, system control, consumer control, NKRO keyboard, and a vendor collection.
 - The 2.4 GHz dongle is PID `0x2002`. The web driver lists it as "C87 2.4G Dongle".
 
+## 2.4 GHz dongle USB identity (confirmed, read from Linux sysfs, 2026-11-14)
+
+Read without opening the device (`/sys/bus/usb/devices/<port>/descriptors` and each interface's `report_descriptor`), with
+the keyboard running our firmware, so the radio link was idle.
+
+- VID `0x36B0`, PID `0x2002`, `bcdDevice` `0x0102`, manufacturer `RDMCTMZT`, product `wireless 2.4G Dongle`, serial
+  `199712170414` (the same serial string as the keyboard's vendor firmware). Device firmware 1.05 is the latest on the vendor
+  server, so `bcdDevice` is probably not the firmware version here (unlike the keyboard).
+- **High speed** (480 Mbit/s), `bDeviceClass` `0xEF/0x02/0x01` (IAD class codes, although there is no IAD), bus powered,
+  remote wake-up, 100 mA, one configuration.
+- Three HID interfaces, each with one interrupt IN and one interrupt OUT endpoint, all at `bInterval` 1 (125 µs, 8 kHz):
+
+  | Interface | Class | Endpoints | Report descriptor | Content |
+  |---|---|---|---|---|
+  | 0 | HID boot keyboard (`03/01/01`) | IN `0x81`, OUT `0x07`, 64 bytes | 68 bytes | Standard 8-byte boot keyboard report, LED output report. No report IDs. |
+  | 1 | HID (`03/00/00`) | IN `0x82`, OUT `0x08`, 32 bytes | 34 bytes | Usage page `0xFF60`, usage `0x61`; 32-byte input (usage `0x62`) and output (usage `0x63`). These are the usage page and usages of QMK's raw HID (used by VIA). |
+  | 2 | HID boot mouse (`03/01/02`) | IN `0x83`, OUT `0x09`, 64 bytes | 211 bytes | Report IDs: `2` mouse (8 buttons, X/Y, wheel, AC Pan, 8 bits each); `3` system control (16-bit usage); `4` consumer control (16-bit usage up to `0x2A0`); `6` NKRO keyboard (modifiers + a 240-bit bitmap for usages `0x00`–`0xEF`, LED output); `0x3F` vendor page `0xFF00` usage 1, 63-byte input and output. |
+
+- The endpoint numbers follow the same one-way pattern as the keyboard's DWC2 core (IN 1–3, OUT 7–9), which suggests the same
+  USB IP, and so probably a Sagitta-family chip in the dongle as well (hypothesis; its firmware image also loads at
+  `0x10004000`, see [firmware-image.md](firmware-image.md)).
+- Linux binds `usbhid` to all three interfaces. The hidraw nodes are root-only on this host (no udev rule).
+- The keyboard's vendor interface 1 (the OTA channel below) uses 64-byte reports, so the dongle's 32-byte `0xFF60` interface
+  is a different channel. The vendor web driver selects devices by a collection with usage page `0xFF00` usage 1 for its own
+  protocol (here: report `0x3F` on interface 2), and has a separate "QMK" code path for collections with `0xFF60`/`0x61`. So
+  report `0x3F` is probably the web driver's channel to the dongle, and interface 1 a VIA-style raw HID port (hypothesis;
+  nothing was sent).
+- Both vendor report descriptors occur in the dongle image 1.05 (the `0xFF60` one at file offset `0x11AC0`, the `0x3F` one
+  at `0x11A76`), consistent with the dongle running 1.05.
+
 ## SoC
 
 - **Main SoC: `RDM8312B4` (confirmed by package marking, 2026-11-01).** QFN/LQFP with about 48 pins, reference

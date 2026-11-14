@@ -867,6 +867,18 @@ All steps approved by the user, cable secured. The work up to here was committed
   editing. After a replug (01:59:05–01:59:10) the firmware loaded record 7 and the change was there. The stack watermark
   after the session: 34464 bytes unused.
 
+## 2026-11-14 (06:15–) – 2.4 GHz dongle descriptors (read only)
+
+The user plugged in the dongle and turned on the keyboard's power switch (and Bluetooth on the PC). The keyboard runs M4 0.3,
+which does not use the radio, so no link was expected. Nothing was sent to the dongle or the keyboard.
+
+- From sysfs: `36b0:2002`, `bcdDevice` `0x0102`, high speed, class `0xEF/02/01`, serial `199712170414`, three HID
+  interfaces at 8 kHz (boot keyboard; `0xFF60`/`0x61` 32-byte raw HID; mouse, system, consumer, NKRO keyboard and a
+  63-byte vendor report `0x3F` on page `0xFF00`). Details in [hardware.md](hardware.md#24-ghz-dongle-usb-identity-confirmed-read-from-linux-sysfs-2026-11-14).
+- Both vendor report descriptors are byte-identical to ones in the dongle image 1.05.
+- The web driver selects `0xFF00`/1 collections for its own protocol and has a separate QMK path for `0xFF60`/`0x61`.
+- The dongle's hidraw nodes are root-only on this host.
+
 ## Open questions
 
 Highest priority first:
