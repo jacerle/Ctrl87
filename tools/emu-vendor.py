@@ -30,10 +30,10 @@ import os
 import struct
 import sys
 
-from unicorn import (UC_ARCH_RISCV, UC_HOOK_BLOCK, UC_HOOK_INTR, UC_HOOK_MEM_READ, UC_HOOK_MEM_UNMAPPED,
-                     UC_HOOK_MEM_WRITE, UC_MODE_RISCV32, UC_PROT_ALL, Uc, UcError)
+from unicorn import (UC_ARCH_RISCV, UC_HOOK_BLOCK, UC_HOOK_INTR, UC_HOOK_MEM_READ,
+                     UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_WRITE, UC_MODE_RISCV32, UC_PROT_ALL, Uc, UcError)
 from unicorn.riscv_const import (UC_RISCV_REG_MCAUSE, UC_RISCV_REG_MEPC, UC_RISCV_REG_MSTATUS, UC_RISCV_REG_MTVEC,
-                                 UC_RISCV_REG_PC, UC_RISCV_REG_RA, UC_RISCV_REG_SP)
+                                 UC_RISCV_REG_PC, UC_RISCV_REG_RA, UC_RISCV_REG_SP, UC_RISCV_REG_X0)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -51,6 +51,9 @@ PERIPH = [(0xA0000000, 0x01000000), (0xA1002000, 0x00FFE000), (0xB0000000, 0x060
 MTIME = 0xE000BFF8
 MTIMECMP = 0xE0004000
 CLIC_INT, CLIC_COUNT = 0xE0801000, 64
+CLINT = 0xE0000000  # mtimecmp and mtime: never answered as a polled register
+POLL_GAP = 2000  # instructions between two reads of one register that still count as one polling loop
+EFUSE = 0xB0C00000
 # Values tried in turn for a polled register: its inverse (a bit set or cleared), all ones, zero, then each single
 # bit and a few small values (loops that wait for an exact field value).
 ANSWERS = ([lambda w: ~w & 0xFFFFFFFF, lambda w: 0xFFFFFFFF, lambda w: 0]
@@ -128,6 +131,16 @@ def main():
     ap.add_argument("--idle-blocks", type=int, default=2_000_000)
     ap.add_argument("--set", action="append", default=[], metavar="ADDR=VALUE",
                     help="preset a peripheral word before the start (repeatable)")
+    ap.add_argument("--watch", type=lambda s: [int(v, 16) for v in s.split(",")], default=[],
+                    help="ADDR,... (hex): log every entry with a0-a3 and ra, and the return value in a0")
+    ap.add_argument("--efuse", type=bytes.fromhex,
+                    help="32 eFuse bytes (hex) for a model of the reader at 0xB0C00000 (default: polled answers)")
+    ap.add_argument("--time-scale", type=int, default=1,
+                    help="mtime ticks per emulated instruction (default 1, as at one instruction per cycle); larger "
+                         "values let RTOS timeouts expire sooner")
+    ap.add_argument("--irq", action="append", default=[], metavar="N:PERIOD[:ADDR=VALUE,...]",
+                    help="every PERIOD instructions, preset the registers and set interrupt N pending (repeatable); "
+                         "e.g. 60:20000:a0200010=20,a0200190=1 for a SmartRF 'done' without a valid packet")
     args = ap.parse_args()
 
     dump = open(args.flash, "rb").read()
@@ -157,17 +170,28 @@ def main():
     spi = Flash(uc, flash, bytes.fromhex(args.jedec))
 
     traced = (lambda a: True) if not args.trace else (lambda a: any(lo <= a < hi for lo, hi in args.trace))
+    injected = []
+    for spec in args.irq:
+        parts = spec.split(":")
+        regs = [tuple(int(x, 16) for x in kv.split("=")) for kv in parts[2].split(",")] if len(parts) > 2 else []
+        injected.append({"n": int(parts[0]), "period": int(parts[1]), "next": int(parts[1]), "regs": regs})
     st = {"insns": 0, "idle": 0, "last_pc": 0, "unhandled": None}
     csrs = {0x7E1: 0x14}
     polls = collections.Counter()
+    last_read = {}
+    restore = {}  # register -> (pc of the polling loop, value before it was answered)
     answered = collections.Counter()
     writes = collections.Counter()
     events = []
 
     def on_write(uc, access, addr, size, value, _):
         st["idle"] = 0
+        restore.pop(addr & ~3, None)
         if SSI <= addr < SSI + SSI_SIZE:
             spi.write(addr - SSI, value)
+            if args.trace and traced(addr):
+                events.append(f"{st['insns']:>10}  pc {uc.reg_read(UC_RISCV_REG_PC):#010x}  W {addr:#010x} = "
+                              f"{value:#010x} ({size})")
             return
         writes[addr & ~0xFFF] += 1
         if traced(addr):
@@ -178,13 +202,29 @@ def main():
         if SSI <= addr < SSI + SSI_SIZE:
             spi.read(addr - SSI)
             return
-        if MTIME <= addr < MTIME + 8:
+        if MTIME <= addr < MTIME + 8 or CLINT <= addr < CLINT + 0x10000:
+            return
+        if args.efuse and EFUSE <= addr < EFUSE + 0x14:
+            # Reader as our soc::efuse_read drives it: control (+0) with the byte address in bits 8:4 and start in
+            # bit 0 (done at once), status (+8) ready (bit 8) and idle, data (+0xC).
+            ctrl = struct.unpack("<I", uc.mem_read(EFUSE, 4))[0]
+            uc.mem_write(EFUSE, struct.pack("<I", ctrl & ~1))
+            uc.mem_write(EFUSE + 8, struct.pack("<I", 0x100))
+            uc.mem_write(EFUSE + 0xC, struct.pack("<I", args.efuse[(ctrl >> 4) & 0x1F]))
             return
         pc = uc.reg_read(UC_RISCV_REG_PC)
         key = (pc, addr & ~3)
+        # A register answered for one polling loop gets its value back when other code reads it.
+        if addr & ~3 in restore and restore[addr & ~3][0] != pc:
+            uc.mem_write(addr & ~3, struct.pack("<I", restore.pop(addr & ~3)[1]))
+        # A polling loop reads the same register again soon; reads further apart start a new count.
+        if st["insns"] - last_read.get(key, -1 << 40) > POLL_GAP:
+            polls[key] = 0
+        last_read[key] = st["insns"]
         polls[key] += 1
         if polls[key] % args.poll_limit == 0:
             word = struct.unpack("<I", uc.mem_read(addr & ~3, 4))[0]
+            restore.setdefault(addr & ~3, (pc, word))
             n = answered[key]
             uc.mem_write(addr & ~3, struct.pack("<I", ANSWERS[n % len(ANSWERS)](word)))
             answered[key] += 1
@@ -198,8 +238,14 @@ def main():
         st["insns"] += max(size // 3, 1)
         st["idle"] += 1
         st["last_pc"] = addr
-        mt = struct.unpack("<Q", uc.mem_read(MTIME, 8))[0] + max(size // 3, 1)
+        mt = struct.unpack("<Q", uc.mem_read(MTIME, 8))[0] + max(size // 3, 1) * args.time_scale
         uc.mem_write(MTIME, struct.pack("<Q", mt))
+        for item in injected:
+            if st["insns"] >= item["next"]:
+                item["next"] = st["insns"] + item["period"]
+                for a, v in item["regs"]:
+                    uc.mem_write(a, struct.pack("<I", v))
+                uc.mem_write(CLIC_INT + 4 * item["n"], b"\1")
         if st["insns"] > args.max_insns or st["idle"] > args.idle_blocks:
             uc.emu_stop()
         elif uc.reg_read(UC_RISCV_REG_MSTATUS) & 8:
@@ -227,6 +273,29 @@ def main():
     uc.hook_add(UC_HOOK_BLOCK, on_block)
     uc.hook_add(UC_HOOK_INTR, on_intr)
     uc.hook_add(UC_HOOK_MEM_UNMAPPED, on_unmapped)
+
+    returns = {}  # return address -> watched function
+
+    def on_watch(uc, addr, size, _):
+        if addr in args.watch:
+            a = [uc.reg_read(UC_RISCV_REG_X0 + 10 + i) for i in range(4)]
+            ra = uc.reg_read(UC_RISCV_REG_RA)
+            returns[ra] = (addr, a[0])
+            events.append(f"{st['insns']:>10}  call {addr:#010x}({', '.join(f'{v:#x}' for v in a)}) from {ra:#010x}")
+        if addr in returns:
+            fn, a0 = returns.pop(addr)
+            try:  # if the first argument was a buffer, show it as it is now
+                buf = " [a0] " + bytes(uc.mem_read(a0, 16)).hex(" ")
+            except Exception:
+                buf = ""
+            events.append(f"{st['insns']:>10}  ret  {fn:#010x} -> {uc.reg_read(UC_RISCV_REG_X0 + 10):#x}{buf}")
+
+    if args.watch:
+        uc.hook_add(UC_HOOK_BLOCK, on_watch)  # function entries and return addresses both start a block
+
+    # Loads and stores executed by thead_exec (th.lrw, th.srw, ...) do not reach Unicorn's hooks: forward them.
+    thead_exec.on_load = lambda uc, a, size: on_read(uc, None, a, size, 0, None) if a >= 0xA0000000 else None
+    thead_exec.on_store = lambda uc, a, size, v: on_write(uc, None, a, size, v, None) if a >= 0x40000000 else None
 
     pc = entry
     wfi = 0
@@ -260,6 +329,8 @@ def main():
         print(line)
     for line in spi.log:
         print(f"  flash: {line}")
+    for line in spi.errors[:20]:
+        print(f"  flash model error: {line}")
     print("answered polls (pc, register, times):")
     for (p, a), n in sorted(answered.items(), key=lambda kv: -kv[1])[:40]:
         print(f"  pc {p:#010x}  {a:#010x}  {n}")
@@ -273,6 +344,11 @@ def main():
     print(f"stopped: {end}; about {st['insns']} instructions; last block {st['last_pc']:#010x}; "
           f"sp {uc.reg_read(UC_RISCV_REG_SP):#010x} ra {uc.reg_read(UC_RISCV_REG_RA):#010x}")
     print("T-Head CSRs:", ", ".join(f"{k:#x}={v:#x}" for k, v in sorted(csrs.items())))
+    table = uc.mem_read(CLIC_INT, 4 * CLIC_COUNT)
+    print(f"mtime {struct.unpack('<Q', uc.mem_read(MTIME, 8))[0]:#x}, mtimecmp "
+          f"{struct.unpack('<Q', uc.mem_read(MTIMECMP, 8))[0]:#x}, mstatus {uc.reg_read(UC_RISCV_REG_MSTATUS):#x}, "
+          f"enabled interrupts {[n for n in range(CLIC_COUNT) if table[4 * n + 1] & 1]}, "
+          f"pending {[n for n in range(CLIC_COUNT) if table[4 * n] & 1]}")
 
 
 if __name__ == "__main__":

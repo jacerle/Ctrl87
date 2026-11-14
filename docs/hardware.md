@@ -752,6 +752,30 @@ The output power is a table of 24 rows (−25 to +9 dBm) whose code goes to `0xB
 The RX-done path (`0x3000A9A4`) reads `0xA0200114` (signal strength, hypothesis), `0xA020005C` and `0xA0200190` for the
 packet's metadata.
 
+**Reception (from the emulated run with `--efuse` and injected interrupts; confirmed: trace and code).**
+- RX start (`0x3000A88A`):
+  - the radio clock on;
+  - `0xA0200004` = 1, `0xA0200008` = 1;
+  - DMA: `0xA0208018` = buffer address & `0x0FFFFFFF` (`0x20013C80` → `0x00013C80`), `0xA020801C` = `0xFF` (maximum
+    length), `0xA0208008` = 1, `0xA0208004` = 1.
+- After the interrupt the handler acknowledges with `0xA0200014` = `0xFFFFFFFF` and stops the DMA (`0xA0208004` = 0).
+- The callback packs the result into two words, which the link layer consumes as event 7:
+  - the first word: `0xA0200114` bits 23:16 and 3:1;
+  - flags in bits 27:24: bit 24 = NOT `0xA0200190` bit 0 (CRC good, hypothesis), bits 25–27 from status bits 2, 4
+    and NOT 6;
+  - the second word: `0xA0200190` bits 2:1 and `0xA020005C` (24 bits).
+- **The paired dongle at rest** (pairing record present, eFuse model with a valid chip ID):
+  - re-initialises the PHY at **4 Mbit/s** (`0xA0200020` = `0x02000018`);
+  - enables pipe 0 with prefix `0x5D` (from `pair_info`) and pipe 6 with prefix `0xF4` (the low byte of the generator's
+    second output, `0x81D7D4F4`) on base `0xF5D7F4F2` (`0xA020004C` = `0x41`);
+  - sets **channel 4** and starts reception.
+  - With "done without a valid packet" injected every 20 000 instructions for about 5 simulated seconds, it re-armed
+    reception on channel 4 each time and never hopped. So the idle dongle waits on one channel, and the keyboard has to
+    find it (hypothesis for the real timing).
+- The keyboard's address under the vendor's formula is `0xF810E6BE`: the second word of the dongle's `pair_info`
+  (confirmed: emulated with the keyboard's eFuse). The vendor's FNV-1a sign-extends each byte before the XOR (`char`),
+  which only matters for bytes ≥ `0x80`. The pairing hash has none.
+
 **Addressing (confirmed: code, the trace, and a computation).** The engine has a 32-bit base address and eight one-byte
 pipe prefixes, as Nordic's Enhanced ShockBurst does:
 - `0xA0200024` is the base address (`0x13012190`).
@@ -767,10 +791,11 @@ first output, `0xAFA0CFA9`, is stored as a context field.
 - the init accepts a record only with this magic;
 - it enables pipe 0 with the low byte of the last word.
 - The dongle's current record: `85 D4 80 F1` `BE E6 10 F8` `4A AC 31 ED` `A9 CF A0 AF` `5D 85 81 BA`.
+- The first word is **the keyboard's address** (`0xF810E6BE`, FNV-1a over the keyboard's eFuse bytes 5–12 with
+  sign-extended bytes, below; confirmed by emulation with the keyboard's eFuse).
 - The third word is the generator's first output (`0xAFA0CFA9`, confirmed by computation).
-- The first and fourth words differ between the older and newer records, so they come from the pairing exchange
-  (hypothesis).
-- The keyboard's own address by the formula above (`0x6A2B1FBE`, from its eFuse) is not among them.
+- The first and fourth words differ between the older and newer records, so they are set by the pairing exchange
+  (the keyboard was re-paired; hypothesis).
 - The keyboard's fw 1.13 contains the same strings (`/SmartRF/GX83xx`, `/srf/pair_info`, "read mac address failed",
 `srf_link_layer_device.c`), so it presumably uses the same scheme from the device side.
 

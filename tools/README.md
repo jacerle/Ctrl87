@@ -208,6 +208,23 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
   continues at once.
 - The run ends after `--max-insns` (default 50 million, about 2–3 minutes) or after `--idle-blocks` blocks without a
   peripheral access. `--set ADDR=VALUE` presets a register; `--reads` also prints reads in the `--trace` ranges.
+- `--efuse HEX` models the eFuse reader with 32 given bytes. The dongle's flash driver and KV store refuse to start
+  without a valid chip ID there (byte 1 = `0x83`), so pass the keyboard's bytes as a stand-in until the dongle's own are
+  known.
+- `--watch ADDR,...` logs calls to those functions (a0–a3, ra) and their return value, plus 16 bytes at the first
+  argument at return.
+- `--irq N:PERIOD[:ADDR=VALUE,...]` presets registers and sets interrupt N pending every PERIOD instructions, for example
+  `60:20000:a0200010=20,a0200190=1`, a SmartRF "done" without a valid packet.
+- `--time-scale K` advances `mtime` by K per instruction, so RTOS timeouts expire sooner.
+- A polled register only counts as polled while its reads follow each other within 2000 instructions. The CLINT is never
+  answered, and an answered register gets its old value back as soon as other code reads it.
+- Loads and stores executed by `thead_exec` are passed to the same hooks, so they are traced and modelled too.
+
+```sh
+EF=128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613   # the keyboard's eFuse (console `efuse`)
+work/venv/bin/python tools/emu-vendor.py work/xloader/dongle-flash-1.bin --efuse $EF --max-insns 40000000 \
+  --time-scale 20 --trace a0200000-a0210000 --irq 60:20000:a0200010=20,a0200190=1
+```
 
 `thead_exec.py` executes what Unicorn's RV32 lacks, from its invalid-instruction hook:
 - XThead Ba/Bb/Bs/CondMov/Mac/MemIdx/MemPair, with the cache and sync instructions as no-ops;

@@ -1177,11 +1177,37 @@ Nothing was sent to the dongle or the keyboard.
   - The third word of the dongle's `/srf/pair_info` (`0xAFA0CFA9`) is the first output of the vendor's random
     generator seeded with the pairing hash (confirmed by computation).
   - The keyboard fw 1.13 has the same strings.
-  - The keyboard's address by the eFuse formula (`0x6A2B1FBE`) is not in the dongle's `pair_info`.
+  - The keyboard's address by the eFuse formula (`0x6A2B1FBE`) is not in the dongle's `pair_info`. (Corrected in the
+    next entry: the vendor sign-extends bytes; the keyboard's address is `0xF810E6BE`, the record's first word.)
 - Next:
   - read the dongle's eFuse through the probe, and check whether a `pair_info` word is its own address;
   - decode the packet format, the hopping (`srf_afh.c`) and the pairing exchange;
   - port the RF init to the probe for a receiver on the pairing address.
+
+## 2026-11-14 (12:00–) – the dongle in its paired idle state (emulated)
+
+Nothing was sent to the dongle or the keyboard. `tools/emu-vendor.py` fixes and additions:
+- loads and stores executed by `thead_exec` now reach the peripheral hooks. Before, `th.srw`/`th.lrw` accesses were
+  missing from the traces, and the flash and eFuse models never saw them;
+- polling detection only counts reads that follow each other closely, and never answers the CLINT. Before, the timer
+  handler's `mtimecmp` read was "answered" and the RTOS tick broke;
+- a register answered for a polling loop gets its value back when other code reads it. Before, the PLL register stayed
+  inverted, the CPU clock read 0 and the tick period was 0;
+- `--efuse` (a model of the reader), `--watch` (calls, arguments and return values), `--irq` (periodic interrupts with
+  register presets), `--time-scale`.
+
+Findings ([hardware.md](hardware.md#smartrf-on-the-dongle-bring-up-phy-and-addressing-fw-0x0102-2026-11-14)):
+- The flash driver and the KV store need a valid chip ID in eFuse (byte 1 = `0x83`, byte 0 = `0x1x`). With the
+  keyboard's eFuse bytes as a stand-in, the KV store reads `pair_info` and the dongle reaches its paired idle state.
+- **The keyboard's SmartRF address is `0xF810E6BE`**, the first word of the dongle's `pair_info`. The vendor's FNV-1a
+  sign-extends each byte (`char`), so an earlier hand computation (`0x6A2B1FBE`) was wrong.
+- The paired idle dongle listens at 4 Mbit/s on channel 4:
+  - base address `0xF5D7F4F2`;
+  - pipe 0 with prefix `0x5D` (`pair_info`), pipe 6 with prefix `0xF4` (the generator's second output);
+  - the receive DMA goes to SRAM, at most 255 bytes.
+  - With injected "done without a packet" interrupts it re-armed on channel 4 for about 5 simulated seconds and never
+    hopped.
+- The RX-done callback's result words are decoded down to their register sources; the packet format itself is not yet.
 
 ## Open questions
 

@@ -17,6 +17,10 @@ from unicorn.riscv_const import (UC_RISCV_REG_MCAUSE, UC_RISCV_REG_MEPC, UC_RISC
 M = 0xFFFFFFFF
 # th.ipush / th.ipop frame, from sp - 4 downwards (XTheadInt): mcause, mepc, then these registers.
 INT_FRAME_REGS = [1, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17, 28, 29, 30, 31]
+# Memory accesses made here bypass Unicorn's memory hooks. A caller that traces or models peripherals sets these:
+# on_load(uc, addr, size) runs before a load (it may change the memory), on_store(uc, addr, size, value) after a store.
+on_load = None
+on_store = None
 
 
 def sx(v, bits):
@@ -41,12 +45,19 @@ class Regs:
 
 
 def load(uc, addr, size, signed):
-    v = int.from_bytes(uc.mem_read(addr & M, size), "little")
+    addr &= M
+    if on_load:
+        on_load(uc, addr, size)
+    v = int.from_bytes(uc.mem_read(addr, size), "little")
     return sx(v, 8 * size) & M if signed else v
 
 
 def store(uc, addr, size, value):
-    uc.mem_write(addr & M, (value & ((1 << 8 * size) - 1)).to_bytes(size, "little"))
+    addr &= M
+    value &= (1 << 8 * size) - 1
+    uc.mem_write(addr, value.to_bytes(size, "little"))
+    if on_store:
+        on_store(uc, addr, size, value)
 
 
 # funct5 of the MemIdx group -> (size, signed) for loads (funct3 4); stores (funct3 5) use the size only.
