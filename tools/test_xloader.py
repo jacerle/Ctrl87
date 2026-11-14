@@ -144,6 +144,27 @@ class XloaderTest(unittest.TestCase):
             xloader.write_session(u, self.log, 0xD0000, b"\0" * 0x1000, lambda: True)
         self.assertEqual(bytes(dev.flash), self.base)
 
+    def test_small_flash_bounds_writes(self):
+        small = 0x40000
+        xloader.check_write_range(0x3F000, 0x1000, flash_size=small)
+        with self.assertRaises(ValueError):
+            xloader.check_write_range(0x40000, 0x1000, flash_size=small)
+        with self.assertRaises(ValueError):  # the keyboard default still allows 1 MiB, no more
+            xloader.check_write_range(0x100000, 0x1000)
+        xloader.check_write_range(0xFF000, 0x1000)
+
+    def test_restore_small_flash_and_size_mismatch(self):
+        small = 0x40000
+        base = self.base[:small]
+        dev, u = self.session(image_with(base, [(0x3E010, b"\x00" * 4)]))
+        runs = xloader.restore_session(u, self.log, base, 0, small, lambda: True, flash_size=small)
+        self.assertEqual(runs, [(0x3E000, 0x1000)])
+        self.assertEqual(bytes(dev.flash), base)
+        dev, u = self.session(base)
+        with self.assertRaises(ValueError):  # a 256 KiB image against the default 1 MiB flash
+            xloader.restore_session(u, self.log, base, 0, small, lambda: True)
+        self.assertEqual(dev.commands, [])
+
 
 if __name__ == "__main__":
     unittest.main()
