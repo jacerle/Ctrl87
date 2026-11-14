@@ -1,9 +1,11 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14 10:45 (**M4 0.4 runs on the keyboard**: RMK's own storage keeps Vial settings across a restart;
+Last updated 2026-11-14 14:30 (**M4 0.4 runs on the keyboard**: RMK's own storage keeps Vial settings across a restart;
 XIP costs about 3 % of the polling loop; the radio analysed statically; **the 2.4 GHz dongle's flash read through the ROM
 loader** after its vendor `0xF0` command, 256 KiB, backed up; a replug leaves the loader; **our RAM probe ran on the
-dongle from SRAM** through the loader, without a flash write). This is a snapshot for picking the work up
+dongle from SRAM** through the loader, without a flash write; **probe 0.3 reproduces the vendor's whole SmartRF start**,
+equal write for write in the emulator, and has a receiver; the keyboard's first 2.4 GHz packet was captured in the
+emulator). This is a snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
 
@@ -125,7 +127,9 @@ crate is not recompiled from scratch (then the storage is reset to the defaults;
            at 2 and 4 Mbit/s) and a receiver (`radio rx`). **Next, with approval:** run probe 0.3 on the dongle
            (`efuse`, `radio regs`, `radio cal`, `radio cal 2 tx`): real calibration values, and whether the second
            `pair_info` word is the dongle's own address. Then `radio rx 4 f5d7f4f2 0:5d 6:f4` with the keyboard sending;
-           then the packet format.
+           then the packet format. Since 14:00: the keyboard's fw 1.13 runs in `tools/emu-vendor.py` in 2.4 GHz mode
+           and sends a 20-byte first packet to the dongle's pipe 0 (channel 4, `0xF5D7F4F2`/`0x5D`); its fields and
+           the acknowledgement are open.
            Listening to real traffic needs vendor firmware on the keyboard: booting bank B (1.13) by invalidating only
            bank A's first sector would keep RMK's storage at `0x70000` (to be checked before).
        - Update the dongle to vendor 1.05 (OTA, or bank B via the loader). Either way the KV store, and so the pairing, is
