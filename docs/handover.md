@@ -115,9 +115,13 @@ crate is not recompiled from scratch (then the storage is reset to the defaults;
          - Stage 1 ran it from SRAM in place of stage 2; nothing touched the flash.
          - Same mask ROM and USB core as the keyboard; our USB stack enumerates there at full speed.
          - **Next:** bring up the radio on the dongle (as a lab, not the daily-driver keyboard), still from RAM only.
-           First find the BLE/SmartRF clock IDs statically, then read the radio registers through the probe. The goal
-           is a receiver that learns the vendor link from traffic, so that our keyboard firmware can talk to the
-           unmodified dongle ([firmware-plan.md](firmware-plan.md#wireless-strategy-decided-2026-11-14)).
+           The goal is a receiver that learns the vendor link from traffic, so that our keyboard firmware can talk to
+           the unmodified dongle ([firmware-plan.md](firmware-plan.md#wireless-strategy-decided-2026-11-14)).
+           Done offline (11:15): the RF init, the radio clock and the addressing are decoded
+           ([hardware.md](hardware.md#smartrf-on-the-dongle-bring-up-phy-and-addressing-fw-0x0102-2026-11-14)); the
+           pairing base address is `0xF5D7F4F2` on every device. Then: the packet format and hopping (static, with
+           `tools/emu-vendor.py`), the probe's `efuse` and a radio-register read on the dongle (needs approval), and a
+           port of the RF init for a receiver.
        - Update the dongle to vendor 1.05 (OTA, or bank B via the loader). Either way the KV store, and so the pairing, is
          erased.
        - **Own firmware on the dongle:** the sector write and restore are verified, but there is no fallback once our

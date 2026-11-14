@@ -700,6 +700,83 @@ and in the BLE core block at `+0x800`: `RWBLECNTL`, `INTCNTL0`/`INTSTAT0`/`INTAC
 - **Either way** the RF set-up (the `0xB4030000`/`0xB4040000` register sequences, partly in the SRAM function
   `0x30004AA4`, about 2.5 KB of code) has to be reproduced as register values.
 
+### SmartRF on the dongle: bring-up, PHY and addressing (fw `0x0102`, 2026-11-14)
+
+From the decompiled dongle firmware `0x0102` (Ghidra project `work/ghidra-dongle-0102`) and a run of it in
+`tools/emu-vendor.py`, which logged every register write from reset into the RTOS idle loop. The emulator answers polled
+registers with made-up values, so the order and constant values of the writes are real, while anything computed from a
+register read (calibration results) is not. Addresses are `0x0102`'s.
+
+**Radio clocks and interrupt (confirmed: code and trace):**
+- PHY start (`0x130125F4`): `0xB06000C0` = `0xFB6000A3`, `0xB0600104` = 1, then `0xB4030008` |= 1. Stop
+(`0x130125C0`): `0xA020000C` &= `0xFF800000`, `0xB0600104` = 0, `0xB06000C0` = `0xFF`. A helper (`0x3000B56A`) switches
+between the saved value and the saved value & `0x521FFFFF`.
+- So `0xB06000C0` is the radio's clock register (clock ID `0x0F` by the table's spacing; hypothesis). The keyboard's
+  BLE block read a constant `0x3130382A` probably because this clock was off.
+- Early start-up (`0x300045A4`, before the RTOS) writes `0xB4030050` (low nibble 1, bits 13:8 = 2), with `0xB06000C0`
+|= `0xF00000FF` around the access.
+- The SmartRF engine is **interrupt 60**, handler `0x3000B498`:
+- status `0xA0200010`;
+- acknowledge by OR-ing the status into `0xA0200014`;
+- enables in `0xA020000C`: bit 5 (`0x20`) = transfer done (TX or RX), bit 8 (`0x100`) and bit 14 (`0x4000`) other events.
+
+**RF init (`0x3000674C(mode, rate, calibrate)`, confirmed: code and trace).** SmartRF calls it with mode 0, its data rate
+(2 or 4 Mbit/s) and calibrate = 1. In order:
+1. A block of constants into `0xB402xxxx` (two sets: one for 4 Mbit/s on chips whose AON word `0xB07100CC` bit 0 is
+ clear, one for everything else).
+2. Synthesizer set-up in `0xB4040004`…`0xB4040278`, three registers = `0x7AA`.
+3. **Synthesizer calibration per channel** (`0x30006158`):
+ - 81 steps, channel 0–80;
+ - each step writes the channel to `0xB4040098` bits 10:4 and starts with `0xB404028C` bit 10;
+ - it waits up to 201 reads for `0xB40400A0` & `0x808` = `0x808`, then stores `0xB40400A0` bits 10:4 in a table;
+ - a step whose flags were set within fewer than five reads, or never, is repeated on the same channel (a stale
+   flag, hypothesis). The emulator's made-up flags trigger this, hence its many writes.
+4. An I/Q or DC calibration over three (or five) settings, which reads 16 word pairs from `0xB40403C0`.
+5. Fixed values into `0xB403012C`, `0xB4060004`…`0xB4060050`, `0xB4040260` = `0x283`.
+
+The output power is a table of 24 rows (−25 to +9 dBm) whose code goes to `0xB403004C` bits 21:12.
+
+**SmartRF engine set-up (`0x130125F4`, `0x130121DA` "srf_phy.c"; values from the trace):**
+
+| Register | Value | Meaning |
+|---|---|---|
+| `0xA0200020` | `0x01000018` (2 Mbit/s; bit 25 for 4 Mbit/s) | data rate, mode |
+| `0xA0200064`, `0x68`, `0x6C`, `0x78`, `0x12C`, `0x18C` | `0x17`, `0x13031301` then `0x05030501`, `9`, `0x10001`, `0xFF`, `0x30000` | timing (hypothesis) |
+| `0xA0200054` | 4 | packet format bits 2:1 (hypothesis) |
+| `0xA0200058` | `0x555555` | CRC initial value (as BLE advertising; hypothesis) |
+| `0xA0200074` bits 23:8 | `0xFFFF` (dongle), `0xC8` (keyboard 1.13 default) | unknown |
+| `0xA0200134` bits 7:0 | 0–80 (start: 24) | **channel**; setting it also loads the channel's calibration value into `0xB4040290` bits 6:0 |
+| `0xA0200008`, `0x1C`, `0x14` | `0xC`, 2, `0x7FFFFF` | idle state, interrupt mask (hypothesis) |
+| `0xA020000C` | `0x120` | start (bit 5 = done interrupt, bit 8 set by the RX/TX selector `0x130120CE`) |
+
+The RX-done path (`0x3000A9A4`) reads `0xA0200114` (signal strength, hypothesis), `0xA020005C` and `0xA0200190` for the
+packet's metadata.
+
+**Addressing (confirmed: code, the trace, and a computation).** The engine has a 32-bit base address and eight one-byte
+pipe prefixes, as Nordic's Enhanced ShockBurst does:
+- `0xA0200024` is the base address (`0x13012190`).
+- `0xA0200028` + 4·n are the prefixes of pipes 0–7, only bits 7:0 used. Bit n of `0xA020004C` enables pipe n
+(`0x1301219A`).
+- **The pairing base address is the same for every device:** FNV-1a (32-bit) of the string `/SmartRF/GX83xx`, which is
+`0xF5D7F4F2`. The trace shows exactly this value written to `0xA0200024`.
+- A device's own address is FNV-1a over eFuse bytes 5–12, after a check that byte 1 is `0x83` (`0x13011DBC`, `0x1301258A`).
+- A random generator is seeded with the pairing hash: x ← x · `0x19660D` + `0x3C6EF35F` (`0x13012566`, `0x1301256C`). Its
+first output, `0xAFA0CFA9`, is stored as a context field.
+- **`/srf/pair_info`** (20 bytes, KV store):
+- the magic `0xF180D485`, then four words;
+- the init accepts a record only with this magic;
+- it enables pipe 0 with the low byte of the last word.
+- The dongle's current record: `85 D4 80 F1` `BE E6 10 F8` `4A AC 31 ED` `A9 CF A0 AF` `5D 85 81 BA`.
+- The third word is the generator's first output (`0xAFA0CFA9`, confirmed by computation).
+- The first and fourth words differ between the older and newer records, so they come from the pairing exchange
+  (hypothesis).
+- The keyboard's own address by the formula above (`0x6A2B1FBE`, from its eFuse) is not among them.
+- The keyboard's fw 1.13 contains the same strings (`/SmartRF/GX83xx`, `/srf/pair_info`, "read mac address failed",
+`srf_link_layer_device.c`), so it presumably uses the same scheme from the device side.
+
+Still open: the packet format (header, payload length, whitening), the channel hopping after pairing (`srf_afh.c`), the
+timing, and what the pairing exchange carries.
+
 ## Key combinations (printed quick-start card)
 
 The card in the box (Korean text) lists:

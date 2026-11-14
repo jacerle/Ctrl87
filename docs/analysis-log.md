@@ -1153,6 +1153,36 @@ Approved by the user, who ran `sudo tools/vendor-loader.py --dongle` and the rep
   - `xloader.py run` waited for any `1209:0001` and found the keyboard; it now waits for serial `probe`.
   - `c87-console.py` refuses to guess when several `1209:0001` consoles are present, and has `--serial`.
 
+## 2026-11-14 (11:15–) – the dongle's radio bring-up and SmartRF addressing (emulated and static)
+
+Nothing was sent to the dongle or the keyboard.
+
+- **`tools/emu-vendor.py`:** runs a vendor image from a flash dump in Unicorn and logs its peripheral writes.
+  - `tools/thead_exec.py` executes the XThead and P instructions and the T-Head CSRs that Unicorn lacks. 221 vectors
+    from `test_lang.py` (XThead encoded by binutils) and an `th.ipush`/`th.ipop` round trip pass
+    (`tools/test_thead_exec.py`).
+  - Polled registers get made-up answers.
+  - A small CLIC model delivers the timer and software interrupts, so RT-Thread schedules.
+- **The dongle firmware `0x0102` ran from reset to its RTOS idle loop** in about 3 million instructions (about 1.5 min).
+  The run passed the clock set-up, the cache enable (`0xF0100000`), USB and the whole RF init, then started SmartRF reception.
+- **Decompiled with the trace as a guide** ([hardware.md](hardware.md#smartrf-on-the-dongle-bring-up-phy-and-addressing-fw-0x0102-2026-11-14)):
+  - the radio clock (`0xB06000C0` = `0xFB6000A3`, `0xB0600104` = 1);
+  - interrupt 60 for the SmartRF engine;
+  - the RF init with a synthesizer calibration over channels 0–80 and an I/Q calibration;
+  - the SmartRF engine's register values, the channel register `0xA0200134`;
+  - the addressing scheme: a 32-bit base address plus eight one-byte pipe prefixes, as in Enhanced ShockBurst.
+- **The pairing base address is `0xF5D7F4F2` = FNV-1a32(`/SmartRF/GX83xx`)** (confirmed: computed, and the value the
+  trace shows written to `0xA0200024`). It is the same for every dongle and keyboard.
+  - A device's own address is FNV-1a over eFuse bytes 5–12.
+  - The third word of the dongle's `/srf/pair_info` (`0xAFA0CFA9`) is the first output of the vendor's random
+    generator seeded with the pairing hash (confirmed by computation).
+  - The keyboard fw 1.13 has the same strings.
+  - The keyboard's address by the eFuse formula (`0x6A2B1FBE`) is not in the dongle's `pair_info`.
+- Next:
+  - read the dongle's eFuse through the probe, and check whether a `pair_info` word is its own address;
+  - decode the packet format, the hopping (`srf_afh.c`) and the pairing exchange;
+  - port the RF init to the probe for a receiver on the pairing address.
+
 ## Open questions
 
 Highest priority first:
@@ -1192,4 +1222,6 @@ Highest priority first:
    and the dongle boots afterwards (09:51–10:11). Open: which of the two parts; whether a bank-A write (our own firmware)
    can keep a way back into the loader, since the dongle has no `BOOT` pad. Answered at 10:43: the RAM probe runs on the
    dongle through the loader without a flash write; its mask ROM equals the keyboard's. Open: why the ROM's USB works
-   with pinmux 0 on pins 22/23 and PHY `0x88`; the dongle's radio bring-up from RAM.
+   with pinmux 0 on pins 22/23 and PHY `0x88`; the dongle's radio bring-up from RAM. Since 11:15: the RF init, the radio
+   clock and the SmartRF addressing are decoded, and the pairing base address is `0xF5D7F4F2`, the same on every device.
+   Open: the packet format, hopping, the pairing exchange, and which `pair_info` words are whose address.
