@@ -802,13 +802,18 @@ first output, `0xAFA0CFA9`, is stored as a context field.
 Still open: the packet format (header, payload length, whitening), the channel hopping after pairing (`srf_afh.c`), the
 timing, and what the pairing exchange carries.
 
-**Our port (2026-11-14, offline):** `firmware/src/radio.rs` reproduces the radio clock, the vendor's early
-`0xB4030050` step, the mode-0 RF set-up and the synthesizer calibration, access by access from the machine code (the
-decompiler merges repeated writes to one register, so it was not used for the order). Run in `tools/emu-vendor.py` with the
-same status-register model as the vendor firmware, it writes the same 1027 registers and values in the same order
-(`tools/compare-radio.py`, part of every probe build). The I/Q calibration and the SmartRF engine are not ported yet. One
-deliberate difference: where the vendor repeats a channel for ever when its done flags come too early, ours gives up after
-eight repeats and counts it.
+**Our port (2026-11-14, offline):** `firmware/src/radio.rs` reproduces the whole SmartRF PHY start: the radio clock, the
+vendor's early `0xB4030050` step, the mode-0 RF set-up, the synthesizer and I/Q calibrations, the packet engine, the output
+power and the channel, plus the address, pipe and reception steps. It follows the machine code access by access; the
+decompiler merges repeated writes to one register, so it was not used for the order.
+- Run in `tools/emu-vendor.py` with the same models of the status registers, the start writes the same 92 040 registers
+  and values in the same order as the vendor firmware (`tools/compare-radio.py`, part of every probe build).
+- This holds for both of the dongle's starts: the first at 2 Mbit/s (transmit direction) and the paired one at 4 Mbit/s
+  (receive direction, compared by hand with the eFuse model).
+- The comparison found two porting mistakes: a register the vendor writes twice (`0xB4040290`, clear then set), and the
+  direction bits.
+- Deliberate differences: bounded waits where the vendor waits for ever (synthesizer repeats, the I/Q measurement), and
+  `set_address` writes the base address and the pipe mask outright instead of the vendor's separate steps.
 
 ## Key combinations (printed quick-start card)
 

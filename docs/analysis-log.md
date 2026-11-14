@@ -1229,6 +1229,31 @@ Nothing was sent to the dongle or the keyboard.
   - `radio regs` before and after `radio cal`;
   - the 81 calibration values from real silicon.
 
+## 2026-11-14 (13:20–) – RAM probe 0.3: the whole SmartRF start and a receiver (offline)
+
+Nothing was sent to the dongle or the keyboard.
+- `firmware/src/radio.rs` now covers the vendor's whole SmartRF PHY start:
+  - the I/Q calibration: a measurement for settings 0–2, then a one-step search per gain step for settings 3 and 4,
+    unless AON `0xB07100CC` bit 0 is set;
+  - the end of the RF init and the packet engine set-up;
+  - the output power (+8 dBm, also `0xB070002C` = 1) and the channel;
+  - the address and pipe set-up and the reception (DMA into SRAM, status bit 5, acknowledgement).
+- **The start equals the vendor's in the emulator:** 92 040 writes, registers, values and order identical. That holds
+  at 2 Mbit/s (the dongle's first start; in every probe build) and for the paired dongle's start at 4 Mbit/s (by hand,
+  with the eFuse model and the 2 Mbit/s start before it).
+- The comparison found two mistakes before it passed:
+  - the vendor writes `0xB4040290` twice (clear, then set);
+  - the direction bits `0xB4060004` bit 10 and `0xA020000C` bit 8 are set in the paired start.
+- `tools/emu-vendor.py --no-answer`: our code reads registers through one shared helper, which looked like polling,
+  so the radio blocks are now excluded from answered polls in both runs. The status registers the calibrations wait on
+  get fixed read sequences (`--read-seq`).
+- Probe 0.3 commands: `radio cal [4|2] [rx|tx]`, `radio rx CH BASE P:X... [S]`, `radio off`, `radio regs`.
+- Not known: whether the engine acknowledges received packets by itself (Enhanced ShockBurst does). If it does, the
+  probe answers the keyboard in the dongle's place, which is what the dongle would do anyway.
+- Next on the dongle (needs approval): run probe 0.3, `efuse`, `radio cal`, then `radio rx 4 f5d7f4f2 0:5d 6:f4` while
+  the keyboard sends over 2.4 GHz. That needs vendor firmware on the keyboard; with our RMK image the keyboard has no
+  radio.
+
 ## Open questions
 
 Highest priority first:

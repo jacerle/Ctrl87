@@ -1,7 +1,7 @@
 //! RAM probe: a USB console that the mask ROM's loader runs from SRAM (`tools/xloader.py run`), for Sagitta boards
 //! without a verified way back, such as the 2.4 GHz dongle. Nothing here touches the SPI flash, the PMU or any pin
 //! other than the USB pads, and the console leaves out the commands that would (`App::KEYBOARD_IMAGE`). The eFuse is
-//! only read. `radio` (0.2) switches the radio clock on and sets up and calibrates the RF blocks (src/radio.rs).
+//! only read. `radio` (0.2, 0.3) starts the radio in the vendor's SmartRF mode and receives (src/radio.rs).
 //! A power loss (unplugging the bus-powered dongle) ends it and the firmware in flash boots again.
 //!
 //! Start-up: record the USB-related registers as the ROM left them (`info` shows them), soft-disconnect from the
@@ -25,7 +25,7 @@ use embassy_usb::class::cdc_acm::{self, CdcAcmClass};
 use embassy_usb::{Builder, Config as UsbConfig};
 use embassy_usb_synopsys_otg::StateStorage;
 
-const VERSION: &str = "RAM probe 0.2";
+const VERSION: &str = "RAM probe 0.3";
 
 static OTG_STATE: StateStorage<USB_ENDPOINTS> = StateStorage::new();
 
@@ -48,59 +48,158 @@ static BEFORE_VALUES: [AtomicU32; BEFORE.len()] = [const { AtomicU32::new(0) }; 
 
 struct Probe;
 
-/// For the emulator (`tools/emu-firmware.py --poke`): writing 2 or 4 here runs the radio set-up and the synthesizer
-/// calibration at that rate from the polling loop, without a host; the probe answers with 0x80.
+/// For the emulator (`tools/emu-firmware.py --poke`): writing 2 or 4 here runs the radio start (set-up, both
+/// calibrations, the SmartRF engine) on channel 24 from the polling loop, without a host, as the vendor's dongle does:
+/// 2 = its first start (2 Mbit/s, transmit direction), 4 = its start once paired (4 Mbit/s, receive direction). The
+/// probe answers with 0x80.
 #[unsafe(no_mangle)]
 static RADIO_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
-fn radio_calibrate(rate: u32) -> radio::SynthCal {
-    radio::clock_on();
-    radio::early_setup();
-    radio::init_and_calibrate(rate)
+static mut RADIO: radio::Radio = radio::Radio::new();
+static mut RX_BUF: [u8; 256] = [0; 256];
+static RADIO_EARLY_DONE: AtomicU8 = AtomicU8::new(0);
+
+/// The radio state. Single-threaded: only the polling loop's tasks use it, never at the same time (no interrupts).
+fn radio_state() -> &'static mut radio::Radio {
+    // SAFETY: see above; callers do not keep the reference across an await of another radio user.
+    unsafe { &mut *&raw mut RADIO }
 }
 
-async fn radio_command(arg: Option<&str>) {
-    let rate = match arg {
-        Some("cal") => 2,
-        Some("cal4") => 4,
+fn radio_start(rate: u32, channel: u8, rx: bool) {
+    // The vendor runs this step once at start-up, before its first PHY start.
+    if RADIO_EARLY_DONE.swap(1, Ordering::Relaxed) == 0 {
+        radio::early_setup();
+    }
+    radio_state().start(rate, channel, rx);
+}
+
+fn parse_hex(s: &str) -> Option<u32> {
+    u32::from_str_radix(s.trim_start_matches("0x"), 16).ok()
+}
+
+async fn radio_command(args: &str) {
+    let mut words = args.split_ascii_whitespace();
+    match words.next() {
+        Some("cal") => {
+            let rate = match words.next() {
+                None | Some("4") => 4,
+                Some("2") => 2,
+                _ => return outln!("usage: radio cal [4|2] [rx|tx]"),
+            };
+            let rx = words.next() != Some("tx");
+            let t0 = rt::mtime();
+            radio_start(rate, 24, rx);
+            let us = (rt::mtime() - t0) / (rt::mtime_hz() as u64 / 1_000_000).max(1);
+            let r = radio_state();
+            outln!(
+                "radio: started at {rate} Mbit/s, {} direction, on channel 24 in {us} us; synthesizer: {} timeouts, {} repeats, {} given up; I/Q: {} timeouts",
+                if rx { "receive" } else { "transmit" },
+                r.synth.timeouts,
+                r.synth.repeats,
+                r.synth.given_up,
+                r.iq_timeouts
+            );
+            for (i, row) in r.synth.table.chunks(16).enumerate() {
+                let mut l = Line::new();
+                let _ = write!(l, "  synth ch {:2}:", i * 16);
+                for v in row {
+                    let _ = write!(l, " {v:3}");
+                }
+                console::out_line(&l).await;
+            }
+            for (i, row) in r.iq.chunks(16).enumerate() {
+                let mut l = Line::new();
+                let _ = write!(l, "  iq {i}:");
+                for v in row {
+                    let _ = write!(l, " {v:04x}");
+                }
+                console::out_line(&l).await;
+            }
+        }
+        Some("rx") => {
+            // radio rx CHANNEL BASE PIPE:PREFIX... [SECONDS]
+            let Some(ch) = words.next().and_then(|w| w.parse::<u8>().ok()) else {
+                return outln!("usage: radio rx CHANNEL BASE PIPE:PREFIX... [SECONDS] (after radio cal; hex BASE, PREFIX)");
+            };
+            let Some(base) = words.next().and_then(parse_hex) else { return outln!("radio rx: BASE missing") };
+            let mut pipes = [(0u8, 0u8); 8];
+            let mut n = 0;
+            let mut seconds = 10u64;
+            for w in words {
+                if let Some((p, x)) = w.split_once(':') {
+                    if let (Ok(p), Some(x)) = (p.parse::<u8>(), parse_hex(x)) {
+                        if n < 8 {
+                            pipes[n] = (p, x as u8);
+                            n += 1;
+                        }
+                    }
+                } else if let Ok(s) = w.parse::<u64>() {
+                    seconds = s.min(600);
+                }
+            }
+            if radio_state().rate == 0 {
+                return outln!("radio rx: run radio cal first");
+            }
+            radio_rx(ch, base, &pipes[..n], seconds).await;
+        }
         Some("off") => {
-            radio::clock_off();
-            outln!("radio clock off (b06000c0 = 0xff, b0600104 = 0)");
-            return;
+            radio_state().stop();
+            outln!("radio stopped, clock off (b06000c0 = 0xff, b0600104 = 0)");
         }
         Some("regs") => {
-            outln!("clk b06000c0 {:#010x} b0600104 {:#010x}; aon b07100cc {:#010x}", soc::read(0xB060_00C0),
-                soc::read(0xB060_0104), soc::read(0xB071_00CC));
+            outln!(
+                "clk b06000c0 {:#010x} b0600104 {:#010x}; aon b07100cc {:#010x}",
+                soc::read(0xB060_00C0),
+                soc::read(0xB060_0104),
+                soc::read(0xB071_00CC)
+            );
             for (base, len) in [(0xA020_0000, 0x1A0), (0xA020_8000, 0x20), (0xB403_0000, 0x140), (0xB404_0000, 0x2A0),
                 (0xB406_0000, 0x60)]
             {
                 outln!("-- {base:#010x}");
                 console::hexdump(base, len).await;
             }
-            return;
         }
-        _ => {
-            outln!("usage: radio cal|cal4|off|regs");
-            return;
-        }
-    };
-    let t0 = rt::mtime();
-    let cal = radio_calibrate(rate);
-    let us = (rt::mtime() - t0) / (rt::mtime_hz() as u64 / 1_000_000).max(1);
-    outln!(
-        "radio: clock on, set-up for {rate} Mbit/s, synthesizer calibrated in {us} us: {} timeouts, {} repeats, {} given up",
-        cal.timeouts,
-        cal.repeats,
-        cal.given_up
-    );
-    for (i, row) in cal.table.chunks(16).enumerate() {
+        _ => outln!("usage: radio cal [4|2] [rx|tx] | rx CHANNEL BASE PIPE:PREFIX... [SECONDS] | off | regs"),
+    }
+}
+
+/// Receive on one channel for a while and print every reception the engine reports, with its first 32 bytes.
+async fn radio_rx(ch: u8, base: u32, pipes: &[(u8, u8)], seconds: u64) {
+    let r = radio_state();
+    r.set_address(base, pipes);
+    r.set_channel(ch);
+    outln!("radio rx: channel {ch}, base {base:#010x}, {} pipes, {seconds} s", pipes.len());
+    let end = rt::mtime() + seconds * rt::mtime_hz() as u64;
+    // SAFETY: the DMA buffer is only used here, one reception at a time.
+    let buf = unsafe { &mut *&raw mut RX_BUF };
+    let mut count = 0u32;
+    while rt::mtime() < end {
+        buf.fill(0);
+        r.rx_start(buf);
+        let info = loop {
+            if let Some(i) = r.rx_poll() {
+                break Some(i);
+            }
+            if rt::mtime() >= end {
+                break None;
+            }
+            yield_now().await;
+        };
+        let Some(i) = info else { break };
+        count += 1;
         let mut l = Line::new();
-        let _ = write!(l, "  ch {:2}:", i * 16);
-        for v in row {
-            let _ = write!(l, " {v:3}");
+        let _ = write!(
+            l,
+            "rx {count}: status {:#x} meta {:#08x} pipe/crc {:#x} rssi {:#x}:",
+            i.status, i.meta, i.pipe_crc, i.rssi
+        );
+        for b in &buf[..32] {
+            let _ = write!(l, " {b:02x}");
         }
         console::out_line(&l).await;
     }
+    outln!("radio rx: {count} receptions");
 }
 
 impl App for Probe {
@@ -117,17 +216,18 @@ impl App for Probe {
         }
     }
 
-    async fn command(&self, cmd: &str, arg: Option<&str>) -> bool {
+    async fn command_args(&self, cmd: &str, args: &str) -> bool {
         if cmd != "radio" {
             return false;
         }
-        radio_command(arg).await;
+        radio_command(args).await;
         true
     }
 
     fn help(&self) -> &'static [u8] {
-        b"  radio cal|cal4   radio clock on, RF set-up for 2 or 4 Mbit/s, synthesizer calibration of channels 0-80\r\n\
-  radio off        radio clock off\r\n\
+        b"  radio cal [4|2] [rx|tx]  radio start (default 4 Mbit/s, receive): RF set-up, calibrations, SmartRF engine\r\n\
+  radio rx CH BASE P:X.. [S]  receive on channel CH, base address BASE, pipe P with prefix X (hex), for S s\r\n\
+  radio off        stop the engine, radio clock off\r\n\
   radio regs       radio clock and register blocks (read only)\r\n"
     }
 }
@@ -164,10 +264,11 @@ fn run_session() -> Request {
             console::LOOPS.fetch_add(1, Ordering::Relaxed);
             let rate = RADIO_SELFTEST.load(Ordering::Relaxed);
             if rate == 2 || rate == 4 {
-                let cal = radio_calibrate(rate as u32);
+                radio_start(rate as u32, 24, rate == 4);
+                let r = radio_state();
                 let mut l = Line::new();
-                let _ = write!(l, "radio selftest: {} timeouts, {} repeats, {} given up", cal.timeouts, cal.repeats,
-                    cal.given_up);
+                let _ = write!(l, "radio selftest: synthesizer {} timeouts, {} repeats, {} given up; I/Q {} timeouts",
+                    r.synth.timeouts, r.synth.repeats, r.synth.given_up, r.iq_timeouts);
                 console::log_line(&l);
                 RADIO_SELFTEST.store(0x80, Ordering::Relaxed);
             }

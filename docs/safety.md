@@ -160,9 +160,11 @@ Use only the values the vendor uses: 3 (app) and 0 (stage 2). The ROM also knows
   console, and after a replug the dongle came back as `36b0:2002` `0x0102`. This is the recommended way to bring up code
   of ours on the dongle (USB, then the radio) until a flashed image has a proven loader entry.
   - The probe changes only the USB start-up registers; its emulator run in the build fails on any other peripheral
-    write ([firmware/README.md](../firmware/README.md#ram-probe)). Since 0.2 its `radio` commands also write the radio
-    blocks (`0xB4020000`–`0xB4070000`) and the radio clock (`0xB06000C0`, `0xB0600104`), in the same sequence the
-    vendor firmware runs at every start (checked in the emulator); `efuse` only reads.
+    write ([firmware/README.md](../firmware/README.md#ram-probe)). Since 0.2/0.3 its `radio` commands also write the radio
+    blocks (`0xB4020000`–`0xB4070000`), the SmartRF engine (`0xA0200000`, `0xA0208000`), the radio clock
+    (`0xB06000C0`, `0xB0600104`) and `0xB070002C`, in the same sequence the vendor firmware runs at every start
+    (checked in the emulator), with the vendor's output power (+8 dBm). `radio rx` may transmit acknowledgements, as
+    the dongle does. `efuse` only reads.
   - Any code run this way must not write the SPI flash, the eFuse or the PMU. A RAM program that erased flash would
     leave the dongle without a loader entry.
   - Sequence (each step needs approval): `sudo tools/vendor-loader.py --dongle`, then

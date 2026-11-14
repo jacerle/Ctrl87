@@ -144,6 +144,8 @@ def main():
     ap.add_argument("--image", help="the raw RAM image for --ram")
     ap.add_argument("--poke", action="append", default=[], metavar="ADDR=VALUE@INSNS",
                     help="write a byte at an instruction count (repeatable)")
+    ap.add_argument("--no-answer", type=parse_ranges, default=[],
+                    help="START-END,... (hex): never answer reads here as polled (registers read by shared helpers)")
     ap.add_argument("--read-seq", action="append", default=[], metavar="ADDR:N:VALUE",
                     help="the register reads 0 N times, then VALUE once, and again (repeatable); replaces the polled "
                          "answers for it, the same for every reading instruction")
@@ -226,6 +228,8 @@ def main():
             n, value, count = read_seq[addr & ~3]
             uc.mem_write(addr & ~3, struct.pack("<I", value if count == n else 0))
             read_seq[addr & ~3][2] = 0 if count == n else count + 1
+            return
+        if any(lo <= addr < hi for lo, hi in args.no_answer):
             return
         if args.efuse and EFUSE <= addr < EFUSE + 0x14:
             # Reader as our soc::efuse_read drives it: control (+0) with the byte address in bits 8:4 and start in

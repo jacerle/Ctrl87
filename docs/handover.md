@@ -121,9 +121,11 @@ crate is not recompiled from scratch (then the storage is reset to the defaults;
            ([hardware.md](hardware.md#smartrf-on-the-dongle-bring-up-phy-and-addressing-fw-0x0102-2026-11-14)); the
            pairing base address is `0xF5D7F4F2` on every device. Since 12:00: the paired idle dongle listens at 4 Mbit/s
            on channel 4 (pipes `0x5D` and `0xF4`), and the keyboard's address `0xF810E6BE` is in `pair_info`. Since
-           12:40: probe 0.2 with the RF set-up and synthesizer calibration, equal to the vendor's sequence in the
-           emulator. **Next, with approval:** run probe 0.2 on the dongle (`efuse`, `radio regs`, `radio cal`). Then:
-           the I/Q calibration and the SmartRF engine in the probe, a receiver on channel 4, and the packet format.
+           12:40/13:20: probe 0.3 with the whole SmartRF start (equal to the vendor's 92 040 writes in the emulator,
+           at 2 and 4 Mbit/s) and a receiver (`radio rx`). **Next, with approval:** run probe 0.3 on the dongle
+           (`efuse`, `radio regs`, `radio cal`, `radio cal 2 tx`): real calibration values, and whether the second
+           `pair_info` word is the dongle's own address. Then `radio rx 4 f5d7f4f2 0:5d 6:f4` with the keyboard sending;
+           then the packet format.
            Listening to real traffic needs vendor firmware on the keyboard: booting bank B (1.13) by invalidating only
            bank A's first sector would keep RMK's storage at `0x70000` (to be checked before).
        - Update the dongle to vendor 1.05 (OTA, or bank B via the loader). Either way the KV store, and so the pairing, is

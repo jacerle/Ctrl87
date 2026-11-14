@@ -26,8 +26,9 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
 - **RAM probe** (`src/bin/probe`): a USB console that the mask ROM's loader runs from SRAM (`tools/xloader.py run`), so
   nothing is written to flash. It is meant for the 2.4 GHz dongle, which has no verified way back once its flash holds
   code of ours ([docs/safety.md](../docs/safety.md)). **0.1 ran on the dongle on 2026-11-14 10:43** and enumerated at
-  full speed; a replug brought the vendor firmware back. **0.2** (offline) adds `efuse` and the `radio` commands (RF set-up
-  and synthesizer calibration). See [below](#ram-probe).
+  full speed; a replug brought the vendor firmware back. **0.2** (offline) adds `efuse` and the RF set-up with the
+  synthesizer calibration; **0.3** (offline) the I/Q calibration, the SmartRF engine and a receiver (`radio rx`). See
+  [below](#ram-probe).
 
 The board support is a library (`src/lib.rs`); each application is a binary on top of it.
 
@@ -50,8 +51,8 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 | `src/bin/rmk/main.rs` | M4: the vendor keymap converted to RMK actions, the matrix scan as an RMK input device, RMK's USB transport plus our console, all in the same busy-polling loop |
 | `src/bin/rmk/store.rs` | M4: the flash partition as a `NorFlash` for RMK's storage, and the reader that migrates a keymap record of 0.2/0.3 |
 | `src/bin/rmk/vial.json` | Vial keyboard definition (layout from [docs/layout.md](../docs/layout.md)); `build.rs` compresses it into the image |
-| `src/bin/probe/main.rs` | The RAM probe: records the USB registers as the ROM left them, then a full-speed USB session with the console only; `radio` commands (0.2) |
-| `src/radio.rs` | The radio clock, the RF set-up for the vendor's SmartRF mode and the synthesizer calibration over channels 0–80, reconstructed from the dongle firmware access by access; `tools/compare-radio.py` checks it against the vendor's sequence in every probe build |
+| `src/bin/probe/main.rs` | The RAM probe: records the USB registers as the ROM left them, then a full-speed USB session with the console only; `efuse` and the `radio` commands (0.2, 0.3) |
+| `src/radio.rs` | The radio in the vendor's SmartRF mode: clock, RF set-up, synthesizer and I/Q calibrations, packet engine, output power, channel, addresses, reception. Reconstructed from the dongle firmware access by access; `tools/compare-radio.py` checks the start against the vendor's sequence in every probe build |
 
 ## Behaviour of M3
 
@@ -116,13 +117,18 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 | `loader` | `0xB0700008` = 3, then the soft reset: the ROM USB loader starts (confirmed 2026-11-13) | **yes** |
 
 The RAM probe answers `flash`, `xip`, `scan` and `log` with "not available" (`App::KEYBOARD_IMAGE`), and its
-`info` adds the USB-related registers as the ROM left them. Since 0.2 it has `efuse` (read only) and:
+`info` adds the USB-related registers as the ROM left them. Since 0.2 it has `efuse` (read only) and, since 0.3:
 
 | Command | What it does | Changes state? |
 |---|---|---|
-| `radio cal`, `radio cal4` | radio clock on, the RF set-up for 2 or 4 Mbit/s, the synthesizer calibration of channels 0–80; prints the 81 values, the timeouts, repeats and given-up channels, and the time taken | radio registers and clock only |
-| `radio off` | radio clock off (the vendor's stop values) | radio clock |
+| `radio cal [4\|2] [rx\|tx]` | the vendor's SmartRF PHY start (default 4 Mbit/s, receive direction) on channel 24: radio clock on, RF set-up, synthesizer and I/Q calibrations, packet engine, +8 dBm; prints the 81 synthesizer values, the I/Q table, timeouts and the time taken | radio registers, radio clock, `0xB070002C` |
+| `radio rx CH BASE P:X... [S]` | after `radio cal`: base address `BASE` and pipes `P` with prefixes `X` (hex), channel `CH`, then receive for `S` seconds (default 10) and print each reception (status, metadata, pipe/CRC, signal strength, the first 32 bytes) | radio registers; the engine may answer packets with acknowledgements, as the dongle does (hypothesis) |
+| `radio off` | stop the engine, radio clock off (the vendor's stop values) | radio registers, radio clock |
 | `radio regs` | the radio clock registers, the AON word `0xB07100CC`, and the register blocks `0xA0200000`, `0xA0208000`, `0xB4030000`, `0xB4040000`, `0xB4060000` | no (reads) |
+
+For the paired dongle's own link: `radio cal`, then `radio rx 4 f5d7f4f2 0:5d 6:f4` (channel 4, the pairing base address,
+pipe 0 with the prefix from this dongle's `pair_info`, pipe 6 with the pairing prefix;
+[docs/hardware.md](../docs/hardware.md#smartrf-on-the-dongle-bring-up-phy-and-addressing-fw-0x0102-2026-11-14)).
 
 ## RAM probe
 
@@ -139,10 +145,11 @@ The probe:
 
 The build runs it in the emulator with `--allow-writes`: the run fails if the probe writes any peripheral register
 outside the USB start-up (USB clock, pinmux of pins 22/23 and the pad bit it sets, PHY, wrapper, DWC2) and the boot mode.
-A second run pokes `RADIO_SELFTEST` (as `radio cal4` without a host) and allows the radio blocks and the radio clock in
-addition. With the dongle's flash dump present, `tools/compare-radio.py` then runs the probe and the vendor firmware in
-`tools/emu-vendor.py` and requires the same radio register writes, in the same order (1027 for the set-up and the
-calibration).
+A second run pokes `RADIO_SELFTEST` (a radio start without a host) and allows the radio blocks, the SmartRF engine, the
+radio clock and `0xB070002C` in addition. With the dongle's flash dump present, `tools/compare-radio.py` then runs the
+probe and the vendor firmware in `tools/emu-vendor.py` and requires the same radio register writes, in the same order:
+92 040 for the whole SmartRF start at 2 Mbit/s. The paired start at 4 Mbit/s (receive direction) was compared the same
+way by hand (it needs an eFuse model) and is identical too.
 A power loss ends it; on the bus-powered dongle, unplug and replug it, and its own firmware boots from flash.
 
 ```sh

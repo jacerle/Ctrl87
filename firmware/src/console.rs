@@ -32,6 +32,11 @@ pub trait App {
         false
     }
 
+    /// The same with all the words after the command; by default `command` with the first of them.
+    async fn command_args(&self, cmd: &str, args: &str) -> bool {
+        self.command(cmd, args.split_ascii_whitespace().next()).await
+    }
+
     /// Help lines for the application commands.
     fn help(&self) -> &'static [u8] {
         b""
@@ -438,7 +443,8 @@ pub async fn run_command<A: App>(line: &str, app: &A) {
             finish_and_request(Request::Loader).await;
         }
         _ => {
-            if !app.command(cmd, a1).await {
+            let args = line.trim_start()[cmd.len()..].trim();
+            if !app.command_args(cmd, args).await {
                 outln!("unknown command (try help)");
             }
         }

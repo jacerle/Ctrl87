@@ -1,11 +1,12 @@
-//! The 2.4 GHz radio of the Sagitta, first part: the radio clock, the RF block set-up for the vendor's SmartRF mode and the
-//! synthesizer calibration over channels 0–80. Reconstructed from the dongle firmware `0x0102` (docs/hardware.md, "SmartRF
-//! on the dongle"): the register accesses follow its machine code one by one, including the read-modify-write steps and
-//! the strobes, so `tools/emu-vendor.py` can compare our sequence with the vendor's. The I/Q calibration and the SmartRF
-//! packet engine come later.
+//! The 2.4 GHz radio of the Sagitta in the vendor's SmartRF mode: the radio clock, the RF block set-up with the
+//! synthesizer and I/Q calibrations, the SmartRF packet engine, addresses, channel and reception. Reconstructed from the
+//! dongle firmware `0x0102` (docs/hardware.md, "SmartRF on the dongle"): the register accesses follow its machine code one
+//! by one, including the read-modify-write steps and the strobes, so `tools/compare-radio.py` can compare our sequence
+//! with the vendor's in `tools/emu-vendor.py`.
 //!
-//! Only registers of the radio blocks (`0xB402_0000`–`0xB406_FFFF`) and the radio clock (`0xB060_00C0`, `0xB060_0104`)
-//! are written; the AON word `0xB071_00CC` is only read.
+//! Written: the radio blocks (`0xA020_0000`, `0xA020_8000`, `0xB402_0000`–`0xB406_FFFF`), the radio clock
+//! (`0xB060_00C0`, `0xB060_0104`) and `0xB070_002C` (set to 1 with the output power, as the vendor does). The AON word
+//! `0xB071_00CC` is only read.
 
 use crate::soc::{modify, read, write};
 
@@ -15,6 +16,10 @@ const AON_RF_CFG: usize = 0xB071_00CC;
 const B402: usize = 0xB402_0000;
 const B403: usize = 0xB403_0000;
 const B404: usize = 0xB404_0000;
+const B406: usize = 0xB406_0000;
+const SRF: usize = 0xA020_0000;
+const SRF_DMA: usize = 0xA020_8000;
+const SYS_RF_EN: usize = 0xB070_002C;
 
 /// Channels 0–80 (2400–2480 MHz, hypothesis).
 pub const CHANNELS: usize = 81;
@@ -51,15 +56,6 @@ pub fn early_setup() {
     modify(B403 + 0x50, |v| v & !0xF | 1);
     modify(B403 + 0x50, |v| v & 0xFFFF_C0FF | 2 << 8);
     write(CLK_RADIO, saved);
-}
-
-/// The RF set-up of the vendor's `0x3000674C(mode 0, rate, calibrate 1)` up to and including the synthesizer
-/// calibration. `rate` is the SmartRF data rate in Mbit/s (2 or 4). The radio clock must be on.
-pub fn init_and_calibrate(rate: u32) -> SynthCal {
-    write(B403 + 0x130, 0);
-    mode0_constants(rate);
-    synth_setup();
-    synth_calibrate()
 }
 
 /// The mode-0 block of constants in `0xB402xxxx` (`0x30006BAE`–`0x30006D00`).
@@ -184,4 +180,392 @@ fn synth_calibrate() -> SynthCal {
     write(B404 + 0x94, 0);
     write(B404 + 0x84, 0);
     cal
+}
+
+/// Initial values of the three-halfword calibration seeds of settings 0–4 (the vendor's constant at `0x3000B670`).
+const SEEDS: [u16; 15] = [2, 0, 0, 2, 0, 0, 2, 0x80, 0, 2, 0x80, 0, 3, 0, 0];
+
+/// Output-power rows of the vendor's table (`0x13013550`): dBm and the code for `0xB403004C` bits 21:12.
+const TX_POWER: [(i8, u8); 24] = [
+    (-25, 0), (-20, 0), (-16, 0), (-14, 0), (-12, 0), (-10, 0), (-8, 1), (-7, 1), (-6, 1), (-5, 1), (-4, 2), (-3, 2),
+    (-2, 2), (-1, 3), (0, 3), (1, 4), (2, 5), (3, 5), (4, 6), (5, 6), (6, 7), (7, 9), (8, 10), (9, 11),
+];
+
+/// The radio and its calibration results. One instance; `start` must run before the other methods.
+pub struct Radio {
+    pub synth: SynthCal,
+    /// I/Q correction values, eight word pairs per setting 0–4 (the vendor's table at `0x20011420`).
+    pub iq: [u16; 80],
+    seeds: [u16; 15],
+    /// The radio clock register after the set-up, restored when reception starts.
+    saved_clock: u32,
+    /// Reads of `0xB40400CC` that never showed the I/Q measurement done (we give up after a bound; the vendor waits).
+    pub iq_timeouts: u32,
+    pub rate: u32,
+}
+
+/// What the engine reports for a finished reception (the inputs of the vendor's callback `0x3000A9A4`).
+pub struct RxInfo {
+    /// `0xA0200010`.
+    pub status: u32,
+    /// `0xA020005C`: 24 bits of packet metadata.
+    pub meta: u32,
+    /// `0xA0200190`: bit 0 clear on a good CRC (hypothesis), bits 2:1 the pipe (hypothesis).
+    pub pipe_crc: u32,
+    /// `0xA0200114`: bits 23:16 signal strength (hypothesis).
+    pub rssi: u32,
+}
+
+impl Radio {
+    pub const fn new() -> Self {
+        Radio {
+            synth: SynthCal { table: [0; CHANNELS], timeouts: 0, repeats: 0, given_up: 0 },
+            iq: [0; 80],
+            seeds: SEEDS,
+            saved_clock: 0,
+            iq_timeouts: 0,
+            rate: 0,
+        }
+    }
+
+    /// The vendor's SmartRF PHY start and PHY init (`0x130125F4`, `0x130121DA`) at `rate` Mbit/s (2 or 4) on
+    /// `channel` (0–80), with the defaults of its configuration block: packet format 4, CRC initial value `0x555555`,
+    /// `0xA0200074` field `0xFFFF`, output power +8 dBm. `rx` sets the direction bits (`0xB4060004` bit 10,
+    /// `0xA020000C` bit 8) as the paired dongle has them (its start at 4 Mbit/s); its first start at 2 Mbit/s has them
+    /// clear. Ends idle (no reception).
+    pub fn start(&mut self, rate: u32, channel: u8, rx: bool) {
+        self.rate = rate;
+        clock_on();
+        self.rf_init(rate);
+        self.saved_clock = read(CLK_RADIO);
+        write(SRF_DMA + 0x14, 0);
+        write(SRF_DMA + 0x0C, 0);
+        modify(B406 + 0x04, |v| v & !0x400 | (rx as u32) << 10);
+        if rx {
+            modify(SRF + 0x0C, |v| v | 0x100);
+        } else {
+            modify(SRF + 0x0C, |v| v & !0x100);
+        }
+        write(SRF + 0xB8, 0);
+        write(SRF + 0x134, 0x9F00);
+        write(B403 + 0x10, 1);
+        write(SRF + 0x64, 23);
+        write(SRF + 0x8C, 0);
+        write(SRF + 0x68, 0x1303_1301);
+        write(SRF + 0x12C, 255);
+        write(SRF + 0x20, 24);
+        write(SRF + 0x18C, 0x3_0000);
+        let rate_bits = match rate {
+            2 => 0x0100_0000,
+            4 => 0x0200_0000,
+            _ => 0,
+        };
+        modify(SRF + 0x20, |v| v & 0xFCFF_FFFF | rate_bits);
+        modify(SRF + 0x6C, |v| v & 0xFFFF_F000 | 9);
+        modify(SRF + 0x60, |v| v & !0x7F);
+        write(SRF + 0x78, 0x1_0001);
+        modify(SRF + 0x1C, |v| v & !1);
+        modify(SRF + 0x0C, |v| v | 0x20);
+        // PHY init: the configuration block.
+        write(SRF + 0x58, 0x55_5555);
+        modify(SRF + 0x54, |v| v & !6 | 4);
+        modify(SRF + 0x74, |v| v & 0xFF00_00FF | 0xFFFF << 8);
+        self.set_tx_power(8);
+        self.set_channel(channel);
+        self.synth_hold(true);
+        write(SRF + 0x68, 5 << 8 | read(SRF + 0x68) & 0x00FF_00FF | 5 << 24);
+        modify(SRF + 0x20, |v| v & !0xC | 8);
+        // Idle (`0x3000A8D8`, `0x13011FDA`).
+        write(SRF + 0x08, 0xC);
+        modify(SRF + 0x1C, |v| v & !0x3E | 2);
+        modify(SRF + 0x14, |v| v | 0x7F_FFFF);
+        write(SRF_DMA + 0x04, 0);
+    }
+
+    /// `0x3000674C(0, rate, 1)`: the whole RF set-up of mode 0 with both calibrations.
+    fn rf_init(&mut self, rate: u32) {
+        write(B403 + 0x130, 0);
+        self.seeds = SEEDS;
+        mode0_constants(rate);
+        synth_setup();
+        self.synth = synth_calibrate();
+        self.iq_calibrate();
+        let setting = if rate == 4 { 4 } else { 2 };
+        self.load_iq(setting);
+        self.apply_seed(setting);
+        let aon = read(AON_RF_CFG);
+        write(B403 + 0x12C, 0x4210_2211 | if aon & 1 == 0 { 3 << 16 } else { 0 });
+        write(B404 + 0x260, 0x283);
+        write(B404 + 0x264, 0x4F00);
+        modify(B403 + 0x4C, |v| v & !4);
+        write(B406 + 0x04, 32);
+        write(B406 + 0x08, 0x0300_0708);
+        write(B406 + 0x0C, 0);
+        write(B406 + 0x10, 0x0C0F_080E);
+        write(B406 + 0x14, 0x040D_000C);
+        write(B406 + 0x18, 0x0109_0208);
+        write(B406 + 0x1C, 0x0304_0340);
+        write(B406 + 0x20, 0x0380_03C0);
+        write(B406 + 0x24, 0x2800_303F);
+        write(B406 + 0x30, 10);
+        write(B406 + 0x38, 0x710A);
+        write(B406 + 0x4C, 0x001A_013F);
+        write(B406 + 0x50, 0x0018_1801);
+    }
+
+    /// The I/Q calibration (`0x30006812`–`0x30006A88`): a measurement for settings 0–2, then, unless AON bit 0 is set, a
+    /// search per gain step for settings 3 and 4.
+    fn iq_calibrate(&mut self) {
+        const WAIT_LIMIT: u32 = 100_000;
+        let saved = read(B403 + 0x10);
+        modify(B403 + 0x10, |v| v & !3);
+        for off in [0xDC, 0xFC, 0xE0, 0x100, 0xE4, 0x104, 0xE8, 0x108, 0xEC, 0x10C, 0xF0, 0x110, 0xF4, 0x114, 0xF8, 0x118] {
+            write(B404 + off, 0);
+        }
+        self.select_synth(1, 42);
+        for setting in 0..3usize {
+            modify(B403 + 0x12C, |v| v & !0xF | setting as u32);
+            let s = &self.seeds[setting * 3..setting * 3 + 3];
+            write(B404 + 0xC0, s[2] as u32);
+            write(B404 + 0xC4, (s[0] as u32) << 8 | s[1] as u32 | 0x8000);
+            modify(B403 + 0x54, |v| v | 0x80);
+            modify(B404 + 0x260, |v| v & !2);
+            modify(B404 + 0x260, |v| v | 1);
+            modify(B404 + 0x260, |v| v & 0xFFFF_EFFF);
+            modify(B404 + 0x258, |v| v & !0x60);
+            modify(B404 + 0x258, |v| v | 0x40);
+            modify(B404 + 0x25C, |v| v | 2);
+            modify(B404 + 0x10, |v| v | 0x100);
+            modify(B404 + 0x10, |v| v & !0xF0);
+            modify(B404 + 0x10, |v| v | 0x70);
+            modify(B404, |v| v | 4);
+            modify(B404, |v| v & !4);
+            let mut n = 0;
+            while read(B404 + 0xCC) & 8 == 0 {
+                n += 1;
+                if n == WAIT_LIMIT {
+                    self.iq_timeouts += 1;
+                    break;
+                }
+            }
+            for k in 0..8 {
+                let lo = read(B404 + 0x3C0 + 8 * k);
+                let hi = read(B404 + 0x3C4 + 8 * k);
+                self.iq[setting * 16 + 2 * k] = (hi & !0xFF | (lo >> 8) & 0xFF) as u16;
+                self.iq[setting * 16 + 2 * k + 1] = ((hi << 8) & 0xFF_FF00 | lo & 0xFF) as u16;
+            }
+            modify(B404 + 0x260, |v| v | 2);
+            modify(B404 + 0x10, |v| v & !0xF0);
+            modify(B404 + 0x10, |v| v | 0x40);
+            modify(B404 + 0x10, |v| v & !0x100);
+            modify(B403 + 0x54, |v| v & !0x80);
+        }
+        if read(AON_RF_CFG) & 1 == 0 {
+            for setting in [3usize, 4] {
+                modify(B403 + 0x12C, |v| v & !0xF | setting as u32);
+                let s = &self.seeds[setting * 3..setting * 3 + 3];
+                let (s0, s1, s2) = (s[0], s[1], s[2]);
+                write(B404 + 0xC0, s2 as u32);
+                write(B404 + 0xC4, (s0 as u32) << 8 | s1 as u32 | 0x8000);
+                modify(B403 + 0x54, |v| v | 0x80);
+                for step in 0..16u8 {
+                    self.iq_search(setting, step);
+                }
+                modify(B403 + 0x54, |v| v & !0x80);
+            }
+        }
+        modify(B403 + 0x10, |v| v & !3 | saved & 3);
+        self.select_synth(0, 0);
+    }
+
+    /// One gain step of the search (`0x30006A14`–`0x30006A5C`, `0x30006D06`–`0x30006DE2`): the I and Q values start at
+    /// `0x80` and move by one until the comparator bits in `0xB4040264` change, or the value reaches 0 or 255.
+    fn iq_search(&mut self, setting: usize, step: u8) {
+        // [step, compare 0, compare 1, I done, Q done, I value, Q value], as the vendor's stack structure.
+        let mut st = [step, 0, 0, 0, 0, 0x80, 0x80];
+        iq_step(&mut st);
+        let (first0, first1) = (st[1], st[2]);
+        let entry = setting * 16 + 2 * (step as usize >> 1);
+        let shift = (step & 1) * 8;
+        while st[3] == 0 || st[4] == 0 {
+            if st[5].wrapping_sub(1) <= 253 {
+                let d = if st[3] != 0 { 0 } else if st[2] == 1 { 1 } else { 255 };
+                st[5] = st[5].wrapping_add(d);
+            } else {
+                st[3] = 1;
+            }
+            if st[6].wrapping_sub(1) <= 253 {
+                let d = if st[4] != 0 { 0 } else if st[1] == 1 { 255 } else { 1 };
+                st[6] = st[6].wrapping_add(d);
+            } else {
+                st[4] = 1;
+            }
+            iq_step(&mut st);
+            if st[2] != first1 {
+                st[3] = 1;
+                self.iq[entry] = self.iq[entry] & !(0xFF << shift) | (st[5] as u16) << shift;
+            }
+            if st[1] != first0 {
+                st[4] = 1;
+                self.iq[entry + 1] = self.iq[entry + 1] & !(0xFF << shift) | (st[6] as u16) << shift;
+            }
+        }
+    }
+
+    /// `0x300065E6`: the I/Q values of one setting into `0xB40400DC`–`0xB4040118`.
+    fn load_iq(&mut self, setting: usize) {
+        if read(AON_RF_CFG) & 1 != 0 && setting > 2 {
+            self.iq[setting * 16..setting * 16 + 16].fill(0);
+        }
+        for k in 0..8 {
+            write(B404 + 0xDC + 4 * k, self.iq[setting * 16 + 2 * k] as u32);
+            write(B404 + 0xFC + 4 * k, self.iq[setting * 16 + 2 * k + 1] as u32);
+        }
+    }
+
+    /// `0x30006570`: one setting's seed into `0xB40400C0`/`C4`.
+    fn apply_seed(&mut self, setting: usize) {
+        if read(AON_RF_CFG) & 1 != 0 && setting != 2 {
+            self.seeds[setting * 3..setting * 3 + 3].fill(0);
+        }
+        modify(B403 + 0x54, |v| v & !0x20);
+        let s = &self.seeds[setting * 3..setting * 3 + 3];
+        write(B404 + 0xC0, s[2] as u32);
+        write(B404 + 0xC4, (s[0] as u32) << 8 | s[1] as u32 | 0x8000);
+    }
+
+    /// `0x3000641A`: load channel `ch`'s synthesizer value, then `0xB403004C` bit 0 = `enable`, bit 3 clear, bits 11:4 =
+    /// `ch`.
+    fn select_synth(&self, enable: u32, ch: u32) {
+        load_synth(self.synth.table[ch as usize]);
+        modify(B403 + 0x4C, |v| v & !1 | enable & 1);
+        modify(B403 + 0x4C, |v| v & !8);
+        modify(B403 + 0x4C, |v| v & 0xFFFF_F00F | ch << 4);
+    }
+
+    /// `0x1300EC98` and `0x300066D8`: the first row of the vendor's power table at or above `dbm`.
+    fn set_tx_power(&self, dbm: i8) {
+        let dbm = dbm.clamp(-25, 9);
+        let code = TX_POWER.iter().find(|r| r.0 >= dbm).map_or(11, |r| r.1) as u32;
+        write(SYS_RF_EN, 1);
+        let saved = read(CLK_RADIO);
+        modify(CLK_RADIO, |v| v | 0xF000_00FF);
+        modify(B403 + 0x4C, |v| v | 2);
+        modify(B403 + 0x4C, |v| v & 0xFFC0_0FFF | code << 12);
+        write(CLK_RADIO, saved);
+    }
+
+    /// `0x3000B50A`: the channel (0–80) and its synthesizer value.
+    pub fn set_channel(&self, ch: u8) {
+        if ch as usize >= CHANNELS {
+            return;
+        }
+        modify(SRF + 0x134, |v| v & !0xFF | ch as u32);
+        load_synth(self.synth.table[ch as usize]);
+    }
+
+    /// `0x30006726`: the three synthesizer registers held (`0x7AA`) or released (0).
+    fn synth_hold(&self, on: bool) {
+        let v = if on { 0x7AA } else { 0 };
+        write(B404 + 0x80, v);
+        write(B404 + 0x94, v);
+        write(B404 + 0x84, v);
+    }
+
+    /// The base address and pipe prefixes for reception, as the paired dongle sets them (`0x13012190`, `0x13012770`,
+    /// `0x1301216A`, `0x1301219A`): pipes not listed are disabled.
+    pub fn set_address(&self, base: u32, pipes: &[(u8, u8)]) {
+        write(SRF + 0x24, base);
+        modify(SRF + 0x8C, |v| v & !3 | 2);
+        modify(SRF + 0x8C, |v| v | 4);
+        write(SRF + 0xA8, 0xFFFF_FFFF);
+        let mut mask = 0;
+        for &(pipe, prefix) in pipes {
+            if pipe < 8 {
+                write(SRF + 0x28 + 4 * pipe as usize, prefix as u32);
+                mask |= 1 << pipe;
+            }
+        }
+        write(SRF + 0x4C, mask);
+    }
+
+    /// Start one reception into `buf` (at most 255 bytes, SRAM), as `0x3000A88A`: the radio clock back to its value
+    /// after the set-up, then the engine and its DMA.
+    pub fn rx_start(&self, buf: &mut [u8; 256]) {
+        write(CLK_RADIO_EN, 1);
+        write(CLK_RADIO, self.saved_clock);
+        write(SRF + 0x04, 1);
+        write(SRF + 0x08, 1);
+        write(SRF_DMA + 0x18, buf.as_mut_ptr() as u32 & 0x0FFF_FFFF);
+        write(SRF_DMA + 0x1C, 0xFF);
+        write(SRF_DMA + 0x08, 1);
+        write(SRF_DMA + 0x04, 1);
+    }
+
+    /// The finished reception, if the engine reports one (status bit 5); acknowledges it and stops the DMA like the
+    /// vendor's interrupt handler and callback.
+    pub fn rx_poll(&self) -> Option<RxInfo> {
+        let status = read(SRF + 0x10);
+        if status & 0x20 == 0 {
+            return None;
+        }
+        modify(SRF + 0x14, |v| v | status);
+        let info = RxInfo { status, meta: read(SRF + 0x5C), pipe_crc: read(SRF + 0x190), rssi: read(SRF + 0x114) };
+        write(SRF_DMA + 0x04, 0);
+        Some(info)
+    }
+
+    /// Stop the engine and the DMA, and switch the radio clock off (the vendor's PHY stop `0x130125C0`).
+    pub fn stop(&self) {
+        modify(SRF + 0x0C, |v| v & 0xFF80_0000);
+        write(SRF_DMA + 0x04, 0);
+        clock_off();
+    }
+}
+
+/// `0x300062BA` with `0x30006282`: a channel's synthesizer value into `0xB4040290` bits 6:0.
+fn load_synth(value: u8) {
+    modify(B404 + 0x10, |v| v | 0x100);
+    modify(B404 + 0x10, |v| v & !0xF0);
+    modify(B404 + 0x10, |v| v | 0x40);
+    modify(B404 + 0x10, |v| v & !0x100);
+    modify(B404 + 0x80, |v| v & !1);
+    modify(B404 + 0x9C, |v| v | 1);
+    write(B404 + 0x28C, 0xB423);
+    modify(B404 + 0x290, |v| v & !0x7F);
+    modify(B404 + 0x290, |v| v | value as u32 & 0x7F);
+}
+
+/// `0x300062EC`: set one gain step's I and Q values and read the two comparator bits into `st[1]`, `st[2]`.
+fn iq_step(st: &mut [u8; 7]) {
+    let step = st[0] as u32;
+    modify(B404 + 0x258, |v| v & !0x600);
+    modify(B404 + 0x258, |v| v & 0xFFFF_E7FF);
+    modify(B404 + 0x258, |v| v | (step << 7) & 0x600);
+    modify(B404 + 0x258, |v| v | (step << 11) & 0x1800);
+    let reg_i = B404 + 4 * (55 + (step as usize >> 1));
+    let reg_q = B404 + 4 * (63 + (step as usize >> 1));
+    let shift = (step & 1) * 8;
+    modify(reg_i, |v| v & !(0xFF << shift));
+    modify(reg_q, |v| v & !(0xFF << shift));
+    modify(reg_i, |v| v | (st[5] as u32) << shift);
+    modify(reg_q, |v| v | (st[6] as u32) << shift);
+    modify(B404 + 0x260, |v| v | 2);
+    modify(B404 + 0x260, |v| v | 1);
+    modify(B404 + 0x260, |v| v & 0xFFFF_EFFF);
+    modify(B404 + 0x258, |v| v & !0x60);
+    modify(B404 + 0x258, |v| v | 0x40);
+    modify(B404 + 0x25C, |v| v | 2);
+    modify(B404 + 0x10, |v| v | 0x100);
+    modify(B404 + 0x10, |v| v & !0xF0);
+    modify(B404 + 0x10, |v| v | 0x70);
+    modify(B404 + 0xC8, |v| v | 1);
+    // SAFETY: three no-ops, as the vendor waits before reading the comparators.
+    unsafe { core::arch::asm!("nop", "nop", "nop") };
+    st[1] = (read(B404 + 0x264) & 1) as u8;
+    st[2] = (read(B404 + 0x264) >> 1 & 1) as u8;
+    modify(B404 + 0xC8, |v| v & !1);
+    modify(B404 + 0x10, |v| v & !0xF0);
+    modify(B404 + 0x10, |v| v | 0x40);
+    modify(B404 + 0x10, |v| v & !0x100);
 }

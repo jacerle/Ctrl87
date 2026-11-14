@@ -220,7 +220,8 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
 - `--time-scale K` advances `mtime` and `mcycle` by K per instruction, so RTOS timeouts and busy-wait delays expire
   sooner.
 - `--read-seq ADDR:N:VALUE` makes a register read 0 N times, then VALUE, over and over, the same for every reading
-  instruction (used to give two implementations the same status register).
+  instruction (used to give two implementations the same status register). `--no-answer START-END,...` never treats
+  reads there as polling (code that reads registers through one shared helper looks like a polling loop).
 - `--ram ADDR --image FILE` runs a raw RAM image of ours (the probe) instead of the dump's bank, entered as the loader's
   stage 1 enters it, with boot mode 3; `--poke ADDR=VALUE@INSNS` writes a byte at an instruction count.
 - A polled register only counts as polled while its reads follow each other within 2000 instructions. The CLINT is never
@@ -242,11 +243,12 @@ work/venv/bin/python tools/emu-vendor.py work/xloader/dongle-flash-1.bin --efuse
 `test_thead_exec.py` runs the instruction vectors of `ghidra-thead/test_lang.py` through it (the XThead cases encoded by
 GNU as) plus an `th.ipush`/`th.ipop` round trip.
 
-`compare-radio.py` runs our RAM probe (its radio self-test, `radio cal`) and the dongle's vendor firmware (its own SmartRF
-start) in `emu-vendor.py`, with the same model of the synthesizer status register. It compares their radio register
-writes from the RF init to the end of the synthesizer calibration and fails at the first difference.
-`build-firmware.sh probe` runs it when `work/xloader/dongle-flash-1.bin` exists; a deliberately wrong constant was caught
-(write 39 of 1027).
+`compare-radio.py` runs our RAM probe (its radio self-test) and the dongle's vendor firmware (its own first SmartRF
+start, 2 Mbit/s) in `emu-vendor.py`. Both runs get the same fixed read sequences for the status registers the
+calibrations wait on, and no radio register is answered as polled (`--no-answer`). It compares their writes to the
+radio blocks, the SmartRF engine, the radio clock and `0xB070002C`, from the radio clock on to the engine idle, and
+fails at the first difference. `build-firmware.sh probe` runs it when `work/xloader/dongle-flash-1.bin` exists
+(about 12 s). It found two real porting mistakes, and a deliberately wrong constant (write 39) as well.
 
 ```sh
 work/venv/bin/python tools/compare-radio.py work/fwbuild/ctrl87-probe.bin work/fwbuild/ctrl87-probe.nm \
