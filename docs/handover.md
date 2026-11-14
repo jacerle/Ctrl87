@@ -1,6 +1,6 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14 13:52 (**M4 0.4 ran on the keyboard** until 13:14, now parked in bank A: RMK's own storage keeps Vial settings across a restart;
+Last updated 2026-11-14 13:56 (**M4 0.4 ran on the keyboard** until 13:14, now parked in bank A: RMK's own storage keeps Vial settings across a restart;
 XIP costs about 3 % of the polling loop; the radio analysed statically; **the 2.4 GHz dongle's flash read through the ROM
 loader** after its vendor `0xF0` command, 256 KiB, backed up; a replug leaves the loader; **our RAM probe ran on the
 dongle from SRAM** through the loader, without a flash write; **probe 0.3 reproduces the vendor's whole SmartRF start**,
@@ -65,6 +65,27 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
   stack stay unused (0.2: 5 KB).
 
 ## Next session: plan
+
+**Plan from here (2026-11-14 14:00), in order** (details and history in the task list below):
+1. **Offline: why the real dongle is fast and the probe was not, and why the keyboard did not recover.** With our empty
+   answers each key press and release came at its own 100 ms event; through the real dongle typing is fast and stable,
+   and after a `radio host` session the keyboard needed a power-cycle to work with the real dongle again. Look at:
+   - what the dongle sends in its answers: its answer queue `0x200112A4` (who fills it: USB OUT reports, vendor
+     commands, the connect handling) and any control packet it sends while connected (the keyboard's state 8 handles
+     type `0x10`);
+   - how the keyboard uses answer payloads (`0x30008E46` event `0xF`: byte 1 = 0, 1, 2) and how its transport
+     (`0x3000AB08`, the 1 ms and 20 ms schedules) sends data between the 100 ms events;
+   - then extend `tools/emu-vendor.py --srf-host` with it and check in the emulator that the keyboard's latency drops.
+2. **Probe: add that to `radio host`**, test it against `--srf-device` (and the keyboard image against `--srf-host`), then
+   on the dongle with approval; power-cycle the keyboard afterwards. The probe image is 62 200 of 62 512 bytes: make
+   room first (for example drop the I/Q table print or `radio regs`, or a smaller formatting path).
+3. **Channel 68** had all the misses and CRC errors: compare its calibration value with its neighbours, and listen
+   there with nothing connected (Wi-Fi?).
+4. **SmartRF in our keyboard firmware** (the device role, against the unmodified dongle): radio start from `radio.rs`,
+   connect request, events on the µs timer, CSA #1 hops, PID rule, key reports `12 0B` + 8-byte boot report. First in
+   the emulator against `--srf-host`, then on the keyboard with approval (its USB stays the way back).
+5. Unchanged and independent: the RMK checks (battery charging under our firmware), the M4 next steps, the ideas list.
+
 
 **Where the keyboard is now (since 2026-11-14 13:14):** **vendor 1.13 from bank B**, in 2.4 GHz mode (Fn+4) with the
 dongle. Bank A still holds M4 0.4 (RMK, commit `c4f0077`, image SHA-256 `d1fa42e1…e8fe`) and RMK's storage at
@@ -165,9 +186,9 @@ crate is not recompiled from scratch (then the storage is reset to the defaults;
               20 s connected, 202 data packets answered, hopping as decoded, **PID rule: answer with the received
               PID**, key reports `12 0B` + 8-byte boot report on air. With our empty answers each press and release
               came at its own 100 ms event; channel 68 had all the misses (CRC errors).
-              **Next, offline:** what the real dongle puts into its answers and how the keyboard shortens its latency
-              (the device's transport `0x3000AB08`, the answer callback `0x30008E46` event `0xF`, the dongle's answer
-              queue `0x200112A4`); whether typing through the real dongle has the same 100 ms steps.
+              Afterwards the keyboard did not work through the real dongle until its power switch was turned off and
+              on; then typing was fast and stable (so the real dongle does more than our empty answers).
+              **Next:** see "Plan from here" above.
            5. Only then: SmartRF in our keyboard firmware, speaking the vendor protocol to the unmodified dongle.
        - Update the dongle to vendor 1.05 (OTA, or bank B via the loader). Either way the KV store, and so the pairing, is
          erased.

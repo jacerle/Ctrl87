@@ -1406,8 +1406,12 @@ Approved by the user. The keyboard ran vendor 1.13 in 2.4 GHz mode on its batter
 - `0xA02000A4` latches at the start of a packet; our answers started 20–37 µs after it and were all accepted.
 - Channel 68 had all the misses and CRC errors.
 - Details in [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14).
-- Next: what the real dongle puts into its answers (application payload, maybe the report interval), so that a host of
-  ours, or later our keyboard firmware, gets the same latency; then SmartRF in our keyboard firmware (handover step 5).
+- 13:56, reported by the user: after the session the keyboard did not work through the replugged real dongle until
+  its power switch was turned off and on (and the dongle replugged again); then it worked fast and stable. So (a) a
+  `radio host` session leaves the keyboard in a state it does not leave by itself (safety.md now says to power-cycle it),
+  and (b) the real dongle gets low latency where our empty answers gave 100 ms steps.
+- Next: what the real dongle puts into its answers or exchanges after the connection (latency, and probably the reason
+  the keyboard did not recover); then SmartRF in our keyboard firmware (handover).
 
 ## Open questions
 

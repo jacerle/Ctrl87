@@ -953,6 +953,16 @@ because the console tool stopped reading during the silent session) shows:
   packets (the configured delay) and 37 µs for 10-byte packets (the end of the packet; the software adds well under
   1 µs). A 1-byte answer took 44 µs from the transmit start to "done". The keyboard accepted answers that started right
   at the end of its packet.
+- **Afterwards the keyboard did not reconnect to the real dongle by itself** (reported by the user, 13:56): after the
+  dongle was replugged with its vendor firmware, typing did not work until the keyboard's power switch was turned off
+  and on (and the dongle replugged once more); then it worked, fast and stable. Why is open: the keyboard should give
+  the link up after 16 missed events and send connect requests again, which the real dongle answers. Perhaps our
+  answers lacked something the keyboard's application waits for (the real dongle's answer payload, below), so its
+  state differed from a normal link loss (hypothesis).
+- **Typing through the real dongle is fast** (the user, 13:56), unlike the 100 ms steps with our empty answers. So
+  the real dongle does something the probe does not: most likely an application payload in its answers (keyboard
+  `0x30008E46` event `0xF`) or a control exchange after the connection that shortens the keyboard's interval
+  (hypothesis).
 - **Channel 68 was poor:** all 6 missed events and all 15 bad receptions (status `0x2173`, CRC bad, visible bit errors)
   were on channel 68, while 16 and 44 had none. Wi-Fi near 2468 MHz or a weak calibration there (hypothesis); the real
   dongle may avoid it by changing the channel map.

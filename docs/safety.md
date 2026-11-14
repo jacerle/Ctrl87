@@ -169,7 +169,9 @@ Use only the values the vendor uses: 3 (app) and 0 (stage 2). The ROM also knows
     starts the engine's timer, as the vendor's link-layer init does); the vendor's link layers answer in software, so
     the engine probably sends no acknowledgements by itself (hypothesis). `efuse` only reads. Since 0.6, `radio host`
     **transmits**: a connect response and 1-byte data packets on the pairing and connection addresses, at the vendor's +8 dBm, only in answer to the keyboard
-    and only for the given seconds; that is what the dongle sends anyway. The session does not serve USB until it ends.
+    and only for the given seconds; that is what the dongle sends anyway. The session does not serve USB until it ends. Afterwards (2026-11-14 13:52) the keyboard did not
+    reconnect to the real dongle until its power switch was turned off and on: after a `radio host` session, power-cycle
+    the keyboard (switch) and replug the dongle.
   - Any code run this way must not write the SPI flash, the eFuse or the PMU. A RAM program that erased flash would
     leave the dongle without a loader entry.
   - Sequence (each step needs approval): `sudo tools/vendor-loader.py --dongle`, then
