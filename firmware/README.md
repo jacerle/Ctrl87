@@ -32,8 +32,9 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   requests on 2026-11-14 13:17); **0.5** measures `mtime` against USB frames in `radio cal` (the dongle runs at about 96 MHz in
   the loader, not the assumed 24 MHz); **0.6** the SmartRF host role (`radio host`), checked in every build
   against a modelled keyboard (`tools/emu-vendor.py --srf-device`; the keyboard connected to it on 2026-11-14 13:47);
-  **0.7** (offline) stays on each event's channel until 1 ms before the next event, where the keyboard sends its key
-  reports between events, so they are answered at once instead of at the next event (100 ms later).
+  **0.7** stays on each event's channel until 1 ms before the next event, where the keyboard sends its key reports
+  between events, so they are answered at once instead of at the next event (100 ms later); ran on the dongle on
+  2026-11-14 14:26 (all key reports answered between events).
   See [below](#ram-probe).
 
 The board support is a library (`src/lib.rs`); each application is a binary on top of it.

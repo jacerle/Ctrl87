@@ -1442,6 +1442,20 @@ Nothing was sent to the keyboard or the dongle. Details in
 - Next, with approval: probe 0.7 on the dongle with the keyboard typing (as at 13:47), then power-cycle the keyboard;
   if it again does not come back, note how long the real dongle was away.
 
+## 2026-11-14 14:26–14:27 – probe 0.7 on the dongle: reports between events confirmed on air
+
+Approved by the user. The keyboard ran vendor 1.13 in 2.4 GHz mode; the user entered the dongle's loader
+(`sudo tools/vendor-loader.py --dongle`), then `tools/xloader.py run work/fwbuild/ctrl87-probe.bin` (0.7, SHA-256
+`bc07aef0…842a`) and `tools/c87-console.py --serial probe info "radio cal" "radio host 20" --log 45` while the user
+typed (`work/probe-dongle-0.7-host-1426.txt`). Nothing was written to either flash.
+- **All 29 key reports after the first event came between events** (11–97 ms after the event's packet, on its
+  channel) and were answered at once; none waited for an event. This confirms the code reading on air.
+- 192 events answered, 7 missed; bad receptions were spread over channels 16 and 68 (16 each) and 44 (4), so
+  channel 68 is not singled out this time. Corrupted reports were retried and answered within about 2 ms.
+- Afterwards the dongle was replugged after about 7 s and the keyboard power-cycled before typing; it worked. The
+  recovery without the power cycle remains untested.
+- What is typed during a `radio host` session never reaches the PC (the probe does not forward reports to USB).
+
 ## Open questions
 
 Highest priority first:

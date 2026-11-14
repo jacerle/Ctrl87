@@ -1012,6 +1012,17 @@ because the console tool stopped reading during the silent session) shows:
   was never reached there. The emulator's link-loss timing is not the real one either: each modelled transmission
   lasts `--srf-delay` instructions (4 ms of engine time at `--time-scale 20`).
 
+**On air as the host, probe 0.7 (2026-11-14 14:26, approved).** Same set-up as at 13:47 (keyboard on vendor 1.13 in
+2.4 GHz mode, `radio cal`, `radio host 20`, SHA-256 `bc07aef0…842a`; log `work/probe-dongle-0.7-host-1426.txt`):
+- **Confirmed on air: the keyboard sends its reports between events.** After the queued burst in the first event, all
+  29 key reports came as `r` entries 11–97 ms after the event's packet, on that event's channel, and were answered
+  at once; no event packet carried a report. A press and its release were typically 100–130 ms apart, i.e. the
+  user's own timing, not the event grid.
+- 192 events answered, 7 missed (4 on channel 16, 3 on 68), 36 bad receptions (16 each on 16 and 68, 4 on 44). A
+  report received with a CRC error was retried by the keyboard and answered 0.5–2 ms later.
+- Three `r` entries were a 1-byte `52` 0.16–1.1 ms after the event's packet: the keyboard resending its event
+  packet, probably because our answer was lost.
+
 **Our port (2026-11-14, offline):** `firmware/src/radio.rs` reproduces the whole SmartRF PHY start: the radio clock, the
 vendor's early `0xB4030050` step, the mode-0 RF set-up, the synthesizer and I/Q calibrations, the packet engine, the output
 power and the channel, plus the address, pipe and reception steps. It follows the machine code access by access; the
