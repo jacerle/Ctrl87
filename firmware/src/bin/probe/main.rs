@@ -25,7 +25,7 @@ use embassy_usb::class::cdc_acm::{self, CdcAcmClass};
 use embassy_usb::{Builder, Config as UsbConfig};
 use embassy_usb_synopsys_otg::StateStorage;
 
-const VERSION: &str = "RAM probe 0.4";
+const VERSION: &str = "RAM probe 0.5";
 
 static OTG_STATE: StateStorage<USB_ENDPOINTS> = StateStorage::new();
 
@@ -77,6 +77,39 @@ fn parse_hex(s: &str) -> Option<u32> {
     u32::from_str_radix(s.trim_start_matches("0x"), 16).ok()
 }
 
+/// Measure `mtime` against the USB (micro)frame counter (DWC2 `DSTS.SOFFN`, bits 21:8; 1 ms frames at full speed,
+/// 125 µs microframes at high speed) over 100 frames, and use the result. The ROM loader leaves the dongle's clock
+/// faster than the 24 MHz the probe assumes (2026-11-14). Returns the rate, or `None` without SOFs (suspended, emulator).
+fn calibrate_mtime_sof() -> Option<u32> {
+    const DSTS: usize = 0xB200_0808;
+    const FRAMES: u32 = 100;
+    let frame = || soc::read(DSTS) >> 8 & 0x3FFF;
+    let frame_ns: u64 = if soc::read(DSTS) >> 1 & 3 == 0 { 125_000 } else { 1_000_000 };
+    // Each wait is bounded by about 50 ms at the assumed rate, so it also ends if the clock is several times faster.
+    let next_edge = |from: u32| {
+        let limit = rt::mtime() + rt::mtime_hz() as u64 / 20;
+        loop {
+            let f = frame();
+            if f != from {
+                return Some((f, rt::mtime()));
+            }
+            if rt::mtime() > limit {
+                return None;
+            }
+        }
+    };
+    let (f0, t0) = next_edge(frame())?;
+    let mut f = f0;
+    let mut t = t0;
+    for _ in 0..FRAMES {
+        (f, t) = next_edge(f)?;
+    }
+    let frames = f.wrapping_sub(f0) & 0x3FFF;
+    let hz = ((t - t0) * 1_000_000_000 / (frames as u64 * frame_ns)) as u32;
+    rt::set_mtime_hz(hz);
+    Some(hz)
+}
+
 async fn radio_command(args: &str) {
     let mut words = args.split_ascii_whitespace();
     match words.next() {
@@ -87,6 +120,10 @@ async fn radio_command(args: &str) {
                 _ => return outln!("usage: radio cal [4|2] [rx|tx]"),
             };
             let rx = words.next() != Some("tx");
+            match calibrate_mtime_sof() {
+                Some(hz) => outln!("mtime {hz} Hz (measured against USB frames)"),
+                None => outln!("mtime {} Hz (assumed; no USB frames to measure against)", rt::mtime_hz()),
+            }
             let t0 = rt::mtime();
             radio_start(rate, 24, rx);
             let us = (rt::mtime() - t0) / (rt::mtime_hz() as u64 / 1_000_000).max(1);
@@ -199,15 +236,15 @@ async fn radio_rx(ch: u8, base: u32, pipes: &[(u8, u8)], seconds: u64) {
         let mut l = Line::new();
         let _ = write!(
             l,
-            "rx {count}: {us} us timer {:#010x} status {:#x}{} len {} pipe {} pid {} crc {:#08x}{}:",
+            "rx {count}: {us} us timer {:#010x} status {:#x}{} len {} pipe {} pid {} flag {} crc {:#08x}:",
             i.time,
             i.status,
             if i.valid() { "" } else { " (invalid)" },
             i.len(),
             i.pipe(),
             i.pid(),
-            i.crc,
-            if i.pid_crc & 1 != 0 { " (crc error)" } else { "" }
+            i.pid_crc & 1,
+            i.crc
         );
         for b in &buf[..i.len().clamp(1, 64)] {
             let _ = write!(l, " {b:02x}");

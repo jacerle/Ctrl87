@@ -207,11 +207,12 @@ pub struct Radio {
 /// What the engine reports for a finished reception (the inputs of the vendor's callback `0x3000A9A4`; field meanings
 /// from both link layers, docs/hardware.md "SmartRF link layer").
 pub struct RxInfo {
-    /// `0xA0200010`: bit 5 done; a valid packet also has bits 2, 4 and 6.
+    /// `0xA0200010`: bit 5 done; on the dongle (2026-11-14) a packet gave bits 0, 4, 5, 6, 8, 13 plus bit 2 (CRC good)
+    /// or bit 1 (CRC bad), and a receive timeout (65.5 ms) bits 5, 8 and 18.
     pub status: u32,
-    /// `0xA020005C`: the received 24-bit CRC (hypothesis).
+    /// `0xA020005C`: the received 24-bit CRC (a bit error showed up in it on the dongle).
     pub crc: u32,
-    /// `0xA0200190`: bits 2:1 the received PID, bit 0 set on a CRC error (hypothesis).
+    /// `0xA0200190`: bits 2:1 the received PID, bit 0 the flag the sender put in `0xA020018C` bit 0.
     pub pid_crc: u32,
     /// `0xA0200114`: bits 23:16 the payload length, bits 3:1 the pipe that matched.
     pub len_pipe: u32,

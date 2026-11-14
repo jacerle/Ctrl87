@@ -15,7 +15,9 @@ now only needed if neither firmware runs (for example a hung image).
 held when our firmware starts, it writes boot mode 3 and resets into the ROM loader, before USB starts. This does not need
 the console. A replug restarted the chip once (2026-11-13), so with the power switch in that position, "hold Esc, replug"
 reaches the loader even from an image whose USB or console hangs, as long as its start-up code runs. Boot mode 3 stays set
-until a `download` clears it, so write something afterwards (the same image will do).
+until a `download` clears it, so write something afterwards (the same image will do), or cut the power: USB out, power
+switch off for a few seconds (tested 2026-11-14 13:14). The ROM answers one session per loader entry on the keyboard too:
+after a `dump`, a `write` needs a new entry (power-cycle as above, then enter the loader again).
 
 **2026-11-13:** the whole 1 MiB flash, including the bootloader, was read twice through the mask-ROM USB loader
 (`JP1` `BOOT` + `RST`, [xloader-protocol.md](xloader-protocol.md)). The two dumps are identical (SHA-256
@@ -183,7 +185,10 @@ Use only the values the vendor uses: 3 (app) and 0 (stage 2). The ROM also knows
   - do not touch the keyboard during the transfer.
 - Keep `bcdDevice`/version reporting honest in our own images, so the web driver behaves predictably.
 - **The power switch may not cut the battery** (observed 2026-11-12: key presses still arrived through the
-  2.4 GHz dongle with the switch off and the case open). With the case open, treat the board as live. The
+  2.4 GHz dongle with the switch off and the case open). With the case open, treat the board as live. On 2026-11-14
+  13:14, assembled, USB out and the switch off for about 5 s did restart the chip (it left the ROM loader and booted
+  bank A), so in that state the switch does cut the SoC's supply; this also clears boot mode 3 without a write. The
+  two observations are not reconciled yet. The
   battery plugs `PH1`/`PH2` are very tight, so do not force them. To reboot the chip, short `JP1` `RST` (pin 3) to
   `GND` (pin 2) briefly instead (confirmed 2026-11-13). Make the contact between loose lead ends away from the board,
   so nothing can slip onto `3V3` (pin 1). A ~1 kΩ series resistor is preferable.

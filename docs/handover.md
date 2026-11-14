@@ -1,11 +1,12 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14 13:03 (**M4 0.4 runs on the keyboard**: RMK's own storage keeps Vial settings across a restart;
+Last updated 2026-11-14 13:29 (**M4 0.4 ran on the keyboard** until 13:14, now parked in bank A: RMK's own storage keeps Vial settings across a restart;
 XIP costs about 3 % of the polling loop; the radio analysed statically; **the 2.4 GHz dongle's flash read through the ROM
 loader** after its vendor `0xF0` command, 256 KiB, backed up; a replug leaves the loader; **our RAM probe ran on the
 dongle from SRAM** through the loader, without a flash write; **probe 0.3 reproduces the vendor's whole SmartRF start**,
 equal write for write in the emulator, **and ran it on the dongle's silicon without a timeout**; **the SmartRF link
-layer decoded** and the keyboard's fw 1.13 kept a connection with a modelled dongle in the emulator). This is a
+layer decoded** and the keyboard's fw 1.13 kept a connection with a modelled dongle in the emulator; **the keyboard
+now runs vendor 1.13 (bank B), and its connect requests were received on air** by the probe on the dongle). This is a
 snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
@@ -64,11 +65,14 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
 
 ## Next session: plan
 
-**Where the keyboard is now:** M4 0.4 (RMK, commit `c4f0077`, image SHA-256 `d1fa42e1…e8fe`) in bank A (boots, because
-`bin_boot_ver` 2 beats bank B's 1), with RMK's storage in the partition `0x70000`–`0x78000` holding the user's Vial
-settings (CapsLock = Win, J = `TD0`); vendor 1.13 is untouched in bank B. A build of today's tree gives a different image
-hash, because the console code changed for the RAM probe. Whether it stays there between sessions is the
-user's decision. A new RMK image keeps the storage as long as RMK's `BUILD_HASH` is unchanged, i.e. as long as the `rmk`
+**Where the keyboard is now (since 2026-11-14 13:14):** **vendor 1.13 from bank B**, in 2.4 GHz mode (Fn+4) with the
+dongle. Bank A still holds M4 0.4 (RMK, commit `c4f0077`, image SHA-256 `d1fa42e1…e8fe`) and RMK's storage at
+`0x70000`–`0x78000` with the user's Vial settings (CapsLock = Win, J = `TD0`), but its first sector (`0x2000`–`0x3000`)
+is erased, so the bootloader boots bank B. The whole flash before the switch is in `work/xloader/flash-rmk04.bin`
+(SHA-256 `4940c020…bf21`, copy in `~/Documents/ctrl87-backup/`). **Back to RMK 0.4 exactly as it was:**
+`sudo tools/vendor-loader.py`, then `tools/xloader.py restore work/xloader/flash-rmk04.bin --range 0x2000:0x3000 --yes
+--reboot` (one sector). A build of today's tree gives a different image hash, because the console code changed for the
+RAM probe. A new RMK image keeps the storage as long as RMK's `BUILD_HASH` is unchanged, i.e. as long as the `rmk`
 crate is not recompiled from scratch (then the storage is reset to the defaults; keep a Vial layout backup).
 `keymap reset` erases it. An image of 0.3 or older does not read RMK's storage.
 
@@ -145,16 +149,22 @@ crate is not recompiled from scratch (then the storage is reset to the defaults;
               and hop with BLE CSA #1 (RF channels 16, 68, 44, …). `tools/emu-vendor.py --srf-host` models the dongle:
               the keyboard's fw 1.13 connects and keeps a connection in the emulator. Open: the PID rule (the dongle's
               code seems to answer with the previous PID), the timer's unit, whitening.
-           3. **Listening to real traffic**, with approval: the keyboard has to run vendor firmware in 2.4 GHz mode,
-              and the probe listens on the dongle. Pairing/connect address: `radio rx 4 f5d7f4f2 0:5d 6:f4`; the
-              connection: `radio rx 16 afa0cfa9 0:5d` (also 44 and 68; the probe does not hop, so it should catch
-              about a third of the events, and both directions). This answers the PID rule and the timer's unit
-              (packet spacing). Booting bank B (1.13) by invalidating only bank A's first sector would keep RMK's
-              storage at `0x70000`; check this offline first (`abin.py select`, the bootloader's bank choice), and
-              keep a Vial layout backup. Note: while the probe runs on the dongle, the dongle does not answer, so the
-              keyboard will only send connect requests unless it is already connected to it; the first useful run is
-              therefore probably the connect request on channel 4.
-           4. Only then: SmartRF in our keyboard firmware, speaking the vendor protocol to the unmodified dongle.
+           3. **Done 13:07–13:25, with approval** ([analysis-log.md](analysis-log.md),
+              [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14)): the
+              keyboard now runs vendor 1.13 from bank B (above). Probe 0.4 on the dongle received **11 066 connect
+              requests** in 15 s, one every 1352 µs, as emulated. **The engine's timer counts µs** (interval 100 ms);
+              status bit 2 = CRC good; `0xA020005C` = received CRC; `0xA0200190` bit 0 = the sender's flag. The probe's
+              own clock was 4× off on the dongle (96 MHz in the loader); probe 0.5 measures it against USB frames
+              (offline, not run yet). The keyboard's ROM also answers one session per loader entry, and the power
+              switch (USB out) cuts the SoC's power, which clears boot mode 3.
+           4. **Next: the probe as a host** (offline first, then approval): answer the connect request (20 bytes,
+              `10 01 00 00 00` + zeros, pipe 0, within the keyboard's receive window; it repeats every 1.35 ms), switch
+              to base `0xAFA0CFA9`/`0x5D`, follow the hops (CSA #1 from the request's index, increment and map) on the
+              engine's µs timer (first event 65 ms after the answer, then every 100 ms), and answer each data packet.
+              That answers the PID rule and shows the data packets of key presses. Needs transmit support in
+              `radio.rs` (the vendor's `0x3000A7CE` sequence) and an emulator test of the probe against a modelled
+              device (the mirror image of `--srf-host`).
+           5. Only then: SmartRF in our keyboard firmware, speaking the vendor protocol to the unmodified dongle.
        - Update the dongle to vendor 1.05 (OTA, or bank B via the loader). Either way the KV store, and so the pairing, is
          erased.
        - **Own firmware on the dongle:** the sector write and restore are verified, but there is no fallback once our

@@ -801,8 +801,8 @@ first output, `0xAFA0CFA9`, is stored as a context field.
 - The keyboard's fw 1.13 contains the same strings (`/SmartRF/GX83xx`, `/srf/pair_info`, "read mac address failed",
 `srf_link_layer_device.c`), so it presumably uses the same scheme from the device side.
 
-Still open: whitening, the real timing (the timer's unit), how the host adapts the channel map, and the PID rule
-(see the link layer below).
+Still open: whether the engine whitens on air, how the host adapts the channel map, and the PID rule (see the link
+layer below).
 
 **The keyboard's side (fw 1.13, emulated 2026-11-14).** `tools/emu-vendor.py` ran fw 1.13 from a flash image with the
 keyboard's own settings sector (1.13 placed in bank A, because the emulator has no remap unit) and the keyboard's eFuse:
@@ -833,12 +833,13 @@ the engine a payload; the engine adds the address, a length and a 2-bit PID, and
 - transmit: `0xA0200020` bits 23:16 = payload length, `0xA020018C` bits 2:1 = PID and bit 0 a flag (the device sets it
   on its requests and data, the host clears it on its answers; meaning unknown), `0xA0200048` bit n = pipe n;
 - receive: `0xA0200114` bits 23:16 = length, bits 3:1 = the pipe that matched; `0xA0200190` bits 2:1 = the received PID,
-  bit 0 set = CRC error (hypothesis); `0xA020005C` = the received 24-bit CRC (the CRC initial value is `0x555555`;
-  the host uses PID and CRC to drop duplicates).
+  bit 0 = the sender's flag from `0xA020018C` bit 0 (confirmed on air, below); `0xA020005C` = the received 24-bit CRC
+  (the CRC initial value is `0x555555`; the host uses PID and CRC to drop duplicates).
 - The interrupt handler (`0x3000B7E2`) reads the enables `0xA020000C` and the status `0xA0200010`, acknowledges by
   writing the status bits to `0xA0200014`, and calls: bit 5 = transmit or receive done, bit 14 = the timer (below),
   bit 8 = a call to `0x300049A2` (unknown). A reception counts as valid only if status bits 2, 4 and 6 are all set
-  (both sides check this; their individual meaning is unknown).
+  (both sides check this). On air, bit 2 turned out to be "CRC good" (bit 1 "CRC bad"); bits 4 and 6 were set on every
+  received packet.
 
 **Payload byte 0, the link-layer header** (confirmed: code of both sides):
 - bits 4:0 = type: `0x10` control, `0x11` pairing, `0x12` data;
@@ -885,8 +886,9 @@ Control and pairing packets carry a 32-bit little-endian opcode in bytes 1–4.
   dongle changes it is not known.
 - **The timer** (confirmed: code): `0xA0200090` counts, `0xA02000A8` is the compare value (`0xFFFFFFFF` = off),
   `0xA0200094` holds the time of the last compare and `0xA02000A4` the time of the last reception; status and enable
-  bit 14. Its unit is not known: with 1 µs ticks the interval would be 100 ms, so the unit is probably smaller, or data
-  is sent outside the regular events (hypothesis; needs hardware).
+  bit 14. **It counts microseconds** (confirmed on air, below): the connection interval is 100 ms and the first event
+  comes 65 ms after the connect response. Between events the transport schedules sends 1 ms and 20 ms ahead
+  (`0x3000AB08`), so data probably does not wait for the next 100 ms event (hypothesis).
 - **Data and acknowledgements:** the device sends its queued report (or a 1-byte `0x52`, header only, when idle). The
   host answers every data packet with its own data packet (`0x12`, 1 byte when it has nothing queued). Both sides pass
   any payload after the header to the application (callback `0xF`).
@@ -902,6 +904,27 @@ Control and pairing packets carry a 32-bit little-endian opcode in bytes 1–4.
 **Emulated (2026-11-14):** with `--srf-host` the keyboard's fw 1.13 sent the connect request, took the modelled answer,
 reported `SRF_EVENT_CONNECTED`, and kept the connection: 4924 connection events in 25 million instructions, each an
 empty data packet `52` with PIDs 0–3 in turn, on the hop sequence above, with every answer accepted.
+
+**On air (2026-11-14 13:17, approved): the keyboard's connect requests, received by probe 0.4 on the dongle.** The
+keyboard ran vendor 1.13 (bank B) in 2.4 GHz mode (Fn+4) on its battery; the dongle ran the probe from SRAM, so nothing
+answered. `radio cal`, then `radio rx 4 f5d7f4f2 0:5d 6:f4` (receive only). Times below are real time: the probe
+assumed a 24 MHz `mtime`, but the dongle runs at about 96 MHz in the loader (the host clock measured 5.0 s for a
+"20 s" receive), so the probe's microseconds were divided by 4; probe 0.5 measures `mtime` against USB frames.
+- About 7.5 s after the start (probably when the user began pressing keys) the keyboard started sending, and it was
+  still sending the connect request at the end of the window, 15 s later: every 1352 µs (median; 1315–1388 µs),
+  11 066 times, all on pipe 0 with PID 0. In two later short windows (2.5 s and 5 s) it sent once and not at all.
+- The payload: `10 00 00 00 00 A0 86 01 00 E8 FD 0F 10 0A 05 40 00 10 00 01`, as emulated except byte 13 (the
+  current unmapped channel index: 10 here, 0 in the emulator).
+- **The engine's timer counts microseconds** (confirmed): 5 000 030 ticks in the host's 5.0 s, and 1351 ticks between
+  two requests 1352 µs apart.
+- **Status bits** (confirmed): a good packet gave `0x2175` (bits 0, 2, 4, 5, 6, 8, 13); a packet with bit errors in its
+  payload gave `0x2173` (bit 2 clear, bit 1 set), so bit 2 = CRC good and bit 1 = CRC bad. With nothing received, the
+  engine ends a reception after 65.5 ms (2^16 µs) with `0x40120` (bit 18 = timeout).
+- **`0xA0200190` bit 0 was 1** on every good packet: the flag the keyboard sets in `0xA020018C` bit 0, not a CRC flag.
+- **`0xA020005C` is the received CRC** (confirmed): it was `0x0073C1` for every copy of the request, kept that value
+  when the payload had bit errors, and showed a single bit error itself once (`0x007381`).
+- The payload arrives in the clear (identical to the emulated buffer); whether the engine whitens on air is unknown.
+- Not seen: the pair request on pipe 6 (the keyboard is paired), any data packet (no connection without an answer).
 
 **Our port (2026-11-14, offline):** `firmware/src/radio.rs` reproduces the whole SmartRF PHY start: the radio clock, the
 vendor's early `0xB4030050` step, the mode-0 RF set-up, the synthesizer and I/Q calibrations, the packet engine, the output
@@ -927,9 +950,10 @@ a replug brought the vendor firmware back. Results (confirmed on silicon):
   it would be `0x126DD84A`.)
 - **AON `0xB07100CC` = 2:** bit 0 is clear, so the dongle takes the I/Q search for settings 3 and 4 and the
   "bit 0 clear" constant set at 4 Mbit/s, the path the port follows.
-- **The whole start ran without a timeout:** `radio cal` (4 Mbit/s, receive direction, channel 24) took 209 ms;
-  synthesizer 0 timeouts, 0 repeats, 0 given up; I/Q 0 timeouts. The bounded waits that the emulator needed are
-  therefore not hit on real silicon.
+- **The whole start ran without a timeout:** `radio cal` (4 Mbit/s, receive direction, channel 24) took 209 ms by the
+  probe's clock, which is about 52 ms of real time (the probe assumed a 24 MHz `mtime`; the dongle runs at about 96 MHz
+  in the loader, measured at 13:17, below); synthesizer 0 timeouts, 0 repeats, 0 given up; I/Q 0 timeouts. The
+  bounded waits that the emulator needed are therefore not hit on real silicon.
 - **Synthesizer calibration values** (`0xB40400A0` bits 10:4) fall smoothly from 67 at channel 0 to 49 at channel 80,
   by one step every two to four channels:
   `67 67 67 66 66 66 66 66 65 65 65 65 64 64 64 64 | 62 62 62 62 62 61 61 61 60 60 60 60 60 60 59 59 | 59 58 58 58 58
@@ -963,7 +987,9 @@ The card in the box (Korean text) lists:
 
 The power switch (slide type) is under the magnetic cover next to the display. **With the switch on, the battery keeps
 the SoC running when USB is unplugged** (confirmed 2026-11-14 08:33 under M4 0.4: a replug did not restart the chip).
-What the off position does is not confirmed.
+**With USB unplugged, switching it off cuts the SoC's power** (confirmed 2026-11-14 13:14: the keyboard sat in the ROM
+loader with boot mode 3; after USB out, switch off for about 5 s, switch on and USB in, it booted our RMK image, so the
+power loss had cleared boot mode 3).
 
 Firmware cross-check: the web-driver URL `https://focuslab.rdmctmzt.com/` is referenced from the
 main key-event handler `FUN_10007fca` (`0x10008178`). That fits a shortcut that opens or types the

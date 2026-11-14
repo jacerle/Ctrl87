@@ -28,7 +28,9 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   code of ours ([docs/safety.md](../docs/safety.md)). **0.1 ran on the dongle on 2026-11-14 10:43** and enumerated at
   full speed; a replug brought the vendor firmware back. **0.2** (offline) adds `efuse` and the RF set-up with the
   synthesizer calibration; **0.3** the I/Q calibration, the SmartRF engine and a receiver (`radio rx`; ran on the
-  dongle 2026-11-14 12:37); **0.4** (offline) time stamps and decoded fields in `radio rx`, and the engine's timer.
+  dongle 2026-11-14 12:37); **0.4** time stamps and decoded fields in `radio rx`, and the engine's timer (received the keyboard's connect
+  requests on 2026-11-14 13:17); **0.5** (offline) measures `mtime` against USB frames in `radio cal` (the dongle runs
+  at about 96 MHz in the loader, not the assumed 24 MHz).
   See [below](#ram-probe).
 
 The board support is a library (`src/lib.rs`); each application is a binary on top of it.
@@ -122,7 +124,7 @@ The RAM probe answers `flash`, `xip`, `scan` and `log` with "not available" (`Ap
 
 | Command | What it does | Changes state? |
 |---|---|---|
-| `radio cal [4\|2] [rx\|tx]` | the vendor's SmartRF PHY start (default 4 Mbit/s, receive direction) on channel 24: radio clock on, RF set-up, synthesizer and I/Q calibrations, packet engine, +8 dBm; prints the 81 synthesizer values, the I/Q table, timeouts and the time taken | radio registers, radio clock, `0xB070002C` |
+| `radio cal [4\|2] [rx\|tx]` | (0.5) first measures `mtime` against USB frames; then the vendor's SmartRF PHY start (default 4 Mbit/s, receive direction) on channel 24: radio clock on, RF set-up, synthesizer and I/Q calibrations, packet engine, +8 dBm; prints the 81 synthesizer values, the I/Q table, timeouts and the time taken | radio registers, radio clock, `0xB070002C` |
 | `radio rx CH BASE P:X... [S]` | after `radio cal`: base address `BASE` and pipes `P` with prefixes `X` (hex), channel `CH`, start the engine's timer, then receive for `S` seconds (default 10); print each reception (time in µs and the engine's timer, status, length, pipe, PID, CRC, the payload) and at the end the timer ticks per elapsed time | radio registers; it does not transmit (the vendor's link layers answer in software, so the engine probably sends no acknowledgements by itself) |
 | `radio off` | stop the engine, radio clock off (the vendor's stop values) | radio registers, radio clock |
 | `radio regs` | the radio clock registers, the AON word `0xB07100CC`, and the register blocks `0xA0200000`, `0xA0208000`, `0xB4030000`, `0xB4040000`, `0xB4060000` | no (reads) |

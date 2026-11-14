@@ -1334,6 +1334,41 @@ the timer and lost a "transmit done"; the status bits are now set and cleared (w
   firmware (step 3 of the handover plan); it should show the connect request on channel 4 and then the data packets on
   `0xAFA0CFA9`/`0x5D` on channels 16, 44 and 68.
 
+## 2026-11-14 13:07–13:25 – the keyboard on vendor 1.13 again, and its connect requests on air
+
+All steps approved by the user; Vial layout backup saved, cable secured.
+- Offline first: `tools/abin.py select` on a flash image with RMK in bank A and bank A's first sector erased predicts
+  bank B (vendor 1.13). The RMK image ends at `0x39000`, so RMK's storage at `0x70000` is not touched, and the vendor
+  app only writes `0xEE000`–`0xFD000` (flash-map.md).
+- 13:11 `tools/c87-console.py loader` (M4 0.4 → ROM loader), 13:12 `tools/xloader.py dump 0 0x100000
+  work/xloader/flash-rmk04.bin` (SHA-256 `4940c020…bf21`, copy in `~/Documents/ctrl87-backup/`): the state before the
+  switch, RMK 0.4 in bank A with the user's Vial settings, bank B equal to the original backup.
+- A `write` in the same loader entry got no `HI`: **the keyboard's ROM also answers one session per entry**, and stage 2
+  did not answer a new command after the dump either. Nothing was written.
+- 13:14 **power-cycle with the switch** (USB out, switch off about 5 s, on, USB in): the keyboard booted RMK, so the
+  switch cut the power and cleared boot mode 3 (safety.md, hardware.md).
+- 13:14 `c87-console.py loader`, then `tools/xloader.py write 0x2000 work/xloader/ff-4k.bin --yes --reboot`: one
+  sector of `0xFF`, verified; the keyboard came back as `36b0:2009` fw 1.13 (bank B). The user switched it to 2.4 GHz
+  (Fn+4) on its battery and typed through the dongle.
+- 13:16 dongle: `sudo tools/vendor-loader.py --dongle`, `tools/xloader.py run work/fwbuild/ctrl87-probe.bin` (probe 0.4,
+  SHA-256 `d2bd0dfe…d230`), then `radio cal` and `radio rx 4 f5d7f4f2 0:5d 6:f4 90` while the user pressed keys and
+  Fn+4 (output `work/probe-dongle-0.4-rx-1317.txt`); two short timed receives; a replug brought the dongle back, and
+  typing through it worked again.
+
+Findings ([hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14)):
+- **The probe's clock was 4× off on the dongle:** a receive the probe timed as 20 s took 5.0 s on the host clock, so the
+  dongle runs at about 96 MHz in the loader, not the 24 MHz the probe assumed. All times are corrected below; the 12:37
+  start took about 52 ms, not 209 ms. Probe 0.5 (offline, not yet run) measures `mtime` against USB frames.
+- **The engine's timer counts microseconds:** the connection interval is 100 ms, the first event 65 ms after the
+  response, and an empty reception ends after 65.5 ms (2^16 µs, status bit 18).
+- **The keyboard's connect requests:** 11 066 received in 15 s, one every 1352 µs, pipe 0, PID 0, the payload as
+  emulated except the hop index (10).
+- Status bit 2 = CRC good, bit 1 = CRC bad; `0xA0200190` bit 0 is the sender's flag (`0xA020018C` bit 0), not a CRC
+  flag; `0xA020005C` is the received CRC (`0x0073C1` for this request).
+- Next: the probe as a host. It has to answer the connect request within the keyboard's receive window (the keyboard
+  repeats every 1.35 ms) and then follow the connection; that answers the PID rule and shows the data packets of key
+  presses. Needs transmitting from the probe (new code, offline first, then approval).
+
 ## Open questions
 
 Highest priority first:
@@ -1346,7 +1381,8 @@ Highest priority first:
    keyboard** (08:23): RMK's own storage keeps keymap and tap dance across a restart; XIP costs about 3 % of the loop.
    Open for RMK 0.9: the storage reset whenever its `BUILD_HASH` changes. Open: whether boot mode survives `RST`; what powers the SoC in
    each position of the power switch (a replug restarted it on 2026-11-13 and 2026-11-14 night; with the switch on, it
-   did not, 2026-11-14 08:33).
+   did not, 2026-11-14 08:33; with USB out, switching off restarted it, 2026-11-14 13:14, while on 2026-11-12 keys
+   still reached the dongle with the switch off).
 2. **Key matrix, the rest:** the `kscan` register layout; whether row 6 and key indices 112–114 are used; the unit of the
    vendor's time function `0x30006EF4` (the debounce tick). The vendor functions in layer 1 (`0x50` entries) are not decoded.
 3. **Flash:** ~~the JEDEC ID~~ `85 60 14`, Puya P25Q80L, 1 MiB (2026-11-14). The original write-protect state is unknown
@@ -1379,5 +1415,5 @@ Highest priority first:
    holds the keyboard's address, then the dongle's own (`0xED31AC4A`, from its eFuse); the radio start runs on the
    dongle's silicon without timeouts. Since the afternoon: the link layer is decoded (packet types, connect and pair
    exchanges, connection address `0xAFA0CFA9`, BLE CSA #1 hopping), and the keyboard's fw 1.13 keeps a connection with
-   a modelled dongle in the emulator. Open: the PID rule, the timer's unit, whitening, how the dongle adapts the
-   channel map.
+   a modelled dongle in the emulator. Since 13:17 the keyboard's connect request has been received on air (timer = 1 µs,
+   status bits, CRC register confirmed). Open: the PID rule, whitening, how the dongle adapts the channel map.
