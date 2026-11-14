@@ -18,7 +18,8 @@ after --max-insns or when the code runs --idle-blocks blocks without touching a 
 of a paired SmartRF host (the dongle) that ends transmissions, answers the device and runs the engine's timer.
 
 Output: every peripheral write in order, with the PC (only addresses inside --trace ranges if given), the polled
-registers, and the last PC. Vendor code: keep traces in work/ (git-ignored); commit findings in our own words.
+registers, and the last PC; with --log, the console log ring of our own images (M3 in a keyboard dump). Vendor code:
+keep traces in work/ (git-ignored); commit findings in our own words.
 
   work/venv/bin/python tools/emu-vendor.py work/xloader/dongle-flash-1.bin --trace a0200000-a0210000,b4000000-b4070000
 Needs a venv with unicorn (work/venv).
@@ -28,6 +29,7 @@ import collections
 import ctypes
 import importlib.util
 import os
+import re
 import struct
 import sys
 
@@ -233,6 +235,9 @@ def main():
     ap.add_argument("--srf-window", type=int, default=200,
                     help="--srf-device: us after a packet within which the answer must start (the keyboard's receive "
                          "timeout is 200 us)")
+    ap.add_argument("--log", action="store_true",
+                    help="our images: print the text in the console's log ring (SRAM 0x20000000, as "
+                         "tools/emu-firmware.py --log) at the end")
     args = ap.parse_args()
 
     dump = open(args.flash, "rb").read()
@@ -725,6 +730,9 @@ def main():
     if mapped_late:
         print("peripheral pages mapped on first access:", ", ".join(hex(p) for p in mapped_late))
     print("writes per 4 KiB page:", ", ".join(f"{a:#x}:{n}" for a, n in sorted(writes.items())))
+    if args.log:
+        for text in re.findall(rb"[\x20-\x7e]{8,}", bytes(uc.mem_read(0x20000000, 0x2000))):
+            print(f"  log: {text.decode()}")
     if st["unhandled"]:
         end = st["unhandled"]
     elif st["insns"] > args.max_insns:

@@ -142,6 +142,7 @@ python3 -m venv work/venv && work/venv/bin/pip install unicorn   # once, for the
 `build-firmware.sh` runs `cargo build` (profile `release` for M3, `release-rmk` with `opt-level = "z"` for RMK),
 `llvm-objcopy` (SRAM part and XIP part), `check-xip.py`, `abin.py wrap` (entry = `_entry` in the `0x1000` view; copy
 length = the SRAM part, `--copy-end`), `abin.py select` against the flash backup, and `emu-firmware.py`. It prints the section sizes. The build is reproducible (the header has no time stamp).
+For `m3` it also runs the 2.4 GHz link in `emu-vendor.py` ([below](#m3s-24-ghz-link-in-the-emulator)).
 `--all-sram` sets `CTRL87_ALL_SRAM=1`, so `build.rs` links with `firmware/link/sram/xip-sections.x` (no patterns) instead of
 the app's, and the version string ends in ", all SRAM": only the `.xip.*` sections stay in flash. It is meant for
 comparing the polling loop rate (`info`) with the XIP build of the same version, and only fits while the code does.
@@ -224,6 +225,7 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
   reads there as polling (code that reads registers through one shared helper looks like a polling loop).
 - `--ram ADDR --image FILE` runs a raw RAM image of ours (the probe) instead of the dump's bank, entered as the loader's
   stage 1 enters it, with boot mode 3; `--poke ADDR=VALUE@INSNS` writes a byte at an instruction count.
+- `--log` prints the console log ring of our images at the end (SRAM `0x20000000`, as `emu-firmware.py --log`).
 - A polled register only counts as polled while its reads follow each other within 2000 instructions. The CLINT is never
   answered, and an answered register gets its old value back as soon as other code reads it.
 - Loads and stores executed by `thead_exec` are passed to the same hooks, so they are traced and modelled too.
@@ -280,17 +282,49 @@ work/venv/bin/python tools/emu-vendor.py work/xloader/dongle-flash-1.bin --efuse
 `test_thead_exec.py` runs the instruction vectors of `ghidra-thead/test_lang.py` through it (the XThead cases encoded by
 GNU as) plus an `th.ipush`/`th.ipop` round trip.
 
-`compare-radio.py` runs our RAM probe (its radio self-test) and the dongle's vendor firmware (its own first SmartRF
-start, 2 Mbit/s) in `emu-vendor.py`. Both runs get the same fixed read sequences for the status registers the
-calibrations wait on, and no radio register is answered as polled (`--no-answer`). It compares their writes to the
-radio blocks, the SmartRF engine, the radio clock and `0xB070002C`, from the radio clock on to the engine idle, and
-fails at the first difference. `build-firmware.sh probe` runs it when `work/xloader/dongle-flash-1.bin` exists
-(about 12 s). It found two real porting mistakes, and a deliberately wrong constant (write 39) as well.
+`compare-radio.py` compares the SmartRF PHY starts of our firmware and the vendor firmware, both in `emu-vendor.py`.
+Both runs get the same fixed read sequences for the status registers the calibrations wait on, and no radio register is
+answered as polled (`--no-answer`). It compares the writes to the radio blocks, the SmartRF engine, the radio clock,
+`0xB0700028` (the keyboard's power stage) and `0xB070002C` in each start window, from the radio clock on to the next
+engine idle, and fails at the first difference or a missing window.
+
+- `dongle` runs our RAM probe (its radio self-test) and the dongle's vendor firmware (its own first SmartRF start,
+  2 Mbit/s) and compares the one window. `build-firmware.sh probe` runs it when `work/xloader/dongle-flash-1.bin`
+  exists (about 12 s). It found two real porting mistakes, and a deliberately wrong constant (write 39) as well.
+- `keyboard` takes an existing `emu-vendor.py` trace of our keyboard firmware (made with the same trace ranges and
+  read sequences) and runs the keyboard's vendor firmware 1.13 (`work/emu-vendor/kbd-113-bankA.bin`, poked into
+  2.4 GHz mode). The vendor runs the start twice, at 2 Mbit/s at boot and at 4 Mbit/s when it enters 2.4 GHz mode
+  (about 1.42 M instructions); both traces must have exactly these two windows, compared window by window (about 5 s).
 
 ```sh
-work/venv/bin/python tools/compare-radio.py work/fwbuild/ctrl87-probe.bin work/fwbuild/ctrl87-probe.nm \
+work/venv/bin/python tools/compare-radio.py dongle work/fwbuild/ctrl87-probe.bin work/fwbuild/ctrl87-probe.nm \
   work/xloader/dongle-flash-1.bin
+work/venv/bin/python tools/compare-radio.py keyboard OURS_TRACE work/emu-vendor/kbd-113-bankA.bin
 ```
+
+### M3's 2.4 GHz link in the emulator
+
+`build-firmware.sh m3` (with `work/xloader/flash-1.bin` and the venv) runs M3's SmartRF device role (`src/srf.rs`)
+against the modelled dongle in one `emu-vendor.py` run of 8 million instructions (about 15 s):
+
+- M3's `ABIN` image goes into bank A of a copy of the keyboard's flash dump (`work/fwbuild/emu-m3-flash-srf.bin`), so the
+  vendor's KV store with the pairing record is there, and boots as the bootloader starts it.
+- `--poke <SRF_SELFTEST>=1@1000000` (the address from `ctrl87-m3.nm`): M3 runs `radio on` from its polling loop and
+  replaces the matrix by test key reports (a press every 230 ms from 30 ms after the first event, each released 45 ms
+  later), so they fall between connection events.
+- `--srf-host --srf-host-off 3800000-6300000 --time-scale 1`: one instruction is 1 µs of engine time (connection
+  events every 100 000 instructions). The modelled dongle answers every transmission and checks neither the channel nor
+  the timing, so this checks the protocol logic, not RF timing. It is deaf from 3.8 s to 6.3 s.
+- Register models: the keyboard's DWC2 configuration and eFuse; GPIO inputs high (without them every key reads pressed
+  and M3 enters the ROM loader, Esc held); `--read-seq b2000014:1:0`, so GINTSTS reads 0 (the plain-memory model cannot
+  clear its write-1-to-clear bits, so USB events would repeat for ever and starve the polling loop); `--no-answer`
+  over the GPIO, radio and SmartRF registers; the calibrations' read sequences of `compare-radio.py`.
+- `--log` prints M3's log ring: `radio: connected`, `radio: link lost …` and every fourth test press
+  `srf selftest: …`, each with M3's counters. The build requires: connected; before the loss at least 8 events and
+  4 test reports answered between events (the counters in the link-lost line); the link lost and connected again
+  (`connects 2`); events answered after that. Output: `work/fwbuild/emu-m3-srf.txt`.
+- The same trace up to the first transmission is `work/fwbuild/emu-m3-radio.txt`: M3's two SmartRF starts. With
+  `work/emu-vendor/kbd-113-bankA.bin` present, `compare-radio.py keyboard` compares them with the vendor's.
 
 ## Console of our own firmware (Linux)
 

@@ -1456,6 +1456,49 @@ typed (`work/probe-dongle-0.7-host-1426.txt`). Nothing was written to either fla
   recovery without the power cycle remains untested.
 - What is typed during a `radio host` session never reaches the PC (the probe does not forward reports to USB).
 
+## 2026-11-14 (cont., offline) – M3 0.7: the SmartRF device role (emulated)
+
+Nothing was sent to the keyboard or the dongle. Details in
+[hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14) ("The keyboard's radio
+start" and "Our device role, emulated") and [firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-07).
+- **The keyboard's radio start (emulated):** fw 1.13 runs the dongle's SmartRF start twice, at 2 Mbit/s at boot and at
+  4 Mbit/s when it enters 2.4 GHz mode, both on channel 24 in the transmit direction. It differs from the dongle in
+  three places: the early step (8, 8) (`0x30002654`), the 200 µs receive timeout (`0x13031ABC`), and the output power
+  from its own table (`0x13046A8C`, `0x1301B1DE`). At +9 dBm that sets `0xB0700028` bits 16:12 to 19, clears bits
+  27:24 and sets bits 26 and 20 (`0x04113000` from 0); it writes nothing to `0xB070002C`. What `0xB0700028` controls
+  is unknown (hypothesis: the PA supply). `radio.rs` has these values as `Board::Keyboard`.
+- **`tools/compare-radio.py` has two modes now:** `dongle` (the probe, as before) and `keyboard`, which compares both
+  start windows of a trace of ours with the vendor's 1.13 (bank A dump), write for write. The trace ranges now include
+  `0xB0700028`. Result: M3 0.7's two starts equal the vendor's (92 040 writes each). An older trace without
+  `0xB0700028` fails at write 92 016 of window 1, as expected.
+- **The pairing record in the keyboard's KV store** (confirmed: `work/xloader/flash-1.bin`): `/srf/pair_info` is at
+  `0xEE07F`, in EasyFlash `KV40` format, and holds the same 20 bytes as the dongle's. The record format and status
+  bytes are in hardware.md.
+- **M3 0.7** (`firmware/src/srf.rs`; `radio on|off` on the console) reads that record, connects to the dongle and sends
+  the boot report of the held keys between events, as the vendor does. In `tools/emu-vendor.py --srf-host` (1 µs per
+  instruction; the model checks neither channel nor timing; M3 at 24 MHz):
+  - connected at instruction 2 228 315 (prefix `0x5D`, base `0xAFA0CFA9`) and hopped as the vendor (16, 68, 44, …);
+  - 16 events and 14 test reports between events answered, with no failures, before the model went deaf at 3.8 s;
+    from queueing to the answer took 663 µs on average (400 µs of it the model's delays);
+  - the link was lost after 16 failed events (20 tries each), reconnected at the first request after 6.3 s, and 12
+    more events followed by 8 M instructions.
+  `tools/build-firmware.sh m3` now runs this and the start comparison.
+- **Images:** M3 0.7 is 60 938 bytes in SRAM plus 10 104 bytes of `.xip`, ABIN SHA-256 `da97d826…1923`. The probe is
+  62 264 of 62 512 bytes, SHA-256 `4c81e34e…16cf`. Its dongle comparison is still equal. Its emulated host-role latency
+  went from 181/187 µs (mean/max) to 231/239 µs (hypothesis: the new cache instructions run in the emulator's
+  instruction helper).
+- **Open risks before a hardware test:**
+  - the answer turnaround on silicon;
+  - the `th.dcache.cpa`/`cipa` encodings (only `ipa` is proven, by `flash.rs`);
+  - the polling loop's jitter under USB load at 160 MHz (in the emulator, event packets went out 0.7–2.2 ms late at
+    24 MHz);
+  - `radio on` blocks the loop for both calibrations (about 50 ms each on the dongle);
+  - the channel map is fixed;
+  - host data (LED state, a disconnect request) is only recorded;
+  - no media keys over the radio, and no pairing;
+  - the test forces GINTSTS to 0, so USB and radio activity together are not exercised.
+- Next, with approval: M3 0.7 in bank A of the keyboard, connected to the vendor dongle ([handover.md](handover.md)).
+
 ## Open questions
 
 Highest priority first:
@@ -1507,4 +1550,8 @@ Highest priority first:
    rule answered, key reports seen). Since 14:25: the latency through the real dongle is explained (it listens between
    events, where the keyboard sends its reports; probe 0.7 does too, offline), and the dongle's answer payloads are
    decoded (host to keyboard data from its USB task). Open: whitening, how the dongle adapts the channel map, channel
-   68's errors, what restarts the keyboard's connect requests after its 20 s window.
+   68's errors, what restarts the keyboard's connect requests after its 20 s window. **Since the afternoon our keyboard
+   firmware has the device role** (M3 0.7, offline): in the emulator it connects to the modelled dongle, sends reports
+   between events and reconnects after a link loss. Its two radio starts equal the vendor's write for write. Open:
+   a hardware test with the real dongle (needs approval; risks in the entry above: answer turnaround, the cache
+   instructions, loop jitter under USB load).

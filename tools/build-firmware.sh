@@ -9,7 +9,9 @@
 # backup work/xloader/flash-1.bin exists, it also checks that the bootloader would boot the image from bank A, and with
 # a venv that has unicorn (work/venv), it runs tools/emu-firmware.py as a smoke test (trace in work/fwbuild/emu-<app>.txt);
 # for rmk it also checks RMK's storage in the emulated flash: set-up, reading back, and the migration of a keymap
-# record of M4 0.2/0.3.
+# record of M4 0.2/0.3; for m3 it runs the 2.4 GHz link (src/srf.rs) in tools/emu-vendor.py against the modelled
+# dongle, and compares M3's two SmartRF starts with the keyboard's vendor firmware if work/emu-vendor/kbd-113-bankA.bin
+# exists.
 set -euo pipefail
 
 app="${1:-m3}"
@@ -65,7 +67,7 @@ if [[ "$app" == probe ]]; then
       { tail -40 "$out/emu-$app-radio.txt"; echo "emulated radio self-test FAILED" >&2; exit 1; }
     grep -E "radio selftest|settled" "$out/emu-$app-radio.txt"
     if [[ -f "$root/work/xloader/dongle-flash-1.bin" ]]; then
-      "$root/work/venv/bin/python" "$root/tools/compare-radio.py" "$out/$name.bin" "$out/$name.nm" \
+      "$root/work/venv/bin/python" "$root/tools/compare-radio.py" dongle "$out/$name.bin" "$out/$name.nm" \
         "$root/work/xloader/dongle-flash-1.bin"
       # The host role (`radio host`, self-test 0x48) against a modelled keyboard: it must connect, answer the
       # connection events on the hopped channels within the keyboard's 200 us window, and answer the key reports the
@@ -99,6 +101,64 @@ if [[ -x "$root/work/venv/bin/python" ]] && "$root/work/venv/bin/python" -c 'imp
   "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")" \
     --bss-end "0x$(cat "$out/$name.bss_end")" --max-insns 400000000 --log --flash-out "$out/emu-flash.bin" > "$out/emu-$app.txt" || { tail -40 "$out/emu-$app.txt"; echo "emulator smoke test FAILED" >&2; exit 1; }
   grep -E "^deepest|settled" "$out/emu-$app.txt"
+  if [[ "$app" == m3 && -f "$root/work/xloader/flash-1.bin" ]]; then
+    # The SmartRF device role against the modelled dongle (emu-vendor.py --srf-host): M3 in bank A of a copy of the
+    # keyboard's flash dump (the vendor's KV store there holds the pairing record), self-test poked on
+    # (SRF_SELFTEST = 1: `radio on`, then test key reports between connection events). One instruction is 1 us of
+    # engine time. The dongle goes deaf from 3.8 s to 6.3 s, so the link must be lost and connected again.
+    # GINTSTS (0xB2000014) reads 0: the plain-memory model cannot clear its write-1-to-clear bits, so USB events would
+    # repeat for ever and starve the polling loop. The GPIO inputs read high (no key pressed: Esc held would enter the
+    # ROM loader).
+    python3 - "$root/work/xloader/flash-1.bin" "$out/$name-abin.bin" "$out/emu-$app-flash-srf.bin" <<'PY'
+import sys
+dump = bytearray(open(sys.argv[1], "rb").read())
+image = open(sys.argv[2], "rb").read()
+dump[0x2000:0x2000 + len(image)] = image
+open(sys.argv[3], "wb").write(dump)
+PY
+    sym=$(awk '$4 == "SRF_SELFTEST" { print $1 }' "$out/$name.nm")
+    radio=b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0200200,a0208000-a0208020
+    radio+=,b0700028-b070002c,b070002c-b0700030
+    "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
+      --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
+      --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
+      --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
+      --no-answer b0200000-b0202000,b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0210000,b0700028-b0700030 \
+      --read-seq b40400a0:9:0xda8 --read-seq b40400cc:3:0x8 --read-seq b4040264:5:0x3 --time-scale 1 \
+      --srf-host --srf-host-off 3800000-6300000 --poke "0x$sym=1@1000000" --trace "$radio" --log \
+      --max-insns 8000000 > "$out/emu-$app-srf.txt"
+    # M3's own counters (console log ring): connected; before the dongle went deaf at least 8 events answered and at
+    # least 4 test reports answered between events (the counters in the link-lost line); the link lost and connected
+    # again; events answered after that.
+    python3 - "$out/emu-$app-srf.txt" <<'PY' || { echo "radio link check FAILED (see $out/emu-$app-srf.txt)" >&2; exit 1; }
+import re
+import sys
+
+log = [l.strip()[5:] for l in open(sys.argv[1]) if l.startswith("  log: ") and ("radio" in l or "srf" in l)]
+count = lambda pattern, line: int(re.search(pattern, line).group(1))
+first = lambda prefix, after=0: next((i for i, l in enumerate(log) if i >= after and l.startswith(prefix)), None)
+connected, lost = first("radio: connected"), first("radio: link lost")
+again = first("radio: connected", (lost or 0) + 1)
+later = max((i for i, l in enumerate(log) if again is not None and i > again and l.startswith("srf selftest: connects 2")),
+            default=None)
+if None in (connected, lost, again, later):
+    sys.exit("\n".join(log) + "\nradio link: missing connect, link loss, reconnect or events after it")
+ok, between = count(r"events (\d+) ok", log[lost]), count(r"(\d+) between", log[lost])
+failed, lat = count(r"(\d+) failed", log[lost]), count(r"latency mean (\d+) us", log[lost])
+after = count(r"events (\d+) ok", log[later]) - ok
+if ok < 8 or between < 4 or after < 1:
+    sys.exit("\n".join(log) + f"\nradio link: {ok} events and {between} reports between events before the loss, "
+             f"{after} events after the reconnect")
+print(f"radio link: connected; {ok} events answered and {between} test reports answered between events before the "
+      f"dongle went deaf (queue to answer: mean {lat} us emulated); link lost after {failed} failed events, connected "
+      f"again, {after} more events answered")
+PY
+    awk '/ W 0xa0200008 = 0x00000002/ { exit } { print }' "$out/emu-$app-srf.txt" > "$out/emu-$app-radio.txt"
+    if [[ -f "$root/work/emu-vendor/kbd-113-bankA.bin" ]]; then
+      "$root/work/venv/bin/python" "$root/tools/compare-radio.py" keyboard "$out/emu-$app-radio.txt" \
+        "$root/work/emu-vendor/kbd-113-bankA.bin"
+    fi
+  fi
   if [[ "$app" == rmk ]]; then
     emu=("$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")"
       --log --max-insns 400000000)

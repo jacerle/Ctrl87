@@ -56,7 +56,7 @@ struct Probe;
 static RADIO_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
 static mut RADIO: radio::Radio = radio::Radio::new();
-static mut RX_BUF: [u8; 256] = [0; 256];
+static mut RX_BUF: radio::RxBuf = radio::RxBuf::new();
 static RADIO_EARLY_DONE: AtomicU8 = AtomicU8::new(0);
 
 /// The radio state. Single-threaded: only the polling loop's tasks use it, never at the same time (no interrupts).
@@ -68,9 +68,9 @@ fn radio_state() -> &'static mut radio::Radio {
 fn radio_start(rate: u32, channel: u8, rx: bool) {
     // The vendor runs this step once at start-up, before its first PHY start.
     if RADIO_EARLY_DONE.swap(1, Ordering::Relaxed) == 0 {
-        radio::early_setup();
+        radio::early_setup(radio::Board::Dongle);
     }
-    radio_state().start(rate, channel, rx);
+    radio_state().start(rate, channel, rx, radio::Board::Dongle);
 }
 
 fn parse_hex(s: &str) -> Option<u32> {
@@ -303,13 +303,13 @@ fn until(t: u32) -> i32 {
 }
 
 /// One reception with a timeout; `None` if the engine did not finish within the timeout and a margin (then stopped).
-fn rx_once(r: &radio::Radio, buf: &mut [u8; 256], timeout_us: u16) -> Option<radio::RxInfo> {
+fn rx_once(r: &radio::Radio, buf: &mut radio::RxBuf, timeout_us: u16) -> Option<radio::RxInfo> {
     r.set_rx_timeout(timeout_us);
     buf[0] = 0;
     r.rx_start(buf);
     let limit = radio::timer().wrapping_add(timeout_us as u32 + 5_000);
     loop {
-        if let Some(i) = r.rx_poll() {
+        if let Some(i) = r.rx_poll(buf) {
             return Some(i);
         }
         if until(limit) < 0 {
@@ -546,7 +546,7 @@ async fn radio_rx(ch: u8, base: u32, pipes: &[(u8, u8)], seconds: u64) {
         buf.fill(0);
         r.rx_start(buf);
         let info = loop {
-            if let Some(i) = r.rx_poll() {
+            if let Some(i) = r.rx_poll(buf) {
                 break Some(i);
             }
             if rt::mtime() >= end {

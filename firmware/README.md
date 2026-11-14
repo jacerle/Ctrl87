@@ -14,6 +14,8 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   Esc-at-start-up loader entry and moves the log ring to `.lowram`; 0.6 adds the board-support changes of M4 0.2 (the
   `flash` command, a smaller log ring, the stack watermark) and of M4 0.3 (the XIP start-up check, the `xip` command,
   the loop rate in `info`; only its console commands and the cache probe run from flash, about 9 KB). Neither has run on the keyboard yet.
+  **0.7** (offline, checked in the emulator only) adds the 2.4 GHz link through the unmodified vendor dongle
+  (`radio on`, [below](#24-ghz-through-the-vendor-dongle-m3-07)).
 - **M4** (`src/bin/rmk`), the same board support under [RMK](https://github.com/rmk-rs/rmk) 0.9 with Vial. **0.1 runs on
   the keyboard since 2026-11-14** (bank A): typing, the Fn layer, Vial (read and edit), remote wake-up, the Esc loader
   entry and the BIOS/UEFI set-up (boot protocol) work (see [below](#behaviour-of-m4-rmk)). **0.2 runs on the keyboard since
@@ -22,7 +24,7 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   ([code in XIP](#code-in-xip-m4-03)); typing, Vial saves and the stored keymap work, and 34 KB of stack stay unused.
   **0.4 runs on the keyboard since 2026-11-14 08:23:** it replaces our keymap store by RMK's own storage, so all Vial
   settings survive a restart (tested with a key and a tap dance) ([settings storage](#settings-storage-m4-04)), and migrates a keymap saved by 0.2/0.3.
-- Neither has lighting, display, motor or wireless.
+- Neither has lighting, display or motor; of the wireless modes only M3 0.7 has the vendor's 2.4 GHz link (no pairing).
 - **RAM probe** (`src/bin/probe`): a USB console that the mask ROM's loader runs from SRAM (`tools/xloader.py run`), so
   nothing is written to flash. It is meant for the 2.4 GHz dongle, which has no verified way back once its flash holds
   code of ours ([docs/safety.md](../docs/safety.md)). **0.1 ran on the dongle on 2026-11-14 10:43** and enumerated at
@@ -41,7 +43,7 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 
 | File | Contents |
 |---|---|
-| `link.x` | The SRAM part (code linked for the `0x3000` view, data for the `0x2000` view, loaded through the `0x1000` view; `.lowram` in the bootloader's 8 KiB below the image) and the XIP part at image offset `0x28000` (runs at `0x1302A000`) |
+| `link.x` | The SRAM part (code linked for the `0x3000` view, data for the `0x2000` view, loaded through the `0x1000` view; `.data` on a 32-byte cache line for DMA buffers; `.lowram` in the bootloader's 8 KiB below the image) and the XIP part at image offset `0x28000` (runs at `0x1302A000`) |
 | `link/<app>/xip-sections.x` | Per binary: which input sections (functions) go into the XIP part |
 | `link-ram.x` | The RAM probe: everything in SRAM from `0x20002980` (entered at `0x10002980`, where the loader's stage 1 jumps), at most up to `0x20011DB0`; no XIP part |
 | `src/xip.rs` | The start-up that must not depend on XIP (`early_start`: safe pins, matrix, Esc check, check that the XIP window shows our image), `Cold` and `Hot` (futures polled from a function of their own in XIP or in SRAM, so a state machine is not inlined into its caller), the cache-miss benchmark |
@@ -53,13 +55,14 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 | `src/flash.rs` | SPI NOR flash through the DWC_ssi controller ([docs/hardware.md](../docs/hardware.md#spi-flash-controller-dwc_ssi-2026-11-14)): reads through the cached XIP window, status/erase/program commands with the XIP set-up saved and restored, writes only inside the boot bank's last 32 KiB, every write read back. The commands run from SRAM and block while the flash is busy |
 | `src/console.rs` | Log ring buffer (3.75 KiB in `.lowram`), the console commands, the CDC-ACM console task; applications add commands through `console::App` |
 | `src/usb.rs` | Wraps `embassy-usb-synopsys-otg` 0.4.0: DWC2 core reset and PHY set-up, endpoint numbers from GHWCFG1/2 (this core has IN-only endpoints 1–6 and OUT-only 7–12), OUT endpoints re-armed with EPENA, high-speed `bInterval` encoding, full speed unless the clock switch succeeded. Back-ports two upstream fixes made after 0.4.0: queued IN transfers are stopped properly on a bus reset (and when an endpoint is disabled or stalled), and control-transfer stages end on a bus reset. Logs bus events to the console |
-| `src/bin/m3/main.rs` | M3: start-up, then the USB session: HID interfaces, console, scan and report tasks, remote wake-up, in a busy-polling loop without interrupts |
+| `src/bin/m3/main.rs` | M3: start-up, then the USB session: HID interfaces, console, scan and report tasks, the radio link task (`radio on`, the emulator's `SRF_SELFTEST`), remote wake-up, in a busy-polling loop without interrupts |
 | `src/bin/m3/keyboard.rs` | M3: layer choice per key at press time; the boot, NKRO and consumer reports; the NKRO/consumer report descriptor |
 | `src/bin/rmk/main.rs` | M4: the vendor keymap converted to RMK actions, the matrix scan as an RMK input device, RMK's USB transport plus our console, all in the same busy-polling loop |
 | `src/bin/rmk/store.rs` | M4: the flash partition as a `NorFlash` for RMK's storage, and the reader that migrates a keymap record of 0.2/0.3 |
 | `src/bin/rmk/vial.json` | Vial keyboard definition (layout from [docs/layout.md](../docs/layout.md)); `build.rs` compresses it into the image |
 | `src/bin/probe/main.rs` | The RAM probe: records the USB registers as the ROM left them, then a full-speed USB session with the console only; `efuse` and the `radio` commands (0.2, 0.3) |
-| `src/radio.rs` | The radio in the vendor's SmartRF mode: clock, RF set-up, synthesizer and I/Q calibrations, packet engine, output power, channel, addresses, reception. Reconstructed from the dongle firmware access by access; `tools/compare-radio.py` checks the start against the vendor's sequence in every probe build |
+| `src/radio.rs` | The radio in the vendor's SmartRF mode: clock, RF set-up, synthesizer and I/Q calibrations, packet engine, output power, channel, addresses, transmission and reception with the data-cache maintenance the DMA needs. Reconstructed from the dongle firmware access by access, with the keyboard's values (`Board`: early step, 200 µs receive window, +9 dBm with `0xB0700028`); `tools/compare-radio.py` checks the dongle's start in every probe build and the keyboard's two starts in every M3 build |
+| `src/srf.rs` | The SmartRF device role (the keyboard's side of the link, fw 1.13): the pairing record from the vendor's KV store (read only), connect requests, connection events with hopping and retries, key reports at once between events, link loss and reconnect; polled, at most one exchange (about 0.3 ms) per call |
 
 ## Behaviour of M3
 
@@ -103,6 +106,39 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
   events (bus reset with speed, suspend, resume, remote wake-up, stopped transfers) are always logged, with the time since
   start in milliseconds.
 
+### 2.4 GHz through the vendor dongle (M3 0.7)
+
+Offline so far: checked in the emulator against the modelled dongle (below), not yet on the keyboard. The protocol is in
+[docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14).
+
+- **`radio on`** reads the pairing record `/srf/pair_info` from the vendor firmware's KV store (`0xEE000`–`0xF0000`, only
+  read). Without a valid record (magic, 20 bytes, correct XOR) the radio stays off with a message: pairing is not
+  implemented, so the keyboard must have been paired with the dongle under the vendor firmware. Then the keyboard's
+  radio start as fw 1.13 runs it (the early step once, the PHY start at 2 and at 4 Mbit/s on channel 24, +9 dBm; about
+  two calibrations' time, during which the polling loop stops) and connect requests on channel 4 for 20 s. After that
+  window, a key press starts a new one.
+- **Connected:** a connection event every 100 ms on the hopped channel (a 1-byte keep-alive when nothing is queued). The
+  boot report of the held keys (modifiers and up to six keys, whatever `nkro` says) is queued on every change and sent
+  at once, between events, on the last event's channel, where the dongle listens; up to 8 reports wait, and when full
+  the newest is replaced by the latest state. 16 failed events in a row lose the link; the keyboard then connects again.
+- **Not over the radio:** media keys (consumer usages), the host's LED state (an answer's data is only recorded), and any
+  power saving: the CPU busy-polls and the radio stays on.
+- **While the radio is on** the USB HID reports stay empty (as with `hid off`) and a key press does not wake a suspended
+  USB host; the USB console and `loader` stay. `radio off` stops the engine and the radio clock.
+- **Console:** `radio` and `info` show the state, the channel, the queue, the pairing record's addresses and counters
+  (connect requests, connects, events answered/failed/skipped, reports at events and between events, retries, link
+  losses, latency from queueing to the answer, the last host data). Connects, link losses and the end of a connect window
+  are logged.
+- **Emulator test** (every `tools/build-firmware.sh m3` with the keyboard's flash dump and the venv): M3 in bank A of a
+  copy of the dump runs in `tools/emu-vendor.py --srf-host` with `SRF_SELFTEST` poked: it must connect, have at least 8
+  events and 4 test reports answered between events, lose the link while the modelled dongle is deaf and connect again;
+  its two SmartRF starts must equal the vendor's write for write (`tools/compare-radio.py keyboard`). See
+  [tools/README.md](../tools/README.md#m3s-24-ghz-link-in-the-emulator).
+- **Assumptions to check on the keyboard:** that the dongle hears our answers' timing (we start the reception right after
+  our packet, in software), that the events' jitter from the polling loop (a report or keep-alive goes out on the first
+  pass after the event's time) stays within what the dongle accepts, and the data cache: images the bootloader starts
+  probably run with it on, so `src/radio.rs` cleans and invalidates the DMA buffers' lines (untested on silicon).
+
 ### Console commands
 
 `tools/c87-console.py` finds the `ttyACM` device of `1209:0001`. Any serial terminal also works; the firmware echoes input.
@@ -118,6 +154,7 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 | `scan` | idle row levels, scan and press counts, keys down | no |
 | `log on/off` | key event log (default off) | no |
 | `hid on/off`, `nkro on/off` | M3 only: HID reports, NKRO bitmap vs. the 6-key boot report | no |
+| `radio [on\|off]` | M3 only (0.7): the 2.4 GHz link through the vendor dongle ([above](#24-ghz-through-the-vendor-dongle-m3-07)); without an argument its state and counters | radio registers, radio clock, `0xB0700028`; reads the vendor's KV store |
 | `keymap` | M4 only: the storage partition, a migration, flash operations at start-up and since, errors, the keymap's CRC | no |
 | `keymap reset` | M4 only: erase the storage partition (keymap and all Vial settings), then soft reset: the defaults | **yes** (flash) |
 | `reboot` | soft reset through CSR `0x7E1`; boot-mode register untouched | **yes** |

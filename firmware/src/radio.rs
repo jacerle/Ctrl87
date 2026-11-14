@@ -2,11 +2,19 @@
 //! synthesizer and I/Q calibrations, the SmartRF packet engine, addresses, channel and reception. Reconstructed from the
 //! dongle firmware `0x0102` (docs/hardware.md, "SmartRF on the dongle"): the register accesses follow its machine code one
 //! by one, including the read-modify-write steps and the strobes, so `tools/compare-radio.py` can compare our sequence
-//! with the vendor's in `tools/emu-vendor.py`.
+//! with the vendor's in `tools/emu-vendor.py`. The keyboard's fw 1.13 runs the same code with other board values
+//! (`Board`): the early step, the receive timeout and the output-power stage.
 //!
 //! Written: the radio blocks (`0xA020_0000`, `0xA020_8000`, `0xB402_0000`–`0xB406_FFFF`), the radio clock
-//! (`0xB060_00C0`, `0xB060_0104`) and `0xB070_002C` (set to 1 with the output power, as the vendor does). The AON word
-//! `0xB071_00CC` is only read.
+//! (`0xB060_00C0`, `0xB060_0104`), and with the output power `0xB070_002C` (dongle: set to 1) or `0xB070_0028` bits
+//! 27:24, 20 and 16:12 (keyboard), as the vendor does. The AON word `0xB071_00CC` is only read.
+//!
+//! **Data cache:** the engine's DMA reads and writes SRAM by physical address, past the data cache, which the images
+//! the bootloader starts (M3, RMK) probably run with. Like the vendor, which cleans the cache lines of a packet before
+//! its transmission (`th.dcache.cpa`), `tx_start` cleans the packet's lines; `rx_start` cleans and invalidates the
+//! buffer's lines (so no dirty line is written back over the received bytes later), and `rx_poll` invalidates them
+//! again once the reception has finished, before anyone reads the buffer. On the dongle under the ROM loader the cache
+//! is off and these are no-ops.
 
 use crate::soc::{modify, read, write};
 
@@ -20,6 +28,18 @@ const B406: usize = 0xB406_0000;
 const SRF: usize = 0xA020_0000;
 const SRF_DMA: usize = 0xA020_8000;
 const SYS_RF_EN: usize = 0xB070_002C;
+const SYS_PA: usize = 0xB070_0028;
+
+/// The board values that differ between the vendor's two firmwares (traced in `tools/emu-vendor.py`, 2026-11-14).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Board {
+    /// The 2.4 GHz dongle (`0x0102`): early step (1, 2), receive timeout `0xFFFF` µs, +8 dBm from the table at
+    /// `0x13013550` with `0xB070002C` = 1.
+    Dongle,
+    /// The keyboard (fw 1.13): early step (8, 8) (`0x30002654`), receive timeout 200 µs (`0x13031ABC`), +9 dBm from
+    /// its own table at `0x13046A8C` (`0x1301B1DE`), which also sets `0xB0700028`.
+    Keyboard,
+}
 
 /// Channels 0–80 (2400–2480 MHz, hypothesis).
 pub const CHANNELS: usize = 81;
@@ -48,13 +68,17 @@ pub fn clock_off() {
     write(CLK_RADIO, 0xFF);
 }
 
-/// The vendor's early start-up step (`0x3000665E(1, 2)`): `0xB4030050` low nibble 1, bits 13:8 = 2, with all radio
-/// clock bits forced on for the access and restored afterwards.
-pub fn early_setup() {
+/// The vendor's early start-up step (dongle `0x3000665E(1, 2)`, keyboard `0x3000494C(8, 8)`): `0xB4030050` low
+/// nibble and bits 13:8, with all radio clock bits forced on for the access and restored afterwards.
+pub fn early_setup(board: Board) {
+    let (nibble, field) = match board {
+        Board::Dongle => (1, 2),
+        Board::Keyboard => (8, 8),
+    };
     let saved = read(CLK_RADIO);
     modify(CLK_RADIO, |v| v | 0xF000_00FF);
-    modify(B403 + 0x50, |v| v & !0xF | 1);
-    modify(B403 + 0x50, |v| v & 0xFFFF_C0FF | 2 << 8);
+    modify(B403 + 0x50, |v| v & !0xF | nibble);
+    modify(B403 + 0x50, |v| v & 0xFFFF_C0FF | field << 8);
     write(CLK_RADIO, saved);
 }
 
@@ -185,11 +209,78 @@ fn synth_calibrate() -> SynthCal {
 /// Initial values of the three-halfword calibration seeds of settings 0–4 (the vendor's constant at `0x3000B670`).
 const SEEDS: [u16; 15] = [2, 0, 0, 2, 0, 0, 2, 0x80, 0, 2, 0x80, 0, 3, 0, 0];
 
-/// Output-power rows of the vendor's table (`0x13013550`): dBm and the code for `0xB403004C` bits 21:12.
+/// Output-power rows of the dongle's table (`0x13013550`): dBm and the code for `0xB403004C` bits 21:12.
 const TX_POWER: [(i8, u8); 24] = [
     (-25, 0), (-20, 0), (-16, 0), (-14, 0), (-12, 0), (-10, 0), (-8, 1), (-7, 1), (-6, 1), (-5, 1), (-4, 2), (-3, 2),
     (-2, 2), (-1, 3), (0, 3), (1, 4), (2, 5), (3, 5), (4, 6), (5, 6), (6, 7), (7, 9), (8, 10), (9, 11),
 ];
+
+/// Output-power rows of the keyboard's table (`0x13046A8C`, 6-byte rows): dBm, the field for `0xB0700028` bits 16:12,
+/// and the code for `0xB403004C` bits 21:12.
+const KBD_TX_POWER: [(i8, u8, u8); 24] = [
+    (-25, 0, 0), (-20, 0, 1), (-16, 0, 8), (-14, 0, 5), (-12, 0, 12), (-10, 0, 6), (-8, 0, 9), (-7, 0, 7), (-6, 0, 13),
+    (-5, 0, 10), (-4, 0, 14), (-3, 0, 14), (-2, 0, 11), (-1, 0, 15), (0, 0, 15), (1, 1, 15), (2, 2, 15), (3, 3, 15),
+    (4, 5, 15), (5, 7, 15), (6, 9, 15), (7, 11, 15), (8, 15, 15), (9, 19, 15),
+];
+
+/// The data cache's line size (bytes), as `flash.rs` uses it.
+const CACHE_LINE: usize = 32;
+
+/// A reception buffer for the engine's DMA (at most 255 bytes are written): whole cache lines, so the cache
+/// maintenance around a reception cannot touch anything else.
+#[repr(C, align(32))]
+pub struct RxBuf([u8; 256]);
+
+impl RxBuf {
+    pub const fn new() -> Self {
+        RxBuf([0; 256])
+    }
+}
+
+impl core::ops::Deref for RxBuf {
+    type Target = [u8; 256];
+
+    fn deref(&self) -> &[u8; 256] {
+        &self.0
+    }
+}
+
+impl core::ops::DerefMut for RxBuf {
+    fn deref_mut(&mut self) -> &mut [u8; 256] {
+        &mut self.0
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CacheOp {
+    /// `th.dcache.cpa`: write a dirty line back, keep it.
+    Clean,
+    /// `th.dcache.ipa`: drop the line without writing it back.
+    Invalidate,
+    /// `th.dcache.cipa`: write a dirty line back and drop it.
+    CleanInvalidate,
+}
+
+/// A T-Head data-cache operation by physical address on every line of `[addr, addr + len)`, between fences (the
+/// encoding `flash.rs` uses for `ipa`; the `rs2` field selects the operation). No MMU: the address the CPU uses is the
+/// physical one.
+fn dcache(op: CacheOp, addr: usize, len: usize) {
+    let start = addr & !(CACHE_LINE - 1);
+    let end = addr + len;
+    // SAFETY: cache maintenance by address has no effect on memory safety: `Clean` only writes back what the CPU
+    // wrote, and `Invalidate` is only used on an `RxBuf`, whose lines hold nothing but the buffer.
+    unsafe {
+        core::arch::asm!("fence");
+        for line in (start..end).step_by(CACHE_LINE) {
+            match op {
+                CacheOp::Clean => core::arch::asm!(".insn r 0x0b, 0, 1, x0, {0}, x9", in(reg) line),
+                CacheOp::Invalidate => core::arch::asm!(".insn r 0x0b, 0, 1, x0, {0}, x10", in(reg) line),
+                CacheOp::CleanInvalidate => core::arch::asm!(".insn r 0x0b, 0, 1, x0, {0}, x11", in(reg) line),
+            }
+        }
+        core::arch::asm!("fence");
+    }
+}
 
 /// The radio and its calibration results. One instance; `start` must run before the other methods.
 pub struct Radio {
@@ -239,7 +330,7 @@ impl RxInfo {
     }
 }
 
-/// The engine's timer (`0xA0200090`), whose unit is not known yet.
+/// The engine's timer (`0xA0200090`), in µs (docs/hardware.md, "SmartRF link layer").
 pub fn timer() -> u32 {
     read(SRF + 0x90)
 }
@@ -309,10 +400,10 @@ impl Radio {
 
     /// The vendor's SmartRF PHY start and PHY init (`0x130125F4`, `0x130121DA`) at `rate` Mbit/s (2 or 4) on
     /// `channel` (0–80), with the defaults of its configuration block: packet format 4, CRC initial value `0x555555`,
-    /// `0xA0200074` field `0xFFFF`, output power +8 dBm. `rx` sets the direction bits (`0xB4060004` bit 10,
-    /// `0xA020000C` bit 8) as the paired dongle has them (its start at 4 Mbit/s); its first start at 2 Mbit/s has them
-    /// clear. Ends idle (no reception).
-    pub fn start(&mut self, rate: u32, channel: u8, rx: bool) {
+    /// the board's receive timeout and output power. `rx` sets the direction bits (`0xB4060004` bit 10, `0xA020000C`
+    /// bit 8) as the paired dongle has them (its start at 4 Mbit/s); its first start at 2 Mbit/s and both of the
+    /// keyboard's starts have them clear. Ends idle (no reception).
+    pub fn start(&mut self, rate: u32, channel: u8, rx: bool, board: Board) {
         self.rate = rate;
         clock_on();
         self.rf_init(rate);
@@ -348,8 +439,12 @@ impl Radio {
         // PHY init: the configuration block.
         write(SRF + 0x58, 0x55_5555);
         modify(SRF + 0x54, |v| v & !6 | 4);
-        modify(SRF + 0x74, |v| v & 0xFF00_00FF | 0xFFFF << 8);
-        self.set_tx_power(8);
+        let timeout: u32 = if board == Board::Keyboard { 200 } else { 0xFFFF };
+        modify(SRF + 0x74, |v| v & 0xFF00_00FF | timeout << 8);
+        match board {
+            Board::Dongle => self.set_tx_power(8),
+            Board::Keyboard => self.set_tx_power_keyboard(9),
+        }
         self.set_channel(channel);
         self.synth_hold(true);
         write(SRF + 0x68, 5 << 8 | read(SRF + 0x68) & 0x00FF_00FF | 5 << 24);
@@ -534,6 +629,21 @@ impl Radio {
         write(CLK_RADIO, saved);
     }
 
+    /// The keyboard's output power (`0x1301B1DE` with its table at `0x13046A8C`): the first row at or above `dbm`.
+    /// Unlike the dongle's, it does not write `0xB070002C`; it first sets `0xB0700028` bits 16:12 to the row's field,
+    /// bits 27:24 to 4 and bit 20 in one read-modify-write (traced: `0x04113000` at +9 dBm from 0), then sets the code
+    /// as the dongle's does.
+    fn set_tx_power_keyboard(&self, dbm: i8) {
+        let dbm = dbm.clamp(-25, 9);
+        let (_, field, code) = KBD_TX_POWER.iter().copied().find(|r| r.0 >= dbm).unwrap_or(KBD_TX_POWER[23]);
+        modify(SYS_PA, |v| (v & 0xFFFE_0FFF | (field as u32) << 12) & 0xF0FF_FFFF | 0x0410_0000);
+        let saved = read(CLK_RADIO);
+        modify(CLK_RADIO, |v| v | 0xF000_00FF);
+        modify(B403 + 0x4C, |v| v | 2);
+        modify(B403 + 0x4C, |v| v & 0xFFC0_0FFF | (code as u32) << 12);
+        write(CLK_RADIO, saved);
+    }
+
     /// `0x3000B50A`: the channel (0–80) and its synthesizer value.
     pub fn set_channel(&self, ch: u8) {
         if ch as usize >= CHANNELS {
@@ -568,6 +678,15 @@ impl Radio {
         write(SRF + 0x4C, mask);
     }
 
+    /// The device's address set-up (keyboard `0x130319C2`, `0x130319F6`, `0x13031A0E`): the base address, pipe 0's
+    /// prefix, and pipe 0 alone enabled for reception. Unlike `set_address` it leaves the engine's timer alone, on which
+    /// the device schedules its connection events.
+    pub fn set_device_address(&self, base: u32, prefix: u8) {
+        write(SRF + 0x24, base);
+        write(SRF + 0x28, prefix as u32);
+        write(SRF + 0x4C, 1);
+    }
+
     /// How long a reception waits for a packet before it ends with status bit 18 (`0xA0200074` bits 23:8, in µs; the
     /// dongle uses `0xFFFF`, the keyboard 200; on the dongle `0xFFFF` ended empty receptions after 65.5 ms).
     pub fn set_rx_timeout(&self, us: u16) {
@@ -583,9 +702,7 @@ impl Radio {
         modify(SRF + 0x18C, |v| v & 0xFFFF_8000 | flag as u32 | (pid as u32 & 3) << 1);
         write(CLK_RADIO_EN, 1);
         write(CLK_RADIO, self.saved_clock);
-        // The DMA reads SRAM; the probe runs without a data cache, so the bytes are in memory once the stores retire.
-        // SAFETY: a fence has no memory-safety effect.
-        unsafe { core::arch::asm!("fence") };
+        dcache(CacheOp::Clean, data.as_ptr() as usize, data.len());
         write(SRF_DMA + 0x18, data.as_ptr() as u32 & 0x0FFF_FFFF);
         write(SRF_DMA + 0x1C, data.len() as u32 & 0xFF);
         write(SRF_DMA + 0x08, 0);
@@ -606,22 +723,24 @@ impl Radio {
         Some(status)
     }
 
-    /// Start one reception into `buf` (at most 255 bytes, SRAM), as `0x3000A88A`: the radio clock back to its value
-    /// after the set-up, then the engine and its DMA.
-    pub fn rx_start(&self, buf: &mut [u8; 256]) {
+    /// Start one reception into `buf` (at most 255 bytes), as `0x3000A88A`: the radio clock back to its value after the
+    /// set-up, then the engine and its DMA. The buffer's cache lines are cleaned and invalidated first.
+    pub fn rx_start(&self, buf: &mut RxBuf) {
+        dcache(CacheOp::CleanInvalidate, buf.0.as_ptr() as usize, buf.0.len());
         write(CLK_RADIO_EN, 1);
         write(CLK_RADIO, self.saved_clock);
         write(SRF + 0x04, 1);
         write(SRF + 0x08, 1);
-        write(SRF_DMA + 0x18, buf.as_mut_ptr() as u32 & 0x0FFF_FFFF);
+        write(SRF_DMA + 0x18, buf.0.as_mut_ptr() as u32 & 0x0FFF_FFFF);
         write(SRF_DMA + 0x1C, 0xFF);
         write(SRF_DMA + 0x08, 1);
         write(SRF_DMA + 0x04, 1);
     }
 
-    /// The finished reception, if the engine reports one (status bit 5); acknowledges it and stops the DMA like the
-    /// vendor's interrupt handler and callback.
-    pub fn rx_poll(&self) -> Option<RxInfo> {
+    /// The finished reception into `buf` (the buffer `rx_start` got), if the engine reports one (status bit 5);
+    /// acknowledges it and stops the DMA like the vendor's interrupt handler and callback, then invalidates the
+    /// buffer's cache lines so the received bytes are read from memory.
+    pub fn rx_poll(&self, buf: &mut RxBuf) -> Option<RxInfo> {
         let status = read(SRF + 0x10);
         if status & 0x20 == 0 {
             return None;
@@ -635,7 +754,15 @@ impl Radio {
             time: read(SRF + 0xA4),
         };
         write(SRF_DMA + 0x04, 0);
+        dcache(CacheOp::Invalidate, buf.0.as_ptr() as usize, buf.0.len());
         Some(info)
+    }
+
+    /// End a transmission or reception that did not finish: the engine's idle command (`0xA0200008` = `0xC`, as
+    /// `0x3000A8D8`) and the DMA off.
+    pub fn abort(&self) {
+        write(SRF + 0x08, 0xC);
+        write(SRF_DMA + 0x04, 0);
     }
 
     /// Stop the engine and the DMA, and switch the radio clock off (the vendor's PHY stop `0x130125C0`).

@@ -1036,6 +1036,76 @@ decompiler merges repeated writes to one register, so it was not used for the or
 - Deliberate differences: bounded waits where the vendor waits for ever (synthesizer repeats, the I/Q measurement), and
   `set_address` writes the base address and the pipe mask outright instead of the vendor's separate steps.
 
+**The keyboard's radio start (emulated, 2026-11-14 afternoon).** fw 1.13 runs the same SmartRF start as the dongle
+(the same register sequence), twice: at boot at 2 Mbit/s, and at 4 Mbit/s when it enters 2.4 GHz mode, both on
+channel 24 in the transmit direction (`0xB4060004` bit 10 clear, `0xA020000C` = `0x20`). The differences from the dongle:
+- the early step writes `0xB4030050` with (8, 8) (the call at `0x30002654`) instead of (1, 2);
+- the receive timeout is `0xA0200074` = `0xC800` (200 µs, `0x13031ABC`);
+- the output power comes from its own table at `0x13046A8C` (function `0x1301B1DE`): 24 rows of 6 bytes, each with the
+  dBm, a word for `0xB0700028` bits 16:12 and the code for `0xB403004C` bits 21:12. At +9 dBm (field 19, code 15) it
+  writes `0xB0700028` = `((old & 0xFFFE0FFF) | 19 << 12) & 0xF0FFFFFF | 0x04100000` (`0x04113000` from 0 in the
+  emulator). What the register controls is unknown (hypothesis: the PA supply). There is no `0xB070002C` write;
+- at boot, when AON `0xB071002C` bit 29 is set, the keyboard also sets `0xB06000C0` = `0xF12000A1`. This is not ported:
+  the PHY start rewrites the register.
+
+Confirmed by `tools/compare-radio.py keyboard`: both of M3 0.7's starts equal the vendor's write for write (92 040
+writes each, `0xB0700028` included).
+
+**The keyboard's pairing record** (confirmed: the 2026-11-13 dump `work/xloader/flash-1.bin`): `/srf/pair_info` is in
+the vendor's KV store (EasyFlash `KV40`, `0xEE000`–`0xF0000`, two 4 KiB sectors; the record is at `0xEE07F`). It holds
+the same 20 bytes as the dongle's: magic `0xF180D485`, keyboard `0xF810E6BE`, dongle `0xED31AC4A`, generator
+`0xAFA0CFA9`, check `0xBA81855D`. The KV format:
+- a sector header of 16 bytes (`EF40` at +4);
+- the records follow it unaligned, each with a 24-byte header: the status byte at +0 (`0xBF` written, `0xEF` deleted,
+  `0xFF` unused, i.e. the end of the sector), `KV40` at +4, the `u32` total length at +8, a `u32` CRC at +12, the `u8`
+  name length at +16 (plus 3 pad bytes), the `u32` value length at +20; then the name and the value.
+- In the dump, sector 0 holds `boot_times` (`0xBF`), `/srf/pair_info` (`0xBF`) and three `Switch_Mode` records: two
+  deleted (`0xEF`) and the newest written (`0xBF`).
+
+**Our device role, emulated (M3 0.7, 2026-11-14).** `firmware/src/srf.rs` (`srf::Device`, polled from M3's loop) with
+the keyboard's values in `firmware/src/radio.rs` (`Board::Keyboard`). How it was tested: `tools/emu-vendor.py
+--srf-host`, with M3 0.7 in bank A of the keyboard dump and time scale 1 (1 µs per instruction). The model answers every
+transmission whatever the channel or timing, so this checks the protocol logic only. M3 ran at 24 MHz there, because the
+emulator refuses the 160 MHz switch.
+- **Design:**
+  - at most one exchange (about 0.3 ms of busy-waiting) per pass of the loop;
+  - connect requests 1 ms apart for 20 s, then it waits for a key press;
+  - connection events on a strict 100 ms grid of the engine's µs timer, starting 65 ms after the response time;
+  - reports go at once between events while the next event is at least 1 ms away (the vendor's bound: 171 µs);
+  - events that passed while the loop was elsewhere are hopped over and count as failed;
+  - an 8-entry report queue (when full, the newest entry is replaced);
+  - the receive buffer is 32-byte aligned. The data cache is cleaned before a transmission (`th.dcache.cpa`), cleaned
+    and invalidated before a reception (`cipa`), and invalidated after it (`ipa`).
+- **Start-up:** the self-test was poked at 1.0 M instructions, and the two starts took about 1.2 M instructions. M3 read
+  the pairing record from the KV store (prefix `0x5D`, base `0xAFA0CFA9`). The model answered the first connect
+  request at instruction 2 228 315.
+- **Connected:** the first event came 65 ms after the response. Hopping from index 0 went 16, 68, 44, 16, 44, 44, 16,
+  68, …, the same as the vendor's emulated sequence. Keep-alives were `52` with PIDs 0–3.
+- **Before the dongle went deaf at 3.8 s:**
+  - 16 events were answered and none failed;
+  - 14 test reports were answered between events (on the last event's channel), none at events;
+  - from queueing to the answer took 663 µs on average, 400 µs of which are the model's fixed delays;
+  - event packets went out 0.7–2.2 ms after their grid time (one emulated loop pass at 24 MHz). This is not
+    representative of the keyboard.
+- **Dongle deaf from 3.8 s to 6.3 s:** each event was retried 20 times. After 16 failed events the link was lost, and
+  M3 sent connect requests on channel 4, about 1.94 ms apart in emulation. The first request after the dongle came back
+  connected, and 12 more events followed by 8 M instructions.
+- The probe's `compare-radio.py dongle` comparison is still equal. The probe's emulated host-role latency rose to a
+  mean of 231 µs and a maximum of 239 µs (was 181/187; hypothesis: the added cache instructions run in the emulator's
+  instruction helper).
+- **Sizes and hashes:** M3 0.7 is 60 938 bytes in SRAM plus 10 104 bytes of `.xip`, ABIN image SHA-256
+  `da97d826…1923`; the probe is 62 264 of 62 512 bytes, SHA-256 `4c81e34e…16cf`.
+- **Untested on silicon:**
+  - the answer turnaround (we start the reception in software, right after our packet);
+  - the `cpa`/`cipa` encodings (only `ipa` is proven, by `flash.rs`);
+  - the polling loop's jitter under USB load at 160 MHz.
+- **Known limits:**
+  - `radio on` blocks the loop for both calibrations (about 50 ms each on the dongle);
+  - the channel map is fixed;
+  - host data (LED state, a disconnect request) is only recorded;
+  - there are no media keys over the radio and no pairing (the vendor's KV record is needed);
+  - the build's test forces GINTSTS to 0, so USB activity is not exercised together with the radio.
+
 **Probe 0.3 on the dongle (2026-11-14 12:37, approved; RAM only, no flash write).** Entered through
 `sudo tools/vendor-loader.py --dongle`, run with `tools/xloader.py run work/fwbuild/ctrl87-probe.bin` (SHA-256
 `357b7021…6b85`), then `tools/c87-console.py --serial probe efuse "radio regs" "radio cal" "radio regs" "radio off"`;
