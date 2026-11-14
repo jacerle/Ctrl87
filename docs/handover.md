@@ -1,11 +1,11 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14 12:35 (**M4 0.4 runs on the keyboard**: RMK's own storage keeps Vial settings across a restart;
+Last updated 2026-11-14 12:40 (**M4 0.4 runs on the keyboard**: RMK's own storage keeps Vial settings across a restart;
 XIP costs about 3 % of the polling loop; the radio analysed statically; **the 2.4 GHz dongle's flash read through the ROM
 loader** after its vendor `0xF0` command, 256 KiB, backed up; a replug leaves the loader; **our RAM probe ran on the
 dongle from SRAM** through the loader, without a flash write; **probe 0.3 reproduces the vendor's whole SmartRF start**,
-equal write for write in the emulator, and has a receiver; the keyboard's first 2.4 GHz packet was captured in the
-emulator). This is a snapshot for picking the work up
+equal write for write in the emulator, **and ran it on the dongle's silicon without a timeout**; the keyboard's first
+2.4 GHz packet was captured in the emulator). This is a snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
 
@@ -130,12 +130,12 @@ crate is not recompiled from scratch (then the storage is reset to the defaults;
              dongle's pipe 0 (channel 4, `0xF5D7F4F2`/`0x5D`).
 
            **Next steps, in order:**
-           1. **On the dongle, with approval** (as at 10:43: `sudo tools/vendor-loader.py --dongle`,
-              `tools/xloader.py run work/fwbuild/ctrl87-probe.bin`, then a replug): run probe 0.3 and
-              `tools/c87-console.py --serial probe efuse "radio regs" "radio cal" "radio regs" "radio off"`.
-              It gives real synthesizer values (they should rise smoothly over channels 0–80, with few timeouts),
-              the AON word `0xB07100CC`, and the dongle's eFuse: is the second `pair_info` word (`0xED31AC4A`) the
-              dongle's own address (FNV-1a over eFuse bytes 5–12, sign-extended bytes)?
+           1. **Done 12:37 on the dongle, with approval** ([analysis-log.md](analysis-log.md),
+              [hardware.md](hardware.md#smartrf-on-the-dongle-bring-up-phy-and-addressing-fw-0x0102-2026-11-14)):
+              probe 0.3 ran the whole SmartRF start on real silicon in 209 ms without a timeout; the synthesizer
+              values fall smoothly from 67 (channel 0) to 49 (channel 80); AON `0xB07100CC` = 2; **`pair_info`'s second
+              word `0xED31AC4A` is the dongle's own address** (FNV-1a over its eFuse); `0x3130382A` is what an
+              unclocked block reads. A replug brought the vendor firmware back.
            2. **Offline:** decode the 20-byte packet and the acknowledgement from the keyboard's
               `srf_link_layer_device.c` code and the dongle's RX handling (`0x30009EA4`, event 7); then emulate an
               acknowledgement in `tools/emu-vendor.py` to follow the connection (and the hopping) further.

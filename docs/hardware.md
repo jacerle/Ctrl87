@@ -793,6 +793,8 @@ first output, `0xAFA0CFA9`, is stored as a context field.
 - The dongle's current record: `85 D4 80 F1` `BE E6 10 F8` `4A AC 31 ED` `A9 CF A0 AF` `5D 85 81 BA`.
 - The first word is **the keyboard's address** (`0xF810E6BE`, FNV-1a over the keyboard's eFuse bytes 5–12 with
   sign-extended bytes, below; confirmed by emulation with the keyboard's eFuse).
+- The second word is **the dongle's own address** (`0xED31AC4A`, from the dongle's eFuse; confirmed 2026-11-14 12:37 by
+  probe 0.3, see below).
 - The third word is the generator's first output (`0xAFA0CFA9`, confirmed by computation).
 - The first and fourth words differ between the older and newer records, so they are set by the pairing exchange
   (the keyboard was re-paired; hypothesis).
@@ -832,6 +834,42 @@ decompiler merges repeated writes to one register, so it was not used for the or
   direction bits.
 - Deliberate differences: bounded waits where the vendor waits for ever (synthesizer repeats, the I/Q measurement), and
   `set_address` writes the base address and the pipe mask outright instead of the vendor's separate steps.
+
+**Probe 0.3 on the dongle (2026-11-14 12:37, approved; RAM only, no flash write).** Entered through
+`sudo tools/vendor-loader.py --dongle`, run with `tools/xloader.py run work/fwbuild/ctrl87-probe.bin` (SHA-256
+`357b7021…6b85`), then `tools/c87-console.py --serial probe efuse "radio regs" "radio cal" "radio regs" "radio off"`;
+a replug brought the vendor firmware back. Results (confirmed on silicon):
+- **The dongle's eFuse:** `12 83 60 D1 0D 6A C2 76 8F 2C AE 33 8B 28 B2 77 2D 8C 8E BA 84 6A 70 60 8E 80 80 B0 00 01 8B
+  7F` (byte 1 = `0x83`, a valid chip ID). FNV-1a over bytes 5–12 with sign-extended bytes gives `0xED31AC4A`, **the second
+  word of `pair_info`**. So `pair_info` holds the keyboard's address (`0xF810E6BE`), then the dongle's own
+  (`0xED31AC4A`), the generator's first output, and the word whose low byte is pipe 0's prefix. (Without sign extension
+  it would be `0x126DD84A`.)
+- **AON `0xB07100CC` = 2:** bit 0 is clear, so the dongle takes the I/Q search for settings 3 and 4 and the
+  "bit 0 clear" constant set at 4 Mbit/s, the path the port follows.
+- **The whole start ran without a timeout:** `radio cal` (4 Mbit/s, receive direction, channel 24) took 209 ms;
+  synthesizer 0 timeouts, 0 repeats, 0 given up; I/Q 0 timeouts. The bounded waits that the emulator needed are
+  therefore not hit on real silicon.
+- **Synthesizer calibration values** (`0xB40400A0` bits 10:4) fall smoothly from 67 at channel 0 to 49 at channel 80,
+  by one step every two to four channels:
+  `67 67 67 66 66 66 66 66 65 65 65 65 64 64 64 64 | 62 62 62 62 62 61 61 61 60 60 60 60 60 60 59 59 | 59 58 58 58 58
+  58 58 57 57 57 56 56 56 56 56 56 | 55 55 55 54 54 54 54 54 54 53 53 53 53 53 52 52 | 52 52 52 51 51 51 51 50 50 50
+  50 50 49 49 49 49 | 49` (channels 0–15, 16–31, …, 80).
+- **The channel register loads the calibration value:** with channel 24 set (`0xA0200134` = `0x9F18`), `0xB4040290`
+  reads `0x4BC`; bits 6:0 = 60, the value calibrated for channel 24.
+- After the start the engine reads `0xA0200020` = `0x02000018` (4 Mbit/s), `0xA020000C` = `0x120`, `0xA0200058` =
+  `0x555555`, `0xA0200068` = `0x05030501`, `0xA020018C` = `0x30000`, and `0xB4060004` = `0x420` (bit 10, the receive
+  direction), as written.
+- The I/Q results: settings 0–2 each give 16 word pairs between `0x61` and `0x89`; settings 3 and 4 settle at about
+  `0x73`/`0x6B`. The final words are in `0xB40400DC`–`0xB404010C`.
+- **`0x3130382A` is the value of an unclocked block** (confirmed): with the radio clock off (`0xB06000C0` = `0xFF`,
+  `0xB0600104` = 0), every word of `0xB4030000`, `0xB4040000` and `0xB4060000` reads `0x3130382A`; with it on
+  (`0xFB6000A3`, 1) they read real values. The SmartRF engine `0xA0200000` and its DMA `0xA0208000` read 0 when the clock
+  is off, so they are not behind this clock. The keyboard's `0xB4000000` (BLE) reading is therefore an unclocked block,
+  and `0xB06000C0` is a candidate for its clock too (hypothesis).
+- With the clock on, `0xB4030000` and `0xB4030004`, which the start does not write, read `0x65D26579` and `0x826E0264`
+  (an ID or version, hypothesis); `0xB4030008` reads `0xC3FF0201` (the start only sets bit 0). `0xB403012C` reads
+  `0x42132211`, the value written for AON bit 0 clear (`0x42102211 | 3 << 16`, low nibble = the last I/Q setting).
+- `radio off` set `0xB06000C0` = `0xFF` and `0xB0600104` = 0 again.
 
 ## Key combinations (printed quick-start card)
 

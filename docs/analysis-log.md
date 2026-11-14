@@ -1279,6 +1279,29 @@ Findings ([hardware.md](hardware.md#smartrf-on-the-dongle-bring-up-phy-and-addre
   - an emulated acknowledgement, to follow the connection further;
   - on hardware, with approval: probe 0.3 as a receiver while the keyboard runs vendor firmware.
 
+## 2026-11-14 12:36–12:38 – probe 0.3 on the dongle: eFuse, the radio start on silicon
+
+Approved by the user. The dongle only; nothing was written to its flash, and the keyboard was not touched.
+- 12:37:19 `sudo tools/vendor-loader.py --dongle` (run by the user): `a700:0002`.
+- 12:37:25 `tools/xloader.py run work/fwbuild/ctrl87-probe.bin` (SHA-256 `357b7021…6b85`, probe 0.3 as committed in
+  `39ab08f`): stage 1 ran it; `1209:0001` serial `probe` enumerated.
+- `tools/c87-console.py --serial probe efuse "radio regs" "radio cal" "radio regs" "radio off"` (output in
+  `work/probe-dongle-0.3-1237.txt`, git-ignored).
+- 12:37:52 replug: the dongle came back as `36b0:2002` with the vendor firmware.
+
+Findings ([hardware.md](hardware.md#smartrf-on-the-dongle-bring-up-phy-and-addressing-fw-0x0102-2026-11-14)):
+- **`pair_info`'s second word `0xED31AC4A` is the dongle's own address** (confirmed: FNV-1a with sign-extended bytes
+  over the dongle's eFuse bytes 5–12, read on the dongle). The record is: magic, keyboard address, dongle address,
+  generator output, a word whose low byte is pipe 0's prefix.
+- AON `0xB07100CC` = 2 (bit 0 clear), the path the port takes.
+- The whole SmartRF start (4 Mbit/s, receive, channel 24) ran in 209 ms without a single timeout or repeat. The
+  synthesizer values fall smoothly from 67 (channel 0) to 49 (channel 80).
+- Setting the channel loads its calibration value into `0xB4040290` bits 6:0 (confirmed: 60 for channel 24).
+- **`0x3130382A` is what an unclocked block reads** (confirmed): the RF blocks `0xB4030000`/`0xB4040000`/`0xB4060000`
+  read it with the radio clock off and real values with it on. The SmartRF engine reads 0 instead, so it is clocked
+  separately. This supports the reading of the keyboard's BLE block (2026-11-14 08:32) as unclocked.
+- Next: decode the 20-byte packet and the acknowledgement offline (step 2 of the handover plan).
+
 ## Open questions
 
 Highest priority first:
@@ -1320,4 +1343,6 @@ Highest priority first:
    dongle through the loader without a flash write; its mask ROM equals the keyboard's. Open: why the ROM's USB works
    with pinmux 0 on pins 22/23 and PHY `0x88`; the dongle's radio bring-up from RAM. Since the late morning: the RF init, the radio
    clock and the SmartRF addressing are decoded, and the pairing base address is `0xF5D7F4F2`, the same on every device.
-   Open: the packet format, hopping, the pairing exchange, and which `pair_info` words are whose address.
+   Open: the packet format, hopping, the pairing exchange. Answered at 12:37 (probe 0.3 on the dongle): `pair_info`
+   holds the keyboard's address, then the dongle's own (`0xED31AC4A`, from its eFuse); the radio start runs on the
+   dongle's silicon without timeouts.
