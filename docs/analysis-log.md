@@ -990,13 +990,50 @@ Offline only. The work covered the web driver's dongle module and the dongle ima
   SRAM top, peripheral map, boot contract and boot-mode register.
 - **Correction:** the plugged-in dongle reports `bcdDevice 0x0102`, while 1.05's descriptor has `0x0105` and another product
   string. So it does not run 1.05, but probably 1.02. The handler addresses above are for 1.05.
-- **Proposed first experiment** (not done; needs the user's approval):
+- **Proposed first experiment** (done at 09:18–09:24 with the user's approval; see the next entry):
   1. Send `0xF0` on interface 1.
   2. Run `tools/xloader.py probe`.
   3. Run `dump 0 0x40000` twice.
   4. Unplug and replug the dongle.
 
-  No writes. `tools/vendor-loader.py --dongle` is being added for step 1.
+  No writes. `tools/vendor-loader.py --dongle` was added for step 1.
+
+## 2026-11-14 (09:18–09:24) – on the dongle: ROM loader entry, probe and two dumps
+
+Approved by the user, who ran the commands. Keyboard on our firmware (no radio); dongle in a direct port (bus 3, port 2).
+Nothing was written. Times from the kernel log and `work/xloader/20261114-09*.txt`. Details in
+[hardware.md](hardware.md#dongle-flash-and-installed-firmware-dump-2026-11-14) and [safety.md](safety.md#24-ghz-dongle-read-path-verified-2026-11-14-no-write-tested).
+
+- **09:18:14, `sudo tools/vendor-loader.py --dongle`:** it printed the input report
+  `80 d0 00 00 18 00 00 55 01 b0 36 20 02 00 ef be ad de …` (32 bytes, the rest `ef be ad de` repeated). So the handler's
+  one-byte `0x80` goes out as a full 32-byte report with stale buffer content behind it; it looks like an earlier `AA D0`
+  reply with byte 0 overwritten (VID/PID bytes `b0 36 20 02` at 9–12, then `0xDEADBEEF` fill; hypothesis). The kernel log
+  shows `a700:0002` "X-Loader" in the same second. **The installed firmware (`0x0102`) has the `0xF0` handler too.**
+- **09:18:41, `probe`:** `INFO` `01 00 ff ff`, `ID` `Sagitta` (as on the keyboard).
+- **09:19:00, `dump` in the same ROM session:** 20 `HELLO`s without `HI` ("no HI from the ROM"). The ROM answers only one
+  session per start, so a replug was needed.
+- **09:19:48 replug:** back as `36b0:2002` `0x0102` at 09:19:53, not the loader. **Boot mode 3 does not survive power loss**
+  on the bus-powered dongle: a replug is a safe exit, and no write is needed.
+- **09:20:31 `0xF0` again, 09:20:44 `dump 0 0x40000`** → `work/xloader/dongle-flash-1.bin`: CRC-32 `0xB0727148`, SHA-256
+  `8d46244ebed4b58ae8141a61711eca58363d5cd4cb0dbcbb998eef20dbebb6cf`, stage 1 version `02 00 00 00`, about 0.1 s.
+- **09:22:32 replug** (back as `36b0:2002` at 09:22:37), **09:22:54 `0xF0`, 09:23:34 `dump 0 0x80000`** →
+  `work/xloader/dongle-flash-2-512k.bin` (CRC-32 `0x80B99A05`, SHA-256 `b5bf29a8…9a8c`). The first 256 KiB are identical to
+  dump 1. Every 8 KiB block above `0x40000` equals the KV block `0x3E000`–`0x40000`: not a mirror of offset 0, not erased.
+  So **the flash is 256 KiB**, and a read past the end returns the last 8 KiB block again (stage 2 or the chip; hypothesis).
+- **09:24:09 final replug:** back as `36b0:2002` `0x0102`, `wireless 2.4G Dongle`, three HID interfaces bound to `usbhid`,
+  no `a700:0002`.
+- **Dump content** (`tools/abin.py select`, a sector scan and string search):
+  - `BINH` at `0x0`; `BENV` at `0x1000`, CRC valid, bank A `0x2000`, bank B `0x20000`.
+  - Bank A: valid `ABIN`, boots. Build time `0x6A31015E` (2026-06-16 07:55:10 UTC), payload `0x11D0C`, `bin_boot_ver`
+    `0x0A31015E`, copy length `0x86C0`, field `0x34` `0x00100005`; strings `apps/RDM8312G4/…` (no `_C87`), `Dongle Ver:
+    1.0.0`, `Jun 16 2026`, `wireless 2.4G Dongle`; device descriptor at `0x9AC8` with `bcdDevice` `0x0102`.
+  - Bank B: no `ABIN` header, invalid. `0x14000`–`0x26288` holds the remnant of NationalChip's factory test firmware
+    (`bbt_boot_tool`, `GOLDEN_RF_*`, `PMU_*_TEST`, `FLASH_TEST`, the chip list `GX8310B3`, `GX8312A3`/`B3`/`G`,
+    `GX8313…`, `GX8315…`, `@@@Sagitta:` messages). **So Sagitta is the GX831x family** (confirmed by strings); that the
+    keyboard's `RDM8312B4` is a GX8312B and the dongle's `RDM8312G4` a GX8312G is a hypothesis.
+  - `0x27000`–`0x3E000` erased. The KV store `0x3E000`–`0x40000` holds `boot_times` and four `/srf/pair_info` records:
+    **the pairing lives in the KV area that the vendor OTA erases** (confirmed).
+- Both dumps are copied to `~/Documents/ctrl87-backup/` (SHA-256 in its `SHA256SUMS`).
 
 ## Open questions
 
@@ -1018,7 +1055,8 @@ Highest priority first:
 4. **USB:** the meaning of `0xB220000C` = `0x47` and of GCCFG bit 23 on this core; the FIFO RAM size (`GHWCFG3`).
 5. **Peripherals:** the per-key LED data format on the IODMA stream, the display interface (maybe the same LED stream), the
    UARTs (clock IDs 8/9?) and their pads, the blocks at `0xB0C00000` and `0xB5000000`.
-6. **Chip identity:** the exact NationalChip part. Read the package marking.
+6. **Chip identity:** the exact NationalChip part. The family is Sagitta = GX831x (confirmed 2026-11-14, strings in the dongle's
+   flash); GX8312B for the keyboard is a hypothesis. Read the package marking.
 7. **Wishlist-driven hardware questions** (see [wishlist.md](wishlist.md)):
    - Charger IC (is `U5` `LP5314` the charger?). Can the SoC enable or disable charging, and read a charge-status pin?
    - Battery voltage sensing: which ADC channel, and the divider ratio. Is the NTC (`N` pin) wired to the SoC or only to the charger?
@@ -1030,6 +1068,7 @@ Highest priority first:
      core with the vendor's controller in the image; SmartRF is a BLE-like link of NationalChip's own. Next: the
      RivieraWaves version registers (`0xB4000004`, `0xB4000804`; unclocked they read a constant `0x3130382A`, so first
      find the block's clock ID) and the RF set-up sequence.)
-8. **Dongle:** does the installed firmware (probably 1.02) have the `0xF0` loader command too? Does its ROM enumerate as
-   `a700:0002` "Sagitta"? Which flash part and size does it have, which bank is active, and does a replug clear boot mode 3?
-   Is `/srf/pair_info` in the KV store at `0x3E000`? All of these wait for the dump experiment above.
+8. **Dongle:** answered on 2026-11-14: the installed firmware (`0x0102`, bank A) has the `0xF0` command; its ROM is
+   `a700:0002` "Sagitta"; the flash is 256 KiB; a replug clears boot mode 3; `/srf/pair_info` is in the KV store at
+   `0x3E000`. Open: the flash part (JEDEC ID); whether stage 2's write path (unlock, erase, program) works on it; the read
+   past the end (stage 2 or chip); the installed firmware compared with 1.05.

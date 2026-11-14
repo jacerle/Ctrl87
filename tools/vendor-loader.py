@@ -9,8 +9,9 @@ Sends the vendor's OTA command 0xF0 ("upgrade preparation") as an output report 
 - keyboard: a 64-byte report on EP 8 OUT. The vendor handler 0x1302739A (fw 1.13) answers with a 1-byte input report
   0x80, waits 10 ms, writes 3 to the boot-mode register 0xB0700008 and resets the chip.
 - dongle: a 32-byte report on EP 8 OUT (usage page 0xFF60). In the dongle image 1.05 the handler 0x1300E8B4 does the
-  same (input report 0x80, 10 ms, 3 -> 0xB0700008, CSR 0x7E1 bits 1:0 = 10). The dongle seen so far reports bcdDevice
-  0x0102, i.e. older firmware than the analysed 1.05, so this path is unverified there (work/out/dongle-static-report.md).
+  same (input report 0x80, 10 ms, 3 -> 0xB0700008, CSR 0x7E1 bits 1:0 = 10). Tested on 2026-11-14 on the installed
+  firmware (bcdDevice 0x0102): the reply is a full 32-byte input report starting 0x80 (the other bytes are stale buffer
+  content), and a700:0002 appears within a second.
 The ROM then starts its USB loader (a700:0002). See docs/hardware.md, "Reset and boot mode". This changes the device's
 state: run it only with approval (docs/safety.md).
 
@@ -18,7 +19,8 @@ The tool refuses unless exactly one hidraw node matches the target's VID:PID and
 exactly the expected one, and no a700:0002 is present yet (so the wait below cannot see an older loader).
 
 The boot mode stays 3 until a stage-2 `download` (tools/xloader.py write/restore) clears it, so every reset ends in the
-loader until something has been written; the bus-powered dongle probably also leaves it when unplugged (unverified).
+loader until something has been written. A power loss clears it too: the bus-powered dongle leaves the loader when it is
+unplugged and replugged (tested 2026-11-14).
 Needs root (the hidraw nodes are root-only on this host).
 """
 import argparse

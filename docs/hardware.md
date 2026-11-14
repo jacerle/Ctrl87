@@ -29,7 +29,9 @@ the keyboard running our firmware, so the radio link was idle.
 - VID `0x36B0`, PID `0x2002`, `bcdDevice` `0x0102`, manufacturer `RDMCTMZT`, product `wireless 2.4G Dongle`, serial
   `199712170414` (the same serial string as the keyboard's vendor firmware). The image 1.05 has a static device descriptor
   with `bcdDevice` `0x0105` (file offset `0x7F68`) and the product string `Ctrl 87 2.4G` (confirmed). So `bcdDevice` *is*
-  the firmware version, as on the keyboard, and this dongle runs an older firmware than 1.05, probably 1.02 (hypothesis).
+  the firmware version, as on the keyboard, and this dongle runs an older firmware than 1.05 (confirmed by the flash dump:
+  the installed image's descriptor has `bcdDevice` `0x0102`, see
+  [Dongle flash and installed firmware](#dongle-flash-and-installed-firmware-dump-2026-11-14)).
 - **High speed** (480 Mbit/s), `bDeviceClass` `0xEF/0x02/0x01` (IAD class codes, although there is no IAD), bus powered,
   remote wake-up, 100 mA, one configuration.
 - Three HID interfaces, each with one interrupt IN and one interrupt OUT endpoint, all at `bInterval` 1 (125 µs, 8 kHz):
@@ -40,9 +42,9 @@ the keyboard running our firmware, so the radio link was idle.
   | 1 | HID (`03/00/00`) | IN `0x82`, OUT `0x08`, 32 bytes | 34 bytes | Usage page `0xFF60`, usage `0x61`; 32-byte input (usage `0x62`) and output (usage `0x63`). These are the usage page and usages of QMK's raw HID (used by VIA). |
   | 2 | HID boot mouse (`03/01/02`) | IN `0x83`, OUT `0x09`, 64 bytes | 211 bytes | Report IDs: `2` mouse (8 buttons, X/Y, wheel, AC Pan, 8 bits each); `3` system control (16-bit usage); `4` consumer control (16-bit usage up to `0x2A0`); `6` NKRO keyboard (modifiers + a 240-bit bitmap for usages `0x00`–`0xEF`, LED output); `0x3F` vendor page `0xFF00` usage 1, 63-byte input and output. |
 
-- The endpoint numbers follow the same one-way pattern as the keyboard's DWC2 core (IN 1–3, OUT 7–9), which suggests the same
-  USB IP, and so probably a Sagitta-family chip in the dongle as well (hypothesis; more evidence in
-  [Dongle firmware](#dongle-firmware-static-analysis-of-image-105-2026-11-14)).
+- The endpoint numbers follow the same one-way pattern as the keyboard's DWC2 core (IN 1–3, OUT 7–9), which suggested the same
+  USB IP. Confirmed since: the dongle's mask ROM answers `ID` with `Sagitta`
+  ([Dongle flash and installed firmware](#dongle-flash-and-installed-firmware-dump-2026-11-14)).
 - Linux binds `usbhid` to all three interfaces. The hidraw nodes are root-only on this host (no udev rule).
 - **The web driver's channel to the dongle is interface 1** (`0xFF60`/`0x61`), with report ID `0` and 32-byte reports
   (confirmed, driver: its device list keeps `0xFF60`/`0x61` collections, and dongle PIDs use 33-byte writes including the
@@ -54,8 +56,8 @@ the keyboard running our firmware, so the radio link was idle.
 
 ### Dongle firmware (static analysis of image 1.05, 2026-11-14)
 
-Ghidra project `work/ghidra-dongle`. All addresses are for 1.05; the installed (older) firmware was not read. Nothing was sent
-to the dongle.
+Ghidra project `work/ghidra-dongle`. All addresses are for 1.05; the installed firmware (`0x0102`) is in the flash dump of
+2026-11-14 ([below](#dongle-flash-and-installed-firmware-dump-2026-11-14)) but has not been analysed yet.
 
 **Image layout (confirmed):**
 - The whole file sits in flash bank A, at flash offset `0x2000` (XIP `0x13002000`), as on the keyboard.
@@ -66,14 +68,14 @@ to the dongle.
 
 | Flash offset | Content | Status |
 |---|---|---|
-| `0x00000`–`0x02000` | Boot area (`BINH`/`BENV` as on the keyboard); the app never reads it | Hypothesis (that bank A starts at `0x2000` is confirmed) |
+| `0x00000`–`0x02000` | Boot area (`BINH`/`BENV` as on the keyboard); the app never reads it | Confirmed by the dump |
 | `0x02000`–`0x20000` | Bank A, `0x1E000` bytes | Confirmed (backup-bank logic, the remap code at `0x300046A8`) |
 | `0x20000`–`0x3E000` | Bank B, `0x1E000` bytes | Confirmed |
 | `0x3E000`–`0x40000` | Key-value store, 8 KiB (pairing, probably) | Confirmed (the KV functions refuse other addresses) |
 
 - **Flash size:** the app assumes 256 KiB (it clamps lengths to `0x40000`). The flash driver's part table is the SDK's
-  generic one, so the actual part is unknown; a 256 KiB part such as the P25Q21U is likely (hypothesis).
-- Which bank the installed firmware runs from is unknown.
+  generic one, so the part is not derivable from the image. The dump confirmed 256 KiB; the JEDEC ID is still unknown.
+- The installed firmware runs from bank A (dump).
 - The vendor OTA into the other bank is described in [update-protocol.md](update-protocol.md#dongle-iap-the-24-ghz-dongle-0x36b00x2002).
 
 **Interface-1 OUT dispatch** (`0x1300E8B4`, confirmed), by the first byte of the 32-byte report:
@@ -88,13 +90,15 @@ to the dongle.
 | Anything else, including other `AA xx` | Forwarded **to the keyboard over 2.4 GHz** while the link is up. Without a link the dongle answers itself. |
 
 The `F0` handler does the following:
-1. Sends a 1-byte input report `0x80`.
+1. Sends an input report starting `0x80` (the code sets one byte; on the wire it is a full 32-byte report whose other bytes
+   are stale buffer content, observed 2026-11-14).
 2. Waits about 10 ms and disables interrupts.
 3. Runs the shutdown hooks and cleans the D-cache.
 4. **Writes 3 to `0xB0700008` and sets CSR `0x7E1` bits 1:0 to `10`**, then spins.
 
 This is the same sequence as the keyboard's `0xF0` handler (`0x130273F8`, see [Reset and boot mode](#reset-and-boot-mode-fw-113-2026-11-13-night)).
-It is the dongle's only store to `0xB0700008`. Whether the mask ROM then enumerates as `a700:0002` has not been tested.
+It is the dongle's only store to `0xB0700008`. **Tested on the installed firmware (`0x0102`) on 2026-11-14:** it has the
+handler too, and the ROM enumerates as `a700:0002` ([below](#dongle-flash-and-installed-firmware-dump-2026-11-14)).
 
 The other interfaces:
 - Interface 0: the OUT LED byte is sent to the keyboard over RF.
@@ -103,9 +107,10 @@ The other interfaces:
 - `F0`, `FF` and `F1` are consumed by the dongle and never reach the keyboard.
 
 **Chip identity:**
-- Strings (confirmed): `GX831x KBD-MS-USB-Dongle`, `platform/soc/gx831x/…`, `/SmartRF/GX83xx`, `apps/RDM8312G4_C87`.
+- Strings in 1.05 (confirmed): `GX831x KBD-MS-USB-Dongle`, `platform/soc/gx831x/…`, `/SmartRF/GX83xx`, `apps/RDM8312G4_C87`.
 - The image has no "Sagitta" string, no eFuse access and no chip-ID check (confirmed).
-- The same die as the keyboard's RDM8312B4 is a strong hypothesis. Evidence:
+- **The dongle's mask ROM answers `ID` with `Sagitta` and `INFO` with `01 00 FF FF`, as the keyboard's does** (confirmed
+  2026-11-14), so it is the keyboard's chip family. The static evidence pointed the same way:
   - "8312" appears in both project names;
   - the same single mask-ROM call (CRC-32 at `0x4AC0`);
   - the same SRAM top;
@@ -113,15 +118,49 @@ The other interfaces:
   - the same `ABIN`/`BINH` boot contract;
   - the same boot-mode register and reset sequence;
   - the same endpoint numbering.
-- "GX831x" would then be NationalChip's family name for the Sagitta keyboard SoC (hypothesis).
+- **Sagitta = GX831x** (confirmed by strings): the remnant of NationalChip's factory test firmware in the dongle's flash prints
+  `@@@Sagitta:` messages and lists the parts `GX8310B3`, `GX8312A3`/`B3`/`G`, `GX8313A3`/`B3`/`BA`, `GX8315A2`/`B2`/`G`.
+  That the keyboard's `RDM8312B4` is a GX8312B and the dongle's `RDM8312G4` a GX8312G is a hypothesis (from the names only).
+
+### Dongle flash and installed firmware (dump, 2026-11-14)
+
+Read through the ROM loader with the user's approval (procedure and logs in [analysis-log.md](analysis-log.md)). Two dumps:
+`0 0x40000` (SHA-256 `8d46244e…b6cf`) and `0 0x80000` (`b5bf29a8…9a8c`, its first 256 KiB identical to the first dump).
+
+- **Flash size: 256 KiB.** Above `0x40000`, every 8 KiB block of the second dump equals the KV block `0x3E000`–`0x40000`: not
+  a mirror of offset 0, not erased. So a read past the end returns the last 8 KiB block again (stage 2 or the chip; which one
+  is a hypothesis), and the part ends at `0x40000`.
+- **Content** (`tools/abin.py select`, and a scan for erased 4 KiB sectors):
+
+  | Flash offset | Content |
+  |---|---|
+  | `0x00000`–`0x01000` | `BINH` (bootloader) |
+  | `0x01000`–`0x02000` | `BENV`, CRC valid; bank A `0x2000`, bank B `0x20000` |
+  | `0x02000`–`0x13D4C` | Bank A: the installed firmware, valid `ABIN` (boots) |
+  | `0x13D4C`–`0x14000` | Erased |
+  | `0x14000`–`0x26288` | Remnant of NationalChip's factory test firmware (overlaps bank B, whose header is not `ABIN`, so bank B is invalid) |
+  | `0x27000`–`0x3E000` | Erased |
+  | `0x3E000`–`0x40000` | KV store: records `boot_times` and four `/srf/pair_info` |
+
+- **Installed firmware (bank A header):** build time `0x6A31015E` (2026-06-16 07:55:10 UTC), payload `0x11D0C` bytes,
+  `bin_boot_ver` `0x0A31015E` (not the `1` the OTA writes, so probably never updated by OTA; hypothesis), copy length
+  `0x86C0` (1.05: `0x8B80`), field `0x34` = `0x00100005` (as in 1.05). Strings: `apps/RDM8312G4/…` (1.05:
+  `apps/RDM8312G4_C87`), `Dongle Ver: 1.0.0`, built `Jun 16 2026`, product `wireless 2.4G Dongle`; its device descriptor
+  (flash `0x9AC8`) has `bcdDevice` `0x0102`.
+- **Factory test remnant:** strings such as `bbt_boot_tool`, `GOLDEN_RF_SUPERLINK_TX`, `GOLDEN_USBOTG_TEST`, `PMU_*_TEST`,
+  `FLASH_TEST`, the chip list above and `@@@Sagitta:` messages. That the factory tool erased only the sectors the app
+  needed, leaving the rest, is a hypothesis.
+- **The pairing lives in the KV store** (confirmed: `/srf/pair_info` records at `0x3E000`+), the area the vendor OTA erases.
 
 ## SoC
 
 - **Main SoC: `RDM8312B4` (confirmed by package marking, 2026-11-01).** QFN/LQFP with about 48 pins, reference
   `U2`, vendor logo "R" in a circle (the RDM solution house, rdmctmzt.com). Second line `N26MAY26`
   (lot/date code). This matches the firmware project path `apps/RDM8312B4_C87/...`.
-  - The part is branded by the vendor. The die underneath is **unknown**. The firmware strings `Apus NimBLE`,
-    `gx_nor_sync()` and `gxbb_transport_pool` point to a NationalChip (国芯) BLE SoC (hypothesis).
+  - The part is branded by the vendor. The die is NationalChip **Sagitta** (confirmed 2026-11-13: the boot ROM's `ID`
+    command), which NationalChip's own test firmware calls the **GX831x** family (confirmed 2026-11-14, strings in the
+    dongle's flash; see [Chip identity](#dongle-firmware-static-analysis-of-image-105-2026-11-14)). The exact part (GX8312B?)
+    is a hypothesis.
   - No public datasheet or SDK has been found for `RDM8312B4`.
 - **CPU core: T-Head XuanTie RV32, most likely E906/E907 (hypothesis, strong).** Evidence:
   - The reset code executes `0x0100000B`, the T-Head `th.icache.iall` encoding.
@@ -581,8 +620,9 @@ and in the BLE core block at `+0x800`: `RWBLECNTL`, `INTCNTL0`/`INTSTAT0`/`INTAC
   5–16. Those are the parameters of BLE's channel selection algorithm #1, so SmartRF looks like a BLE-style link layer
   with its own pairing (key-value item `/srf/pair_info`) and events (`SRF_EVENT_PAIR_START`, `…_CONNECTED`, …).
 - The dongle's strings name its chip "GX831x" ("GX831x KBD-MS-USB-Dongle") and its project `apps/RDM8312G4_C87`; it uses
-  the same peripheral bases as the keyboard (USB `0xB2000000`, pinmux, SPI flash `0xA1000000`, clocks), so it is
-  probably the same chip family. It has `srf_link_layer_host.c` where the keyboard has `srf_link_layer_device.c`.
+  the same peripheral bases as the keyboard (USB `0xB2000000`, pinmux, SPI flash `0xA1000000`, clocks). Its ROM identifies
+  as `Sagitta` (confirmed 2026-11-14), the keyboard's family. It has `srf_link_layer_host.c` where the keyboard has
+  `srf_link_layer_device.c`.
 
 **What this means for open firmware (assessment):**
 

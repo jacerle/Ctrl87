@@ -1,8 +1,8 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14 (**M4 0.4 runs on the keyboard**: RMK's own storage keeps Vial settings across a restart;
-XIP costs about 3 % of the polling loop; the radio analysed statically; the 2.4 GHz dongle's descriptors, its vendor update
-path and its `0xF0` route into the ROM loader, all static). This is a snapshot for picking the work up
+Last updated 2026-11-14 09:30 (**M4 0.4 runs on the keyboard**: RMK's own storage keeps Vial settings across a restart;
+XIP costs about 3 % of the polling loop; the radio analysed statically; **the 2.4 GHz dongle's flash read through the ROM
+loader** after its vendor `0xF0` command, 256 KiB, backed up; a replug leaves the loader). This is a snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
 
@@ -87,17 +87,22 @@ crate is not recompiled from scratch (then the storage is reset to the defaults;
    - check that the tap dance (`TD0` on J) behaves as configured, and try a macro and a combo;
    - **radio** ([hardware.md](hardware.md#radio-static-analysis-2026-11-14)): find the BLE block's clock ID in the
      vendor's BLE start-up, then read the version registers again; decode the RF set-up;
-   - **dongle** ([hardware.md](hardware.md#dongle-firmware-static-analysis-of-image-105-2026-11-14)). Static analysis of
-     dongle 1.05 says it can probably be flashed like the keyboard: interface 1 command `0xF0` reboots into the ROM USB
-     loader with the same sequence. Its flash layout is boot `0x0`, bank A `0x2000`, bank B `0x20000`, KV `0x3E000`,
-     probably 256 KiB. Caveat: the plugged-in dongle runs older firmware (`bcdDevice 0x0102`), not the analysed 1.05.
-     - Proposed first experiment, **read only; needs the user's approval**:
-       1. Keyboard not using the dongle; dongle in a direct port.
-       2. Send `0xF0` on interface 1 and wait for `a700:0002`. `tools/vendor-loader.py --dongle` is being added for this.
-       3. `tools/xloader.py probe`; continue only if `ID` = `Sagitta`.
-       4. `tools/xloader.py dump 0 0x40000 …` twice, and compare the dumps.
-       5. Unplug and replug (not `--reboot`), and check that `36b0:2002` comes back and still works.
-     - No writes. `xloader.py restore` assumes 1 MiB and must not be used on the dongle as is.
+   - **dongle: done 2026-11-14 09:18–09:24, read only, with approval** ([analysis-log.md](analysis-log.md),
+     [hardware.md](hardware.md#dongle-flash-and-installed-firmware-dump-2026-11-14),
+     [safety.md](safety.md#24-ghz-dongle-read-path-verified-2026-11-14-no-write-tested)):
+     - `sudo tools/vendor-loader.py --dongle` works on the installed firmware (`bcdDevice 0x0102`): reply `80 …` (a full
+       32-byte report), then `a700:0002` with `ID` `Sagitta`, `INFO` `01 00 ff ff`.
+     - The ROM answers one `HELLO` session per entry; a replug clears boot mode 3 (the dongle comes back as `36b0:2002`),
+       so no write is needed to leave.
+     - Flash 256 KiB, dumped (`work/xloader/dongle-flash-1.bin`, SHA-256 `8d46244e…b6cf`; copy in
+       `~/Documents/ctrl87-backup/`). Bank A holds the installed firmware (`Dongle Ver: 1.0.0`, built 2026-06-16), bank B
+       is invalid (a factory test firmware remnant, which also showed that Sagitta = GX831x), the pairing is in the KV store
+       at `0x3E000`.
+     - Next, each only with the user's approval: a write test on an erased sector, e.g. `0x30000` (`xloader.py write 0x30000
+       <4 KiB pattern> --flash-size 0x40000`, which reads back; replug, `0xF0` again, since the ROM takes one session per
+       entry; then `restore work/xloader/dongle-flash-1.bin --flash-size 0x40000`; replug and check that the dongle works).
+       Offline: import the installed firmware into Ghidra and diff it against 1.05 (handler addresses, SmartRF, the `AA D0`
+       reply).
    - Optional: retime the flash clock like the vendor (clock ID 6 on the PLL), which should make misses cheaper.
 1. **Checks under RMK (M4)** (typing, the Fn layer, Vial, remote wake-up, the Esc loader entry and the BIOS/UEFI
    set-up are done):

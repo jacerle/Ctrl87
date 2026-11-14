@@ -99,7 +99,8 @@ Option 1 does not help then. Only option 3 does.
 
 Our firmware's `loader` command writes 3 to `0xB0700008` and resets the chip, as the vendor's HID command `0xF0` does
 ([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night); both confirmed). The mask ROM then starts its USB loader. The register
-survives a soft reset, and per the `bootx` changelog probably also the `RST` button, until something clears it. **Stage 2
+survives a soft reset, and per the `bootx` changelog probably also the `RST` button, until something clears it. A power loss
+clears it (confirmed on the bus-powered dongle, 2026-11-14; untested on the keyboard, whose battery can keep the SoC running). **Stage 2
 clears it after every successful `download`.** If the loader was entered this way and nothing is written:
 
 - run a `tools/xloader.py write` or `restore` that actually writes. `restore` skips identical sectors, so when nothing
@@ -110,6 +111,29 @@ clears it after every successful `download`.** If the loader was entered this wa
 
 Use only the values the vendor uses: 3 (app) and 0 (stage 2). The ROM also knows 1, 2 and 10
 ([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)); 2 (UART only) would need the `JP1` UART pins to get out.
+
+## 2.4 GHz dongle: read path verified (2026-11-14), no write tested
+
+- **Entry:** `sudo tools/vendor-loader.py --dongle` sends the vendor's `0xF0` on interface 1 of `36b0:2002`; the installed
+  firmware (`bcdDevice 0x0102`) answers and the ROM loader `a700:0002` (`ID` `Sagitta`) enumerates within a second. Tested
+  three times on 2026-11-14 ([analysis-log.md](analysis-log.md)). This needs the vendor app to run: no `JP1`-style header
+  or `BOOT` pad is known on the dongle.
+- **Read:** `tools/xloader.py probe` and `dump` work as on the keyboard. The ROM answers only one `HELLO` session per entry:
+  after a `probe`, the next run gets no `HI` until the dongle is replugged and `0xF0` is sent again.
+- **Exit: unplug and replug.** The dongle is bus-powered, and the power loss clears boot mode 3: three times it came back as
+  `36b0:2002` `0x0102` with its three HID interfaces. No write is needed to leave, unlike on the keyboard. Do not use
+  `--reboot` for this (a soft reset keeps boot mode 3 on the keyboard; untested on the dongle).
+- **Backup:** the whole 256 KiB flash, `work/xloader/dongle-flash-1.bin` (SHA-256
+  `8d46244ebed4b58ae8141a61711eca58363d5cd4cb0dbcbb998eef20dbebb6cf`), and a 512 KiB read
+  `work/xloader/dongle-flash-2-512k.bin` whose first 256 KiB are identical. Copies with `SHA256SUMS` are in
+  `~/Documents/ctrl87-backup/`. Vendor code: never commit them. The backup includes the pairing (`/srf/pair_info` in the KV
+  store at `0x3E000`).
+- **Not tested on the dongle:** any `write` or `restore`. A restore would be
+  `tools/xloader.py restore work/xloader/dongle-flash-1.bin --flash-size 0x40000 [--range …]`; without `--flash-size` the
+  tool assumes the keyboard's 1 MiB and refuses the image. The flash part (JEDEC ID) is unknown, so whether stage 2's
+  write-protect unlock knows it is unknown too (for an unknown part it fails before erasing). Since only the vendor app's
+  `0xF0` leads into the loader, a write that leaves no bootable USB app (bank A, `BINH`, `BENV`) would make the dongle
+  unrecoverable without opening it. Test writes only in an erased, unused sector first (e.g. `0x30000`), with approval.
 
 ## Rules
 

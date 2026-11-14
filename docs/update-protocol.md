@@ -50,8 +50,9 @@ See [safety.md](safety.md).
 ## dongle-iap: the 2.4 GHz dongle (`0x36B0:0x2002`)
 
 Sources: the driver component `DongleFirmwareUpgradeModal` (in `index.js`) and the dongle image 1.05 (Ghidra project
-`work/ghidra-dongle`, addresses below are for 1.05). The plugged-in dongle runs an older firmware, probably 1.02 (see
-[hardware.md](hardware.md#24-ghz-dongle-usb-identity-confirmed-read-from-linux-sysfs-2026-11-14)).
+`work/ghidra-dongle`, addresses below are for 1.05). The plugged-in dongle runs an older firmware, `bcdDevice 0x0102`
+(`Dongle Ver: 1.0.0`, built 2026-06-16; confirmed by a flash dump, see
+[hardware.md](hardware.md#dongle-flash-and-installed-firmware-dump-2026-11-14)).
 
 **Selection and channel (confirmed, driver):**
 - The table entry `0x36B0_0x2002_0` (protocol "键盘8K", `upgradeVersion` `"0105"`) has no `iapBoot`. The driver picks the

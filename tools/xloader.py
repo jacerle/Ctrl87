@@ -22,7 +22,7 @@ ranges. Both modes read the range back afterwards and compare it.
 Usage:
   tools/xloader.py probe                          # ROM handshake, INFO and ID only; no upload
   tools/xloader.py dump 0 0x100000 flash.bin      # upload the loader, then read flash (keyboard: 1 MiB)
-  tools/xloader.py dump 0 0x40000 dongle.bin      # dongle: the app assumes 256 KiB (work/out/dongle-static-report.md)
+  tools/xloader.py dump 0 0x40000 dongle.bin      # dongle: 256 KiB (dumped 2026-11-14)
   tools/xloader.py write 0xD0000 data.bin         # erase + program, then read back and compare
   tools/xloader.py restore flash.bin              # rewrite only the 4 KiB sectors that differ, then verify
   tools/xloader.py restore flash.bin --range 0xD0000:0xD1000
@@ -31,12 +31,13 @@ Usage:
 write and restore refuse the boot area (0x0-0x2000: BINH and BENV) without --allow-boot-area,
 and ask for confirmation unless --yes is given. They assume the keyboard's 1 MiB flash unless --flash-size says
 otherwise; restore also refuses an image whose size differs from the flash size. On the dongle, pass
---flash-size 0x40000 (or whatever its dump shows): a write past the real end of a SPI NOR wraps around to offset 0.
-dump has no size limit of its own (reading past the end is harmless; it probably mirrors the start).
+--flash-size 0x40000: a write past the real end of a SPI NOR may wrap around to offset 0.
+dump has no size limit of its own. Reading past the end is harmless; on the dongle it returned the last 8 KiB block again.
 
 Afterwards, release BOOT and tap RST (keyboard) or unplug and replug (dongle), or use --reboot. If the loader was
 entered through boot mode 3 (our firmware's `loader` command, the vendor command 0xF0; docs/hardware.md) rather than
-BOOT, only a successful download clears the boot mode; after probe or dump alone, every reset returns to the loader.
+BOOT, only a successful download or a power loss clears the boot mode; after probe or dump alone, every reset returns to
+the loader. The bus-powered dongle loses power when unplugged (tested 2026-11-14). The ROM answers one session per entry.
 Every step is logged to work/xloader/<time>-<mode>.txt. Standard library only (Linux usbfs).
 """
 

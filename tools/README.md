@@ -240,7 +240,7 @@ tools/xloader.py dump 0 0x100000 work/xloader/flash.bin
 tools/xloader.py write 0xD0000 data.bin           # WRITES: erase + program, then read back and compare
 tools/xloader.py restore work/xloader/flash-1.bin # WRITES: only the 4 KiB sectors that differ, then verify
 tools/xloader.py restore work/xloader/flash-1.bin --range 0xD0000:0xD1000
-tools/xloader.py dump 0 0x40000 work/xloader/dongle-flash-1.bin    # dongle (256 KiB assumed)
+tools/xloader.py dump 0 0x40000 work/xloader/dongle-flash-1.bin    # dongle (256 KiB, dumped 2026-11-14)
 ```
 
 `--reboot` (with `write` or `restore`) sends stage 2's `reboot` at the end, so the chip resets without an `RST` tap. Together
@@ -261,18 +261,21 @@ is exactly fw 1.13's, asks for confirmation unless `--yes` is given, sends the 6
 
 With `--dongle` it targets the 2.4 GHz dongle (`36b0:2002`) instead. It requires its interface 1 descriptor (vendor page `0xFF60`
 with 32-byte reports, as read from sysfs on 2026-11-14), sends the 32-byte report `F0 00 …` (written as `00 F0 00×31`), prints
-the first input report within 0.5 s (the handler's `80`), and waits for `a700:0002` the same way. In the dongle image 1.05 this
-is handler `0x1300E8B4`, the same reset into boot mode 3 as the keyboard's. The dongle in use reports `bcdDevice 0x0102`, an
-older firmware, so this is **untested** (static analysis only: `work/out/dongle-static-report.md`). Both targets refuse unless
-exactly one hidraw node matches, and refuse if `a700:0002` is already present. The bus-powered dongle probably leaves boot mode 3
-when it is unplugged (unverified); otherwise a `download` clears it, as on the keyboard.
+the first input report within 0.5 s, and waits for `a700:0002` the same way. In the dongle image 1.05 this is handler
+`0x1300E8B4`, the same reset into boot mode 3 as the keyboard's. **Tested 2026-11-14 on the installed firmware
+(`bcdDevice 0x0102`):** the reply is a full 32-byte input report starting `80` (the rest is stale buffer content), and
+`a700:0002` appears within a second. Both targets refuse unless exactly one hidraw node matches, and refuse if `a700:0002` is
+already present. The bus-powered dongle leaves boot mode 3 when it is unplugged and replugged (tested 2026-11-14), so no
+`download` is needed to get out. The ROM answers one session per entry: replug and send `0xF0` again before each
+`xloader.py` run.
 
 `write` and `restore` erase whole 4 KiB sectors, so they accept only 4 KiB-aligned ranges. They refuse the boot area
 `0x0`–`0x2000` (`BINH`, `BENV`) unless `--allow-boot-area` is given, and they ask for confirmation unless `--yes` is given.
 `restore` lists the differing ranges before it writes. Both assume the keyboard's 1 MiB flash unless `--flash-size` says
-otherwise. `restore` refuses an image whose size is not the flash size. For the dongle, pass `--flash-size 0x40000` (its app
-assumes 256 KiB; check the dump first), because a write past the real end of a SPI NOR usually wraps around to offset 0.
-`dump` takes any length up to 16 MiB. Reading past the end is harmless and probably mirrors the start (untested). If the loader
+otherwise. `restore` refuses an image whose size is not the flash size. For the dongle, pass `--flash-size 0x40000` (256 KiB,
+confirmed by the dump), because a write past the real end of a SPI NOR may wrap around to offset 0.
+`dump` takes any length up to 16 MiB. Reading past the end is harmless; on the dongle it returned the last 8 KiB block again
+(not a mirror of the start). If the loader
 was entered through boot mode 3 (not `BOOT`), the mode stays set after `probe` or `dump` alone. Then a reset returns to the
 loader, including `--reboot` after a `restore` that found nothing to write.
 `python3 tools/test_xloader.py` runs the offline tests against a simulated stage 2.

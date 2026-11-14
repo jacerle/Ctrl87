@@ -7,13 +7,18 @@ stage 2 with [`tools/rv-disasm.sh`](../tools/rv-disasm.sh) (GNU objdump with the
 Implemented in [`tools/xloader.py`](../tools/xloader.py).
 
 **Status:** the ROM handshake, the loader upload, stage-2 `dump` and stage-2 `download` all work on the CTRL87 (2026-11-13;
-`download` tested on one 4 KiB sector, with read-back verification). [`tools/test_xloader.py`](../tools/test_xloader.py) tests the
-host side against a simulated device.
+`download` tested on one 4 KiB sector, with read-back verification). On the 2.4 GHz dongle, `probe` and `dump` work too
+(2026-11-14; no `download` yet). [`tools/test_xloader.py`](../tools/test_xloader.py) tests the host side against a simulated
+device.
 
 ## Entry and transport
 
 - Hold `JP1` `BOOT` (pin 4) at `GND` and tap `RST` (pin 3) to `GND`. The ROM enumerates as `a700:0002`
-  "X-Loader": high speed, one vendor interface, bulk OUT `0x07`, bulk IN `0x81`.
+  "X-Loader": high speed, one vendor interface, bulk OUT `0x07`, bulk IN `0x81`. Boot mode 3 in `0xB0700008` has the same
+  effect without `BOOT` (keyboard and dongle, through the vendor's HID command `0xF0`; see [safety.md](safety.md)).
+- **One `HELLO` session per ROM start** (confirmed on the dongle 2026-11-14; the keyboard procedure already re-enters the
+  loader for every session): after a session ends (for example a `probe`), the ROM answers no further `HELLO` until the chip
+  is reset into the loader again.
 - `bootx` uses libusb for the Sagitta, and HID only for "Lynx" (`a700:0003`). Every `dev_write` is one raw bulk OUT transfer.
   There is **no** CBW/CSW framing. (The older LEO ROMs, `a700:0001`, use mass-storage-style `USBC` wrappers; the
   Sagitta ROM ignores those, which matches our first test.)
@@ -96,6 +101,10 @@ A command line may also hold several commands separated by `;`.
 The device-side `dump` handler (stage 2 `0x1000AC96`) probes the SPI flash and reads it. It does not call the write-protect unlock,
 erase or program routines. Those are reached only from the download paths (`0x1000AF2C`, and `0x1000A5C0`/`0x1000A77A` for
 `serialdown`). The flash probe (`0x10006F2C`) sends `0x9F` (read JEDEC ID) and reads status register 2 (`0x35`).
+
+**Reading past the end** (dongle, 256 KiB flash, 2026-11-14): a `dump 0 524288` succeeded (CRC matched), and every 8 KiB block
+above `0x40000` equals the last 8 KiB of the flash (`0x3E000`–`0x40000`). It is neither a mirror of offset 0 nor erased.
+Whether stage 2 clamps the address to the size it detected or the chip does this is a hypothesis.
 
 ## Flash write (stage-2 `download`)
 
