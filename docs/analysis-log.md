@@ -1391,6 +1391,24 @@ Nothing was sent to the keyboard or the dongle.
 - Next, with approval: run `radio host` on the dongle while the keyboard (vendor 1.13, 2.4 GHz) is near; this answers
   the PID rule and shows key reports on air.
 
+## 2026-11-14 13:46–13:52 – the keyboard connects to probe 0.6 on the dongle
+
+Approved by the user. The keyboard ran vendor 1.13 in 2.4 GHz mode on its battery. Nothing was written to either flash.
+- 13:46 `sudo tools/vendor-loader.py --dongle`, `tools/xloader.py run work/fwbuild/ctrl87-probe.bin` (probe 0.6, SHA-256
+  `a38658f1…5df5`), then `radio cal` (it measured `mtime` at 95 997 660 Hz; the start took 56.7 ms) and `radio host 20`
+  while the user typed; the log was read afterwards (`work/probe-dongle-0.6-host-1347.txt`). A replug brought the
+  dongle back, and typing through it worked.
+- **The keyboard connected to the probe and stayed connected** for the whole 20 s: connect response accepted, first
+  event after 65 ms, then one event every ~100 ms on the CSA #1 channels, 202 data packets answered, 6 events missed.
+- **PID rule answered:** answering with the received PID is accepted, and the keyboard counts its PID up.
+- **Key reports seen on air:** `12 0B` + an 8-byte boot-keyboard report; idle keep-alives are `52`. With our empty
+  answers, presses and releases came one per 100 ms event.
+- `0xA02000A4` latches at the start of a packet; our answers started 20–37 µs after it and were all accepted.
+- Channel 68 had all the misses and CRC errors.
+- Details in [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14).
+- Next: what the real dongle puts into its answers (application payload, maybe the report interval), so that a host of
+  ours, or later our keyboard firmware, gets the same latency; then SmartRF in our keyboard firmware (handover step 5).
+
 ## Open questions
 
 Highest priority first:
@@ -1438,4 +1456,6 @@ Highest priority first:
    dongle's silicon without timeouts. Since the afternoon: the link layer is decoded (packet types, connect and pair
    exchanges, connection address `0xAFA0CFA9`, BLE CSA #1 hopping), and the keyboard's fw 1.13 keeps a connection with
    a modelled dongle in the emulator. Since 13:17 the keyboard's connect request has been received on air (timer = 1 µs,
-   status bits, CRC register confirmed). Open: the PID rule, whitening, how the dongle adapts the channel map.
+   status bits, CRC register confirmed), and since 13:47 the keyboard connects to probe 0.6 acting as the dongle (PID
+   rule answered, key reports seen). Open: what the dongle puts into its answers (latency), whitening, how the dongle
+   adapts the channel map, channel 68's errors.

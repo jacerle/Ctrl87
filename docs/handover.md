@@ -1,12 +1,13 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14 13:45 (**M4 0.4 ran on the keyboard** until 13:14, now parked in bank A: RMK's own storage keeps Vial settings across a restart;
+Last updated 2026-11-14 13:52 (**M4 0.4 ran on the keyboard** until 13:14, now parked in bank A: RMK's own storage keeps Vial settings across a restart;
 XIP costs about 3 % of the polling loop; the radio analysed statically; **the 2.4 GHz dongle's flash read through the ROM
 loader** after its vendor `0xF0` command, 256 KiB, backed up; a replug leaves the loader; **our RAM probe ran on the
 dongle from SRAM** through the loader, without a flash write; **probe 0.3 reproduces the vendor's whole SmartRF start**,
 equal write for write in the emulator, **and ran it on the dongle's silicon without a timeout**; **the SmartRF link
 layer decoded** and the keyboard's fw 1.13 kept a connection with a modelled dongle in the emulator; **the keyboard
-now runs vendor 1.13 (bank B), and its connect requests were received on air** by the probe on the dongle). This is a
+now runs vendor 1.13 (bank B), its connect requests were received on air, and it connected to probe 0.6 acting
+as the dongle**). This is a
 snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
@@ -157,14 +158,16 @@ crate is not recompiled from scratch (then the storage is reset to the defaults;
               own clock was 4× off on the dongle (96 MHz in the loader); probe 0.5 measures it against USB frames
               (offline, not run yet). The keyboard's ROM also answers one session per loader entry, and the power
               switch (USB out) cuts the SoC's power, which clears boot mode 3.
-           4. **Probe 0.6 does it offline (13:45), next on the dongle with approval:** `radio host`, checked against a
-              modelled keyboard in every build. Plan, as written before: answer the connect request (20 bytes,
-              `10 01 00 00 00` + zeros, pipe 0, within the keyboard's receive window; it repeats every 1.35 ms), switch
-              to base `0xAFA0CFA9`/`0x5D`, follow the hops (CSA #1 from the request's index, increment and map) on the
-              engine's µs timer (first event 65 ms after the answer, then every 100 ms), and answer each data packet.
-              That answers the PID rule and shows the data packets of key presses. Needs transmit support in
-              `radio.rs` (the vendor's `0x3000A7CE` sequence) and an emulator test of the probe against a modelled
-              device (the mirror image of `--srf-host`).
+           4. **Done 13:46–13:52, with approval: the keyboard connected to probe 0.6 acting as the dongle**
+              ([analysis-log.md](analysis-log.md),
+              [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14)):
+              `radio cal`, `radio host 20` (read the log with `--log 40`; the session is silent for its whole length).
+              20 s connected, 202 data packets answered, hopping as decoded, **PID rule: answer with the received
+              PID**, key reports `12 0B` + 8-byte boot report on air. With our empty answers each press and release
+              came at its own 100 ms event; channel 68 had all the misses (CRC errors).
+              **Next, offline:** what the real dongle puts into its answers and how the keyboard shortens its latency
+              (the device's transport `0x3000AB08`, the answer callback `0x30008E46` event `0xF`, the dongle's answer
+              queue `0x200112A4`); whether typing through the real dongle has the same 100 ms steps.
            5. Only then: SmartRF in our keyboard firmware, speaking the vendor protocol to the unmodified dongle.
        - Update the dongle to vendor 1.05 (OTA, or bank B via the loader). Either way the KV store, and so the pairing, is
          erased.

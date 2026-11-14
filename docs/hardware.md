@@ -844,8 +844,9 @@ the engine a payload; the engine adds the address, a length and a 2-bit PID, and
 **Payload byte 0, the link-layer header** (confirmed: code of both sides):
 - bits 4:0 = type: `0x10` control, `0x11` pairing, `0x12` data;
 - bit 5: set by the data path when the queue had a packet (hypothesis: "more data");
-- bit 6: set on the first data packet of each connection event; the host raises its event `0xD` on it (hypothesis:
-  "new event");
+- bit 6: set by the timer-driven send at the start of an event (`0x30009DB2(…, 2)`); the host raises its event `0xD`
+  on it. On air (2026-11-14 13:47) the keyboard's empty keep-alive packets were `52` (bit 6 set) and its packets with a
+  key report `12` (bit 6 clear), so the queued report path does not set it;
 - bit 7: a radio mode flag (`0x2000D550` bit 9). The host copies the device's value into its own state, and both use
   it to choose the order of the transmit start (engine first, then DMA, or the other way round).
 
@@ -899,10 +900,10 @@ Control and pairing packets carry a 32-bit little-endian opcode in bytes 1–4.
 - **Data and acknowledgements:** the device sends its queued report (or a 1-byte `0x52`, header only, when idle). The
   host answers every data packet with its own data packet (`0x12`, 1 byte when it has nothing queued). Both sides pass
   any payload after the header to the application (callback `0xF`).
-- **The PID rule is open.** The device accepts an answer only if its PID equals the PID it sent (`0x30009D28`) and
-  then counts its PID up. The dongle's code (dongle `0x3000A33C`–`0x3000A3C8`) answers with the PID it stored from the
-  previous data packet and stores the new one afterwards. Either the engine sets the answer's PID itself, or the two
-  meet some other way; to be checked on hardware. `--srf-host` answers with the PID it received.
+- **The PID rule (confirmed on air, 2026-11-14 13:47):** the device accepts an answer whose PID equals the PID it sent
+  (`0x30009D28`) and then counts its PID up (0–3). Answering with the received PID worked for 202 packets. The
+  dongle's code (dongle `0x3000A33C`–`0x3000A3C8`) reads as if it answered with the previous packet's PID; either that
+  reading is wrong or the engine replaces the PID. `--srf-host` and `radio host` answer with the received PID.
 - **State machines** (handler tables keyboard `0x3000BB7C`, dongle `0x13013A40`, indexed by state): device 1 = paired,
   2 = not paired, 3 = pairing, 6 = connecting, 8 = connected, 9 = waiting for an answer; host 1–2 = idle, 3 = pair
   response sent, 4 = listening, 6 = connect response sent, 7 = reconnect, 8 = connected. The application callback
@@ -932,6 +933,29 @@ assumed a 24 MHz `mtime`, but the dongle runs at about 96 MHz in the loader (the
   when the payload had bit errors, and showed a single bit error itself once (`0x007381`).
 - The payload arrives in the clear (identical to the emulated buffer); whether the engine whitens on air is unknown.
 - Not seen: the pair request on pipe 6 (the keyboard is paired), any data packet (no connection without an answer).
+
+**On air as the host (2026-11-14 13:47, approved): the keyboard connected to probe 0.6 on the dongle.** The keyboard ran
+vendor 1.13 in 2.4 GHz mode on its battery; the dongle ran probe 0.6 from SRAM: `radio cal`, then `radio host 20`
+(answer delay 20 µs, PID as received). The log (`work/probe-dongle-0.6-host-1347.txt`; its first two lines were lost
+because the console tool stopped reading during the silent session) shows:
+- **The connection works with our answers:** the connect response (20 bytes, opcode 1) was accepted; the first event
+  came 65 ms later on the channel CSA #1 gives for the request's index, and then one event every 100.06–100.32 ms for
+  the rest of the 20 s: 202 data packets answered, 6 events missed, the link never lost.
+- **Hopping as decoded:** channels 44, 16, 68, 16, 68, 44, … from the request's index 10, increment 5 and map
+  (indices 6, 20, 32).
+- **Key reports** are data packets of 10 bytes: header `12`, then `0B` and an 8-byte boot-keyboard report (modifiers,
+  reserved, six key codes), e.g. `12 0B 00 00 07 00 00 00 00 00` (key `D`), then `12 0B 00 00 00 …` (released). Idle
+  events carry the 1-byte keep-alive `52`. Reports queued before the connection came 120 µs apart in the first event
+  (packet, answer, next packet); afterwards each press and each release came at its own 100 ms event, so key latency was
+  up to 100 ms. The real dongle probably shortens this (its answers can carry an application payload, which the
+  keyboard's callback `0x30008E46` event `0xF` handles; byte 1 = 0 stores a setting, hypothesis) — to be checked.
+- **Timing:** `0xA02000A4` latches at the start of a received packet: our answer started 20 µs after it for 1-byte
+  packets (the configured delay) and 37 µs for 10-byte packets (the end of the packet; the software adds well under
+  1 µs). A 1-byte answer took 44 µs from the transmit start to "done". The keyboard accepted answers that started right
+  at the end of its packet.
+- **Channel 68 was poor:** all 6 missed events and all 15 bad receptions (status `0x2173`, CRC bad, visible bit errors)
+  were on channel 68, while 16 and 44 had none. Wi-Fi near 2468 MHz or a weak calibration there (hypothesis); the real
+  dongle may avoid it by changing the channel map.
 
 **Our port (2026-11-14, offline):** `firmware/src/radio.rs` reproduces the whole SmartRF PHY start: the radio clock, the
 vendor's early `0xB4030050` step, the mode-0 RF set-up, the synthesizer and I/Q calibrations, the packet engine, the output
