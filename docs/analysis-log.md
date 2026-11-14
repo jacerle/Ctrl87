@@ -846,6 +846,27 @@ The user chose to move code to flash in stages (option B), starting with code th
 - **Emulator:** writes the whole image into the flash model at the boot bank. Bank B: `early_start` writes boot mode 3 and
   resets (the window shows a different image). The keymap save/load test passes.
 
+## 2026-11-14 (01:55–02:00) – M4 0.3 on the keyboard: code runs from XIP
+
+All steps approved by the user, cable secured. The work up to here was committed first (`3a24965`).
+
+- **01:56:16, M4 0.3 written** to bank A (from M4 0.2's `loader`; SHA-256 `0ba0bce3…a435`, verified). It enumerated at high
+  speed and loaded the stored keymap (record 2). So the bootloader copies only the SRAM part, and code at `0x1302A000`+
+  runs in place from flash.
+- **`xip`:** the window shows our image; the remap unit's enable mask (`0xF0200000`) reads 0. 1 KiB of code (32 lines)
+  right after `th.icache.iall`: **38461 cycles from XIP, 274 warm**; from SRAM 267 and 267. So an instruction-cache miss
+  in XIP costs about **1190 cycles (7.5 µs at 160 MHz)** with the flash clock on the crystal, a warm line is as fast as
+  SRAM, and SRAM code is not affected by the instruction-cache invalidate (it is not cached, or does not need to be). Data:
+  4 KiB through the window after `th.dcache.ipa` 136922 cycles (about 1070 per line), warm 5132.
+- **`info`:** 35100 of 55636 stack bytes never used (0.2: 5596 of 25684); the polling loop makes about **27300 passes/s**
+  (5850 cycles, 37 µs per pass). There is no measurement of 0.2 to compare with. Since SRAM code does not compete for
+  the instruction cache, the few XIP lines run on every pass (the `block_on` loop and `run`'s dispatch in `main_xip`)
+  should stay cached.
+- **User test:** typing, modifiers and media keys as before. Vial changes were saved as records 3–7 (record 5 needed the
+  erase of sector 1, so an erase ran through the blocking SRAM path from XIP code); the user noticed no pause while
+  editing. After a replug (01:59:05–01:59:10) the firmware loaded record 7 and the change was there. The stack watermark
+  after the session: 34464 bytes unused.
+
 ## Open questions
 
 Highest priority first:
@@ -853,8 +874,9 @@ Highest priority first:
 1. **M3 works as a daily keyboard over USB** (2026-11-13), including F5–F9, the Fn layer and remote wake-up (0.4). **M4
    (RMK 0.9 with Vial) runs on the keyboard** (2026-11-14), with remote wake-up, the Esc loader entry and Vial editing
    tested, and it works in the PC's BIOS/UEFI set-up. Still to test: the full-speed fallback (needs a USB 1.1 hub), and whether the battery charges under our
-   firmware. **M4 0.2 stores the keymap in flash and runs on the keyboard** (2026-11-14 01:18; a Vial change survived a
-   replug). The stack margin is thin (about 5 KB unused). Open: whether boot mode survives `RST`; what powers the SoC in
+   firmware. **M4 0.2 stores the keymap in flash** (2026-11-14 01:18; a Vial change survived a replug), and **M4 0.3 runs
+   its event and start-up code from XIP** (01:56); the stack margin went from about 5 KB to 34 KB. Next: RMK's own
+   storage (stage 2), and a loop-rate comparison with an all-SRAM build. Open: whether boot mode survives `RST`; what powers the SoC in
    each position of the power switch (a replug restarted it on 2026-11-13 and 2026-11-14).
 2. **Key matrix, the rest:** the `kscan` register layout; whether row 6 and key indices 112–114 are used; the unit of the
    vendor's time function `0x30006EF4` (the debounce tick). The vendor functions in layer 1 (`0x50` entries) are not decoded.

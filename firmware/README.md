@@ -18,8 +18,8 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   the keyboard since 2026-11-14** (bank A): typing, the Fn layer, Vial (read and edit), remote wake-up, the Esc loader
   entry and the BIOS/UEFI set-up (boot protocol) work (see [below](#behaviour-of-m4-rmk)). **0.2 runs on the keyboard since
   2026-11-14 01:18:** it saves Vial keymap changes in flash ([keymap storage](#keymap-storage-m4-02)); a changed key survived a
-  replug. **0.3** (built and tested in the emulator, not yet on the keyboard) runs its event and start-up code from flash
-  ([code in XIP](#code-in-xip-m4-03)).
+  replug. **0.3 runs on the keyboard since 2026-11-14 01:56:** its event and start-up code runs from flash
+  ([code in XIP](#code-in-xip-m4-03)); typing, Vial saves and the stored keymap work, and 34 KB of stack stay unused.
 - Neither has lighting, display, motor or wireless.
 
 The board support is a library (`src/lib.rs`); each application is a binary on top of it.
@@ -126,7 +126,7 @@ The same start-up (including Esc for the loader), scan, debounce and console as 
 - **Size (0.3):** about 97 KB of code and data in SRAM plus about 33 KB of code in XIP, built with `opt-level = "z"`. The
   RMK future and its first poll live on the stack. `info` shows the stack that has never been used since start-up (the
   watermark). 0.2 (everything in SRAM, 125 KB) had 5596 of 25684 bytes unused on the keyboard after start-up and 4960 after
-  a Vial session; 0.3 leaves about 36 KB unused in the emulator's start-up path.
+  a Vial session; 0.3 had 35100 of 55636 unused after start-up and 34464 after a Vial session (2026-11-14).
 - **Console:** the same commands, without `hid` and `nkro`, plus `keymap`.
 
 ### Code in XIP (M4 0.3)

@@ -248,6 +248,19 @@ program `0x30005492`, 4 KiB erase `0x30005440`, read `0x30005A36`). The register
   cleared it, and sector erase and page program through the same path worked and read back correctly through the XIP
   window. So the meaning of `0xA1001080` values 2 and 3 is confirmed in use.
 
+### Executing from the XIP window (measured 2026-11-14, M4 0.3)
+
+Our firmware runs code in place from `0x1302A000`+ (bank A) with the bootloader's XIP set-up (quad I/O read `EB`, flash
+clock on the 24 MHz crystal, `BAUDR` 2) and the caches it enabled:
+
+- An instruction-cache miss in XIP costs about 1190 CPU cycles at 160 MHz (7.5 µs) per 32-byte line; a data-cache miss
+  about 1070. A cached line runs as fast as SRAM.
+- SRAM code took the same time right after `th.icache.iall` as warm, so SRAM fetches do not go through the instruction
+  cache, or never miss (hypothesis: SRAM is not cacheable, or tightly coupled).
+- The remap unit's enable mask (`0xF0200000`) reads 0 at our start-up, after a reset from our own firmware through the
+  ROM loader.
+- Retiming the flash clock like the vendor (clock ID 6 on the PLL, `0x30003430`) should make misses cheaper; not tried.
+
 ## Clock controller (fw 1.13, 2026-11-13)
 
 The early init (`0x30002604`) passes `0xB0600000` to `0x30003634`, which stores it as the clock-controller base. The API (names are

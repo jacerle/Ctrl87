@@ -1,6 +1,6 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14, 01:25 (M4 0.2: flash driver and keymap storage run on the keyboard; a Vial change survived a replug). This is a snapshot for picking the work up
+Last updated 2026-11-14, 02:05 (M4 0.3: code runs from flash (XIP, stage 1); keymap storage; 34 KB stack margin). This is a snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
 
@@ -9,8 +9,9 @@ again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [har
 Done: a **verified way back to the vendor firmware**, the static analysis, and the first milestones of **our own firmware**
 ([firmware-plan.md](firmware-plan.md)): M1 (USB), M1b (160 MHz, high speed) and M2 (matrix) all work on the keyboard. M3, a
 usable daily keyboard (full keymap with the Fn layer, NKRO, media keys, remote wake-up), **works on the keyboard** (0.4).
-**M4, RMK 0.9 with Vial, runs on the keyboard**, and since 0.2 (2026-11-14) it **stores the keymap in flash**. Next: the
-remaining checks under RMK, the stack margin, and code in XIP for anything bigger.
+**M4, RMK 0.9 with Vial, runs on the keyboard**; since 0.2 it **stores the keymap in flash**, and since 0.3 (2026-11-14)
+**its event and start-up code runs from flash (XIP)**, which freed SRAM. Next: stage 2 of XIP (RMK's own storage), and the
+remaining checks under RMK.
 
 ## Results of the 2026-11-13 night (details in [analysis-log.md](analysis-log.md))
 
@@ -47,11 +48,16 @@ remaining checks under RMK, the stack margin, and code in XIP for anything bigge
 - **2026-11-14 01:18–01:23, M4 0.2 on the keyboard:** flash is a Puya P25Q80L, 1 MiB (JEDEC `85 60 14`), SR1 `00`, SR2 `02`;
   the chip-select control works; `keymap save` wrote and verified record 1; a Vial change (CapsLock → Win) was saved as
   record 2 and survived a replug. Stack watermark after Vial use: 4960 bytes never used.
+- **2026-11-14 01:30–02:00, M4 0.3 (XIP, stage 1):** an `.xip` image part (image offset `0x28000`, runs at `0x1302A000`)
+  holds about 33 KB of event and start-up code; the session that is polled on every pass stays in SRAM (`xip::Hot`); the
+  flash commands run from SRAM and block; `tools/check-xip.py` checks the call graph in every build. On the keyboard: a
+  miss in XIP costs about 7.5 µs per line, the loop runs at about 27300 passes/s, typing and Vial saves work, and 34 KB of
+  stack stay unused (0.2: 5 KB).
 
 ## Next session: plan
 
-**Where the keyboard is now:** M4 0.2 (RMK) in bank A (boots, because `bin_boot_ver` 2 beats bank B's 1), with the user's
-keymap (CapsLock = Win) as record 2 in `0x70000`; vendor 1.13 is untouched in bank B. Whether it stays there between sessions
+**Where the keyboard is now:** M4 0.3 (RMK, commit `3a24965`) in bank A (boots, because `bin_boot_ver` 2 beats bank B's 1),
+with the user's keymap as record 7 in the partition `0x70000`–`0x78000`; vendor 1.13 is untouched in bank B. Whether it stays there between sessions
 is the user's decision. A new RMK image keeps the stored keymap (`keymap reset` returns to the defaults).
 
 **Quick start:**
@@ -67,25 +73,22 @@ is the user's decision. A new RMK image keeps the stored keymap (`keymap reset` 
 
 **Tasks:**
 
-0. ~~**M4 0.2 on the keyboard**~~ (done 2026-11-14 01:18–01:23, all steps but `keymap reset`; for reference):
-   1. `tools/c87-console.py loader`, then `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-rmk-abin.bin --yes --reboot`.
-   2. `tools/c87-console.py flash keymap info` (read only, apart from the write-enable test): note the JEDEC ID and the status
-      registers, check `write enable test … (ok)` and `partition 0x70000..0x78000`, and the stack watermark.
-   3. `keymap save` (the first flash write by our firmware: one sector erase and about 1 KB programmed, verified), then
-      `keymap`; optionally `peek 13070000 40`.
-   4. Change a key in Vial, wait 3 s, `keymap` (one more save), then `reboot` or a replug: the change must survive; the log
-      says `keymap: stored record N`.
-   5. `keymap reset`: the defaults are back. Then `info` again for the stack watermark after the Vial session.
-   If the write-enable test fails, nothing is written (every write needs the latch); report the status registers.
+0. **XIP, stage 2 and follow-ups** ([firmware-plan.md](firmware-plan.md#code-in-xip-stage-1-m4-03-2026-11-14)):
+   - RMK's own storage (`storage` feature): its code in XIP, a `NorFlash` adapter on the blocking SRAM functions
+     (`flash::erase_sector`/`program`). It needs more erases at first start (and stores items one by one), so measure the
+     pauses. Decide whether to migrate the current keymap record (format `C87K`) or let the user re-enter it in Vial.
+   - A loop-rate comparison with an all-SRAM build of the same version (empty `link/rmk/xip-sections.x`), to see what
+     XIP costs on every pass; 0.3 runs at about 27300 passes/s.
+   - Optional: retime the flash clock like the vendor (clock ID 6 on the PLL), which should make misses cheaper.
 1. **Checks under RMK (M4)** (typing, the Fn layer, Vial, remote wake-up, the Esc loader entry and the BIOS/UEFI
    set-up are done):
    - whether the battery still charges under our firmware, since the firmware does not touch the charger and never sleeps.
      There is no charge indicator yet; and a replug restarted the chip once, so first find out what the power switch does;
    - optional: the full-speed fallback behind a USB 1.1 hub (this PC has none).
 2. **M4 next steps:**
-   - ~~flash storage for Vial changes~~: keymap only, in M4 0.2 (above). The other Vial settings (macros, combos) and
-     RMK's own storage need code in XIP first ([firmware-plan.md](firmware-plan.md#open-questions-that-affect-the-plan), 8);
-   - the stack margin (about 5 KB): watch `info` after heavy Vial use; XIP code would also free SRAM for it;
+   - ~~flash storage for Vial changes~~: keymap only, in M4 0.2. The other Vial settings (macros, combos) come with RMK's
+     own storage (task 0);
+   - ~~the stack margin~~: 34 KB since 0.3;
    - NKRO and consumer usage `0x183` are missing in RMK 0.9 (RMK's `MediaSelect` sends `0xB2`); candidates for upstream
      changes;
    - the full-speed fallback (RMK's USB stack is built once; a reboot into full speed would need a flag that survives

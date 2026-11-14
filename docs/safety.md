@@ -36,7 +36,10 @@ Keep copies of `work/xloader/flash-1.bin` outside the repo (it contains vendor c
 ### Flash writes by our own firmware (M4 0.2 on)
 
 The RMK build saves Vial keymap changes in flash itself ([firmware/README.md](../firmware/README.md#keymap-storage-m4-02);
-on the keyboard since 2026-11-14 01:18, first write by our firmware at 01:19, a Vial change survived a replug).
+on the keyboard since 2026-11-14 01:18, first write by our firmware at 01:19, a Vial change survived a replug). From
+M4 0.3 on, most of this code runs from flash, but the commands themselves run from SRAM and block until the flash is
+idle (`tools/check-xip.py`); if 0.3 fails to start, Esc at start-up still reaches the ROM loader, because that check runs
+from SRAM before any code in flash.
 The driver (`firmware/src/flash.rs`) limits the risk:
 
 - It erases and programs only inside a 32 KiB partition at the end of the bank it was booted from: `0x70000`–`0x78000` for

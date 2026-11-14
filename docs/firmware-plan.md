@@ -69,8 +69,10 @@ loop's hot code stays in SRAM.
 - **Bank A only:** the XIP code is linked for bank A with the vendor's remap unit off. `early_start` compares the `ABIN`
   header seen through the XIP window with the SRAM copy and checks the boot bank; if either differs, it reboots into the
   ROM loader before anything runs from XIP.
-- **Result (emulator):** SRAM code 114 KB → 84 KB; the stack left unused at the deepest point of the start-up went from
-  about 6 KB to about 36 KB. The cost of a cache miss and the loop rate are measured on the keyboard with `xip` and `info`.
+- **Result:** SRAM code 114 KB → 84 KB. On the keyboard (2026-11-14 01:56) 0.3 boots, loads the stored keymap, saves
+  Vial changes (including a sector erase), and leaves 34 KB of stack unused after a Vial session (0.2: 5 KB). A miss in
+  XIP costs about 7.5 µs per 32-byte line; the polling loop runs at about 27300 passes/s
+  ([hardware.md](hardware.md#executing-from-the-xip-window-measured-2026-11-14-m4-03)).
 - **Next stages:** RMK's own storage (stage 2, code in XIP, writes through the blocking SRAM functions), then more code
   as needed, guided by the measurements. Retiming the flash clock like the vendor (clock ID 6 on the PLL) would make
   misses cheaper.
@@ -132,7 +134,7 @@ Each step is one image in bank A, written in the ROM loader after the user's app
 | M1b | The vendor's clock sequence to 160 MHz (PMU voltage first), then high speed. **Done 2026-11-13** (`hs` console command of the M2 diag build) | The kernel log shows a high-speed device | `RST`; restore bank A |
 | M2 | Matrix scan by GPIO polling, both diode directions. **Done 2026-11-13:** columns drive, rows read, pull-ups (pad mode 3) | Keys produce reports; the log tells which direction works | Restore bank A |
 | M3 | Full keymap layer 0 from [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13), Fn layer, NKRO and media keys, 160 MHz + high speed at start-up. **Done 2026-11-13** (0.2, [firmware/README.md](../firmware/README.md#behaviour-of-m3)) | Usable as a daily keyboard over USB | Restore bank A |
-| M4 | RMK on top (if M1–M3 were done outside RMK). **0.1 runs on the keyboard since 2026-11-14:** RMK 0.9 with Vial, M3's scan and console ([firmware/README.md](../firmware/README.md#behaviour-of-m4-rmk)). **0.2** (on the keyboard since 2026-11-14) stores the keymap in flash; RMK's own storage does not fit into SRAM. **0.3** (emulator only so far) runs its event and start-up code from flash ([code in XIP](#code-in-xip-stage-1-m4-03-2026-11-14)). Missing: NKRO (not in RMK 0.9), storage of the other Vial settings | Vial or RMK configuration works | Restore bank A |
+| M4 | RMK on top (if M1–M3 were done outside RMK). **0.1 runs on the keyboard since 2026-11-14:** RMK 0.9 with Vial, M3's scan and console ([firmware/README.md](../firmware/README.md#behaviour-of-m4-rmk)). **0.2** (on the keyboard since 2026-11-14) stores the keymap in flash; RMK's own storage does not fit into SRAM. **0.3** (on the keyboard since 2026-11-14 01:56) runs its event and start-up code from flash ([code in XIP](#code-in-xip-stage-1-m4-03-2026-11-14)). Missing: NKRO (not in RMK 0.9), storage of the other Vial settings | Vial or RMK configuration works | Restore bank A |
 
 M0 has no positive signal of its own; it mainly proves the boot contract with our own linker layout. It can be merged
 into M1.
