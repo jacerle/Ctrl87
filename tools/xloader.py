@@ -85,8 +85,15 @@ LAYOUTS = {  # region names for the log, per flash size
         (0x3E000, 0x40000, "kv store"),
     ],
 }
-LEAVE_HINT = ("Release BOOT and tap RST (keyboard) or unplug and replug (dongle) to leave the loader. Entered through "
-              "boot mode 3 and nothing written: resets return to the loader until a download clears the mode.")
+LEAVE = "Release BOOT and tap RST (keyboard) or unplug and replug (dongle) to leave the loader."
+
+
+def leave_hint(u):
+    if getattr(u, "downloaded", False):
+        return (LEAVE + " A download succeeded in this session, so stage 2 cleared boot mode 3: the next reset or "
+                "replug boots the firmware.")
+    return (LEAVE + " No download succeeded in this session: if the loader was entered through boot mode 3, resets "
+            "return to the loader until a download clears the mode (a power loss clears it too).")
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_BOOT = os.path.join(REPO, "work", "nationalchip", "sagitta_boot.bin")
@@ -403,6 +410,7 @@ def download(u, log, offset, data, flash_size=FLASH_SIZE):
             log(f"programmed {offset + done:#x} ({done:#x} / {len(data):#x})")
     u.write(struct.pack("<I", crc))
     result(u)
+    u.downloaded = True  # stage 2 wrote 0 to the boot-mode register before it answered SUCC
     log(f"download OK: {offset:#x}+{len(data):#x}, CRC-32 0x{crc:08X}")
 
 
@@ -582,11 +590,11 @@ def main():
             return
     except (ProtocolError, OSError, ValueError) as e:
         log(f"STOPPED: {e}")
-        log(LEAVE_HINT)
+        log(leave_hint(u))
         sys.exit(1)
     finally:
         u.close()
-    log("Done. " + LEAVE_HINT)
+    log("Done. " + leave_hint(u))
 
 
 if __name__ == "__main__":

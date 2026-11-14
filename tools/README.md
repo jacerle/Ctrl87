@@ -273,11 +273,13 @@ already present. The bus-powered dongle leaves boot mode 3 when it is unplugged 
 `0x0`–`0x2000` (`BINH`, `BENV`) unless `--allow-boot-area` is given, and they ask for confirmation unless `--yes` is given.
 `restore` lists the differing ranges before it writes. Both assume the keyboard's 1 MiB flash unless `--flash-size` says
 otherwise. `restore` refuses an image whose size is not the flash size. For the dongle, pass `--flash-size 0x40000` (256 KiB,
-confirmed by the dump), because a write past the real end of a SPI NOR may wrap around to offset 0.
-`dump` takes any length up to 16 MiB. Reading past the end is harmless; on the dongle it returned the last 8 KiB block again
-(not a mirror of the start). If the loader
+confirmed by the dump). Stage 2 also refuses a `download` past the size in its own part table.
+`dump` takes any length up to 16 MiB. Reading past the end is harmless but returns stale data: stage 2 ignores the failed
+read and resends the last good 8 KiB block. If the loader
 was entered through boot mode 3 (not `BOOT`), the mode stays set after `probe` or `dump` alone. Then a reset returns to the
-loader, including `--reboot` after a `restore` that found nothing to write.
+loader, including `--reboot` after a `restore` that found nothing to write. The closing log line says which case applies:
+after a successful `download` in the session, stage 2 has cleared the boot mode, and the next reset or replug boots the
+firmware.
 `python3 tools/test_xloader.py` runs the offline tests against a simulated stage 2.
 
 `fetch-sagitta-boot.py` pins both the zip and the extracted loader by SHA-256. Every step is logged to

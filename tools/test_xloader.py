@@ -116,6 +116,8 @@ class XloaderTest(unittest.TestCase):
         pattern = bytes(range(256)) * 16
         xloader.write_session(u, self.log, 0xD0000, pattern, lambda: True)
         self.assertEqual(bytes(dev.flash), image_with(self.base, [(0xD0000, pattern)]))
+        self.assertIn("cleared boot mode 3", xloader.leave_hint(u))
+        self.assertIn("No download", xloader.leave_hint(FakeUsb(dev)))
 
     def test_restore_rewrites_only_differing_sectors(self):
         current = image_with(self.base, [(0xD0010, b"\x00" * 4), (0xD1FF0, b"\x00" * 32), (0xEF000, b"\x12" * 3)])
