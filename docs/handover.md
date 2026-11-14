@@ -1,6 +1,6 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14 evening (**M3 0.8 built and committed, offline**: re-anchors every event as fw 1.13 does, one
+Last updated 2026-11-14 20:30 (**M3 0.8 built and committed, offline**: re-anchors every event as fw 1.13 does, one
 content per PID, `radio log`/`radio timer`; holds the link in the emulator's dongle model; next: flash it with approval — item 6; before that:
 **M3 0.7 runs on the keyboard (bank A) and connects to the real vendor dongle**, but
 drifts out of sync about every 8 s, so typing through the dongle is laggy and bursty; two causes found statically: no
@@ -76,7 +76,7 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
 
 ## Next session: plan
 
-**Plan from here (2026-11-14 15:45), in order** (details and history in the task list below):
+**Plan from here (2026-11-14 20:30), in order** (details and history in the task list below):
 1. **Done offline 14:00–14:25** ([analysis-log.md](analysis-log.md),
    [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14)):
    - **latency:** the keyboard sends a queued report at once, between events, on the channel of its last event, and
@@ -120,10 +120,7 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
      failed, reports 86 at events 558 between (195 replaced), retries about 107 600, link losses 41, engine timeouts
      0, latency mean 234 ms, max 2.66 s. Typed text arrives laggy, in bursts, with some characters repeated many
      times (probably the PC's auto-repeat while releases are late, hypothesis).
-   - **Leading hypothesis (unconfirmed): timebase rate mismatch.** The dongle schedules its events from
-     `0xA0200094` + interval (host transport `0x3000AD4E`) and in practice does not re-anchor on our packets; our
-     engine µs timer under our 160 MHz set-up may run about 100–150 ppm off, so we leave the dongle's window after a
-     few seconds. On the dongle in the ROM loader, probe 0.4 measured the engine timer correct to about 6 ppm.
+   - The timer-rate hypothesis is superseded by item 6 (causes found in the code); `radio timer` still measures the rate.
 6. **Done offline: M3 0.8** ([analysis-log.md](analysis-log.md), [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14),
    [firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-08)). Both causes confirmed in the
    code: fw 1.13 anchors each next event on its last (answered) transmission, the dongle re-anchors on every event
@@ -132,6 +129,10 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
    keep-alive first after a connect. Image `work/fwbuild/ctrl87-m3-abin.bin`, SHA-256 `a66627a6…e5f5`, `0x2C000`
    bytes: bank A `0x2000`–`0x2E000` (was `0x2D000`), still far below RMK's storage at `0x70000` and bank B at
    `0x78000`; `abin.py select` predicts bank A boots.
+   `tools/emu-vendor.py --srf-host` now models the dongle's timing (window opens at its event time and listens until
+   the next, tx anchor, channel check, `--srf-host-ppm`, `--srf-loss-up/down`), reproduces 0.7's failure (link lost
+   every ~3.7 s), and `build-firmware.sh m3` runs it at `--srf-time-scale 0.05`; details in
+   [tools/README.md](../tools/README.md).
 
    **Next, with approval (cable secured):** from M3 0.7 running, `tools/c87-console.py loader`, then `tools/xloader.py
    write 0x2000 work/fwbuild/ctrl87-m3-abin.bin --yes --reboot`; then `tools/c87-console.py "radio on"`, `"radio
