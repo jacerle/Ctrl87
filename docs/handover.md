@@ -1,6 +1,8 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14 15:45 (**M3 0.7 runs on the keyboard (bank A) and connects to the real vendor dongle**, but
+Last updated 2026-11-14 evening (**M3 0.8 built and committed, offline**: re-anchors every event as fw 1.13 does, one
+content per PID, `radio log`/`radio timer`; holds the link in the emulator's dongle model; next: flash it with approval — item 6; before that:
+**M3 0.7 runs on the keyboard (bank A) and connects to the real vendor dongle**, but
 drifts out of sync about every 8 s, so typing through the dongle is laggy and bursty; two causes found statically: no
 re-anchoring of events and PID reuse (item 6); radio is off now, the keyboard types over USB; before that: **M3 0.7
 got the SmartRF device role, offline:** in the emulator it connects to a modelled dongle, sends reports between events
@@ -122,30 +124,23 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
      `0xA0200094` + interval (host transport `0x3000AD4E`) and in practice does not re-anchor on our packets; our
      engine µs timer under our 160 MHz set-up may run about 100–150 ppm off, so we leave the dongle's window after a
      few seconds. On the dongle in the ROM loader, probe 0.4 measured the engine timer correct to about 6 ppm.
-6. **Next: fix the link.** No code written yet; the tree is clean at the committed M3 0.7. Found afterwards by a static
-   re-read ([analysis-log.md](analysis-log.md)):
-   - **No re-anchoring.** Vendor fw 1.13 sets each next event as read(`0xA0200094`) + 100 000 (`0x3000A6BC` →
-     `0x3000A70C`), read after every transmit start and again after the answer. On air its events came every
-     100.06–100.32 ms, never exactly 100.00, so `0xA0200094` probably latches a transmit or receive moment and both
-     sides re-anchor on every exchange (inference). M3 0.7 keeps a strict grid from the connect response, which falls
-     out of step with a dongle that anchors on received packets; that fits the regular 8 s cycle. The timer-rate
-     theory is not ruled out: measure against `mtime` **and** USB frames (a PLL error would fool `mtime`).
-   - **PID reuse** (confirmed: `srf.rs`). `event_try` chooses the packet content on every try, so a keep-alive and a
-     report can go out under the same PID (also between events after an unanswered event). The dongle (`0x3000A24E`)
-     drops a packet whose PID equals the last accepted one, but still answers it; M3 then removes the report from its
-     queue. A lost release makes the PC auto-repeat the key: this explains the repeated characters.
+6. **Done offline: M3 0.8** ([analysis-log.md](analysis-log.md), [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14),
+   [firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-08)). Both causes confirmed in the
+   code: fw 1.13 anchors each next event on its last (answered) transmission, the dongle re-anchors on every event
+   packet it answers and opens its window only at its own event time; and the dongle drops new content under an old
+   PID. 0.8 anchors on its own transmit start + 100 000 + 150 µs, keeps one packet in flight per PID, sends a
+   keep-alive first after a connect. Image `work/fwbuild/ctrl87-m3-abin.bin`, SHA-256 `a66627a6…e5f5`, `0x2C000`
+   bytes: bank A `0x2000`–`0x2E000` (was `0x2D000`), still far below RMK's storage at `0x70000` and bank B at
+   `0x78000`; `abin.py select` predicts bank A boots.
 
-   Steps, in order:
-   1. re-anchor every event on the vendor's rule: next event = time of this event's exchange + 100 000 (from the
-      answer time `0xA02000A4`, or our transmit start plus an offset);
-   2. one packet per PID: once a content has gone out under a PID, resend that same content until it is answered;
-   3. after each connect, send a keep-alive first; do not reset the PID blindly;
-   4. diagnostics: `radio timer` (engine timer against `mtime` and USB SOF), a 64-event ring printed by `radio log`,
-      per-channel counts;
-   5. rebuild (`tools/build-firmware.sh m3`), flash with approval as in item 5 (`tools/c87-console.py loader`, then
-      `xloader.py write 0x2000 …`);
-   6. `radio on`: check `radio log` and that events stop failing (no more link losses); then type through the dongle
-      and judge the latency.
+   **Next, with approval (cable secured):** from M3 0.7 running, `tools/c87-console.py loader`, then `tools/xloader.py
+   write 0x2000 work/fwbuild/ctrl87-m3-abin.bin --yes --reboot`; then `tools/c87-console.py "radio on"`, `"radio
+   timer"`, wait about 10 s, `"radio log"`, `"radio"`, type through the dongle, `"radio off"`. Look for:
+   - `latch` about 0 in `radio log`: confirms that `0xA0200094` latches the transmit start (inference so far);
+   - mostly `E` with `tries 1` (a regular `tries 2` means the 150 µs margin is too short for the dongle's hop);
+   - no link losses in `radio`, and events per channel;
+   - `radio timer`: the engine timer's error in ppm against USB frames;
+   - typing: no repeated characters, low latency.
 7. Unchanged and independent: the RMK checks (battery charging under our firmware), the M4 next steps, the ideas list.
 
 

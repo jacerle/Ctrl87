@@ -40,7 +40,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::Action;
 
-const VERSION: &str = "M3 0.7";
+const VERSION: &str = "M3 0.8";
 
 /// One driver state per USB session: the first one, and a full-speed one if the host turns out to be full speed only.
 static OTG_STATES: [StateStorage<USB_ENDPOINTS>; 2] = [StateStorage::new(), StateStorage::new()];
@@ -162,8 +162,10 @@ async fn radio_status() {
     if !RADIO_ON.load(Ordering::Relaxed) {
         return outln!("radio off");
     }
-    let (state, pair, channel, queued, stats) =
-        with_link(|l| (l.device.state(), l.device.pair(), l.device.channel(), l.device.queued(), l.device.stats));
+    let (state, pair, channel, queued, stats, counts, rate) = with_link(|l| {
+        let d = &l.device;
+        (d.state(), d.pair(), d.channel(), d.queued(), d.stats, *d.channel_counts(), l.radio.rate)
+    });
     outln!(
         "radio on: {state:?}, channel {channel}, {queued} reports queued; pairing record: device {:08x}, host {:08x}, \
          base {:08x}, prefix {:02x}",
@@ -182,6 +184,98 @@ async fn radio_status() {
         }
     }
     console::out_line(&l).await;
+    let mut l = Line::new();
+    let _ = write!(l, "  events per channel (ok/failed):");
+    for (i, c) in counts.iter().enumerate().filter(|(_, c)| c.ok + c.failed > 0) {
+        let _ = write!(l, " ch {} (index {i}) {}/{}", radio::rf_channel(i as u8, rate), c.ok, c.failed);
+    }
+    console::out_line(&l).await;
+}
+
+/// `radio log`: the last connection events, oldest first (`srf::LogEntry`). Times on the engine's µs timer; `late` is
+/// the first transmission after the event was due, `anchor` which transmission the next event is anchored on (µs after
+/// the first), `latch` what `0xA0200094` held after it and `answer` the answer's `0xA02000A4`, both relative to the
+/// anchor.
+async fn radio_log() {
+    let (n, log) = with_link(|l| {
+        let (n, log) = l.device.log();
+        (n, *log)
+    });
+    let shown = (n as usize).min(srf::LOG_ENTRIES);
+    outln!(
+        "radio log: {n} entries since `radio on`, the last {shown}: E answered, F failed, B answered between events, \
+         S skipped"
+    );
+    for k in n as usize - shown..n as usize {
+        let e = &log[k % srf::LOG_ENTRIES];
+        let mut l = Line::new();
+        let _ = write!(l, "{} {:>10} us ch {:2} pid {}", e.kind as char, e.due, e.channel, e.pid());
+        if e.kind != b'S' {
+            let _ = write!(
+                l,
+                " tries {:2} late {:5} anchor +{} latch {:+}",
+                e.transmissions(),
+                e.late,
+                e.anchor.wrapping_sub(e.due.wrapping_add(e.late as u32)),
+                e.latch
+            );
+            if e.answer != 0 {
+                let _ = write!(l, " answer +{}", e.answer);
+            }
+        }
+        console::out_line(&l).await;
+    }
+}
+
+/// `radio timer`: the engine's µs timer (`0xA0200090`) and `mtime` against the USB (micro)frame counter (DWC2
+/// `DSTS.SOFFN`, bits 21:8; 125 µs microframes at high speed, 1 ms frames at full speed) over about one second, in ppm.
+/// The host's frame clock is the reference: a rate error of the engine's timer against the dongle's makes the two
+/// sides drift apart between re-anchorings; an error of the PLL would show in `mtime` as well.
+async fn radio_timer() {
+    if !RADIO_ON.load(Ordering::Relaxed) {
+        return outln!("radio timer: the radio is off (the engine's timer runs while it is on)");
+    }
+    const DSTS: usize = soc::USB_OTG + 0x808;
+    let frame = || soc::read(DSTS) >> 8 & 0x3FFF;
+    let frame_ns: u64 = if soc::read(DSTS) >> 1 & 3 == 0 { 125_000 } else { 1_000_000 };
+    // The next frame edge, with both timers read right after it; bounded by about 50 ms.
+    let edge = || {
+        let from = frame();
+        let limit = rt::mtime() + rt::mtime_hz() as u64 / 20;
+        loop {
+            let f = frame();
+            if f != from {
+                return Some((f, radio::timer(), rt::mtime()));
+            }
+            if rt::mtime() > limit {
+                return None;
+            }
+        }
+    };
+    let Some((f0, e0, m0)) = edge() else {
+        return outln!("radio timer: no USB frames (suspended?)");
+    };
+    while rt::mtime() - m0 < rt::mtime_hz() as u64 {
+        yield_now().await;
+    }
+    let Some((f1, e1, m1)) = edge() else {
+        return outln!("radio timer: no USB frames (suspended?)");
+    };
+    let host_ns = (f1.wrapping_sub(f0) & 0x3FFF) as u64 * frame_ns;
+    let engine_ns = e1.wrapping_sub(e0) as u64 * 1000;
+    let mtime_ns = (m1 - m0) * 1_000_000_000 / rt::mtime_hz() as u64;
+    let ppm = |x: u64, reference: u64| (x as i64 - reference as i64) * 1_000_000 / reference.max(1) as i64;
+    outln!(
+        "radio timer: {} us of USB frames; engine timer {} us ({:+} ppm), mtime {} ticks at {} Hz ({:+} ppm); engine \
+         against mtime {:+} ppm",
+        host_ns / 1000,
+        engine_ns / 1000,
+        ppm(engine_ns, host_ns),
+        m1 - m0,
+        rt::mtime_hz(),
+        ppm(mtime_ns, host_ns),
+        ppm(engine_ns, mtime_ns)
+    );
 }
 
 async fn radio_command(arg: Option<&str>) {
@@ -192,10 +286,14 @@ async fn radio_command(arg: Option<&str>) {
             Err(e) => outln!("radio stays off: {}", kv_error(e)),
         },
         Some("off") if on => radio_off(),
+        // Their own functions in XIP (as `radio_status`), so the console's command state machine stays small enough to
+        // be inlined into its `xip::Cold` poll (in XIP, not SRAM).
+        Some("log") => return xip::cold(radio_log()).await,
+        Some("timer") => return xip::cold(radio_timer()).await,
         None | Some("on") | Some("off") => {}
-        _ => return outln!("usage: radio [on|off]"),
+        _ => return outln!("usage: radio [on|off|log|timer]"),
     }
-    radio_status().await;
+    xip::cold(radio_status()).await;
 }
 
 /// The emulator's self-test (`SRF_SELFTEST`): test key reports on a fixed schedule from each connection.
@@ -288,7 +386,7 @@ impl App for M3 {
             if NKRO_ON.load(Ordering::Relaxed) { "on" } else { "off" },
             if SUSPENDED.load(Ordering::Relaxed) { "suspended" } else { "not suspended" }
         );
-        radio_status().await;
+        xip::cold(radio_status()).await;
     }
 
     async fn command(&self, cmd: &str, arg: Option<&str>) -> bool {
@@ -314,7 +412,9 @@ impl App for M3 {
         b"  hid on|off       HID reports (default on)\r\n\
   nkro on|off      NKRO bitmap instead of the 6-key boot report (default on)\r\n\
   radio [on|off]   2.4 GHz through the vendor dongle (pairing record of the vendor firmware); USB HID reports stay\r\n\
-                   empty while it is on; without an argument: state and counters\r\n"
+                   empty while it is on; without an argument: state and counters\r\n\
+  radio log        the last 64 connection events (time, channel, tries, anchor, PID)\r\n\
+  radio timer      the radio's timer and mtime against the USB frames over 1 s (ppm)\r\n"
     }
 }
 

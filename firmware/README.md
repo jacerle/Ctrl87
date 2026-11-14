@@ -14,8 +14,9 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   Esc-at-start-up loader entry and moves the log ring to `.lowram`; 0.6 adds the board-support changes of M4 0.2 (the
   `flash` command, a smaller log ring, the stack watermark) and of M4 0.3 (the XIP start-up check, the `xip` command,
   the loop rate in `info`; only its console commands and the cache probe run from flash, about 9 KB). Neither has run on the keyboard yet.
-  **0.7** (offline, checked in the emulator only) adds the 2.4 GHz link through the unmodified vendor dongle
-  (`radio on`, [below](#24-ghz-through-the-vendor-dongle-m3-07)).
+  **0.7** adds the 2.4 GHz link through the unmodified vendor dongle (on the keyboard since 2026-11-14 15:29; loses
+  sync every ~8 s); **0.8** (offline, emulator only) re-anchors events and keeps one content per PID
+  (`radio on`, [below](#24-ghz-through-the-vendor-dongle-m3-08)).
 - **M4** (`src/bin/rmk`), the same board support under [RMK](https://github.com/rmk-rs/rmk) 0.9 with Vial. **0.1 runs on
   the keyboard since 2026-11-14** (bank A): typing, the Fn layer, Vial (read and edit), remote wake-up, the Esc loader
   entry and the BIOS/UEFI set-up (boot protocol) work (see [below](#behaviour-of-m4-rmk)). **0.2 runs on the keyboard since
@@ -24,7 +25,8 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   ([code in XIP](#code-in-xip-m4-03)); typing, Vial saves and the stored keymap work, and 34 KB of stack stay unused.
   **0.4 runs on the keyboard since 2026-11-14 08:23:** it replaces our keymap store by RMK's own storage, so all Vial
   settings survive a restart (tested with a key and a tap dance) ([settings storage](#settings-storage-m4-04)), and migrates a keymap saved by 0.2/0.3.
-- Neither has lighting, display or motor; of the wireless modes only M3 0.7 has the vendor's 2.4 GHz link (no pairing).
+- Neither has lighting, display or motor; of the wireless modes only M3 (0.7, 0.8) has the vendor's 2.4 GHz link (no
+  pairing).
 - **RAM probe** (`src/bin/probe`): a USB console that the mask ROM's loader runs from SRAM (`tools/xloader.py run`), so
   nothing is written to flash. It is meant for the 2.4 GHz dongle, which has no verified way back once its flash holds
   code of ours ([docs/safety.md](../docs/safety.md)). **0.1 ran on the dongle on 2026-11-14 10:43** and enumerated at
@@ -106,9 +108,10 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
   events (bus reset with speed, suspend, resume, remote wake-up, stopped transfers) are always logged, with the time since
   start in milliseconds.
 
-### 2.4 GHz through the vendor dongle (M3 0.7)
+### 2.4 GHz through the vendor dongle (M3 0.8)
 
-Offline so far: checked in the emulator against the modelled dongle (below), not yet on the keyboard. The protocol is in
+0.7 ran on the keyboard (2026-11-14 15:29) and connected to the real dongle, but lost sync about every 8 s. 0.8 fixes
+both causes found statically and is checked in the emulator only, not yet on the keyboard. The protocol is in
 [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14).
 
 - **`radio on`** reads the pairing record `/srf/pair_info` from the vendor firmware's KV store (`0xEE000`–`0xF0000`, only
@@ -117,18 +120,33 @@ Offline so far: checked in the emulator against the modelled dongle (below), not
   radio start as fw 1.13 runs it (the early step once, the PHY start at 2 and at 4 Mbit/s on channel 24, +9 dBm; about
   two calibrations' time, during which the polling loop stops) and connect requests on channel 4 for 20 s. After that
   window, a key press starts a new one.
-- **Connected:** a connection event every 100 ms on the hopped channel (a 1-byte keep-alive when nothing is queued). The
-  boot report of the held keys (modifiers and up to six keys, whatever `nkro` says) is queued on every change and sent
-  at once, between events, on the last event's channel, where the dongle listens; up to 8 reports wait, and when full
-  the newest is replaced by the latest state. 16 failed events in a row lose the link; the keyboard then connects again.
+- **Connected:** a connection event about every 100 ms on the hopped channel (a 1-byte keep-alive when nothing is
+  queued). As in fw 1.13, each next event is due at the start of the event's last transmission (the answered one, or
+  the last of 21 tries) plus 100 000 µs, plus 150 µs so that the dongle has hopped; the dongle re-anchors on its
+  answer to our event packet, so the two sides follow each other. A packet stays in flight, unchanged and under the
+  same PID, until it is answered; only then does the PID advance and the next packet carry new content (the dongle
+  drops new content under an old PID). After each connect the first packet is a keep-alive. The boot report of the
+  held keys (modifiers and up to six keys, whatever `nkro` says) is queued on every change and sent at once, between
+  events, on the last event's channel, where the dongle listens; up to 8 reports wait, and when full the newest is
+  replaced by the latest state. 16 failed events in a row lose the link; the keyboard then connects again.
 - **Not over the radio:** media keys (consumer usages), the host's LED state (an answer's data is only recorded), and any
   power saving: the CPU busy-polls and the radio stays on.
 - **While the radio is on** the USB HID reports stay empty (as with `hid off`) and a key press does not wake a suspended
   USB host; the USB console and `loader` stay. `radio off` stops the engine and the radio clock.
 - **Console:** `radio` and `info` show the state, the channel, the queue, the pairing record's addresses and counters
   (connect requests, connects, events answered/failed/skipped, reports at events and between events, retries, link
-  losses, latency from queueing to the answer, the last host data). Connects, link losses and the end of a connect window
-  are logged.
+  losses, latency from queueing to the answer, the last host data) and the events answered/failed per channel.
+  Connects, link losses and the end of a connect window are logged.
+- **`radio log`** lists the last 64 events, oldest first, on the engine's µs timer:
+  `E   1234567 us ch 16 pid 1 tries  1 late   152 anchor +0 latch +1 answer +41`. Kind `E` = answered, `F` = failed,
+  `B` = an event's packet answered between events (after a failed event; re-anchors), `S` = skipped (the loop was
+  elsewhere). The time is when the event was due; `tries` = transmissions of the packet; `late` = µs from due to the
+  first transmission (about 150 + loop jitter); `anchor` = µs from the first transmission to the one the next event is
+  timed from (0 when the first try was answered); `latch` = `0xA0200094` after the exchange minus the anchor (about 0
+  if that register latches the transmit start, as inferred); `answer` = the answer's `0xA02000A4` minus the anchor.
+  Healthy: almost all `E`, `tries 1`.
+- **`radio timer`** (radio on) measures the engine's µs timer and `mtime` against the USB (micro)frame counter over
+  about 1 s and prints both errors in ppm, plus the engine against `mtime`.
 - **Emulator test** (every `tools/build-firmware.sh m3` with the keyboard's flash dump and the venv): M3 in bank A of a
   copy of the dump runs in `tools/emu-vendor.py --srf-host` with `SRF_SELFTEST` poked: it must connect, have at least 8
   events and 4 test reports answered between events, lose the link while the modelled dongle is deaf and connect again;

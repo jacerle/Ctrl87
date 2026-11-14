@@ -1539,6 +1539,61 @@ Approved by the user.
 - Next: re-anchor every event, one content per PID, a keep-alive first after each connect, and diagnostics (`radio
   timer`, `radio log`) ([handover.md](handover.md)).
 
+## 2026-11-14 (cont., offline) – M3 0.8: re-anchoring, one content per PID, diagnostics
+
+Nothing was sent to the keyboard or the dongle. Static details, with addresses, in
+[hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14) ("Event timing,
+re-anchoring and the PID rule").
+- **Confirmed (code):** fw 1.13 sets each next event to `0xA0200094` + 100 000, read after the event's transmit start
+  and again after the answer (transport event 13) or the final failure (event 14). A packet stays in flight unchanged,
+  under the same PID, until it is answered, across failed events too. The PID is set to 0 at every connect and link
+  loss. 21 transmissions per event.
+- **Confirmed (code):** the dongle opens its receive window at its own event time, with nothing early, and listens on
+  that channel until its next event. It re-anchors (`0x94` + interval) on every event packet (header bit 6) it answers,
+  after its answer's transmit start. It drops the payload of a packet whose PID or CRC equals the last one's, but
+  answers it.
+- **On air (probe 0.6/0.7 logs, re-read):** fw 1.13's next event follows its **answered** transmission by 100 058–100 314
+  µs, also when that was a resend, and intervals are never below 100 054 µs. So it anchors on its answered
+  transmission, and `0xA0200094` latches the last transmit start (inference).
+- **Why 0.7 failed (emulated, final model):** `tools/emu-vendor.py --srf-host` now models the dongle as its code
+  reads: window `0:next`, re-timed by any bit-6 packet (tx anchor), 20 µs assumed latency for unanchored events, link
+  lost after more than 16 missed events. Vendor 1.13 at 0.05 µs/instruction holds the link at 0 and ±150 ppm (55
+  events answered, 0 missed). M3 0.7 loses it about every 3.7 s: 4 connects, 29 events answered, 53 missed, 3 losses
+  in 12 s. The trigger is a repeated hop channel (44, 44): 0.7's next packet arrives about 20 µs before the dongle's
+  event time, the dongle re-times on the old channel and stays one hop behind. So the model reproduces the failure
+  and its mechanism, with a cycle about twice as fast as the hardware's 8 s. The PID bug is **not** shown offline:
+  with 10 % answer loss 0.7 had 18 duplicate-PID drops, all same-payload retries, 0 lost key reports. The risk is
+  real by the code, but rare with the self-test's typing.
+- **M3 0.8** (`firmware/src/srf.rs`, `src/radio.rs`, `src/bin/m3/main.rs`):
+  - next event = start of the event's last transmission + 100 000 + 150 µs (`EVENT_DELAY_US`). It uses its own
+    transmit-start time and only logs `0x94`;
+  - one content per PID, at events and between events;
+  - a keep-alive first after each connect, with the PID at 0 as in fw 1.13;
+  - an event packet answered between events re-anchors;
+  - console: `radio log` (the last 64 events) and `radio timer` (engine timer and `mtime` against USB frames, in ppm);
+    `radio` shows events per channel.
+- **Emulated** (`--srf-time-scale 0.05`, about the silicon's loop timing):
+  - `tools/build-firmware.sh m3` passes against the default model (window `0:next`, tx anchor): connected, 14 events
+    and 12 reports between events answered before the dongle went deaf, the link lost after 16 events, reconnected,
+    15 more events. Event packets came +158 to +454 µs after the model's event time. The two radio starts still equal
+    vendor 1.13's (92 040 writes each).
+  - Earlier interim model, every variant held the link with 49 of 49 events answered and all 42 test reports
+    delivered: windows `0:1000` and `0:100000`, rx and tx anchors, turnaround 60 µs, `--srf-latch compare`, ±150 ppm,
+    and losses of 10 % and 30 % each way, with no report lost to a duplicate-PID drop.
+  - Only a strict-grid host (`--srf-host-anchor grid`) loses 0.8 (+150 µs and jitter per event). The dongle's code
+    rules that out.
+- **Images:** M3 0.8 is 64 266 bytes in SRAM (copy `0xFB60`) plus 13 224 bytes of `.xip`, ABIN `0x2C000` bytes (bank A
+  `0x2000`–`0x2E000`), SHA-256 `a66627a6…e5f5`. M3 0.7 was 60 938 + 10 104. The radio console commands run through
+  `xip::cold`; without that, the console's command state machine fell out of XIP into SRAM (about 11 KB).
+- **Open risks:**
+  - the 150 µs margin against the dongle's hop latency on silicon (if short, the first try is lost and the second
+    re-anchors);
+  - `0x94`'s meaning (the `latch` column of `radio log` will show it);
+  - the timer rate (`radio timer`);
+  - after a failed event 0.8 retries the in-flight packet continuously between events, as fw 1.13 does;
+  - an event packet without bit 6 (a report still in flight from between events) does not re-anchor the dongle.
+- Next, with approval: flash M3 0.8 and check `radio log` and `radio timer` ([handover.md](handover.md)).
+
 ## Open questions
 
 Highest priority first:
@@ -1594,4 +1649,6 @@ Highest priority first:
    firmware has the device role** (M3 0.7, offline): in the emulator it connects to the modelled dongle, sends reports
    between events and reconnects after a link loss. Its two radio starts equal the vendor's write for write. **Since
    15:30 it runs on the keyboard and connects to the real dongle** (answer turnaround and cache instructions work), but
-   it drifts out of sync about every 8 s. Found statically since: no re-anchoring of events and PID reuse; open: the fix.
+   it drifts out of sync about every 8 s. Found statically since: no re-anchoring of events and PID reuse. **M3 0.8
+   (offline) fixes both** and holds the link in every emulated variant; open: whether it does on the keyboard, what
+   `0xA0200094` latches (inference: the last transmit start), the engine timer's rate against the dongle's.

@@ -15,7 +15,8 @@ modelled as in tools/emu-firmware.py, with the dongle's JEDEC ID by default. Int
 CLIC model (enable and pending bytes at 0xE0801000, the machine timer from mtimecmp), so an RTOS scheduler runs;
 peripheral interrupts only fire if the code itself sets their pending bit. `wfi` continues at once. The run ends
 after --max-insns or when the code runs --idle-blocks blocks without touching a peripheral. --srf-host adds a model
-of a paired SmartRF host (the dongle) that ends transmissions, answers the device and runs the engine's timer.
+of a paired SmartRF host (the dongle) that ends transmissions, answers the device and runs the engine's timer; once
+connected it keeps its own event schedule, receive windows and channel, so a device's timing can lose the link.
 
 Output: every peripheral write in order, with the PC (only addresses inside --trace ranges if given), the polled
 registers, and the last PC; with --log, the console log ring of our own images (M3 in a keyboard dump). Vendor code:
@@ -29,6 +30,7 @@ import collections
 import ctypes
 import importlib.util
 import os
+import random
 import re
 import struct
 import sys
@@ -156,6 +158,14 @@ def take_interrupt(uc, n, pc, csrs):
     return mtvec or struct.unpack("<I", uc.mem_read(mtvt, 4))[0]
 
 
+def csa1_channel(chmap, index):
+    """RF channel of an unmapped channel index under BLE channel selection #1 at 4 Mbit/s (docs/hardware.md): an index
+    outside the 40-bit map is replaced by the (index mod used-count)-th used index."""
+    used = [i for i in range(40) if chmap[i // 8] >> (i % 8) & 1]
+    mapped = index if index in used else used[index % len(used)]
+    return ((mapped >> 1) + 1) * 4
+
+
 def srf_host_answer(pkt, pipe, pid, host_addr, gen):
     """The answer of a paired SmartRF host (dongle fw 0x0102, srf_link_layer_host.c) to a device's packet, as
     (payload, pid, pipe), or None. Byte 0 is the link-layer header: bits 4:0 the type (0x10 control, 0x11 pairing,
@@ -219,10 +229,48 @@ def main():
                          "'done' interrupt, and the next reception gets the host's answer (or a 'done' without a "
                          "valid packet): connect and disconnect responses, a pair response with the host address and "
                          "generator word ADDR:GEN (hex, default the dongle's), and a 1-byte acknowledgement with the "
-                         "transmitted PID for data packets")
+                         "transmitted PID for data packets. Once connected, the host keeps its own event schedule "
+                         "(see the --srf-host-* options): a packet is only heard on the expected channel, within an "
+                         "event's receive window or between events on the last answered event's channel")
     ap.add_argument("--srf-host-off", type=lambda s: tuple(int(v) for v in s.split("-")), metavar="START-END",
                     help="--srf-host: the host hears nothing from START to END us on the engine timer (decimal), as if "
                          "it were unplugged; for checking that the device gives the link up and connects again")
+    ap.add_argument("--srf-host-anchor", choices=("rx", "tx", "grid"), default="tx",
+                    help="--srf-host: what an event-start packet (header bit 6) re-times the host's next event from "
+                         "(next = anchor + interval): rx = the start of the device's packet, tx = the start of the "
+                         "host's answer (default; the dongle reads 0xA0200094 after its answer's transmit start), "
+                         "grid = no re-timing, events every interval exactly")
+    ap.add_argument("--srf-host-turnaround", type=int, default=20, metavar="US",
+                    help="--srf-host: the host's answer goes out this many us after the start of the device's packet, "
+                         "or when the device starts receiving if that is later (default 20, probe 0.6/0.7's answer "
+                         "delay, which fw 1.13 accepted on air)")
+    ap.add_argument("--srf-host-latency", type=int, default=20, metavar="US",
+                    help="--srf-host: us from the host's event timer to its reading of the time for the next one "
+                         "(next = timer + latency + interval when no event-start packet re-times it; default 20, "
+                         "assumed, not measured; not used with --srf-host-anchor grid)")
+    ap.add_argument("--srf-host-window", default="0:next", metavar="EARLY[:LATE]",
+                    help="--srf-host: us before its event time at which the host hops to the event's channel, and "
+                         "us after it within which an event-start packet still counts as the event's packet; 'next' "
+                         "= until the next event (default 0:next, the dongle's code); a single number is used for "
+                         "both sides. The host listens on the event's channel until the next event in every case")
+    ap.add_argument("--srf-host-ppm", type=float, default=0.0,
+                    help="--srf-host: the host's clock runs this many ppm fast against the emulator's engine timer "
+                         "(negative: slow)")
+    ap.add_argument("--srf-loss-up", type=float, default=0.0, metavar="P",
+                    help="--srf-host: fraction of the device's packets that the host would hear but loses (default 0)")
+    ap.add_argument("--srf-loss-down", type=float, default=0.0, metavar="P",
+                    help="--srf-host: fraction of the host's answers that the device does not receive (default 0); the "
+                         "host has already accepted the packet, so the device's retry repeats its PID")
+    ap.add_argument("--srf-seed", type=int, default=1,
+                    help="--srf-host: seed of the loss draws (default 1), so a run is repeatable")
+    ap.add_argument("--srf-time-scale", type=float,
+                    help="engine timer (0xA0200090) us per instruction (default --time-scale; may be a fraction): "
+                         "e.g. 0.05 = the CPU runs 20 instructions per us, so the code's own delays around the radio "
+                         "come out near the silicon's, while --time-scale keeps the RTOS tick fast")
+    ap.add_argument("--srf-latch", choices=("tx", "compare"), default="tx",
+                    help="--srf-host: what the engine's 0xA0200094 latches: tx = the compare time and every transmit "
+                         "start (default; fits fw 1.13's events every 100.06-100.32 ms on air, hypothesis), compare = "
+                         "only the compare time")
     ap.add_argument("--srf-delay", type=int, default=200,
                     help="instructions from a transmit or receive start to its interrupt under --srf-host, and from a "
                          "transmit start to its end under --srf-device")
@@ -239,6 +287,7 @@ def main():
                     help="our images: print the text in the console's log ring (SRAM 0x20000000, as "
                          "tools/emu-firmware.py --log) at the end")
     args = ap.parse_args()
+    engine_scale = args.srf_time_scale if args.srf_time_scale is not None else args.time_scale
 
     dump = open(args.flash, "rb").read()
     flash = bytearray(dump.ljust(XIP_SIZE, b"\xff"))
@@ -286,7 +335,21 @@ def main():
     if args.srf_host:
         host_addr, gen = (int(x, 16) for x in args.srf_host.split(":"))
         srf = {"role": "host", "mode": None, "due": None, "answer": None, "crc": 0x3A5C11, "host": (host_addr, gen),
-               "timer_events": 0}
+               "timer_events": 0, "link": None, "last_pid": None, "pending": None, "stats": collections.Counter(),
+               "offsets": [], "logged": 0, "last_payload": None, "rng": random.Random(args.srf_seed)}
+        early, _, late = args.srf_host_window.partition(":")
+        late = late or early
+        srf["window"] = (int(early), None if late == "next" else int(late))
+        print(f"srf host: next event = {args.srf_host_anchor} anchor + interval "
+              + {"rx": "(anchor: the start of the device's event-start packet)",
+                 "tx": f"(anchor: the answer's start, {args.srf_host_turnaround} us after the device's event-start "
+                       "packet or when it starts receiving if later)",
+                 "grid": "(a strict grid)"}[args.srf_host_anchor]
+              + (f", without one timer + {args.srf_host_latency} us + interval" if args.srf_host_anchor != "grid"
+                 else "")
+              + f"; window -{srf['window'][0]}/+{'next event' if late == 'next' else late} us; clock "
+              f"{args.srf_host_ppm:+g} ppm; injected loss up {args.srf_loss_up:g} down {args.srf_loss_down:g} "
+              f"(seed {args.srf_seed})")
     elif args.srf_device:
         srf = {"role": "device", "mode": None, "due": None, "timer_events": 0, "phase": "connecting", "sent": None,
                "index": 10, "hop": 5, "map": bytes.fromhex("4000100001"), "seq": 0, "event": 0, "tries": 0,
@@ -318,8 +381,12 @@ def main():
             srf["due"] = st["insns"] + args.srf_delay if srf["mode"] else None
             if srf["role"] == "device" and srf["mode"] == "rx":
                 srf_device_arm()
-            if srf["role"] == "device" and srf["mode"] == "tx":
-                srf["tx_start"] = srf_now()
+            if srf["mode"] == "tx":
+                srf["tx_start"] = srf_time()
+                if srf["role"] == "host" and args.srf_latch == "tx":
+                    uc.mem_write(0xA0200094, struct.pack("<I", srf_now()))
+            if srf["role"] == "host" and srf["mode"] == "rx":
+                srf["rx_start"] = srf_time()
         if srf is not None and addr == 0xA0200014:
             # Acknowledge: clear the written status bits (the register reads 0, see on_read).
             status = struct.unpack("<I", uc.mem_read(0xA0200010, 4))[0]
@@ -384,6 +451,156 @@ def main():
             v = int.from_bytes(uc.mem_read(addr, size), "little")
             events.append(f"{st['insns']:>10}  pc {pc:#010x}  R {addr:#010x} -> {v:#010x} ({size})")
 
+    # --srf-host, the host's link layer as far as timing goes (dongle 0x0102, srf_link_layer_host.c, transport
+    # 0x3000AD4E; docs/hardware.md). Not connected, it listens on channel 4 at the pairing address and answers connect,
+    # disconnect and pair requests. A connect request gives the interval, the first-event delay, the missed-event limit
+    # and the hop parameters. Connected, it runs its own event timer on its own clock (--srf-host-ppm), as the
+    # dongle's code does: at each timer event (EARLY us before its time with --srf-host-window) it aborts the running
+    # reception, counts the missed-event counter up, hops and listens on the new channel until the next timer event,
+    # whatever happens; the next timer event is set to timer + latency + interval. A data packet with header bit 6 (an
+    # event-start packet) on that channel, within LATE us of the event time (default: any time before the next event),
+    # resets the counter and re-times the next event from the anchor (--srf-host-anchor); every such packet does,
+    # retries too. The link is lost when the counter exceeds the request's limit (16). Packets without bit 6 (reports
+    # between events) are answered but time nothing. A data packet with the PID of the last accepted one is answered,
+    # but its payload is dropped (dongle 0x3000A24E).
+    def host_clock(t):
+        """The host's clock at engine time t."""
+        return t + t * args.srf_host_ppm / 1e6
+
+    def host_log(line, always=False):
+        if always or srf["logged"] < 400:
+            srf["logged"] += not always
+            events.append(f"{st['insns']:>10}  host {line}")
+
+    def host_hop(link):
+        link["ech"] = csa1_channel(link["map"], link["index"])
+        link["index"] = (link["index"] + link["hop"]) % 37
+
+    def host_advance(d):
+        """Run the host's event timer up to its clock time d."""
+        link = srf["link"]
+        while link is not None and d >= link["e"] - srf["window"][0]:
+            if link["n"] >= 0 and not link["got"]:
+                srf["stats"]["events missed"] += 1
+                host_log(f"missed event {link['n']} on ch {link['ch']} (at {link['start']:.0f})", True)
+            link["missed"] += 1
+            if link["missed"] > link["limit"]:
+                srf["stats"]["link losses"] += 1
+                host_log(f"gave the link up: missed-event counter {link['missed']} (host clock {d:.0f})", True)
+                srf["link"] = link = None
+                break
+            link["n"] += 1
+            link["ch"], link["start"], link["got"] = link["ech"], link["e"], False
+            host_hop(link)
+            link["e"] += link["T"] + (args.srf_host_latency if args.srf_host_anchor != "grid" else 0)
+
+    def lost_up(what):
+        """--srf-loss-up: the host would hear this packet, but it is lost on the way (deterministic, --srf-seed)."""
+        if args.srf_loss_up and srf["rng"].random() < args.srf_loss_up:
+            srf["stats"]["lost up"] += 1
+            host_log(f"lost (--srf-loss-up) {what}")
+            return True
+        return False
+
+    def host_hear(pkt, pipe, pid, ch, base, t):
+        """The host's answer to a device packet that started at engine time t, or None if it does not hear it."""
+        stats = srf["stats"]
+        d = host_clock(t)
+        host_advance(d)
+        link = srf["link"]
+        what = f"at {t} ch {ch} pipe {pipe} pid {pid}: {pkt.hex(' ')}"
+        kind = pkt[0] & 0x1F if pkt else None
+        if args.srf_host_off and args.srf_host_off[0] <= t < args.srf_host_off[1]:
+            stats["deaf (--srf-host-off)"] += 1
+            host_log(f"off, missed {what}")
+            return None
+        if link is None:
+            if ch != CONNECT_CH or base != PAIR_BASE:
+                stats["wrong channel" if ch != CONNECT_CH else "wrong address"] += 1
+                host_log(f"not connected, listens on ch {CONNECT_CH} at {PAIR_BASE:#010x}; missed {what}")
+                return None
+            if lost_up(what):
+                return None
+            answer = srf_host_answer(pkt, pipe, pid, *srf["host"])
+            if answer is None or kind == 0x12:
+                stats["ignored (not connected)"] += 1
+                host_log(f"not connected, ignored {what}")
+                return None
+            if answer[0][:5] == bytes([0x10, 1, 0, 0, 0]) and len(pkt) >= 20:
+                link = {"T": int.from_bytes(pkt[5:9], "little"), "first": int.from_bytes(pkt[9:11], "little"),
+                        "limit": pkt[12] or 16, "index": pkt[13], "hop": pkt[14], "map": pkt[15:20], "n": -1,
+                        "missed": 0, "ch": None, "start": None, "got": False}
+                host_hop(link)
+                link["e"] = d + link["first"] + (args.srf_host_turnaround if args.srf_host_anchor != "rx" else 0)
+                if args.srf_host_anchor != "rx":  # timed from the response's start once it is known
+                    srf["pending"] = (link, link["first"])
+                srf["link"], srf["last_pid"], srf["last_payload"] = link, None, None
+                stats["connects"] += 1
+                stats["reconnects"] += stats["connects"] > 1
+                host_log(f"connected by the request {what}; first event on ch {link['ech']}", True)
+            else:
+                host_log(f"heard {what}")
+            return answer
+        if base != srf["host"][1]:
+            stats["wrong address"] += 1
+            host_log(f"wrong address {base:#010x}, missed {what}")
+            return None
+        if link["n"] < 0:
+            stats["out of window"] += 1
+            host_log(f"not listening yet (first event at {link['e']:.0f} on ch {link['ech']}); missed {what}")
+            return None
+        if ch != link["ch"]:
+            stats["wrong channel"] += 1
+            host_log(f"listens on ch {link['ch']} (event {link['n']}); missed {what}")
+            return None
+        if lost_up(what):
+            return None
+        answer = srf_host_answer(pkt, pipe, pid, *srf["host"])
+        note = ""
+        if kind == 0x12:
+            report = len(pkt) >= 2 and pkt[1] == 0x0B
+            if pid == srf["last_pid"]:
+                stats["duplicate-PID drops"] += 1
+                stats["dropped key reports"] += report
+                if pkt == srf["last_payload"]:
+                    note = " (same PID and payload as the last accepted packet: answered, dropped as a retry)"
+                else:
+                    stats["dropped new payloads"] += 1
+                    stats["lost key reports"] += report
+                    note = (f" (same PID as the last accepted packet {srf['last_payload'].hex(' ')}, other payload: "
+                            "answered, payload dropped and LOST)")
+            else:
+                srf["last_pid"], srf["last_payload"] = pid, pkt
+                stats["key reports"] += report
+        offset = d - link["start"]
+        counted = False
+        if kind == 0x12 and pkt[0] & 0x40:
+            if srf["window"][1] is not None and offset > srf["window"][1]:
+                stats["late event-start packets"] += 1
+                note += f" (event-start packet {offset:+.0f} us after event {link['n']}: too late, not counted)"
+            else:
+                counted = not link["got"]
+                if counted:
+                    stats["events ok"] += 1
+                    srf["offsets"].append(offset)
+                else:
+                    stats["event-start packets again"] += 1
+                note += f" (event {link['n']}{'' if counted else ' again'}, {offset:+.0f} us)"
+                link["got"], link["missed"] = True, 0
+                if args.srf_host_anchor != "grid":
+                    anchor = d + (args.srf_host_turnaround if args.srf_host_anchor == "tx" else 0)
+                    link["e"] = anchor + link["T"]
+                if args.srf_host_anchor == "tx":
+                    srf["pending"] = (link, link["T"])
+        else:
+            stats["between events"] += 1
+        if kind == 0x10 and pkt[1:5] == (2).to_bytes(4, "little"):
+            srf["link"] = None
+            stats["disconnects"] += 1
+            note += " (disconnect request)"
+        host_log(f"heard {what}{note}", counted or "drop" in note or pkt[1:2] == b"\x0b")
+        return answer
+
     def srf_interrupt():
         """--srf-host: end the current transmission or reception with SmartRF interrupt 60. Status bit 5 = done;
         a valid reception also has bits 2, 4 and 6 (the device's RX callback requires them)."""
@@ -395,27 +612,43 @@ def main():
         if srf["mode"] == "tx":
             pkt = bytes(uc.mem_read(buf, word(0xA020801C) & 0xFF))
             pipe, pid = max(word(0xA0200048).bit_length() - 1, 0), (word(0xA020018C) >> 1) & 3
-            off = args.srf_host_off and args.srf_host_off[0] <= srf_now() < args.srf_host_off[1]
-            srf["answer"] = None if off else srf_host_answer(pkt, pipe, pid, *srf["host"])
-            events.append(f"{st['insns']:>10}  host {'off, missed' if off else 'heard'} ch {ch} base {base:#010x} "
-                          f"pipe {pipe} pid {pid}: {pkt.hex(' ')}")
+            srf["pending"] = None
+            srf["answer"] = host_hear(pkt, pipe, pid, ch, base, srf["tx_start"])
             status(0x20)
             put(0xA0200190, 0)
         elif srf["answer"]:
             data, pid, pipe = srf["answer"]
+            # The answer starts after the host's turnaround, but not before the device listens (with the default
+            # --srf-delay a modelled transmission lasts 200 us, much longer than on air).
+            sent = max(srf["tx_start"] + args.srf_host_turnaround, srf["rx_start"])
+            if srf["pending"] is not None and srf["pending"][0] is srf["link"]:
+                link, offset = srf["pending"]
+                link["e"] = host_clock(sent) + offset
+            srf["pending"] = None
+            if args.srf_loss_down and srf["rng"].random() < args.srf_loss_down:
+                # The host has accepted the packet and answered; the device does not get the answer.
+                srf["stats"]["lost down"] += 1
+                put(0xA0200114, 0)
+                put(0xA0200190, 1)
+                status(0x20)
+                host_log(f"answer at {sent} lost (--srf-loss-down) on ch {ch} pid {pid}: {data.hex(' ')}")
+                srf["answer"] = None
+                srf["mode"] = srf["due"] = None
+                uc.mem_write(CLIC_INT + 4 * 60, b"\1")
+                return
             uc.mem_write(buf, data)
             srf["crc"] = (srf["crc"] * 0x343FD + 0x269EC3) & 0xFFFFFF
             put(0xA0200114, len(data) << 16 | pipe << 1)
             put(0xA0200190, pid << 1)
             put(0xA020005C, srf["crc"])
-            put(0xA02000A4, srf_now())
+            put(0xA02000A4, sent & 0xFFFFFFFF)
             status(0x74)
-            events.append(f"{st['insns']:>10}  host answered ch {ch} pipe {pipe} pid {pid}: {data.hex(' ')}")
+            host_log(f"answered at {sent} ch {ch} pipe {pipe} pid {pid}: {data.hex(' ')}")
         else:
             put(0xA0200114, 0)
             put(0xA0200190, 1)
             status(0x20)
-            events.append(f"{st['insns']:>10}  host silent on ch {ch} (done without a valid packet)")
+            host_log(f"silent on ch {ch} (done without a valid packet)")
         srf["answer"] = None if srf["mode"] == "rx" else srf["answer"]
         srf["mode"] = srf["due"] = None
         uc.mem_write(CLIC_INT + 4 * 60, b"\1")
@@ -427,12 +660,10 @@ def main():
     # sends a queued report at once on the channel of its last event, retrying until it is answered, as long as its
     # next event is at least 171 us away (0x3000AE6E); otherwise the report goes out at the next event.
     PAIR_BASE, CONN_BASE, REQUEST_PERIOD, RETRY_US, AIR_US = 0xF5D7F4F2, 0xAFA0CFA9, 1352, 300, 60
+    CONNECT_CH = 4
 
     def dev_hop_channel():
-        used = [i for i in range(40) if srf["map"][i // 8] >> (i % 8) & 1]
-        i = srf["index"]
-        mapped = i if i in used else used[i % len(used)]
-        return ((mapped >> 1) + 1) * 4
+        return csa1_channel(srf["map"], srf["index"])
 
     def dev_keys(upto):
         """Queue the key reports due up to `upto`: a press every 230 ms, released 45 ms later."""
@@ -502,11 +733,11 @@ def main():
         listening = word(0xA0200024) in (PAIR_BASE, CONN_BASE) and word(0xA020004C) & 1 and \
             word(0xA0200028) & 0xFF == 0x5D
         srf["deliver"] = None
-        srf["due"] = st["insns"] + max(-(-timeout // args.time_scale), 1)
+        srf["due"] = st["insns"] + max(int(-(-timeout // engine_scale)), 1)
         for t, ch, base, payload, pid, kind, key_t in dev_packets(now):
             if listening and ch == ch_now and base == word(0xA0200024) and t + AIR_US <= now + timeout:
                 srf["deliver"] = (t + AIR_US, ch, payload, pid, kind, key_t)
-                srf["due"] = st["insns"] + -(-(t + AIR_US - now) // args.time_scale)
+                srf["due"] = st["insns"] + int(-(-(t + AIR_US - now) // engine_scale))
                 break
 
     def srf_device_done():
@@ -572,9 +803,13 @@ def main():
             status(0x20)
         srf["mode"] = srf["due"] = None
 
+    def srf_time():
+        """The SmartRF engine's time (0xA0200090) in us, unwrapped: --srf-time-scale us per instruction."""
+        return int(st["insns"] * engine_scale)
+
     def srf_now():
-        """The SmartRF engine's time counter (0xA0200090), modelled as time-scale ticks per instruction."""
-        return st["insns"] * args.time_scale & 0xFFFFFFFF
+        """The engine's time counter as the register reads it."""
+        return srf_time() & 0xFFFFFFFF
 
     def srf_timer():
         """--srf-host: the engine's compare timer. With interrupt bit 14 enabled (0xA020000C) and a compare value in
@@ -718,6 +953,25 @@ def main():
         lat = srf["key_latency"]
         if lat:
             print(f"srf device key latency: {len(lat)} reports, mean {sum(lat) // len(lat)} us, max {max(lat)} us")
+    if srf is not None and srf["role"] == "host":
+        host_advance(host_clock(srf_time()))
+        s, off = srf["stats"], srf["offsets"]
+        late = "next event" if srf["window"][1] is None else srf["window"][1]
+        print(f"srf host: anchor {args.srf_host_anchor}, window -{srf['window'][0]}/+{late} us, clock "
+              f"{args.srf_host_ppm:+g} ppm; connects {s['connects']} (reconnects {s['reconnects']}), events ok "
+              f"{s['events ok']} missed {s['events missed']}, event-start packets again "
+              f"{s['event-start packets again']}, too late {s['late event-start packets']}, between events "
+              f"{s['between events']}; not heard: out "
+              f"of window {s['out of window']}, wrong channel {s['wrong channel']}, wrong address "
+              f"{s['wrong address']}, deaf {s['deaf (--srf-host-off)']}, ignored {s['ignored (not connected)']}; "
+              f"duplicate-PID drops {s['duplicate-PID drops']} (key reports {s['dropped key reports']}; with another "
+              f"payload than the accepted packet, i.e. lost: {s['dropped new payloads']}, key reports "
+              f"{s['lost key reports']}), key reports accepted {s['key reports']}; injected losses up "
+              f"{s['lost up']} down {s['lost down']}; link losses {s['link losses']}, disconnects {s['disconnects']}; "
+              f"{'connected' if srf['link'] else 'not connected'} at the end")
+        if off:
+            print(f"srf host event timing: {len(off)} events' first event-start packets, {min(off):+.0f} to "
+                  f"{max(off):+.0f} us from the host's event time, mean {sum(off) / len(off):+.0f} us")
     for line in events:
         print(line)
     for line in spi.log:

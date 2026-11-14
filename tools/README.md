@@ -241,9 +241,50 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
     host logs the packet;
   - the next reception gets the host's answer: connect, disconnect and pair responses (the pair record uses the host
     address and generator word `ADDR:GEN`, default the dongle's), or a 1-byte data packet with the received PID;
-    without an answer it ends as "done without a valid packet";
-  - the engine's timer is modelled: `0xA0200090` counts `--time-scale` ticks per instruction, and a compare value in
-    `0xA02000A8` raises status bit 14. Status bits are cleared by writing them to `0xA0200014`.
+    without an answer it ends as "done without a valid packet". The answer starts `--srf-host-turnaround` µs (default
+    20) after the device's packet, or when the device starts receiving if that is later; `0xA02000A4` latches it;
+  - the engine's timer is modelled: `0xA0200090` counts `--srf-time-scale` µs per instruction (default
+    `--time-scale`; a fraction is allowed), and a compare value in `0xA02000A8` raises status bit 14 and is latched in
+    `0xA0200094`. With `--srf-latch tx` (default) `0xA0200094` also latches every transmit start, which makes fw 1.13
+    re-anchor its events on its own packets (`--srf-latch compare`: only the compare; hypothesis either way). Status
+    bits are cleared by writing them to `0xA0200014`.
+  - **The host's link layer and timing**, as the dongle's code (`0x0102`) does it, read statically. Not connected, it
+    listens only on channel 4 at the pairing address and answers connect, disconnect and pair requests. A connect
+    request gives the interval, the first-event delay, the missed-event limit (16) and the hop parameters (BLE CSA #1,
+    4 Mbit/s channels); the first event is timed from the start of the connect response. Connected, the host runs its
+    own event timer: at each timer event it aborts the running reception, counts its missed-event counter up, hops,
+    listens on the new channel until the next timer event (whether this event was answered or not), and sets the next
+    timer event to the timer + `--srf-host-latency` (default 20 µs, assumed) + the interval. A data packet with header
+    bit 6 (an event-start packet, the keyboard's `52`) on that channel at any time before the next timer event resets
+    the counter and re-times the next event as anchor + interval: `--srf-host-anchor tx` (default; the start of the
+    host's answer, as the dongle reads `0xA0200094` after its answer's transmit start), `rx` (the start of the
+    device's packet) or `grid` (no re-timing and no latency: a strict grid). Every event-start packet does it, retries
+    and packets that come early on the previous event's channel too. Packets without bit 6 (reports between events,
+    also a report sent as an event's packet) are answered but time nothing. The link is lost when the counter exceeds
+    the limit, i.e. after 16 events without an event-start packet. `--srf-host-window EARLY[:LATE]` overrides the
+    window (default `0:next`): the host hops EARLY µs before its event time, and an event-start packet more than LATE
+    µs after it is answered but not counted. `--srf-host-ppm N` makes the host's clock run N ppm fast (negative: slow)
+    against the engine timer. A data packet with the PID of the last accepted one is answered but its payload dropped
+    (dongle `0x3000A24E`).
+  - Loss injection (default none): `--srf-loss-up P` loses that fraction of the device's packets the host would have
+    heard; `--srf-loss-down P` loses that fraction of the host's answers on the way to the device, after the host has
+    accepted the packet, so the device's retry repeats the PID. The draws are seeded (`--srf-seed`, default 1), so a
+    run is repeatable. A lost connect response leaves the host connected and the device asking again on channel 4,
+    unheard until the host gives the link up (16 events).
+  - The run prints which anchor, window, clock offset and losses are used, and at the end the line `srf host:`
+    (connects and reconnects; events with and without an event-start packet, event-start packets again and too late;
+    packets heard between events; packets not heard: out of window (before the first event), wrong channel, wrong
+    address, deaf, ignored; duplicate-PID drops, the key reports among them, and those whose payload differed from the
+    accepted packet under that PID, i.e. data lost to the PID rule; injected losses; link losses) and
+    `srf host event timing:` (when each event's first event-start packet came, relative to the host's event time).
+    The trace lines `host …` show each counted event, each missed event, every connect and link loss, and every
+    duplicate-PID drop (lost payloads marked `LOST`).
+  - The emulated CPU runs at one instruction per `--srf-time-scale` µs, so the code's own delay between its timer and
+    its transmit start is in that scale: at 1 µs per instruction it is milliseconds, more than the window. Use
+    `--srf-time-scale 0.05` (20 instructions per µs) for timing studies: M3's polling loop takes about 780 emulated
+    instructions per pass and about 36 µs on the keyboard (28 000 passes/s), and fw 1.13's delay from its event timer
+    to its transmit start (about 1200 instructions) then comes out at about 60 µs, as its 100.06 ms events on air
+    suggest. It needs 20 million instructions per simulated second.
   - `--srf-host-off START-END` makes the host deaf from `START` to `END` µs of engine time, as if the dongle were
     unplugged. Add `--no-answer a0200000-a0210000`: otherwise the device's interrupt handler, which reads the status
     register many times while it retries, gets that register "answered" as polled and the link layer derails.
@@ -305,16 +346,19 @@ work/venv/bin/python tools/compare-radio.py keyboard OURS_TRACE work/emu-vendor/
 ### M3's 2.4 GHz link in the emulator
 
 `build-firmware.sh m3` (with `work/xloader/flash-1.bin` and the venv) runs M3's SmartRF device role (`src/srf.rs`)
-against the modelled dongle in one `emu-vendor.py` run of 8 million instructions (about 15 s):
+against the modelled dongle in one `emu-vendor.py` run of 100 million instructions (about 3 minutes):
 
 - M3's `ABIN` image goes into bank A of a copy of the keyboard's flash dump (`work/fwbuild/emu-m3-flash-srf.bin`), so the
   vendor's KV store with the pairing record is there, and boots as the bootloader starts it.
 - `--poke <SRF_SELFTEST>=1@1000000` (the address from `ctrl87-m3.nm`): M3 runs `radio on` from its polling loop and
   replaces the matrix by test key reports (a press every 230 ms from 30 ms after the first event, each released 45 ms
   later), so they fall between connection events.
-- `--srf-host --srf-host-off 3800000-6300000 --time-scale 1`: one instruction is 1 µs of engine time (connection
-  events every 100 000 instructions). The modelled dongle answers every transmission and checks neither the channel nor
-  the timing, so this checks the protocol logic, not RF timing. It is deaf from 3.8 s to 6.3 s.
+- `--srf-host --srf-host-off 1500000-3500000 --time-scale 1 --srf-time-scale 0.05`: one instruction is 0.05 µs of
+  engine time (connection events every 2 million instructions). M3's polling loop takes about 780 emulated
+  instructions per pass and about 36 µs on the keyboard (28 000 passes/s at 160 MHz), so its own delays around the
+  radio come out about as on silicon. The modelled dongle runs its own event timer and checks channel and timing
+  (defaults: tx anchor, window from its event time to the next), so the run checks M3's event timing as well as the
+  protocol logic. It is deaf from 1.5 s to 3.5 s.
 - Register models: the keyboard's DWC2 configuration and eFuse; GPIO inputs high (without them every key reads pressed
   and M3 enters the ROM loader, Esc held); `--read-seq b2000014:1:0`, so GINTSTS reads 0 (the plain-memory model cannot
   clear its write-1-to-clear bits, so USB events would repeat for ever and starve the polling loop); `--no-answer`

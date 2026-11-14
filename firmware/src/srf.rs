@@ -9,18 +9,32 @@
 //!   the record's prefix, PID 0, flag (`0xA020018C` bit 0) 1; the answer has to come within the 200 µs receive window
 //!   (`0xA0200074`). The next request goes 1000 µs after the previous attempt (1352 µs apart on air), for 20 s (the
 //!   vendor's 20 000 OS ticks); then the device reports `ConnectFailed` and waits for `wake` (a key press).
-//! - **Connected:** the base address becomes the record's generator word; the first connection event is 65 000 µs after
-//!   the connect response (`0xA02000A4`, the time the engine latched at its start), then one every 100 000 µs on a
-//!   strict grid of the engine's µs timer. Each event hops (BLE channel selection #1, `radio::Hop`, from the index the
-//!   request carried) and sends one data packet: the oldest queued report (`12 0B` + the 8-byte boot report) or the
-//!   keep-alive `52` (header bit 6 = an event's first packet), with up to 20 tries under the same PID. An answer counts
-//!   if it is valid (status bits 2, 4, 6), on pipe 0, of type `0x12` and carries the PID sent (`0x30009D28`); then the
-//!   PID counts up (0–3). 16 failed events in a row lose the link: back to connect requests.
-//! - **Between events** (`0x3000A4D6`): a queued report goes at once, on the last event's channel, where the dongle
-//!   listens until its next event, retried until answered while the next event is at least `BETWEEN_GUARD_US` away
-//!   (the vendor's bound is 171 µs, `0x3000AE6E`). This is what makes typing fast; it does not count as an event.
+//! - **Connected:** the base address becomes the record's generator word; the first connection event is due 65 000 µs
+//!   after the connect response (`0xA02000A4`, the time the engine latched at its start), plus `EVENT_DELAY_US`.
+//!   Each event hops (BLE channel selection #1, `radio::Hop`, from the index the request carried) and sends one data
+//!   packet, tried up to 21 times. An answer counts if it is valid (status bits 2, 4, 6), on pipe 0, of type `0x12`
+//!   and carries the PID sent (`0x30009D28`); then the PID counts up (0–3). 16 failed events in a row lose the link:
+//!   back to connect requests.
+//! - **Re-anchoring, as fw 1.13:** the next event is due at the start of the event's last transmission plus the
+//!   interval: the answered try, or the last try when none was answered (transport `0x3000AB08`: events 12, 13 and 14
+//!   set the compare to `0xA0200094` + 100 000, read after the transmit start and after the answer). The dongle
+//!   re-anchors its own next event on every event packet it answers (header bit 6; dongle transport `0x3000AD4E`
+//!   event 13), so both sides follow each other instead of two free-running grids.
+//! - **One content per PID, as fw 1.13:** a data packet stays in flight, unchanged and under the same PID, until it is
+//!   answered, at later events and between events too (`0x30009DB2`/`0x3000AF4E` resend the buffer as it was); only
+//!   an accepted answer advances the PID and lets the next packet carry new content (`0x30009D6A`). The dongle drops
+//!   a packet whose PID equals the last one it accepted but still answers it (dongle `0x3000A36A`), so new content
+//!   under an old PID would be lost. A fresh event packet is the oldest queued report (`12 0B` + the 8-byte boot
+//!   report) or the keep-alive `52`, both with header bit 6 (an event's packet).
+//! - **After each connect** the PID starts at 0, as in fw 1.13 (`0x3000A0A8`), and the first packet is a keep-alive:
+//!   whatever PID the dongle kept from before, only a keep-alive can be dropped as a duplicate.
+//! - **Between events** (`0x3000A4D6`): the packet in flight, else a queued report (header `12`), goes at once on the
+//!   last event's channel, where the dongle listens until its next event, retried until answered while the next
+//!   event is at least `BETWEEN_GUARD_US` away (the vendor's bound is 171 µs, `0x3000AE6E`). This is what makes typing
+//!   fast. An event packet answered there (after a failed event) re-anchors the next event, as in fw 1.13.
 //! - Events that passed while the polling loop was elsewhere are hopped over (and count as failed), so the device stays
 //!   on the dongle's channel sequence.
+//! - Diagnostics: an event log (`LogEntry`, the last `LOG_ENTRIES`) and event counts per channel.
 //!
 //! Polled: `Device::poll` runs on every pass of the polling loop and does at most one exchange per call (a packet, then
 //! at once the answer's window: about 0.3 ms of busy-waiting). All times are on the engine's µs timer
@@ -45,11 +59,22 @@ const CHANNEL_MAP: [u8; 5] = [0x40, 0x00, 0x10, 0x00, 0x01];
 /// Gap after an unanswered connect request, and the connect window (20 000 OS ticks of 1 ms, hypothesis).
 const REQUEST_GAP_US: u32 = 1_000;
 const CONNECT_WINDOW_US: u32 = 20_000_000;
-/// Tries of an event's packet (`0x30009E6A`).
-const EVENT_TRIES: u8 = 20;
+/// Transmissions of an event's packet: the first and up to 20 retransmissions (`0x30009F42`: the event fails when the
+/// answer to the 20th retransmission is missing).
+const EVENT_TRIES: u8 = 21;
+/// The next event is due this long after its anchor plus the interval. On air the vendor's event packets left 55–64 µs
+/// after that (2026-11-14, `work/probe-dongle-0.7-host-1426.txt`). The dongle re-anchors on its answer to our event
+/// packet, which starts after ours ends (a 1-byte packet takes about 22 µs at 4 Mbit/s), so our next event packet must
+/// not go earlier than that or the dongle still listens on the old channel; being later costs nothing, it listens on
+/// the new one until its next event.
+const EVENT_DELAY_US: u32 = 150;
 /// A report goes between events only while the next event is at least this far away, and an event's retries stop that
 /// close to the next one. The vendor uses 171 µs; we keep room for one whole exchange and the polling loop's jitter.
 const BETWEEN_GUARD_US: u32 = 1_000;
+/// Entries of the event log (`Device::log`).
+pub const LOG_ENTRIES: usize = 64;
+/// Channel indices of the hop state (the 40-bit map), for the counts per channel.
+pub const CHANNEL_INDICES: usize = 40;
 /// Bounds of our busy-waits on the engine: it ends a reception by itself after the 200 µs receive window that
 /// `Radio::start` sets for `Board::Keyboard` (status bit 18), and a transmission of at most 20 bytes takes well under
 /// 100 µs at 4 Mbit/s.
@@ -256,11 +281,62 @@ impl Stats {
     }
 }
 
+/// One entry of the event log: an event that ended, an event's packet answered between events (after a failed event),
+/// or an event that passed while the polling loop was elsewhere. 16 bytes.
+#[derive(Clone, Copy)]
+pub struct LogEntry {
+    /// `b'E'` event answered, `b'F'` event failed, `b'B'` an event's packet answered between events (re-anchored),
+    /// `b'S'` event skipped.
+    pub kind: u8,
+    /// The RF channel.
+    pub channel: u8,
+    /// Bits 5:0 the transmissions of the packet (saturated), bits 7:6 the PID they carried.
+    pub tries: u8,
+    /// µs from `anchor` to the answer's `0xA02000A4` (1–255, saturated), 0 without an answer.
+    pub answer: u8,
+    /// When the event was due; for `B` the start of the answered transmission.
+    pub due: u32,
+    /// The transmit start the next event is anchored on (0 for `S`).
+    pub anchor: u32,
+    /// µs from `due` to the event's first transmit start (saturated).
+    pub late: u16,
+    /// `0xA0200094` after the exchange minus `anchor` (saturated): which moment the engine latched there.
+    pub latch: i16,
+}
+
+impl LogEntry {
+    const EMPTY: LogEntry = LogEntry { kind: 0, channel: 0, tries: 0, answer: 0, due: 0, anchor: 0, late: 0, latch: 0 };
+
+    pub fn transmissions(&self) -> u8 {
+        self.tries & 0x3F
+    }
+
+    pub fn pid(&self) -> u8 {
+        self.tries >> 6
+    }
+}
+
+/// Events per channel index since `start`.
+#[derive(Clone, Copy)]
+pub struct ChannelCount {
+    pub ok: u32,
+    /// Failed and skipped events.
+    pub failed: u32,
+}
+
 #[derive(Clone, Copy)]
 struct Queued {
     report: [u8; 8],
     /// Engine time of `queue`, for the latency.
     at: u32,
+}
+
+/// The data packet in `Device::tx` that waits for its answer.
+#[derive(Clone, Copy)]
+struct Inflight {
+    len: u8,
+    /// It is the queue's head, removed when answered.
+    report: bool,
 }
 
 /// The device's link layer. One instance, used by the polling loop only.
@@ -269,27 +345,48 @@ pub struct Device {
     pair: PairInfo,
     /// The unmapped channel index of the next event.
     hop: Hop,
-    /// RF channel of the current or last event.
+    /// RF channel and mapped channel index of the current or last event.
     channel: u8,
+    channel_index: u8,
     pid: u8,
+    /// The PID of the last data packet sent.
+    pid_sent: u8,
     /// Connecting: the end of the window and the time of the next request.
     deadline: u32,
     next_try: u32,
-    /// Connected: the time of the connect response, and of the next event (once an event has started, the one after).
+    /// Connected: the time of the connect response.
     connected_at: u32,
+    /// When the next event is due: its anchor plus the interval and `EVENT_DELAY_US`. During an event, from the
+    /// event's first transmit start, as fw 1.13 sets its compare after it (transport event 12, `0x3000AB62`).
     next_event: u32,
     in_event: bool,
+    /// The current event's due time and first transmit start.
+    event_due: u32,
+    event_first: u32,
+    /// Transmissions of the packet in flight since the current or last event began.
     tries: u8,
     /// Failed events in a row.
     failed: u8,
     /// An event has ended since the connection: there is a last event's channel to send on.
     had_event: bool,
+    /// No data packet has been answered since the connection: the next fresh packet is a keep-alive.
+    fresh: bool,
+    inflight: Option<Inflight>,
+    /// Engine times of the last data exchange: its transmit start (the anchor), `0xA0200094` after it, and the
+    /// accepted answer's `0xA02000A4`.
+    last_tx: u32,
+    last_latch: u32,
+    last_answer: u32,
     queue: [Queued; QUEUE],
     head: usize,
     len: usize,
     tx: [u8; 20],
     rx: RxBuf,
     pub stats: Stats,
+    log: [LogEntry; LOG_ENTRIES],
+    /// Log entries written since `start`; the next goes to `logged % LOG_ENTRIES`.
+    logged: u32,
+    channels: [ChannelCount; CHANNEL_INDICES],
 }
 
 impl Device {
@@ -299,21 +396,33 @@ impl Device {
             pair: PairInfo { device: 0, host: 0, generator: 0, check: 0 },
             hop: Hop { index: 0, increment: HOP_INCREMENT, map: CHANNEL_MAP },
             channel: CONNECT_CHANNEL,
+            channel_index: 0,
             pid: 0,
+            pid_sent: 0,
             deadline: 0,
             next_try: 0,
             connected_at: 0,
             next_event: 0,
             in_event: false,
+            event_due: 0,
+            event_first: 0,
             tries: 0,
             failed: 0,
             had_event: false,
+            fresh: true,
+            inflight: None,
+            last_tx: 0,
+            last_latch: 0,
+            last_answer: 0,
             queue: [Queued { report: [0; 8], at: 0 }; QUEUE],
             head: 0,
             len: 0,
             tx: [0; 20],
             rx: RxBuf::new(),
             stats: Stats::new(),
+            log: [LogEntry::EMPTY; LOG_ENTRIES],
+            logged: 0,
+            channels: [ChannelCount { ok: 0, failed: 0 }; CHANNEL_INDICES],
         }
     }
 
@@ -340,13 +449,25 @@ impl Device {
         self.channel
     }
 
+    /// The event log: the entries written since `start` and the ring (entry n at n % `LOG_ENTRIES`).
+    pub fn log(&self) -> (u32, &[LogEntry; LOG_ENTRIES]) {
+        (self.logged, &self.log)
+    }
+
+    /// Events per mapped channel index since `start` (`radio::rf_channel` gives the RF channel).
+    pub fn channel_counts(&self) -> &[ChannelCount; CHANNEL_INDICES] {
+        &self.channels
+    }
+
     /// Start connecting with `pair`. The radio must have run the keyboard's start (`Radio::start` with
     /// `Board::Keyboard`, which sets the 200 µs receive window). Starts the engine's timer as the vendor's link-layer
-    /// init does (`0x13032824`, `0x130319A2`) and clears the counters and the queue.
+    /// init does (`0x13032824`, `0x130319A2`) and clears the counters, the log and the queue.
     pub fn start(&mut self, r: &Radio, pair: PairInfo) {
         radio::timer_start();
         self.pair = pair;
         self.stats = Stats::new();
+        self.logged = 0;
+        self.channels = [ChannelCount { ok: 0, failed: 0 }; CHANNEL_INDICES];
         self.len = 0;
         self.connect(r);
     }
@@ -355,6 +476,7 @@ impl Device {
     pub fn stop(&mut self) {
         self.state = State::Off;
         self.len = 0;
+        self.inflight = None;
     }
 
     /// After `ConnectFailed`: connect again with a new window (the application's answer to a key press).
@@ -364,7 +486,8 @@ impl Device {
         }
     }
 
-    /// Queue a boot keyboard report (modifiers, reserved, six keys). Dropped while off.
+    /// Queue a boot keyboard report (modifiers, reserved, six keys). Dropped while off. When the queue is full, the
+    /// newest entry is replaced; never the head, which may be in flight.
     pub fn queue(&mut self, report: [u8; 8]) {
         if self.state == State::Off {
             return;
@@ -431,8 +554,14 @@ impl Device {
         let t = if info.time != 0 { info.time } else { radio::timer() };
         r.set_device_address(self.pair.generator, self.pair.prefix());
         self.connected_at = t;
-        self.next_event = t.wrapping_add(FIRST_EVENT_US as u32);
+        // The first event: the response's reception time plus 65 000 µs (transport event 7, `0x3000ABE8`).
+        self.next_event = t.wrapping_add(FIRST_EVENT_US as u32 + EVENT_DELAY_US);
+        // fw 1.13 clears the PID and the packet in flight at a connect and keeps the queue (`0x3000A0A8`: flags &=
+        // 0xFF1000FF). The dongle only stores the PID of each packet it accepts (dongle `0x3000A3B0`), so it may still
+        // hold any PID: the first packet is a keep-alive, which is harmless if it is dropped as a duplicate.
         self.pid = 0;
+        self.inflight = None;
+        self.fresh = true;
         self.in_event = false;
         self.failed = 0;
         self.had_event = false;
@@ -451,58 +580,98 @@ impl Device {
         if until(self.next_event) <= 0 {
             // Hop over events that passed while we were elsewhere: the dongle has moved on to the next channel.
             while until(self.next_event.wrapping_add(INTERVAL_US - BETWEEN_GUARD_US)) <= 0 {
+                let index = self.hop.mapped();
                 self.hop.advance();
-                self.next_event = self.next_event.wrapping_add(INTERVAL_US);
                 self.stats.events_skipped += 1;
+                self.count(index, false);
+                self.push_log(LogEntry {
+                    kind: b'S',
+                    channel: radio::rf_channel(index, r.rate),
+                    tries: self.pid << 6,
+                    due: self.next_event,
+                    ..LogEntry::EMPTY
+                });
+                self.next_event = self.next_event.wrapping_add(INTERVAL_US);
                 if let Some(e) = self.event_failed(r) {
                     return Some(e);
                 }
             }
-            self.channel = radio::rf_channel(self.hop.mapped(), r.rate);
+            self.channel_index = self.hop.mapped();
+            self.channel = radio::rf_channel(self.channel_index, r.rate);
             self.hop.advance();
-            self.next_event = self.next_event.wrapping_add(INTERVAL_US);
             r.set_channel(self.channel);
+            self.event_due = self.next_event;
             self.in_event = true;
             self.tries = 0;
+            if self.inflight.is_none() {
+                // `0x30009DB2(…, 2)` → `0x3000AF4E`: the queue's head, else the keep-alive, with header bit 6.
+                if self.fresh || self.len == 0 {
+                    self.tx[0] = TYPE_DATA | EVENT_START;
+                    self.inflight = Some(Inflight { len: 1, report: false });
+                } else {
+                    self.load_report(EVENT_START);
+                }
+            }
             return self.event_try(r);
         }
-        if self.had_event && self.len > 0 && until(self.next_event) >= BETWEEN_GUARD_US as i32 {
-            self.load_report();
-            if self.answered(r, 10) {
-                self.pop_report();
-                self.stats.reports_between += 1;
-            } else {
-                self.stats.retries += 1;
-            }
+        if !self.had_event || until(self.next_event) < BETWEEN_GUARD_US as i32 {
+            return None;
         }
-        None
-    }
-
-    /// One try of the event's packet: the oldest report, else the keep-alive.
-    fn event_try(&mut self, r: &Radio) -> Option<Event> {
-        self.tries += 1;
-        let report = self.len > 0;
-        let len = if report {
-            self.load_report();
-            10
-        } else {
-            self.tx[0] = TYPE_DATA | EVENT_START;
-            1
-        };
-        if !self.answered(r, len) {
+        // Between events: the packet in flight, else the oldest report (after the first keep-alive was answered).
+        if self.inflight.is_none() {
+            if self.len == 0 || self.fresh {
+                return None;
+            }
+            self.load_report(0);
+        }
+        let report = self.inflight.is_some_and(|p| p.report);
+        let event_packet = self.tx[0] & EVENT_START != 0;
+        self.tries = self.tries.saturating_add(1);
+        if !self.send(r) {
             self.stats.retries += 1;
             return None;
         }
         if report {
-            self.pop_report();
+            self.stats.reports_between += 1;
+        }
+        if event_packet {
+            // The answered event packet re-anchors the next event (fw 1.13 `0x3000A584` → transport event 13), as on
+            // the dongle, which re-anchors on every event packet it answers.
+            self.next_event = self.last_tx.wrapping_add(INTERVAL_US + EVENT_DELAY_US);
+            self.failed = 0;
+            self.log_exchange(b'B', self.last_tx, self.last_tx);
+        }
+        None
+    }
+
+    /// One transmission of the event's packet.
+    fn event_try(&mut self, r: &Radio) -> Option<Event> {
+        self.tries += 1;
+        let report = self.inflight.is_some_and(|p| p.report);
+        let answered = self.send(r);
+        if self.tries == 1 {
+            self.event_first = self.last_tx;
+            self.next_event = self.last_tx.wrapping_add(INTERVAL_US + EVENT_DELAY_US);
+        }
+        if !answered {
+            self.stats.retries += 1;
+            return None;
+        }
+        if report {
             self.stats.reports_at_events += 1;
         }
         self.end_event(r, true)
     }
 
+    /// The event is over: the next one is due at the start of its last transmission (the answered one, or the last
+    /// try) plus the interval, as fw 1.13 sets it (transport events 13 and 14, `0x3000AD0C`). An unanswered packet
+    /// stays in flight.
     fn end_event(&mut self, r: &Radio, ok: bool) -> Option<Event> {
         self.in_event = false;
         self.had_event = true;
+        self.next_event = self.last_tx.wrapping_add(INTERVAL_US + EVENT_DELAY_US);
+        self.log_exchange(if ok { b'E' } else { b'F' }, self.event_due, self.event_first);
+        self.count(self.channel_index, ok);
         if ok {
             self.failed = 0;
             self.stats.events_ok += 1;
@@ -522,10 +691,44 @@ impl Device {
         Some(Event::LinkLost)
     }
 
-    fn load_report(&mut self) {
-        self.tx[0] = TYPE_DATA;
+    fn count(&mut self, index: u8, ok: bool) {
+        if let Some(c) = self.channels.get_mut(index as usize) {
+            if ok {
+                c.ok += 1;
+            } else {
+                c.failed += 1;
+            }
+        }
+    }
+
+    fn push_log(&mut self, e: LogEntry) {
+        self.log[self.logged as usize % LOG_ENTRIES] = e;
+        self.logged = self.logged.wrapping_add(1);
+    }
+
+    /// Log the last exchange (`E`, `F`, `B`), anchored on its transmit start.
+    fn log_exchange(&mut self, kind: u8, due: u32, first: u32) {
+        let anchor = self.last_tx;
+        let answer = if kind == b'F' { 0 } else { self.last_answer.wrapping_sub(anchor).clamp(1, 255) as u8 };
+        let latch = (self.last_latch.wrapping_sub(anchor) as i32).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        self.push_log(LogEntry {
+            kind,
+            channel: self.channel,
+            tries: self.tries.min(0x3F) | self.pid_sent << 6,
+            answer,
+            due,
+            anchor,
+            late: (first.wrapping_sub(due) as i32).clamp(0, u16::MAX as i32) as u16,
+            latch,
+        });
+    }
+
+    /// Make the queue's head the packet in flight: `12 0B` + the boot report, with header `flags`.
+    fn load_report(&mut self, flags: u8) {
+        self.tx[0] = TYPE_DATA | flags;
         self.tx[1] = KEY_REPORT;
         self.tx[2..10].copy_from_slice(&self.queue[self.head].report);
+        self.inflight = Some(Inflight { len: 10, report: true });
     }
 
     fn pop_report(&mut self) {
@@ -536,14 +739,25 @@ impl Device {
         self.len -= 1;
     }
 
-    /// Send the first `len` bytes of `tx` as a data packet with the current PID; true if the answer is accepted (type
-    /// `0x12` with our PID), which moves the PID on. Host data in the answer is recorded.
-    fn answered(&mut self, r: &Radio, len: usize) -> bool {
-        let Some(info) = self.exchange(r, len, self.pid) else { return false };
+    /// Send the packet in flight, unchanged, with the current PID; true if the answer is accepted (type `0x12` with
+    /// our PID). Then the PID moves on, a report leaves the queue, and the next packet may carry new content. Host data
+    /// in the answer is recorded.
+    fn send(&mut self, r: &Radio) -> bool {
+        let Some(p) = self.inflight else { return false };
+        self.pid_sent = self.pid;
+        let answer = self.exchange(r, p.len as usize, self.pid);
+        self.last_latch = radio::timer_latch();
+        let Some(info) = answer else { return false };
         if info.len() < 1 || self.rx[0] & TYPE_MASK != TYPE_DATA || info.pid() != self.pid as u32 {
             return false;
         }
+        self.last_answer = if info.time != 0 { info.time } else { radio::timer() };
         self.pid = (self.pid + 1) & 3;
+        self.inflight = None;
+        self.fresh = false;
+        if p.report {
+            self.pop_report();
+        }
         if info.len() > 1 {
             let n = (info.len() - 1).min(self.stats.host_last.len());
             self.stats.host_last[..n].copy_from_slice(&self.rx[1..1 + n]);
@@ -554,8 +768,10 @@ impl Device {
     }
 
     /// One exchange as the keyboard does it: transmit the first `len` bytes of `tx` on pipe 0 with `pid` and the flag
-    /// set, then receive at once (the 200 µs window). The reception, if valid and on pipe 0.
+    /// set, then receive at once (the 200 µs window). The reception, if valid and on pipe 0. `last_tx` is the
+    /// transmit start.
     fn exchange(&mut self, r: &Radio, len: usize, pid: u8) -> Option<RxInfo> {
+        self.last_tx = radio::timer();
         r.tx_start(&self.tx[..len], 0, pid, true);
         let start = radio::timer();
         while r.done_poll().is_none() {

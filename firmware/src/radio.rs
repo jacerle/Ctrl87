@@ -335,6 +335,13 @@ pub fn timer() -> u32 {
     read(SRF + 0x90)
 }
 
+/// `0xA0200094`, a time the engine latches. Both vendor link layers read it only after their own transmit start
+/// (keyboard `0x3000A6BC`, dongle `0x3000A726`) and schedule the next connection event at it plus the interval; by the
+/// on-air timing (docs/hardware.md, "SmartRF link layer") it holds the start of the last transmission (inference).
+pub fn timer_latch() -> u32 {
+    read(SRF + 0x94)
+}
+
 /// Start the engine's timer as the vendor's link-layer init does (`0x13031988` with `0x13032824(2)`), with the compare
 /// value off.
 pub fn timer_start() {

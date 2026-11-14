@@ -104,8 +104,11 @@ if [[ -x "$root/work/venv/bin/python" ]] && "$root/work/venv/bin/python" -c 'imp
   if [[ "$app" == m3 && -f "$root/work/xloader/flash-1.bin" ]]; then
     # The SmartRF device role against the modelled dongle (emu-vendor.py --srf-host): M3 in bank A of a copy of the
     # keyboard's flash dump (the vendor's KV store there holds the pairing record), self-test poked on
-    # (SRF_SELFTEST = 1: `radio on`, then test key reports between connection events). One instruction is 1 us of
-    # engine time. The dongle goes deaf from 3.8 s to 6.3 s, so the link must be lost and connected again.
+    # (SRF_SELFTEST = 1: `radio on`, then test key reports between connection events). The engine timer runs 0.05 us
+    # per instruction: the polling loop takes about 780 emulated instructions per pass and about 36 us on silicon
+    # (28 000 passes/s at 160 MHz), so M3's own delays around the radio come out as on the keyboard; the modelled
+    # dongle checks channel and timing. The dongle goes deaf from 1.5 s to 3.5 s, so the link must be lost and
+    # connected again.
     # GINTSTS (0xB2000014) reads 0: the plain-memory model cannot clear its write-1-to-clear bits, so USB events would
     # repeat for ever and starve the polling loop. The GPIO inputs read high (no key pressed: Esc held would enter the
     # ROM loader).
@@ -125,8 +128,8 @@ PY
       --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
       --no-answer b0200000-b0202000,b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0210000,b0700028-b0700030 \
       --read-seq b40400a0:9:0xda8 --read-seq b40400cc:3:0x8 --read-seq b4040264:5:0x3 --time-scale 1 \
-      --srf-host --srf-host-off 3800000-6300000 --poke "0x$sym=1@1000000" --trace "$radio" --log \
-      --max-insns 8000000 > "$out/emu-$app-srf.txt"
+      --srf-time-scale 0.05 --srf-host --srf-host-off 1500000-3500000 --poke "0x$sym=1@1000000" --trace "$radio" \
+      --log --max-insns 100000000 > "$out/emu-$app-srf.txt"
     # M3's own counters (console log ring): connected; before the dongle went deaf at least 8 events answered and at
     # least 4 test reports answered between events (the counters in the link-lost line); the link lost and connected
     # again; events answered after that.

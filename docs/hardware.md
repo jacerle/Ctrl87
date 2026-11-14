@@ -893,8 +893,10 @@ Control and pairing packets carry a 32-bit little-endian opcode in bytes 1–4.
   `0x1300E36A`): pin 13 while its radio interrupt runs, pin 8 while transmitting, pin 12 while receiving. They look like
   timing probes for a logic analyser, not an RF switch: receiving works without them (probe 0.3/0.4).
 - **The timer** (confirmed: code): `0xA0200090` counts, `0xA02000A8` is the compare value (`0xFFFFFFFF` = off),
-  `0xA0200094` holds the time of the last compare and `0xA02000A4` the time of the last reception; status and enable
-  bit 14. **It counts microseconds** (confirmed on air, below): the connection interval is 100 ms and the first event
+  `0xA0200094` a time latched by the engine (by the evidence below the start of the last transmission, not the last
+  compare; inference) and `0xA02000A4` the time of the last reception (latched after the preamble and address); status
+  and enable bit 14. **It counts microseconds** (confirmed on air, below): the connection interval is 100 ms and the
+  first event
   comes 65 ms after the connect response. The transport (`0x3000AB08`, keyboard; the host's is dongle `0x3000AD4E`)
   schedules the connection events on it. Its 1 ms and 20 ms schedules belong to connecting and pairing, not to data
   (confirmed: code): a connect request every 1 ms plus the 200 µs receive window (1352 µs on air) until 20 000 ticks
@@ -1105,6 +1107,76 @@ emulator refuses the 160 MHz switch.
   - host data (LED state, a disconnect request) is only recorded;
   - there are no media keys over the radio and no pairing (the vendor's KV record is needed);
   - the build's test forces GINTSTS to 0, so USB activity is not exercised together with the radio.
+
+**Event timing, re-anchoring and the PID rule (static, 2026-11-14 evening; M3 0.8).** From `work/out/kbd113_sram.asm`
+and `work/out/dongle0102_sram.asm` (objdump of the SRAM code) and the probe 0.6/0.7 on-air logs.
+
+*Keyboard fw 1.13, transport `0x3000AB08`* (confirmed: code). Accessors: `0x3000A6BC` reads `0xA0200094`, `0x3000A6D0`
+`0xA02000A4`, `0x3000A6E4` the counter `0xA0200090`, `0x3000A6DA` the compare `0xA02000A8`; `0x3000A70C` writes the
+compare. Interval at -80(s0) (100 000), first-event delay at -84(s0) (65 000), failure limit in bits 27:20 of -72(s0) (16).
+- event 7, connect response (`0x3000ABE8`): compare = `0xA02000A4` + 65 000;
+- events 6 (first event, also sets the connection address) and 12 (timer, `0x3000AB56`, `0x3000AB62`): link-layer
+  event 8 (hop and transmit) runs **first**, then compare = `0x94` + interval;
+- event 13, answered (`0x3000ACF6`): failures = 0, compare = `0x94` + interval (`0x3000AD0C`), then link-layer event 5;
+- event 14, failed (`0x3000ABB8`): failures + 1; within the limit compare = `0x94` + interval and event 5, beyond it
+  event 4 (link lost).
+
+So fw 1.13 reads `0x94` only after its own transmit start and after the answer or the final failure.
+
+*Keyboard link layer* (confirmed: code; state table `0x3000BB7C`, state 8 = `0x3000A390`, 9 = `0x30009E6A`). A flags
+word at +8 holds the PID (bits 17:16), "in flight is the queue's head" (18), "packet in flight" (21), "in flight has
+header bit 6" (22), tries (byte 9).
+- state 8 event 8 (`0x3000A40C`): hop (`0x30009A66`, `0x3000A644`, `0x300099DC`), clear the tries, state 9, send with
+  `0x30009DB2(…, 2)`;
+- `0x30009DB2`/`0x3000AF4E`: with bit 21 set the buffer is resent **unchanged** (flag `0x10` skips the header
+  rewrite) under the same PID, the queue's head if bit 18, else the keep-alive buffer `0x2000D5A0`; otherwise fresh
+  content: the queue's head or the keep-alive, with header bit 6 at an event (so a fresh report at an event is `52 0B`);
+- state 9 event 7: PID check `0x30009D28`; accepted → `0x30009D6A` pops the queue if bit 18, PID + 1, clears bits
+  8–15, 18, 21, 22 (mask `0xFF9800FF`), then event 13; else after the 21st transmission (`0x30009F42`, tries > 19) the
+  event fails (`0x3000A006`, mask `0xFF7F00FF`: the in-flight bits stay) → event 14; otherwise resend;
+- between events (state 8, `0x3000A492`/`0x3000A50C`): an accepted packet with bit 22 raises event 13 too
+  (`0x3000A584`), i.e. re-anchors;
+- connect (`0x3000A0A8`) and link loss (`0x3000A5B2`): mask `0xFF1000FF`, i.e. PID 0, nothing in flight; the queue stays;
+- per-channel counters: answered + 1 at `0x3000A562`, failed + 1 at `0x3000A4C4`.
+
+*Dongle `0x0102`, transport `0x3000AD4E`* (confirmed: code). Accessors `0x3000A726` (`0x94`), `0x3000A73A` (`0xA4`),
+`0x3000A74E` (`0x90`), `0x3000A766` (compare).
+- event 12, timer (`0x3000ADF6`): failures + 1, link-layer event 8 first, then compare = **now** (`0x90`) + interval;
+  link lost when failures exceed the limit (`bgeu` at `0x3000AE0E`);
+- event 13 (`0x3000ADAA`): failures = 0, compare = `0x94` + interval;
+- events 7/8: `0x94` + the first-event delay.
+
+*Dongle state 8* (`0x3000A24E`, table `0x13013A40`): event 8 (`0x3000A2B2`) idles the engine (`0x3000A8D8`), hops
+(`0x30009D98`, `0x3000A6A6`, `0x30009D0E`) and starts receiving (`0x3000A88A`). So its receive window opens at its own
+event time, with **no early side**. It keeps receiving on that channel until its **next** event, whether or not it
+heard the event: a timed-out or bad reception (`0x3000A2CC`) and the end of each answer (event 6, `0x3000A2D8`) restart
+reception there (timeout `0xFFFF`). A data packet is answered first (`0x3000AF2A`, called at `0x3000A344`); only then,
+if its header has bit 6, event 13 follows (`0x3000A3DA`–`0x3000A3F2`). So the dongle re-anchors on every event packet
+it answers, reading `0x94` after its own transmit start. The failure counter counts timer events without a bit-6 packet.
+
+*Dongle duplicate check* (`0x3000A35E`–`0x3000A374`, confirmed: code): the payload goes to the application only if
+both the PID and the CRC differ from the stored ones; the packet is answered in any case. PID and CRC are stored for
+every packet (`0x3000A3A8`–`0x3000A3C8`). No reset of the stored PID was found in the SRAM code, so it probably
+survives a reconnect (inference). New content under a PID the dongle already accepted is therefore lost.
+
+*A newer SDK's host transport in the keyboard image* (`0x3000AD30`, unused by the keyboard): event 13 sets
+compare = `0xA4` − `gp[1120]` + interval, where `gp[1120]` (written at `0x13031B5A`) is the air time of the preamble and
+address bytes at the bit rate plus `(0xA0200068 >> 24) + 1 + 4` µs; event 12 = the current compare + interval. So
+`0xA4` latches after the preamble and address, and a host re-times its events from the start of the device's packet.
+
+*On air* (probe 0.6/0.7 logs, the probe's `0xA4` times): fw 1.13's event packets came 100 054–100 064 µs or
+100 308–100 323 µs apart, plus steps of about 258 µs (its retry period), never shorter. A strict grid would need
+intervals below 100 000 to compensate. In three events the event packet was resent and the resend answered (161, 514
+and 1134 µs after the first). The next event came 100 058–100 314 µs after that **answered resend**, not after the
+first try. So fw 1.13 anchors on its answered transmission, and `0x94` latches the start of the last transmission
+(inference from code and timing; M3 0.8's `radio log` shows it on silicon). Unexplained: in probe 0.7 the first event
+packet came at 65 026 µs, about 200 µs earlier than `0xA4` + 65 000 predicts.
+
+**M3 0.8 follows these rules** (`firmware/src/srf.rs`): next event = start of the event's last transmission + 100 000
++ 150 µs (`EVENT_DELAY_US`; fw 1.13's packets left 55–64 µs after its compare, and the dongle hops only after its
+answer to our packet). It uses its own transmit-start time, not `0x94`, which it only logs. The same packet stays in
+flight under the same PID until answered, at events and between events. After each connect the PID is 0 and the first
+packet is a keep-alive. An event packet answered between events re-anchors. 21 transmissions per event.
 
 **Probe 0.3 on the dongle (2026-11-14 12:37, approved; RAM only, no flash write).** Entered through
 `sudo tools/vendor-loader.py --dongle`, run with `tools/xloader.py run work/fwbuild/ctrl87-probe.bin` (SHA-256
