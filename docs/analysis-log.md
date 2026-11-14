@@ -1413,6 +1413,35 @@ Approved by the user. The keyboard ran vendor 1.13 in 2.4 GHz mode on its batter
 - Next: what the real dongle puts into its answers or exchanges after the connection (latency, and probably the reason
   the keyboard did not recover); then SmartRF in our keyboard firmware (handover).
 
+## 2026-11-14 14:00–14:25 – why the real dongle is fast: reports between events; probe 0.7 (offline)
+
+Nothing was sent to the keyboard or the dongle. Details in
+[hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14).
+- **Confirmed (code):** the keyboard's `srf_send_data` (`0x30009CC4`) queues a report and raises link-layer event 5;
+  in the connected state that transmits it at once on the current channel, unless the next event is within 171 µs,
+  and retries until answered. The dongle restarts its reception on the event's channel after every answer and hops
+  only on its own event timer, so it hears these reports at once. Probe 0.6 hopped 1 ms after each event's packet:
+  that, not its empty answers, gave the 100 ms steps.
+- **Confirmed (code):** what the dongle's answers carry: its answer queue is filled from its USB task (messages of type
+  0, 1, 2) and by a disconnect request; the keyboard's event `0xF` handler stores byte 1 for type 0 (LED state,
+  hypothesis), sends a disconnect request for type 1, and copies type 2 once. Nothing there changes the timing.
+- **Confirmed (code):** the transport's 1 ms and 20 ms schedules are the connect and pair requests, limited to 20 000
+  and 60 000 OS ticks (`0x2000BEA4` configuration); then `SRF_EVENT_CONNECTE_FAILED` and no more requests. With a 1 ms
+  tick, 20 s (hypothesis); a candidate for why the keyboard did not come back to the replugged dongle after the 13:47
+  session.
+- **Emulated:** `tools/emu-vendor.py --srf-host-off` (new) makes the modelled dongle deaf for a while. fw 1.13 gave
+  the link up, sent connect requests and reconnected at once when the host returned (after 10 s and after 185 s). The
+  OS tick runs about 160 times slower than the engine timer in the emulator, so the 20 s window was not reached. A
+  pitfall found on the way: without `--no-answer a0200000-a0210000` the emulator "answers" the SmartRF status
+  register as polled while the keyboard retries, and the link layer derails (it looked like the keyboard went silent).
+- **`--srf-device` sends key reports like the keyboard's code** (at once, between events, on the last event's
+  channel) and prints the key latency. Probe 0.6 against it: mean 58 ms, max 166 ms. **Probe 0.7** stays on the
+  event's channel until 1 ms before the next event: mean 181 µs, max 187 µs. The probe build now requires at least 4
+  answered reports and a maximum latency under 10 ms. Probe 0.7 is 62 160 bytes (0.6: 62 200) of the 62 512; image
+  SHA-256 `bc07aef0…842a`.
+- Next, with approval: probe 0.7 on the dongle with the keyboard typing (as at 13:47), then power-cycle the keyboard;
+  if it again does not come back, note how long the real dongle was away.
+
 ## Open questions
 
 Highest priority first:
@@ -1461,5 +1490,7 @@ Highest priority first:
    exchanges, connection address `0xAFA0CFA9`, BLE CSA #1 hopping), and the keyboard's fw 1.13 keeps a connection with
    a modelled dongle in the emulator. Since 13:17 the keyboard's connect request has been received on air (timer = 1 µs,
    status bits, CRC register confirmed), and since 13:47 the keyboard connects to probe 0.6 acting as the dongle (PID
-   rule answered, key reports seen). Open: what the dongle puts into its answers (latency), whitening, how the dongle
-   adapts the channel map, channel 68's errors.
+   rule answered, key reports seen). Since 14:25: the latency through the real dongle is explained (it listens between
+   events, where the keyboard sends its reports; probe 0.7 does too, offline), and the dongle's answer payloads are
+   decoded (host to keyboard data from its USB task). Open: whitening, how the dongle adapts the channel map, channel
+   68's errors, what restarts the keyboard's connect requests after its 20 s window.

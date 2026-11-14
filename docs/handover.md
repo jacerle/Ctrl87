@@ -1,6 +1,8 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14 13:56 (**M4 0.4 ran on the keyboard** until 13:14, now parked in bank A: RMK's own storage keeps Vial settings across a restart;
+Last updated 2026-11-14 14:25 (**why the real dongle is fast is explained** — the keyboard sends reports between events
+on the last event's channel, where the dongle keeps listening; **probe 0.7** does the same, checked offline; before
+that: **M4 0.4 ran on the keyboard** until 13:14, now parked in bank A: RMK's own storage keeps Vial settings across a restart;
 XIP costs about 3 % of the polling loop; the radio analysed statically; **the 2.4 GHz dongle's flash read through the ROM
 loader** after its vendor `0xF0` command, 256 KiB, backed up; a replug leaves the loader; **our RAM probe ran on the
 dongle from SRAM** through the loader, without a flash write; **probe 0.3 reproduces the vendor's whole SmartRF start**,
@@ -66,19 +68,23 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
 
 ## Next session: plan
 
-**Plan from here (2026-11-14 14:00), in order** (details and history in the task list below):
-1. **Offline: why the real dongle is fast and the probe was not, and why the keyboard did not recover.** With our empty
-   answers each key press and release came at its own 100 ms event; through the real dongle typing is fast and stable,
-   and after a `radio host` session the keyboard needed a power-cycle to work with the real dongle again. Look at:
-   - what the dongle sends in its answers: its answer queue `0x200112A4` (who fills it: USB OUT reports, vendor
-     commands, the connect handling) and any control packet it sends while connected (the keyboard's state 8 handles
-     type `0x10`);
-   - how the keyboard uses answer payloads (`0x30008E46` event `0xF`: byte 1 = 0, 1, 2) and how its transport
-     (`0x3000AB08`, the 1 ms and 20 ms schedules) sends data between the 100 ms events;
-   - then extend `tools/emu-vendor.py --srf-host` with it and check in the emulator that the keyboard's latency drops.
-2. **Probe: add that to `radio host`**, test it against `--srf-device` (and the keyboard image against `--srf-host`), then
-   on the dongle with approval; power-cycle the keyboard afterwards. The probe image is 62 200 of 62 512 bytes: make
-   room first (for example drop the I/Q table print or `radio regs`, or a smaller formatting path).
+**Plan from here (2026-11-14 14:25), in order** (details and history in the task list below):
+1. **Done offline 14:00–14:25** ([analysis-log.md](analysis-log.md),
+   [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14)):
+   - **latency:** the keyboard sends a queued report at once, between events, on the channel of its last event, and
+     retries until answered; the dongle keeps listening there until its own next event. Probe 0.6 hopped 1 ms after
+     each event, so reports waited for the next event. Not the answers' content: those carry host → keyboard data
+     from the dongle's USB task (type 0 probably the LED state) and do not change the timing;
+   - **recovery:** in the emulator fw 1.13 gives the link up and reconnects as soon as the host is back
+     (`--srf-host-off`). But its connect requests are limited to 20 000 OS ticks (20 s with a 1 ms tick,
+     hypothesis), then `CONNECTE_FAILED` and silence: a candidate for the non-recovery after the 13:47 session;
+   - `--srf-device` now models reports between events and prints the key latency: probe 0.6 mean 58 ms, max 166 ms.
+2. **Probe 0.7 (offline done):** `radio host` stays on the event's channel until 1 ms before the next event; against
+   the model mean 181 µs, max 187 µs; the probe build requires < 10 ms. 62 160 of 62 512 bytes. **Next, with
+   approval:** run it on the dongle while the user types (as at 13:47: `sudo tools/vendor-loader.py --dongle`,
+   `tools/xloader.py run work/fwbuild/ctrl87-probe.bin`, `tools/c87-console.py --serial probe "radio cal"
+   "radio host 20" --log 40`), expect `r` entries with key reports between the `D` events; then replug the dongle
+   **at once** and power-cycle the keyboard; note how long the dongle was away if the keyboard does not come back.
 3. **Channel 68** had all the misses and CRC errors: compare its calibration value with its neighbours, and listen
    there with nothing connected (Wi-Fi?).
 4. **SmartRF in our keyboard firmware** (the device role, against the unmodified dongle): radio start from `radio.rs`,

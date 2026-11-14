@@ -218,14 +218,18 @@ def main():
                          "valid packet): connect and disconnect responses, a pair response with the host address and "
                          "generator word ADDR:GEN (hex, default the dongle's), and a 1-byte acknowledgement with the "
                          "transmitted PID for data packets")
+    ap.add_argument("--srf-host-off", type=lambda s: tuple(int(v) for v in s.split("-")), metavar="START-END",
+                    help="--srf-host: the host hears nothing from START to END us on the engine timer (decimal), as if "
+                         "it were unplugged; for checking that the device gives the link up and connects again")
     ap.add_argument("--srf-delay", type=int, default=200,
                     help="instructions from a transmit or receive start to its interrupt under --srf-host, and from a "
                          "transmit start to its end under --srf-device")
     ap.add_argument("--srf-device", action="store_true",
                     help="model the paired keyboard (a SmartRF device) for a host image (the probe's `radio host`): "
                          "connect requests every 1352 us on channel 4 until a valid connect response, then one data "
-                         "packet per connection event on the hopped channel, retried until answered with its PID; "
-                         "times on the engine timer (use --time-scale 1)")
+                         "packet per connection event on the hopped channel, retried until answered with its PID, and "
+                         "key reports sent at once between events on the last event's channel (the summary gives "
+                         "their latency); times on the engine timer (use --time-scale 1)")
     ap.add_argument("--srf-window", type=int, default=200,
                     help="--srf-device: us after a packet within which the answer must start (the keyboard's receive "
                          "timeout is 200 us)")
@@ -281,7 +285,8 @@ def main():
     elif args.srf_device:
         srf = {"role": "device", "mode": None, "due": None, "timer_events": 0, "phase": "connecting", "sent": None,
                "index": 10, "hop": 5, "map": bytes.fromhex("4000100001"), "seq": 0, "event": 0, "tries": 0,
-               "failed": 0, "stats": collections.Counter(), "deliver": None}
+               "failed": 0, "stats": collections.Counter(), "deliver": None, "cur_ch": None,
+               "keys": collections.deque(), "key_t": 1 << 40, "key_down": False, "key_latency": []}
     csrs = {0x7E1: 0x14}
     polls = collections.Counter()
     last_read = {}
@@ -385,9 +390,10 @@ def main():
         if srf["mode"] == "tx":
             pkt = bytes(uc.mem_read(buf, word(0xA020801C) & 0xFF))
             pipe, pid = max(word(0xA0200048).bit_length() - 1, 0), (word(0xA020018C) >> 1) & 3
-            srf["answer"] = srf_host_answer(pkt, pipe, pid, *srf["host"])
-            events.append(f"{st['insns']:>10}  host heard ch {ch} base {base:#010x} pipe {pipe} pid {pid}: "
-                          f"{pkt.hex(' ')}")
+            off = args.srf_host_off and args.srf_host_off[0] <= srf_now() < args.srf_host_off[1]
+            srf["answer"] = None if off else srf_host_answer(pkt, pipe, pid, *srf["host"])
+            events.append(f"{st['insns']:>10}  host {'off, missed' if off else 'heard'} ch {ch} base {base:#010x} "
+                          f"pipe {pipe} pid {pid}: {pkt.hex(' ')}")
             status(0x20)
             put(0xA0200190, 0)
         elif srf["answer"]:
@@ -411,6 +417,10 @@ def main():
 
     # --srf-device: the keyboard's side. Its transmissions are scheduled on the engine timer; a reception of the image
     # gets the first one that falls into its timeout and matches its channel, base address and pipe 0 prefix.
+    # Key reports (a press and its release, `12 0B` + an 8-byte boot report, as on air) come at their own times, not
+    # on the event grid. Like fw 1.13 (srf_send_data 0x30009CC4 -> link-layer event 5 -> 0x3000A4D6), the keyboard
+    # sends a queued report at once on the channel of its last event, retrying until it is answered, as long as its
+    # next event is at least 171 us away (0x3000AE6E); otherwise the report goes out at the next event.
     PAIR_BASE, CONN_BASE, REQUEST_PERIOD, RETRY_US, AIR_US = 0xF5D7F4F2, 0xAFA0CFA9, 1352, 300, 60
 
     def dev_hop_channel():
@@ -419,31 +429,54 @@ def main():
         mapped = i if i in used else used[i % len(used)]
         return ((mapped >> 1) + 1) * 4
 
-    def dev_next_packet(now):
-        """The device's next transmission at or after `now`: (time, channel, base, payload, pid)."""
+    def dev_keys(upto):
+        """Queue the key reports due up to `upto`: a press every 230 ms, released 45 ms later."""
+        while srf["key_t"] <= upto:
+            press = not srf["key_down"]
+            key = 4 + srf["stats"]["presses"] % 20 if press else 0
+            srf["keys"].append((srf["key_t"], bytes([0x12, 0x0B, 0, 0, key, 0, 0, 0, 0, 0])))
+            srf["stats"]["presses"] += press
+            srf["key_down"] = press
+            srf["key_t"] += 45000 if press else 185000
+
+    def dev_packets(now):
+        """The device's next transmissions at or after `now`, in time order: (time, channel, base, payload, pid,
+        kind, key time), kind "event" or "between"; key time is the report's time, or None for a keep-alive or a
+        request. A report between events is retried continuously, so its time is when the image starts listening."""
         if srf["phase"] == "connecting":
             t = -(-now // REQUEST_PERIOD) * REQUEST_PERIOD
             req = bytes([0x10]) + bytes(4) + (100000).to_bytes(4, "little") + (65000).to_bytes(2, "little")
             req += bytes([0x0F, 0x10, srf["index"], srf["hop"]]) + srf["map"]
-            return t, 4, PAIR_BASE, req, 0
+            return [(t, 4, PAIR_BASE, req, 0, "event", None)]
+        dev_keys(srf["event"])
+        head = srf["keys"][0] if srf["keys"] else None
+        out = []
+        if head is not None and srf["cur_ch"] is not None and max(now, head[0]) + 171 <= srf["event"]:
+            out.append((max(now, head[0]), srf["cur_ch"], CONN_BASE, head[1], srf["seq"], "between", head[0]))
         t = max(now, srf["event"] + srf["tries"] * RETRY_US)
-        n = srf["stats"]["events"]
-        payload = bytes([0x52]) + (bytes([1, 0, 4 + n % 20, 0, 0, 0, 0, 0]) if n % 4 == 3 else b"")
-        return t, dev_hop_channel(), CONN_BASE, payload, srf["seq"]
+        if head is not None and head[0] <= srf["event"]:
+            out.append((t, dev_hop_channel(), CONN_BASE, head[1], srf["seq"], "event", head[0]))
+        else:
+            out.append((t, dev_hop_channel(), CONN_BASE, bytes([0x52]), srf["seq"], "event", None))
+        return out
 
     def dev_expire(now):
-        """Account for a packet the image did not answer in time: the device retries, or gives the event up."""
+        """Account for a packet the image did not answer in time: the device retries, or gives the event up. A report
+        sent between events is simply sent again."""
         sent = srf["sent"]
         if sent is None or now <= sent[0] + args.srf_window:
             return
         srf["sent"] = None
-        if srf["phase"] == "connected":
+        if srf["phase"] == "connected" and sent[2] == "between":
+            srf["stats"]["unanswered between"] += 1
+        elif srf["phase"] == "connected":
             srf["tries"] += 1
             srf["stats"]["unanswered"] += 1
             if srf["tries"] > 20:
                 dev_end_event(False)
 
     def dev_end_event(ok):
+        srf["cur_ch"] = dev_hop_channel()
         srf["index"] = (srf["index"] + srf["hop"]) % 37
         srf["event"] += 100000
         srf["tries"] = 0
@@ -460,15 +493,16 @@ def main():
         while srf["phase"] == "connected" and srf["sent"] is None and now > srf["event"] + 21 * RETRY_US:
             dev_end_event(False)
         timeout = word(0xA0200074) >> 8 & 0xFFFF
-        t, ch, base, payload, pid = dev_next_packet(now)
-        listening = (word(0xA0200134) & 0xFF == ch and word(0xA0200024) == base and word(0xA020004C) & 1
-                     and word(0xA0200028) & 0xFF == 0x5D)
-        if listening and t + AIR_US <= now + timeout:
-            srf["deliver"] = (t + AIR_US, ch, payload, pid)
-            srf["due"] = st["insns"] + -(-(t + AIR_US - now) // args.time_scale)
-        else:
-            srf["deliver"] = None
-            srf["due"] = st["insns"] + max(-(-timeout // args.time_scale), 1)
+        ch_now = word(0xA0200134) & 0xFF
+        listening = word(0xA0200024) in (PAIR_BASE, CONN_BASE) and word(0xA020004C) & 1 and \
+            word(0xA0200028) & 0xFF == 0x5D
+        srf["deliver"] = None
+        srf["due"] = st["insns"] + max(-(-timeout // args.time_scale), 1)
+        for t, ch, base, payload, pid, kind, key_t in dev_packets(now):
+            if listening and ch == ch_now and base == word(0xA0200024) and t + AIR_US <= now + timeout:
+                srf["deliver"] = (t + AIR_US, ch, payload, pid, kind, key_t)
+                srf["due"] = st["insns"] + -(-(t + AIR_US - now) // args.time_scale)
+                break
 
     def srf_device_done():
         word = lambda a: struct.unpack("<I", uc.mem_read(a, 4))[0]
@@ -478,17 +512,18 @@ def main():
         now = srf_now()
         if srf["mode"] == "rx":
             if srf["deliver"]:
-                t, ch, payload, pid = srf["deliver"]
+                t, ch, payload, pid, kind, key_t = srf["deliver"]
                 uc.mem_write(buf, payload)
                 put(0xA0200114, len(payload) << 16)
                 put(0xA0200190, pid << 1 | 1)
                 put(0xA020005C, 0x0073C1)
                 put(0xA02000A4, t)
                 status(0x2175)
-                srf["sent"] = (t, payload)
+                srf["sent"] = (t, payload, kind, key_t)
                 srf["stats"]["sent"] += 1
                 if srf["stats"]["sent"] <= 60:
-                    events.append(f"{st['insns']:>10}  device sent at {t} us ch {ch} pid {pid}: {payload.hex(' ')}")
+                    events.append(f"{st['insns']:>10}  device sent at {t} us ch {ch} pid {pid} ({kind}): "
+                                  f"{payload.hex(' ')}")
             else:
                 status(0x40120)
         else:
@@ -506,17 +541,23 @@ def main():
                 line += " LATE"
             elif srf["phase"] == "connecting":
                 if pkt[:5] == bytes([0x10, 1, 0, 0, 0]) and len(pkt) == 20 and pipe == 0:
-                    srf.update(phase="connected", event=sent[0] + 65000, seq=0, tries=0, failed=0)
+                    srf.update(phase="connected", event=sent[0] + 65000, seq=0, tries=0, failed=0, cur_ch=None,
+                               keys=collections.deque(), key_t=sent[0] + 95000, key_down=False)
                     srf["stats"]["connects"] += 1
                     line += " -> connected"
                 else:
                     line += " (not a connect response)"
             elif pkt[:1] in (b"\x12", b"\x92") and pid == srf["seq"]:
                 srf["seq"] = (srf["seq"] + 1) & 3
-                srf["stats"]["events"] += 1
-                dev_end_event(True)
+                if sent[3] is not None:
+                    srf["keys"].popleft()
+                    srf["key_latency"].append(start - sent[3])
+                    srf["stats"]["reports between" if sent[2] == "between" else "reports at events"] += 1
+                if sent[2] == "event":
+                    srf["stats"]["events"] += 1
+                    dev_end_event(True)
             else:
-                srf["tries"] += 1
+                srf["tries"] += sent[2] == "event"
                 srf["stats"]["rejected"] += 1
                 line += f" REJECTED (wanted pid {srf['seq']})"
             srf["sent"] = None
@@ -669,6 +710,9 @@ def main():
     print("interrupts taken:", dict(taken), f"wfi {wfi}")
     if srf is not None and srf["role"] == "device":
         print("srf device:", dict(srf["stats"]), f"phase {srf['phase']}")
+        lat = srf["key_latency"]
+        if lat:
+            print(f"srf device key latency: {len(lat)} reports, mean {sum(lat) // len(lat)} us, max {max(lat)} us")
     for line in events:
         print(line)
     for line in spi.log:

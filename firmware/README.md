@@ -30,8 +30,10 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   synthesizer calibration; **0.3** the I/Q calibration, the SmartRF engine and a receiver (`radio rx`; ran on the
   dongle 2026-11-14 12:37); **0.4** time stamps and decoded fields in `radio rx`, and the engine's timer (received the keyboard's connect
   requests on 2026-11-14 13:17); **0.5** measures `mtime` against USB frames in `radio cal` (the dongle runs at about 96 MHz in
-  the loader, not the assumed 24 MHz); **0.6** (offline) the SmartRF host role (`radio host`), checked in every build
-  against a modelled keyboard (`tools/emu-vendor.py --srf-device`).
+  the loader, not the assumed 24 MHz); **0.6** the SmartRF host role (`radio host`), checked in every build
+  against a modelled keyboard (`tools/emu-vendor.py --srf-device`; the keyboard connected to it on 2026-11-14 13:47);
+  **0.7** (offline) stays on each event's channel until 1 ms before the next event, where the keyboard sends its key
+  reports between events, so they are answered at once instead of at the next event (100 ms later).
   See [below](#ram-probe).
 
 The board support is a library (`src/lib.rs`); each application is a binary on top of it.
@@ -127,7 +129,7 @@ The RAM probe answers `flash`, `xip`, `scan` and `log` with "not available" (`Ap
 |---|---|---|
 | `radio cal [4\|2] [rx\|tx]` | (0.5) first measures `mtime` against USB frames; then the vendor's SmartRF PHY start (default 4 Mbit/s, receive direction) on channel 24: radio clock on, RF set-up, synthesizer and I/Q calibrations, packet engine, +8 dBm; prints the 81 synthesizer values, the I/Q table, timeouts and the time taken | radio registers, radio clock, `0xB070002C` |
 | `radio rx CH BASE P:X... [S]` | after `radio cal`: base address `BASE` and pipes `P` with prefixes `X` (hex), channel `CH`, start the engine's timer, then receive for `S` seconds (default 10); print each reception (time in µs and the engine's timer, status, length, pipe, PID, CRC, the payload) and at the end the timer ticks per elapsed time | radio registers; it does not transmit (the vendor's link layers answer in software, so the engine probably sends no acknowledgements by itself) |
-| `radio host [S] [DELAY] [prev]` | after `radio cal` (4 Mbit/s): act as the paired dongle for `S` seconds (default 20): answer the keyboard's connect request on channel 4 (base `0xF5D7F4F2`, pipe 0 prefix `0x5D`) after `DELAY` µs (default 20), then follow the connection (base `0xAFA0CFA9`, BLE CSA #1 hops from the request) and answer each data packet with an empty data packet, with the received PID (`prev`: the previous packet's PID, as the dongle's code reads). The session blocks the USB polling loop; its log (up to 700 entries: time, kind, channel, PID, status, answer latency, payload) is printed afterwards, so read it with `--log` | radio registers; **transmits** (+8 dBm, like the dongle) |
+| `radio host [S] [DELAY] [prev]` | after `radio cal` (4 Mbit/s): act as the paired dongle for `S` seconds (default 20): answer the keyboard's connect request on channel 4 (base `0xF5D7F4F2`, pipe 0 prefix `0x5D`) after `DELAY` µs (default 20), then follow the connection (base `0xAFA0CFA9`, BLE CSA #1 hops from the request) and answer each data packet with an empty data packet, with the received PID (`prev`: the previous packet's PID, as the dongle's code reads). (0.7) After an event's first packet it stays on that channel until 1 ms before the next event and answers the packets the keyboard sends between events (log kind `r`). The session blocks the USB polling loop; its log (up to 700 entries: time, kind, channel, PID, status, answer latency, payload) is printed afterwards, so read it with `--log` | radio registers; **transmits** (+8 dBm, like the dongle) |
 | `radio off` | stop the engine, radio clock off (the vendor's stop values) | radio registers, radio clock |
 | `radio regs` | the radio clock registers, the AON word `0xB07100CC`, and the register blocks `0xA0200000`, `0xA0208000`, `0xB4030000`, `0xB4040000`, `0xB4060000` | no (reads) |
 

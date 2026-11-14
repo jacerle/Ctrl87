@@ -895,8 +895,15 @@ Control and pairing packets carry a 32-bit little-endian opcode in bytes 1–4.
 - **The timer** (confirmed: code): `0xA0200090` counts, `0xA02000A8` is the compare value (`0xFFFFFFFF` = off),
   `0xA0200094` holds the time of the last compare and `0xA02000A4` the time of the last reception; status and enable
   bit 14. **It counts microseconds** (confirmed on air, below): the connection interval is 100 ms and the first event
-  comes 65 ms after the connect response. Between events the transport schedules sends 1 ms and 20 ms ahead
-  (`0x3000AB08`), so data probably does not wait for the next 100 ms event (hypothesis).
+  comes 65 ms after the connect response. The transport (`0x3000AB08`, keyboard; the host's is dongle `0x3000AD4E`)
+  schedules the connection events on it. Its 1 ms and 20 ms schedules belong to connecting and pairing, not to data
+  (confirmed: code): a connect request every 1 ms plus the 200 µs receive window (1352 µs on air) until 20 000 ticks
+  of the OS tick (`0x1302F196`, the word at `0x2000E594`) have passed, a pair request every 20 ms for 60 000 ticks
+  (the configuration at `0x2000BEA4`: `u16` 65 000 first-event delay, `u32` 100 000 interval, `u16` 60 000, `u16`
+  20 000, then the word `0x010F0000` whose bits 27:20 are the 16 failed events). After that window the application
+  gets event 5 (`SRF_EVENT_CONNECTE_FAILED`) and the requests stop. With a 1 ms tick the windows are 20 s and 60 s
+  (hypothesis; on air the requests ran for at least 15 s and had stopped in later windows). Data does not use the
+  transport at all (below).
 - **Data and acknowledgements:** the device sends its queued report (or a 1-byte `0x52`, header only, when idle). The
   host answers every data packet with its own data packet (`0x12`, 1 byte when it has nothing queued). Both sides pass
   any payload after the header to the application (callback `0xF`).
@@ -947,8 +954,8 @@ because the console tool stopped reading during the silent session) shows:
   reserved, six key codes), e.g. `12 0B 00 00 07 00 00 00 00 00` (key `D`), then `12 0B 00 00 00 …` (released). Idle
   events carry the 1-byte keep-alive `52`. Reports queued before the connection came 120 µs apart in the first event
   (packet, answer, next packet); afterwards each press and each release came at its own 100 ms event, so key latency was
-  up to 100 ms. The real dongle probably shortens this (its answers can carry an application payload, which the
-  keyboard's callback `0x30008E46` event `0xF` handles; byte 1 = 0 stores a setting, hypothesis) — to be checked.
+  up to 100 ms. The cause is the probe, not its empty answers: the keyboard sends its reports between events, on the
+  last event's channel, where 0.6 no longer listened (below).
 - **Timing:** `0xA02000A4` latches at the start of a received packet: our answer started 20 µs after it for 1-byte
   packets (the configured delay) and 37 µs for 10-byte packets (the end of the packet; the software adds well under
   1 µs). A 1-byte answer took 44 µs from the transmit start to "done". The keyboard accepted answers that started right
@@ -956,16 +963,54 @@ because the console tool stopped reading during the silent session) shows:
 - **Afterwards the keyboard did not reconnect to the real dongle by itself** (reported by the user, 13:56): after the
   dongle was replugged with its vendor firmware, typing did not work until the keyboard's power switch was turned off
   and on (and the dongle replugged once more); then it worked, fast and stable. Why is open: the keyboard should give
-  the link up after 16 missed events and send connect requests again, which the real dongle answers. Perhaps our
-  answers lacked something the keyboard's application waits for (the real dongle's answer payload, below), so its
-  state differed from a normal link loss (hypothesis).
-- **Typing through the real dongle is fast** (the user, 13:56), unlike the 100 ms steps with our empty answers. So
-  the real dongle does something the probe does not: most likely an application payload in its answers (keyboard
-  `0x30008E46` event `0xF`) or a control exchange after the connection that shortens the keyboard's interval
-  (hypothesis).
+  the link up after 16 failed events and send connect requests again, which the real dongle answers. In the emulator
+  it does exactly that (below). A plausible cause is the 20 s connect window above: if the real dongle was not back
+  within 20 s of the link loss, the keyboard reported `CONNECTE_FAILED` and stopped asking (hypothesis; what restarts
+  the requests after that is not decoded).
+- **Typing through the real dongle is fast** (the user, 13:56), unlike the 100 ms steps through probe 0.6. Explained
+  below: the dongle listens on the event's channel until its next event; probe 0.6 did not.
 - **Channel 68 was poor:** all 6 missed events and all 15 bad receptions (status `0x2173`, CRC bad, visible bit errors)
   were on channel 68, while 16 and 44 had none. Wi-Fi near 2468 MHz or a weak calibration there (hypothesis); the real
   dongle may avoid it by changing the channel map.
+
+**Between events, and what the dongle's answers carry (static and emulated, 2026-11-14 afternoon).**
+- **The keyboard sends a report at once, between events, on its current channel** (confirmed: code). Its
+  `srf_send_data` (`0x30009CC4`) queues the payload as type `0x12` (queue `0x2001367C`, `0x3000AEAA`) and calls the
+  link layer with event 5. In the connected state (`0x3000A390`) event 5 goes to `0x3000A4D6`: if the next timer
+  compare is at least 171 µs away (`0x3000AE6E`: `0xA02000A8 - 0xA0200090 >= 171`), it transmits the queued packet
+  at once (`0x30009DB2`), without hopping. A missing or wrong answer (event 7) takes the same path, so the keyboard
+  retries until it is answered or the next event is within 171 µs; an accepted answer also sends the next queued
+  packet at once. Only what is still queued at the event goes with the event's packet. The `0x13031532` path (control
+  opcode 2, the disconnect request) uses the same queue and event.
+- **The dongle listens on the event's channel until its own next event** (confirmed: code). After every answer it
+  restarts reception on the same channel (`0x3000A88A`, the vendor's 65.5 ms receive timeout restarts it again). It
+  hops only on its transport's timer (`0x3000AD4E`: event `0xC` → link-layer event 8 → hop and receive), set to
+  `0xA0200094` + the interval, and set again from the same register when a packet with header bit 6 (an event's first
+  packet) arrives (event `0xD`). Which time `0xA0200094` holds after a reception is not known. So the dongle hears
+  reports sent between events at once.
+- **Probe 0.6 listened only 1 ms after an event's packet** and then waited on the next event's channel, so a report
+  sent between events was retried in vain until the next event and went out there: 100 ms steps. Since the hop
+  sequence often repeats a channel (16, 44, 16, …), some reports got through early by chance. Probe 0.7 stays on the
+  event's channel until 1 ms before the expected next event. Against the `--srf-device` model, which now sends
+  reports the way the keyboard's code does, the key latency (report to answer) was mean 58 ms, max 166 ms with 0.6,
+  and mean 181 µs, max 187 µs with 0.7 (one emulated second, 8–10 reports).
+- **What the dongle's answers carry** (confirmed: code, dongle `0x0102`): its answer queue `0x200112A4` (enqueue
+  `0x3000AEB0`) is filled by its `srf_send_data` (`0x30009FAA`, type `0x12`), called from the USB task's loop
+  (`app_usb.c`, `0x1300F938`) for messages of type 0, 1 and 2 (the payload starts at the message's byte 2; which USB
+  transfers become these messages is not decoded), and by `0x13011D5C`, a control packet with opcode 2 (disconnect
+  request). The answer to a data packet (`0x3000AF2A`) takes the queue's head, or the 1-byte header `12` if it is
+  empty; header bit 5 is set when it came from the queue. A queued answer stays queued until the keyboard's next
+  packet shows a new PID (`0x3000AF20`). The keyboard's callback `0x30008E46` event `0xF` handles the payloads by byte
+  0: 0 stores byte 1 at `0x2001AD02` when it changed (hypothesis: the host's keyboard LED state); 1 with a non-zero
+  byte 1 calls `0x1301B57C(0x0808)` and sends a disconnect request; 2 copies the rest to `0x2001B322` once and sets
+  `0x2000E518`. None of this changes the keyboard's timing.
+- **Link loss and return, emulated** (`--srf-host-off`, fw 1.13 connected at about 106 s of engine time): with the
+  host deaf from 115 s, the keyboard retried each event 20 times, gave the link up (application event `0xB`,
+  "Disconnect CONNECT", then `0x13031406`, event 3 `CONNECTE_START`) and sent connect requests on channel 4; when the
+  host came back (at 125 s, and in a second run at 300 s) it connected again at once (event 7) and kept the link. In
+  the emulator the OS tick runs about 160 times slower than the engine's µs timer, so the 20 s connect window above
+  was never reached there. The emulator's link-loss timing is not the real one either: each modelled transmission
+  lasts `--srf-delay` instructions (4 ms of engine time at `--time-scale 20`).
 
 **Our port (2026-11-14, offline):** `firmware/src/radio.rs` reproduces the whole SmartRF PHY start: the radio clock, the
 vendor's early `0xB4030050` step, the mode-0 RF set-up, the synthesizer and I/Q calibrations, the packet engine, the output

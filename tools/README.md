@@ -242,13 +242,20 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
     without an answer it ends as "done without a valid packet";
   - the engine's timer is modelled: `0xA0200090` counts `--time-scale` ticks per instruction, and a compare value in
     `0xA02000A8` raises status bit 14. Status bits are cleared by writing them to `0xA0200014`.
+  - `--srf-host-off START-END` makes the host deaf from `START` to `END` µs of engine time, as if the dongle were
+    unplugged. Add `--no-answer a0200000-a0210000`: otherwise the device's interrupt handler, which reads the status
+    register many times while it retries, gets that register "answered" as polled and the link layer derails.
 - `--srf-device` is the mirror image, for a host image (the probe's `radio host`, self-test value `0x48`): a modelled
   keyboard sends its connect request every 1352 µs on channel 4 until an answer starts within `--srf-window` µs
   (default 200), then one data packet per connection event (every 100 ms, BLE CSA #1 hops from index 10, increment 5,
-  the keyboard's map; every fourth with a key report), retried until answered with its PID. A reception of the image
-  gets the packet that falls into its timeout (`0xA0200074` bits 23:8) on its channel and address. Times are engine
-  timer µs, so use `--time-scale 1`; the summary line `srf device:` counts connects, events, rejected and late answers.
-  `tools/build-firmware.sh probe` runs it and requires a connection with at least 8 events.
+  the keyboard's map), retried until answered with its PID. Key reports (`12 0B` + a boot report; a press every
+  230 ms, released 45 ms later) are sent like fw 1.13 sends them: at once, between events, on the last event's
+  channel, retried until answered, unless the next event is less than 171 µs away; otherwise with the next event. A
+  reception of the image gets the first packet that falls into its timeout (`0xA0200074` bits 23:8) on its channel and
+  address. Times are engine timer µs, so use `--time-scale 1`; the summary line `srf device:` counts connects, events,
+  reports between events and at events, rejected and late answers, and `srf device key latency:` gives the time from a
+  report to its answer. `tools/build-firmware.sh probe` runs it and requires a connection with at least 8 events, at
+  least 4 answered reports and a maximum key latency under 10 ms.
 
 ```sh
 # The keyboard's fw 1.13 in 2.4 GHz mode: kbd-113-bankA.bin = the keyboard's dump with 1.13 in bank A (no remap unit).
@@ -257,6 +264,8 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
 # The same, connected to the modelled dongle (connect request, response, then one connection event per interval):
 #   ... kbd-113-bankA.bin --jedec 856014 --efuse $EF --set 0xA8000014=0x101 --poke 2000e52c=1@231120 \
 #       --time-scale 20 --srf-host --trace a0200024-a0200028 --watch 0x30008e46 --max-insns 30000000
+# Link loss and reconnection: the host deaf from 115 s to 125 s of engine time (the link is up from about 106 s).
+#   ... the same with --srf-host-off 115000000-125000000 --no-answer a0200000-a0210000 --max-insns 8000000
 EF=128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613   # the keyboard's eFuse (console `efuse`)
 work/venv/bin/python tools/emu-vendor.py work/xloader/dongle-flash-1.bin --efuse $EF --max-insns 40000000 \
   --time-scale 20 --trace a0200000-a0210000 --irq 60:20000:a0200010=20,a0200190=1

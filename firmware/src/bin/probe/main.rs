@@ -25,7 +25,7 @@ use embassy_usb::class::cdc_acm::{self, CdcAcmClass};
 use embassy_usb::{Builder, Config as UsbConfig};
 use embassy_usb_synopsys_otg::StateStorage;
 
-const VERSION: &str = "RAM probe 0.6";
+const VERSION: &str = "RAM probe 0.7";
 
 static OTG_STATE: StateStorage<USB_ENDPOINTS> = StateStorage::new();
 
@@ -236,8 +236,8 @@ async fn radio_command(args: &str) {
 }
 
 /// The SmartRF host role (the dongle's `srf_link_layer_host.c`, docs/hardware.md "SmartRF link layer"): answer the
-/// paired keyboard's connect request on the pairing address, then follow the connection's hops and answer every data
-/// packet with an empty data packet.
+/// paired keyboard's connect request on the pairing address, then follow the connection's hops, listen on each
+/// event's channel until shortly before the next event, and answer every data packet with an empty data packet.
 struct HostConfig {
     seconds: u32,
     /// µs between a reception and the start of our answer.
@@ -253,8 +253,10 @@ const PAIR_PREFIX: u8 = 0xF4;
 const CONN_BASE: u32 = 0xAFA0_CFA9;
 /// How long after the expected time of a connection event we wait before counting it as missed.
 const EVENT_MARGIN_US: u32 = 10_000;
-/// How long we keep listening on an event's channel after answering, for retransmissions and further packets.
-const EVENT_TAIL_US: u16 = 1_000;
+/// How long before the expected time of the next event we stop listening on the last event's channel and hop. The
+/// keyboard's event packets came 60–320 µs late on air, so the next one can come up to about 260 µs before the
+/// expected time; the keyboard itself sends nothing between events within 171 µs of its next one.
+const HOP_GUARD_US: u32 = 1_000;
 /// Missed events after which the keyboard gives up the link (its connect request carries 16).
 const MISSES_LOST: u32 = 16;
 
@@ -263,8 +265,9 @@ const MISSES_LOST: u32 = 16;
 struct HostEvent {
     /// The engine's timer (µs) at the reception, relative to the session start.
     time: u32,
-    /// `C` connect request answered, `D` data answered, `r` a further packet of the same event answered, `M` event
-    /// missed, `L` link given up, `X` an unexpected or bad reception, `T` our transmission did not finish.
+    /// `C` connect request answered, `D` an event's first data packet answered, `r` a further data packet answered
+    /// before the next event (a retransmission, or a report sent between events), `M` event missed, `L` link given
+    /// up, `X` an unexpected or bad reception, `T` our transmission did not finish.
     kind: u8,
     ch: u8,
     len: u8,
@@ -409,48 +412,41 @@ fn host_session(cfg: &HostConfig) -> usize {
         };
         let ch = radio::rf_channel(c.hop.mapped(), r.rate);
         r.set_channel(ch);
-        let deadline = c.next.wrapping_add(EVENT_MARGIN_US);
+        // First wait for the event's packet; once it is answered, stay on the channel until shortly before the next
+        // event and answer whatever comes: the keyboard sends a queued report at once, between events, on the
+        // channel of its last event (fw 1.13, docs/hardware.md "SmartRF link layer"), as the dongle listens there.
+        let mut deadline = c.next.wrapping_add(EVENT_MARGIN_US);
         let mut got = false;
         while until(deadline) > 0 {
             let left = until(deadline).clamp(100, 0xFFFF) as u16;
-            let Some(i) = rx_once(r, buf, left) else { continue };
-            if i.status & 0x4_0000 != 0 {
+            let Some(info) = rx_once(r, buf, left) else { continue };
+            if info.status & 0x4_0000 != 0 {
                 continue;
             }
-            if !(i.valid() && i.pipe() == 0 && i.len() >= 1 && buf[0] & 0x1F == 0x12) {
-                log(event(b'X', &i, buf, ch, 0));
+            if !(info.valid() && info.pipe() == 0 && info.len() >= 1 && buf[0] & 0x1F == 0x12) {
+                log(event(b'X', &info, buf, ch, 0));
                 continue;
             }
-            // A data packet: answer it, then stay on the channel for the rest of the event.
-            let mut info = i;
-            let mut kind = b'D';
-            loop {
-                let pid = if cfg.pid_prev { c.last_pid } else { info.pid() as u8 };
-                tx[0] = 0x12 | buf[0] & 0x80;
-                let rx_time = if info.time != 0 { info.time } else { radio::timer() };
-                let sent = tx_once(r, &tx[..1], 0, pid, true, rx_time.wrapping_add(cfg.delay_us));
-                let e = event(kind, &info, buf, ch, 0);
-                match sent {
-                    Some((start, done)) => log(HostEvent {
-                        latency: start.wrapping_sub(rx_time) as u16,
-                        tx_us: done.wrapping_sub(start) as u16,
-                        pid: e.pid | pid << 4,
-                        ..e
-                    }),
-                    None => log(HostEvent { kind: b'T', ..e }),
-                }
-                c.last_pid = info.pid() as u8;
-                if !got {
-                    c.next = rx_time.wrapping_add(c.interval);
-                    got = true;
-                }
-                kind = b'r';
-                match rx_once(r, buf, EVENT_TAIL_US) {
-                    Some(i) if i.valid() && i.pipe() == 0 && i.len() >= 1 && buf[0] & 0x1F == 0x12 => info = i,
-                    _ => break,
-                }
+            let pid = if cfg.pid_prev { c.last_pid } else { info.pid() as u8 };
+            tx[0] = 0x12 | buf[0] & 0x80;
+            let rx_time = if info.time != 0 { info.time } else { radio::timer() };
+            let sent = tx_once(r, &tx[..1], 0, pid, true, rx_time.wrapping_add(cfg.delay_us));
+            let e = event(if got { b'r' } else { b'D' }, &info, buf, ch, 0);
+            match sent {
+                Some((start, done)) => log(HostEvent {
+                    latency: start.wrapping_sub(rx_time) as u16,
+                    tx_us: done.wrapping_sub(start) as u16,
+                    pid: e.pid | pid << 4,
+                    ..e
+                }),
+                None => log(HostEvent { kind: b'T', ..e }),
             }
-            break;
+            c.last_pid = info.pid() as u8;
+            if !got {
+                c.next = rx_time.wrapping_add(c.interval);
+                deadline = c.next.wrapping_sub(HOP_GUARD_US);
+                got = true;
+            }
         }
         c.hop.advance();
         if got {

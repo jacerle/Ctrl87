@@ -171,7 +171,10 @@ Use only the values the vendor uses: 3 (app) and 0 (stage 2). The ROM also knows
     **transmits**: a connect response and 1-byte data packets on the pairing and connection addresses, at the vendor's +8 dBm, only in answer to the keyboard
     and only for the given seconds; that is what the dongle sends anyway. The session does not serve USB until it ends. Afterwards (2026-11-14 13:52) the keyboard did not
     reconnect to the real dongle until its power switch was turned off and on: after a `radio host` session, power-cycle
-    the keyboard (switch) and replug the dongle.
+    the keyboard (switch) and replug the dongle. Replug the dongle promptly: fw 1.13 sends connect requests for only
+    20 000 OS ticks after a link loss (20 s if the tick is 1 ms, hypothesis) and then stops
+    ([hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14)). Since 0.7 the
+    session also listens and answers between events (the same 1-byte packets).
   - Any code run this way must not write the SPI flash, the eFuse or the PMU. A RAM program that erased flash would
     leave the dongle without a loader entry.
   - Sequence (each step needs approval): `sudo tools/vendor-loader.py --dongle`, then
