@@ -25,7 +25,7 @@ use embassy_usb::class::cdc_acm::{self, CdcAcmClass};
 use embassy_usb::{Builder, Config as UsbConfig};
 use embassy_usb_synopsys_otg::StateStorage;
 
-const VERSION: &str = "RAM probe 0.3";
+const VERSION: &str = "RAM probe 0.4";
 
 static OTG_STATE: StateStorage<USB_ENDPOINTS> = StateStorage::new();
 
@@ -164,16 +164,22 @@ async fn radio_command(args: &str) {
     }
 }
 
-/// Receive on one channel for a while and print every reception the engine reports, with its first 32 bytes.
+/// Receive on one channel for a while and print every reception the engine reports: the time (mtime in µs and the
+/// engine's timer), the decoded engine fields and the payload.
 async fn radio_rx(ch: u8, base: u32, pipes: &[(u8, u8)], seconds: u64) {
     let r = radio_state();
     r.set_address(base, pipes);
     r.set_channel(ch);
-    outln!("radio rx: channel {ch}, base {base:#010x}, {} pipes, {seconds} s", pipes.len());
-    let end = rt::mtime() + seconds * rt::mtime_hz() as u64;
+    radio::timer_start();
+    let hz = rt::mtime_hz() as u64;
+    let t0 = rt::mtime();
+    let e0 = radio::timer();
+    outln!("radio rx: channel {ch}, base {base:#010x}, {} pipes, {seconds} s; timer {e0:#010x}", pipes.len());
+    let end = t0 + seconds * hz;
     // SAFETY: the DMA buffer is only used here, one reception at a time.
     let buf = unsafe { &mut *&raw mut RX_BUF };
     let mut count = 0u32;
+    let mut valid = 0u32;
     while rt::mtime() < end {
         buf.fill(0);
         r.rx_start(buf);
@@ -187,19 +193,30 @@ async fn radio_rx(ch: u8, base: u32, pipes: &[(u8, u8)], seconds: u64) {
             yield_now().await;
         };
         let Some(i) = info else { break };
+        let us = (rt::mtime() - t0) * 1_000_000 / hz;
         count += 1;
+        valid += i.valid() as u32;
         let mut l = Line::new();
         let _ = write!(
             l,
-            "rx {count}: status {:#x} meta {:#08x} pipe/crc {:#x} rssi {:#x}:",
-            i.status, i.meta, i.pipe_crc, i.rssi
+            "rx {count}: {us} us timer {:#010x} status {:#x}{} len {} pipe {} pid {} crc {:#08x}{}:",
+            i.time,
+            i.status,
+            if i.valid() { "" } else { " (invalid)" },
+            i.len(),
+            i.pipe(),
+            i.pid(),
+            i.crc,
+            if i.pid_crc & 1 != 0 { " (crc error)" } else { "" }
         );
-        for b in &buf[..32] {
+        for b in &buf[..i.len().clamp(1, 64)] {
             let _ = write!(l, " {b:02x}");
         }
         console::out_line(&l).await;
     }
-    outln!("radio rx: {count} receptions");
+    let us = (rt::mtime() - t0) * 1_000_000 / hz;
+    let e1 = radio::timer();
+    outln!("radio rx: {count} receptions, {valid} valid; timer {e1:#010x}, {} ticks in {us} us", e1.wrapping_sub(e0));
 }
 
 impl App for Probe {

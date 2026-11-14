@@ -27,8 +27,9 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   nothing is written to flash. It is meant for the 2.4 GHz dongle, which has no verified way back once its flash holds
   code of ours ([docs/safety.md](../docs/safety.md)). **0.1 ran on the dongle on 2026-11-14 10:43** and enumerated at
   full speed; a replug brought the vendor firmware back. **0.2** (offline) adds `efuse` and the RF set-up with the
-  synthesizer calibration; **0.3** (offline) the I/Q calibration, the SmartRF engine and a receiver (`radio rx`). See
-  [below](#ram-probe).
+  synthesizer calibration; **0.3** the I/Q calibration, the SmartRF engine and a receiver (`radio rx`; ran on the
+  dongle 2026-11-14 12:37); **0.4** (offline) time stamps and decoded fields in `radio rx`, and the engine's timer.
+  See [below](#ram-probe).
 
 The board support is a library (`src/lib.rs`); each application is a binary on top of it.
 
@@ -122,13 +123,15 @@ The RAM probe answers `flash`, `xip`, `scan` and `log` with "not available" (`Ap
 | Command | What it does | Changes state? |
 |---|---|---|
 | `radio cal [4\|2] [rx\|tx]` | the vendor's SmartRF PHY start (default 4 Mbit/s, receive direction) on channel 24: radio clock on, RF set-up, synthesizer and I/Q calibrations, packet engine, +8 dBm; prints the 81 synthesizer values, the I/Q table, timeouts and the time taken | radio registers, radio clock, `0xB070002C` |
-| `radio rx CH BASE P:X... [S]` | after `radio cal`: base address `BASE` and pipes `P` with prefixes `X` (hex), channel `CH`, then receive for `S` seconds (default 10) and print each reception (status, metadata, pipe/CRC, signal strength, the first 32 bytes) | radio registers; the engine may answer packets with acknowledgements, as the dongle does (hypothesis) |
+| `radio rx CH BASE P:X... [S]` | after `radio cal`: base address `BASE` and pipes `P` with prefixes `X` (hex), channel `CH`, start the engine's timer, then receive for `S` seconds (default 10); print each reception (time in µs and the engine's timer, status, length, pipe, PID, CRC, the payload) and at the end the timer ticks per elapsed time | radio registers; it does not transmit (the vendor's link layers answer in software, so the engine probably sends no acknowledgements by itself) |
 | `radio off` | stop the engine, radio clock off (the vendor's stop values) | radio registers, radio clock |
 | `radio regs` | the radio clock registers, the AON word `0xB07100CC`, and the register blocks `0xA0200000`, `0xA0208000`, `0xB4030000`, `0xB4040000`, `0xB4060000` | no (reads) |
 
 For the paired dongle's own link: `radio cal`, then `radio rx 4 f5d7f4f2 0:5d 6:f4` (channel 4, the pairing base address,
 pipe 0 with the prefix from this dongle's `pair_info`, pipe 6 with the pairing prefix;
 [docs/hardware.md](../docs/hardware.md#smartrf-on-the-dongle-bring-up-phy-and-addressing-fw-0x0102-2026-11-14)).
+The keyboard's connection, once established: `radio rx 16 afa0cfa9 0:5d` (also channels 44 and 68;
+[docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14)).
 
 ## RAM probe
 

@@ -204,16 +204,51 @@ pub struct Radio {
     pub rate: u32,
 }
 
-/// What the engine reports for a finished reception (the inputs of the vendor's callback `0x3000A9A4`).
+/// What the engine reports for a finished reception (the inputs of the vendor's callback `0x3000A9A4`; field meanings
+/// from both link layers, docs/hardware.md "SmartRF link layer").
 pub struct RxInfo {
-    /// `0xA0200010`.
+    /// `0xA0200010`: bit 5 done; a valid packet also has bits 2, 4 and 6.
     pub status: u32,
-    /// `0xA020005C`: 24 bits of packet metadata.
-    pub meta: u32,
-    /// `0xA0200190`: bit 0 clear on a good CRC (hypothesis), bits 2:1 the pipe (hypothesis).
-    pub pipe_crc: u32,
-    /// `0xA0200114`: bits 23:16 signal strength (hypothesis).
-    pub rssi: u32,
+    /// `0xA020005C`: the received 24-bit CRC (hypothesis).
+    pub crc: u32,
+    /// `0xA0200190`: bits 2:1 the received PID, bit 0 set on a CRC error (hypothesis).
+    pub pid_crc: u32,
+    /// `0xA0200114`: bits 23:16 the payload length, bits 3:1 the pipe that matched.
+    pub len_pipe: u32,
+    /// `0xA02000A4`: the engine's timer at the reception.
+    pub time: u32,
+}
+
+impl RxInfo {
+    pub fn len(&self) -> usize {
+        (self.len_pipe >> 16 & 0xFF) as usize
+    }
+
+    pub fn pipe(&self) -> u32 {
+        self.len_pipe >> 1 & 7
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid_crc >> 1 & 3
+    }
+
+    /// Status bits 2, 4 and 6, which both vendor link layers require.
+    pub fn valid(&self) -> bool {
+        self.status & 0x54 == 0x54
+    }
+}
+
+/// The engine's timer (`0xA0200090`), whose unit is not known yet.
+pub fn timer() -> u32 {
+    read(SRF + 0x90)
+}
+
+/// Start the engine's timer as the vendor's link-layer init does (`0x13031988` with `0x13032824(2)`), with the compare
+/// value off.
+pub fn timer_start() {
+    modify(SRF + 0x8C, |v| v & !3 | 2);
+    modify(SRF + 0x8C, |v| v | 4);
+    write(SRF + 0xA8, 0xFFFF_FFFF);
 }
 
 impl Radio {
@@ -510,7 +545,13 @@ impl Radio {
             return None;
         }
         modify(SRF + 0x14, |v| v | status);
-        let info = RxInfo { status, meta: read(SRF + 0x5C), pipe_crc: read(SRF + 0x190), rssi: read(SRF + 0x114) };
+        let info = RxInfo {
+            status,
+            crc: read(SRF + 0x5C),
+            pid_crc: read(SRF + 0x190),
+            len_pipe: read(SRF + 0x114),
+            time: read(SRF + 0xA4),
+        };
         write(SRF_DMA + 0x04, 0);
         Some(info)
     }
