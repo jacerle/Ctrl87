@@ -87,9 +87,9 @@ crate is not recompiled from scratch (then the storage is reset to the defaults;
    - check that the tap dance (`TD0` on J) behaves as configured, and try a macro and a combo;
    - **radio** ([hardware.md](hardware.md#radio-static-analysis-2026-11-14)): find the BLE block's clock ID in the
      vendor's BLE start-up, then read the version registers again; decode the RF set-up;
-   - **dongle: done 2026-11-14 09:18–09:24, read only, with approval** ([analysis-log.md](analysis-log.md),
+   - **dongle: read 09:18–09:24, write and restore 09:51–10:11 on 2026-11-14, with approval** ([analysis-log.md](analysis-log.md),
      [hardware.md](hardware.md#dongle-flash-and-installed-firmware-dump-2026-11-14),
-     [safety.md](safety.md#24-ghz-dongle-read-path-verified-2026-11-14-no-write-tested)):
+     [safety.md](safety.md#24-ghz-dongle-read-path-and-sector-write-and-restore-verified-2026-11-14)):
      - `sudo tools/vendor-loader.py --dongle` works on the installed firmware (`bcdDevice 0x0102`): reply `80 …` (a full
        32-byte report), then `a700:0002` with `ID` `Sagitta`, `INFO` `01 00 ff ff`.
      - The ROM answers one `HELLO` session per entry; a replug clears boot mode 3 (the dongle comes back as `36b0:2002`),
@@ -98,11 +98,20 @@ crate is not recompiled from scratch (then the storage is reset to the defaults;
        `~/Documents/ctrl87-backup/`). Bank A holds the installed firmware (`Dongle Ver: 1.0.0`, built 2026-06-16), bank B
        is invalid (a factory test firmware remnant, which also showed that Sagitta = GX831x), the pairing is in the KV store
        at `0x3E000`.
-     - Next, each only with the user's approval: a write test on an erased sector, e.g. `0x30000` (`xloader.py write 0x30000
-       <4 KiB pattern> --flash-size 0x40000`, which reads back; replug, `0xF0` again, since the ROM takes one session per
-       entry; then `restore work/xloader/dongle-flash-1.bin --flash-size 0x40000`; replug and check that the dongle works).
-       Offline: import the installed firmware into Ghidra and diff it against 1.05 (handler addresses, SmartRF, the `AA D0`
-       reply).
+     - **Write and restore verified:**
+       - a 4 KiB pattern was written to `0x30000` and read back;
+       - the dongle booted after the replug;
+       - `restore` from the backup rewrote only that sector, and the full flash equals the backup again;
+       - the dongle booted afterwards.
+     - Flash part: P25Q21U or GT25Q20D (stage 2's table; Puya likely from the 42 ms sector time).
+     - The installed firmware `0x0102` is diffed against 1.05 ([hardware.md](hardware.md#installed-firmware-0x0102-compared-with-105-static-2026-11-14)).
+     - Next options, each with approval:
+       - Update the dongle to vendor 1.05 (OTA, or bank B via the loader). Either way the KV store, and so the pairing, is
+         erased.
+       - **Own firmware on the dongle is now feasible with a verified way back**, but only while some firmware in flash
+         still enters the loader: the dongle has no `BOOT` pad. So put ours in bank B with a higher `bin_boot_ver`,
+         keep the vendor app in bank A, and make sure ours implements an `0xF0`-style loader entry before relying on it.
+         A bad `BINH`/`BENV`/bank write that leaves no bootable USB app still bricks the dongle.
    - Optional: retime the flash clock like the vendor (clock ID 6 on the PLL), which should make misses cheaper.
 1. **Checks under RMK (M4)** (typing, the Fn layer, Vial, remote wake-up, the Esc loader entry and the BIOS/UEFI
    set-up are done):

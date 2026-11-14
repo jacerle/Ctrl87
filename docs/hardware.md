@@ -56,8 +56,8 @@ the keyboard running our firmware, so the radio link was idle.
 
 ### Dongle firmware (static analysis of image 1.05, 2026-11-14)
 
-Ghidra project `work/ghidra-dongle`. All addresses are for 1.05; the installed firmware (`0x0102`) is in the flash dump of
-2026-11-14 ([below](#dongle-flash-and-installed-firmware-dump-2026-11-14)) but has not been analysed yet.
+Ghidra project `work/ghidra-dongle`. All addresses are for 1.05. The installed firmware (`0x0102`) is compared with 1.05
+[below](#installed-firmware-0x0102-compared-with-105-static-2026-11-14).
 
 **Image layout (confirmed):**
 - The whole file sits in flash bank A, at flash offset `0x2000` (XIP `0x13002000`), as on the keyboard.
@@ -74,7 +74,8 @@ Ghidra project `work/ghidra-dongle`. All addresses are for 1.05; the installed f
 | `0x3E000`–`0x40000` | Key-value store, 8 KiB (pairing, probably) | Confirmed (the KV functions refuse other addresses) |
 
 - **Flash size:** the app assumes 256 KiB (it clamps lengths to `0x40000`). The flash driver's part table is the SDK's
-  generic one, so the part is not derivable from the image. The dump confirmed 256 KiB; the JEDEC ID is still unknown.
+  generic one (27 parts in 1.05 and `0x0102`), so the part is not derivable from the image. For what the dump and stage 2
+  reveal about the part, see [below](#dongle-flash-and-installed-firmware-dump-2026-11-14).
 - The installed firmware runs from bank A (dump).
 - The vendor OTA into the other bank is described in [update-protocol.md](update-protocol.md#dongle-iap-the-24-ghz-dongle-0x36b00x2002).
 
@@ -84,10 +85,11 @@ Ghidra project `work/ghidra-dongle`. All addresses are for 1.05; the installed f
 |---|---|
 | `F0` | **Reboot into the ROM USB loader** (handler `0x1300E8B4`, reset sequence at `0x1300E934`), see below |
 | `FF`, `F1` | Posted to the OTA queue. Only `FF 64` (START) and `FF 68` (DATA) are handled; `F1` is ignored. |
-| `AA D0` | Reply: dongle and link info (RF status, `4` = connected) |
+| `AA D0` | Reply: dongle and link info (the link state, mapped; `4` = connected) |
 | `AA D1` | Reply: 24 bytes from a RAM structure (the driver reads the dongle version from it) |
 | `CC`, `DD` | Reply `CC CC` + 30 bytes of constant data (probably pairing info; hypothesis) |
-| Anything else, including other `AA xx` | Forwarded **to the keyboard over 2.4 GHz** while the link is up. Without a link the dongle answers itself. |
+| Other `AA xx` | Forwarded **to the keyboard over 2.4 GHz** unconditionally (`0x13010060`–`0x13010126`) |
+| Anything else | Forwarded only when the mapped link state is 0 (raw state 3, "failed"); otherwise echoed (`01…` → `01 01 00 0C`). What the states mean is a hypothesis. (Corrected 2026-11-14: an earlier note said "forwarded while the link is up".) |
 
 The `F0` handler does the following:
 1. Sends an input report starting `0x80` (the code sets one byte; on the wire it is a full 32-byte report whose other bytes
@@ -127,9 +129,17 @@ The other interfaces:
 Read through the ROM loader with the user's approval (procedure and logs in [analysis-log.md](analysis-log.md)). Two dumps:
 `0 0x40000` (SHA-256 `8d46244e…b6cf`) and `0 0x80000` (`b5bf29a8…9a8c`, its first 256 KiB identical to the first dump).
 
-- **Flash size: 256 KiB.** Above `0x40000`, every 8 KiB block of the second dump equals the KV block `0x3E000`–`0x40000`: not
-  a mirror of offset 0, not erased. So a read past the end returns the last 8 KiB block again (stage 2 or the chip; which one
-  is a hypothesis), and the part ends at `0x40000`.
+- **Flash size: 256 KiB.** Above `0x40000`, every 8 KiB block of the second dump equals the KV block `0x3E000`–`0x40000`.
+  Stage 2 causes this: it refuses reads past the size in its part table and resends the last good block
+  ([xloader-protocol.md](xloader-protocol.md#flash-dump-stage-2)). So the table size is exactly `0x40000`.
+- **Flash part: Puya P25Q21U (`85 40 12`) or Giantec GT25Q20D (`C4 40 12`)** (confirmed 2026-11-14, by elimination):
+  - stage 2's probe fails on IDs missing from its table, and the dump worked, so the part is in the table;
+  - these two are the only 256 KiB rows.
+
+  Which one is a hypothesis. A 4 KiB `download` took 42 ms, as on the keyboard's Puya P25Q80L (44 ms), so Puya is
+  likely.
+- **`BINH` is byte-identical to the keyboard's.** At every boot it sets the flash's QE bit if it is clear (`01` for
+  `85 40 12`, `31` for `C4 40 12`), as the app does at start-up. Neither writes protect bits.
 - **Content** (`tools/abin.py select`, and a scan for erased 4 KiB sectors):
 
   | Flash offset | Content |
@@ -151,6 +161,39 @@ Read through the ROM loader with the user's approval (procedure and logs in [ana
   `FLASH_TEST`, the chip list above and `@@@Sagitta:` messages. That the factory tool erased only the sectors the app
   needed, leaving the rest, is a hypothesis.
 - **The pairing lives in the KV store** (confirmed: `/srf/pair_info` records at `0x3E000`+), the area the vendor OTA erases.
+- **Written and restored once** (sector `0x30000`, 2026-11-14 09:51 and 10:09). The dongle booted after each step, and the
+  full flash equals the backup again ([safety.md](safety.md#24-ghz-dongle-read-path-and-sector-write-and-restore-verified-2026-11-14)).
+
+### Installed firmware 0x0102 compared with 1.05 (static, 2026-11-14)
+
+Function-level diff of bank A (`0x0102`, Ghidra project `work/ghidra-dongle-0102`) against 1.05. 467 of 585 functions
+match exactly in shape, and 68 more by similarity.
+
+- **The same in both (confirmed):**
+  - the image layout (copy length `0x86C0`, `gp` `0x2000C6C0`);
+  - the flash layout (banks `0x2000`/`0x20000`, `0x1E000` each; KV store `0x3E000`–`0x40000`);
+  - the OTA receiver and DFU task, including erasing the KV store after an update;
+  - the flash part table (27 parts) and the start-up QE routine, the only status-register write in the app;
+  - the report descriptors;
+  - the store of 3 to `0xB0700008` and the CSR `0x7E1` write in the `F0` handler (`0x1300E4E8` in `0x0102`).
+- **`F0` in `0x0102` adds PMU writes** (confirmed) before the reset: `0xB071002C` = 0, and `0x1300B88A` writes 0, then
+  `0xFFFFFFFF`, to `0xB0710010`, `+0x1C`, `+0x20` and `+0x80`. Probably this clears AON wake/status registers (hypothesis).
+  The OTA's reset path has the same additions.
+- **The `F0` acknowledgement's tail is explained** (confirmed):
+  - Vendor IN reports always go out as 32 bytes from a static TX buffer (`0x2000D680`).
+  - `F0` overwrites only byte 0 with `0x80`, so the rest is whatever the previous report left there.
+  - The previous report was the dongle's unsolicited periodic `AA D0` status report. The main loop sends it about every
+    10 s while the link state differs from the last one sent.
+  - In that report, bytes 9–12 `b0 36 20 02` are the default VID/PID, and `ef be ad de` is RT-Thread's stack fill
+    (`0xDEADBEEF`) left in the uninitialised part of the message (hypothesis for the exact path).
+- **`0x0102` answers only `AA D0` locally** (confirmed). It has no `AA D1`, `CC` or `DD` replies and no local echo:
+  everything else goes to the RF forward path, or is dropped without a link.
+  - Its `AA D0` reply carries the **raw** link state: 0 means connected, failed or never started. 1.05 maps it (connected
+    → `4`).
+  - So the web driver probably never sees `0x0102` as linked, and it gets no version from `D1` (hypothesis).
+- **SmartRF:** the same files and PHY defaults. 1.05 adds a `txen_sync_offset_us` computed in the PHY init and used by the
+  link-layer host to shift a timer; `0x0102` lacks it. This is probably the 1.05 note "improve receiver connection / driver
+  lag" (hypothesis). 1.05 also logs the CPU and XIP clocks at start.
 
 ## SoC
 

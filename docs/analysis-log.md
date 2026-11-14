@@ -982,7 +982,9 @@ Offline only. The work covered the web driver's dongle module and the dongle ima
   - It then erases the KV store `0x3E000`–`0x40000` and resets through the PMU.
 - **Dongle 1.05, interface 1 command `0xF0`:** the same reboot into the ROM USB loader as the keyboard's (3 →
   `0xB0700008`, CSR `0x7E1` bits 1:0 = `10`; `0x1300E8B4`/`0x1300E934`). Other interface-1 reports are answered locally
-  (`AA D0`, `AA D1`, `CC`/`DD`) or forwarded to the keyboard over RF. Interface 2 OUT data is dropped.
+  (`AA D0`, `AA D1`, `CC`/`DD`) or forwarded to the keyboard over RF. Interface 2 OUT data is dropped. (Corrected later the
+  same day: other `AA xx` are forwarded unconditionally, and non-`AA` reports only in one link state; see
+  [hardware.md](hardware.md#dongle-firmware-static-analysis-of-image-105-2026-11-14).)
 - **Flash layout** of the dongle: boot `0x0`–`0x2000`, bank A `0x2000`–`0x20000`, bank B `0x20000`–`0x3E000`, KV
   `0x3E000`–`0x40000`; the app assumes 256 KiB. The "16 KiB boot stage" read from the load address `0x10004000` was wrong:
   those 16 KiB are SRAM.
@@ -1002,7 +1004,7 @@ Offline only. The work covered the web driver's dongle module and the dongle ima
 
 Approved by the user, who ran the commands. Keyboard on our firmware (no radio); dongle in a direct port (bus 3, port 2).
 Nothing was written. Times from the kernel log and `work/xloader/20261114-09*.txt`. Details in
-[hardware.md](hardware.md#dongle-flash-and-installed-firmware-dump-2026-11-14) and [safety.md](safety.md#24-ghz-dongle-read-path-verified-2026-11-14-no-write-tested).
+[hardware.md](hardware.md#dongle-flash-and-installed-firmware-dump-2026-11-14) and [safety.md](safety.md#24-ghz-dongle-read-path-and-sector-write-and-restore-verified-2026-11-14).
 
 - **09:18:14, `sudo tools/vendor-loader.py --dongle`:** it printed the input report
   `80 d0 00 00 18 00 00 55 01 b0 36 20 02 00 ef be ad de …` (32 bytes, the rest `ef be ad de` repeated). So the handler's
@@ -1034,6 +1036,56 @@ Nothing was written. Times from the kernel log and `work/xloader/20261114-09*.tx
   - `0x27000`–`0x3E000` erased. The KV store `0x3E000`–`0x40000` holds `boot_times` and four `/srf/pair_info` records:
     **the pairing lives in the KV area that the vendor OTA erases** (confirmed).
 - Both dumps are copied to `~/Documents/ctrl87-backup/` (SHA-256 in its `SHA256SUMS`).
+
+## 2026-11-14 – dongle write path and installed firmware, offline
+
+Static analysis only; nothing was sent. Details in [xloader-protocol.md](xloader-protocol.md#flash-driver-details-stage-2)
+and [hardware.md](hardware.md#installed-firmware-0x0102-compared-with-105-static-2026-11-14).
+
+- **Stage-2 flash path** (confirmed by disassembly):
+  - The probe (used by both `dump` and `download`) sends `9F` and looks the ID up in a 31-row part table. An unknown ID
+    fails with `spi flash probe failed`; there is no fallback. The earlier note that "the unlock fails for an unknown
+    chip" was imprecise.
+  - The probe sets QE only if it is clear.
+  - Every `download` rewrites SR1/SR2 (`01`), clearing only protect bits (masks `9C`/`41`) and keeping QE.
+  - The range is checked against the table's size, then sectors are erased with `20` (or `D8` for aligned 64 KiB).
+  - The flash handle is at `0x20011A3C`, not `0x20011A40`.
+  - No command reports the JEDEC ID over USB.
+- **Read past the end explained:** stage 2 ignores the failed read and resends the last block. So the dongle's part has a
+  table size of exactly `0x40000`: **P25Q21U (`85 40 12`) or GT25Q20D (`C4 40 12`)**.
+- **The dongle's `BINH` is byte-identical to the keyboard's.** It sets QE at boot and writes no protect bits.
+- **Installed firmware `0x0102` vs 1.05:**
+  - The same flash layout, OTA and `F0` sequence, with extra PMU writes before the reset.
+  - Only `AA D0` is answered locally, with the raw link state.
+  - The `F0` acknowledgement's tail is the previous periodic `AA D0` report left in the 32-byte TX buffer.
+  - 1.05 adds `txen_sync_offset_us` to SmartRF.
+  - Correction to the 1.05 notes: other `AA xx` are forwarded unconditionally.
+- Test plan for the first write: `work/out/dongle-write-test-plan.md`.
+
+## 2026-11-14 (09:50–10:10) – on the dongle: first write and restore (sector 0x30000)
+
+Approved by the user, who ran `sudo tools/vendor-loader.py --dongle` and the replugs; `tools/xloader.py` ran from the
+session. Dongle in bus 3 port 2, keyboard on our firmware. Logs `work/xloader/20261114-095049-dump.txt`, `-095154-write.txt`
+and `-100917-restore.txt`; times from the kernel log.
+
+- **09:50:49, pre-check `dump 0 0x40000`:** CRC-32 `0xB0727148`, identical to the backup (`cmp`: no difference). So the KV
+  store had not changed.
+- **09:51:54, `write 0x30000 work/xloader/dongle-test-4k.bin --flash-size 0x40000`:**
+  - The plan line was `0x30000..0x31000 (bank B; flash size 0x40000)`.
+  - `download 196608 4096 8192` took 42 ms (status write, erase, program), with `SUCC` and CRC-32 `0x166F7583`.
+  - The read-back matched (SHA-256 `4056ccd3…646e`).
+- **10:08:54, after the replug:** `36b0:2002` `0x0102` `wireless 2.4G Dongle`, all three interfaces on `usbhid`. **The
+  dongle boots after a stage-2 download.**
+- **10:09:17, `restore work/xloader/dongle-flash-1.bin --flash-size 0x40000`:**
+  - The full read found only `0x30000..0x31000` different.
+  - The rewrite took 42 ms (CRC-32 `0xF154670A`).
+  - The full read-back equals the backup (SHA-256 `8d46244e…b6cf`).
+- **10:11:05, final replug:** `36b0:2002` `0x0102`, all three interfaces on `usbhid`.
+- **Consequences:**
+  - The dongle's way back is verified at sector level, as the keyboard's was on 2026-11-13.
+  - The 42 ms per sector matches the keyboard's Puya part (44 ms), so P25Q21U is likely (hypothesis).
+  - `tools/xloader.py`'s closing message now says whether a download cleared the boot mode; before, it said "nothing
+    written" even after a write.
 
 ## Open questions
 
@@ -1070,5 +1122,6 @@ Highest priority first:
      find the block's clock ID) and the RF set-up sequence.)
 8. **Dongle:** answered on 2026-11-14: the installed firmware (`0x0102`, bank A) has the `0xF0` command; its ROM is
    `a700:0002` "Sagitta"; the flash is 256 KiB; a replug clears boot mode 3; `/srf/pair_info` is in the KV store at
-   `0x3E000`. Open: the flash part (JEDEC ID); whether stage 2's write path (unlock, erase, program) works on it; the read
-   past the end (stage 2 or chip); the installed firmware compared with 1.05.
+   `0x3E000`; the part is P25Q21U or GT25Q20D; the read past the end is stage 2's doing; a sector write and restore work
+   and the dongle boots afterwards (09:51–10:11). Open: which of the two parts; whether a bank-A write (our own firmware)
+   can keep a way back into the loader, since the dongle has no `BOOT` pad.

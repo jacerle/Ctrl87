@@ -98,21 +98,27 @@ A command line may also hold several commands separated by `;`.
 3. For each 8 KiB block, the device sends `START`, then the data, then `FINSH`.
 4. Host sends the CRC-32 (zlib) of all data as 4 bytes. The device compares it and sends `SUCC` or `FAIL`.
 
-The device-side `dump` handler (stage 2 `0x1000AC96`) probes the SPI flash and reads it. It does not call the write-protect unlock,
-erase or program routines. Those are reached only from the download paths (`0x1000AF2C`, and `0x1000A5C0`/`0x1000A77A` for
-`serialdown`). The flash probe (`0x10006F2C`) sends `0x9F` (read JEDEC ID) and reads status register 2 (`0x35`).
+The device-side `dump` handler (stage 2 `0x1000AC96`) probes the SPI flash (see [the probe](#flash-driver-details-stage-2)) and
+reads it. It does not call the write-protect unlock, erase or program routines. Those are reached only from the download
+paths (`0x1000AF2C`, and `0x1000A5C0`/`0x1000A77A` for `serialdown`). The probe can still write the status register, but
+only to set a clear QE bit.
 
 **Reading past the end** (dongle, 256 KiB flash, 2026-11-14): a `dump 0 524288` succeeded (CRC matched), and every 8 KiB block
-above `0x40000` equals the last 8 KiB of the flash (`0x3E000`–`0x40000`). It is neither a mirror of offset 0 nor erased.
-Whether stage 2 clamps the address to the size it detected or the chip does this is a hypothesis.
+above `0x40000` equals the last 8 KiB of the flash (`0x3E000`–`0x40000`). **Explained by stage 2** (confirmed by
+disassembly, 2026-11-14): the read (`0x1000934C`, which calls `0x10008ECC`) returns −1 when address + length exceeds the
+size in the part table (`0x10008F14`). The `dump` handler ignores the result (`0x1000ADD6`) and resends its buffer, which
+still holds the last good block. The device CRC covers what it sent, so the CRC matches. A dump past the end therefore
+returns stale data.
 
 ## Flash write (stage-2 `download`)
 
 Host side (`bootx` `dev_process_stage2_cmd_download`) and device side (stage 2 `0x1000AF2C`):
 
 1. Host sends `download <offset> <length> 8192` (decimal).
-2. Device probes the flash, then runs the write-protect unlock (`ops+72`). On error it answers `FAIL` with a reason, e.g.
-   `unlock write protect error!`, `spi flash program error, exceed flash size`, `Erase failed!`.
+2. Device probes the flash, runs the write-protect unlock (handle +72), and checks the range against the part size
+   (handle +56 type 3, `0x1000B00E`/`0x1000B01A`). On error it answers `FAIL` with a reason, e.g. `spi flash probe failed`,
+   `unlock write protect error!`, `spi flash program error, exceed flash size`, `Erase failed!`. None of these erase
+   anything; the unlock may already have written the status register.
 3. Device **erases the whole range before it answers** (`0x1000953C`). The start is rounded **down** and the end **up** to
    4 KiB, so every sector the range touches is erased, including bytes outside the range. Aligned 64 KiB blocks use `D8`,
    everything else `20` (4 KiB). A full 1 MiB erase can take seconds before `READY` arrives.
@@ -131,16 +137,48 @@ Host side (`bootx` `dev_process_stage2_cmd_download`) and device side (stage 2 `
 
 ### Flash driver details (stage 2)
 
-- The flash ops table is at `0x20011A40`: `+8` read (`0x1000934C`), `+16` erase (`0x1000963A`), `+20` program (`0x100094E2`),
-  `+56` get info (`0x1000834E`; type 3 = size), `+72` protect unlock (`0x100083D2`). `+120` (address remap) is empty.
-- SPI-NOR opcodes: `05` read SR1, `35` read SR2, `06` write enable, `01` write SR, `20` 4 KiB erase, `D8` 64 KiB erase,
-  `C7` chip erase.
-- The unlock (`0x100068F4` with region 0) reads SR1 and SR2 and writes them back (`01`, two bytes) with the protect bits
-  replaced from a per-vendor table. The other bits (e.g. QE) are kept. This is a **non-volatile** status-register write.
-  The vendor switch covers JEDEC manufacturer IDs `0x5E`, `0x85` (Puya), `0xE5`, `0xEF` (Winbond) and a jump table for
-  `0xA1`–`0xCD` (e.g. `0xC8` GigaDevice). For an unknown chip the unlock fails and the download stops **before** it erases anything.
-- The supported part names are in the stage-2 strings (`p25q*`, `gd25*`, `w25q*`, `mx25*`, `gt25q*`, `zb25*`, `th25q*`, …).
-  Our chip's JEDEC ID is still unknown; the dump worked, so the probe recognises it.
+Confirmed by disassembly (2026-11-14):
+
+- **Flash handle** at `0x20011A3C`; earlier notes said `0x20011A40`, but the offsets below are relative to `0x20011A3C`.
+  Word `+0` is the flash index.
+
+  | Offset | Routine | Address |
+  |---|---|---|
+  | `+4` | probe | `0x10008E54` |
+  | `+8` | read | `0x1000934C` |
+  | `+16` | erase | `0x1000963A` |
+  | `+20` | program | `0x100094E2` |
+  | `+56` | get info (type 1 name, 2 JEDEC ID, 3 size) | `0x1000834E` |
+  | `+72` | protect unlock | `0x100083D2` |
+  | `+120` | address remap | empty |
+- **Probe** (used by `dump` and `download`): the wrapper `0x10009964` calls `0x10008E54`, which calls `0x10008BB8` (SSI
+  set-up), which calls `0x10006F2C`.
+  - `0x10006F2C` sends `9F`. It repeats forever while the ID reads `000000` or `FFFFFF` (`0x10006FAA`).
+  - It then looks the ID up in a part table at `0x200112AC`: 31 rows of 24 bytes (name, ID, size, `0x60`, protect
+    descriptor, OTP info). The parts are p25q21u/40l/80l/16sh/32sh, gd25q16/ve16c/lq16e–lq128e/q128e, w25q16/64/128/128jw,
+    mx25u1635e/u12832f/l128, kh25u8035f, gt25q20d/40d/80a/16b, zb25lq16a/vq64a/vq128a, th25q80uc/16uc, bh25qhu64u and
+    sc25f128a. Only `p25q21u` (`85 40 12`) and `gt25q20d` (`C4 40 12`) are 256 KiB.
+  - **An unknown ID has no fallback.** The probe fails, the wrapper retries for about 5 s, and both `dump` and `download`
+    answer `FAIL spi flash probe failed` before any other flash command.
+  - A known ID sets the size, 3 address bytes and the row. Then a per-ID switch (`0x1000701A`) sets **QE** if it is clear:
+    `01 SR1 SR2|02` (for example Puya), `31 SR2|02` (default), or SR1 bit 6 (Macronix). This is a non-volatile write, but
+    only when QE is clear.
+- **Protect unlock** (`0x100083D2` → `0x100073AA` → `0x100068F4`, region 0):
+  - Without a protect descriptor in the row, it returns 0 and sends nothing.
+  - Otherwise it takes row 0 of the protect table. For Puya and Giantec this is SR1 value `00` mask `9C` and SR2 value
+    `00` mask `41`.
+  - Manufacturer switch at `0x100069B0`: `0x5E`, `0x85`, `0xE5`, `0xEF`, and a jump table (`0x1000E060`) with `0xA1`,
+    `0xB3`, `0xC2`, `0xC4`, `0xC8`, `0xCD`.
+  - It reads `05` and `35`, then **always** writes `06`, `01 SR1&~mask1 SR2&~mask2`, even when nothing changes. This is
+    non-volatile, and it **only clears bits** (SRP0, BP2–BP0, CMP, SRP1). QE, the LB bits and SR1 bits 6:5 are kept.
+  - `0x100066E4` re-reads the registers. If they match no row, the result is `unlock write protect error!`, after the
+    status write but before any erase.
+- **Size check:** the size comes from the part table. A range past it fails with `exceed flash size` before the erase.
+- **Erase** (`0x1000953C`): for each 4 KiB step, WIP poll (`05`), `06`, then `20` with a 3-byte address. `D8` is used only
+  at a 64 KiB-aligned address with at least 64 KiB left. `C7` (chip erase) is not reachable from `download`.
+- **Programming:** page program `02`.
+- **No stage-2 command reports the JEDEC ID or status over USB.** USB send (`0x10009DDA`) is called only from the shell loop,
+  `dump` and `download`. `printf` and the `flash` command (`erase`, `eraseall`, `uid`, `otp …`) print to the UART console only.
 
 ## Leaving
 

@@ -112,7 +112,7 @@ clears it after every successful `download`.** If the loader was entered this wa
 Use only the values the vendor uses: 3 (app) and 0 (stage 2). The ROM also knows 1, 2 and 10
 ([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)); 2 (UART only) would need the `JP1` UART pins to get out.
 
-## 2.4 GHz dongle: read path verified (2026-11-14), no write tested
+## 2.4 GHz dongle: read path, and sector write and restore, verified (2026-11-14)
 
 - **Entry:** `sudo tools/vendor-loader.py --dongle` sends the vendor's `0xF0` on interface 1 of `36b0:2002`; the installed
   firmware (`bcdDevice 0x0102`) answers and the ROM loader `a700:0002` (`ID` `Sagitta`) enumerates within a second. Tested
@@ -128,12 +128,22 @@ Use only the values the vendor uses: 3 (app) and 0 (stage 2). The ROM also knows
   `work/xloader/dongle-flash-2-512k.bin` whose first 256 KiB are identical. Copies with `SHA256SUMS` are in
   `~/Documents/ctrl87-backup/`. Vendor code: never commit them. The backup includes the pairing (`/srf/pair_info` in the KV
   store at `0x3E000`).
-- **Not tested on the dongle:** any `write` or `restore`. A restore would be
-  `tools/xloader.py restore work/xloader/dongle-flash-1.bin --flash-size 0x40000 [--range …]`; without `--flash-size` the
-  tool assumes the keyboard's 1 MiB and refuses the image. The flash part (JEDEC ID) is unknown, so whether stage 2's
-  write-protect unlock knows it is unknown too (for an unknown part it fails before erasing). Since only the vendor app's
-  `0xF0` leads into the loader, a write that leaves no bootable USB app (bank A, `BINH`, `BENV`) would make the dongle
-  unrecoverable without opening it. Test writes only in an erased, unused sector first (e.g. `0x30000`), with approval.
+- **Write and restore of one sector: tested 2026-11-14, with approval** ([analysis-log.md](analysis-log.md)):
+  - 09:51: `tools/xloader.py write 0x30000 work/xloader/dongle-test-4k.bin --flash-size 0x40000` erased and programmed the
+    erased sector `0x30000` in 42 ms and verified it by reading it back.
+  - After a replug the dongle **booted normally** (`36b0:2002` `0x0102`, three interfaces on `usbhid`). So the stage-2
+    `download`, including its status-register write ([xloader-protocol.md](xloader-protocol.md#flash-write-stage-2-download)),
+    leaves the dongle bootable.
+  - 10:09: `tools/xloader.py restore work/xloader/dongle-flash-1.bin --flash-size 0x40000` found only `0x30000`–`0x31000`
+    different, rewrote it, and read the **whole flash back equal to the backup** (SHA-256 `8d46244e…b6cf`). The dongle booted
+    normally again afterwards.
+
+  Before a restore, check the list of differing ranges before confirming. If the KV store (`0x3E000`+) differs, the app
+  wrote it since the backup; restoring it would roll back the pairing. Use `--range` to leave it alone.
+- **Still unrecoverable without opening it:** since only the vendor app's `0xF0` leads into the loader, a write that
+  leaves no bootable USB app (bank A, `BINH`, `BENV`) would brick the dongle. Whether the flash could be reprogrammed
+  externally is unknown. Our own firmware on the dongle would therefore need its own way into the loader (as the
+  keyboard's Esc entry), tested from bank B first, with the vendor app left in bank A.
 
 ## Rules
 
