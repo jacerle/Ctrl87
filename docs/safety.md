@@ -153,6 +153,20 @@ Use only the values the vendor uses: 3 (app) and 0 (stage 2). The ROM also knows
 
   Open: whether the dongle PCB has a `BOOT` test pad (needs opening), and whether its flash could be reprogrammed
   externally.
+- **Own code without writing flash (verified on the dongle 2026-11-14 10:43–10:45):** the loader's stage 1 jumps to
+  `0x10002980` after `DOWNLOAD_STAGE2`, whatever it was sent ([xloader-protocol.md](xloader-protocol.md#stage-1)).
+  `tools/xloader.py run` uses that to run our RAM probe (`tools/build-firmware.sh probe`) from SRAM. Nothing is written
+  to flash, so unplugging the dongle ends it and the vendor firmware boots again: the probe enumerated, answered its
+  console, and after a replug the dongle came back as `36b0:2002` `0x0102`. This is the recommended way to bring up code
+  of ours on the dongle (USB, then the radio) until a flashed image has a proven loader entry.
+  - The probe changes only the USB start-up registers; its emulator run in the build fails on any other peripheral
+    write ([firmware/README.md](../firmware/README.md#ram-probe)).
+  - Any code run this way must not write the SPI flash, the eFuse or the PMU. A RAM program that erased flash would
+    leave the dongle without a loader entry.
+  - Sequence (each step needs approval): `sudo tools/vendor-loader.py --dongle`, then
+    `tools/xloader.py run work/fwbuild/ctrl87-probe.bin`, then `tools/c87-console.py --serial probe info`, then unplug
+    and replug. While the keyboard runs our firmware it is `1209:0001` too; `--serial probe` keeps console commands
+    away from it.
 
 ## Rules
 

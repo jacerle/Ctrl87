@@ -161,7 +161,22 @@ into M1.
 `tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000 --yes`. That puts the factory image (version 0) back
 into bank A, so bank B (vendor 1.13) boots.
 
-## Open questions that affect the plan
+## Wireless strategy (decided 2026-11-14)
+
+Both options below need our own code to drive the radio on the keyboard. They differ in the link protocol, and in
+whether the dongle is flashed. Our recommendation, agreed with the user:
+
+1. **Lab on the dongle, RAM only.** Bring up the radio on the 2.4 GHz dongle through `tools/xloader.py run`
+   ([safety.md](safety.md#24-ghz-dongle-read-path-and-sector-write-and-restore-verified-2026-11-14)). Its flash is never
+   written, and a replug restores the vendor firmware.
+2. **Listen to the vendor link.** Use the same RAM code as a receiver, to observe the packets that vendor fw 1.13 on the
+   keyboard exchanges with the dongle. This learns the vendor's SmartRF protocol from traffic, not only from the
+   disassembly.
+3. **Keyboard firmware speaks the vendor protocol** to the unmodified dongle. Users then never need to flash the dongle,
+   which has no `BOOT` pad and no fallback. Stock and spare dongles work, the pairing survives, and the vendor keyboard
+   firmware still works with the same dongle.
+4. **Our own dongle firmware only if the vendor protocol blocks a real need,** and only with a proven loader entry.
+   **Vial over the wireless link is not such a need**: the user configures over USB, which is used rarely.
 
 1. ~~CPU and `mtime` frequencies.~~ The vendor runs at 160 MHz (PLL 24 × 20 / 3), and `mtime` counts at the system clock
    ([hardware.md](hardware.md#clock-frequencies-and-the-start-up-sequence-fw-113-2026-11-13-late)). Getting there needs the

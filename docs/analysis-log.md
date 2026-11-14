@@ -1087,6 +1087,72 @@ and `-100917-restore.txt`; times from the kernel log.
   - `tools/xloader.py`'s closing message now says whether a download cleared the boot mode; before, it said "nothing
     written" even after a write.
 
+## 2026-11-14 (10:30–) – a way to run our own code on the dongle without writing flash (offline)
+
+The safest next step for the dongle: run code of ours from SRAM through the ROM loader, so its flash (and with it the
+vendor app's `0xF0` loader entry) is never touched. Nothing was sent to the dongle or the keyboard.
+
+- **Stage 1 disassembled** (`work/out/s1.asm`; [xloader-protocol.md](xloader-protocol.md#stage-1)):
+  - after `DOWNLOAD_STAGE2` it always jumps to `0x10002980`, stage 2's entry (`0x10000190`), even after an error;
+  - the load address the host sends is not checked;
+  - the data is checked only by a byte sum (`0x100007F0`).
+
+  So a RAM image whose entry point is stored at `0x20002980` runs in place of NationalChip's stage 2.
+- **The mask ROM writes data at `0x20023D48`–`0x20023D60`** (ROM `0x4794`), above the images. We keep images within
+  NationalChip's stage-2 range (`0x20002800`–`0x20011DB0`), which is known to load safely.
+- **RAM probe** (`firmware/src/bin/probe`, linked by `firmware/link-ram.x`, 43.5 KB, ends at `0x2000D3A0`):
+  - records the USB-related registers as the ROM left them;
+  - soft-disconnects the ROM's `a700:0002`;
+  - enumerates as `1209:0001` at full speed with the console only, leaving the clocks as they are.
+  - The console's `efuse`, `flash`, `xip`, `scan` and `log` are off in it (`App::KEYBOARD_IMAGE`).
+- **`tools/emu-firmware.py --ram 0x20002980 --allow-writes …`:** the probe settles in its USB polling loop. Its 35
+  peripheral writes are all in the USB start-up: DCTL, the USB clock register, pinmux 22/23 and the pad bit `0xB0700010`,
+  the PHY, the wrapper and the DWC2. `build-firmware.sh probe` fails on any write outside these ranges.
+- **`tools/xloader.py run`:** stage 1 unchanged, then the image through `DOWNLOAD_STAGE2` to `0x20002980`. It refuses
+  `ABIN` images and images past `0x20011DB0`. Offline tests against a fake stage 1 pass (`tools/test_xloader.py`, 9 tests).
+- M3 and RMK still build and pass the emulator checks; their images changed only through the console code.
+- Unknown on the dongle (hypotheses until the probe has run):
+  - whether its USB is on pins 22/23 with PHY value `0x47`, as on the keyboard. The `0x0102` image never loads
+    `0xB2200000` with `lui`;
+  - whether full speed works at the ROM's clocks.
+
+  Either failing only means no `1209:0001`; a replug restores the dongle.
+
+## 2026-11-14 (10:43–10:45) – on the dongle: the RAM probe runs from SRAM
+
+Approved by the user, who ran `sudo tools/vendor-loader.py --dongle` and the replug. `tools/xloader.py run` and
+`tools/c87-console.py` ran from the session. Dongle in bus 3 port 2; the keyboard ran M4 0.4 (also `1209:0001`, on
+`ttyACM0`). Log `work/xloader/20261114-104356-run.txt`; times from the kernel log.
+
+- **10:43:51:** `0xF0` → `a700:0002` X-Loader (high speed), as before.
+- **10:43:56, `run work/fwbuild/ctrl87-probe.bin`** (SHA-256 `974f070d…ae60`, `0xAA20` bytes):
+  - stage 1 version `02 00 00 00`;
+  - `DOWNLOAD_STAGE2` with load address `0x20002980`, answered `SUCC` (byte sum checked);
+  - `a700:0002` disconnected at once.
+  - **Stage 1 jumps to `0x10002980` regardless of the load address (confirmed on hardware).**
+- **10:43:57:** `1209:0001` "Sagitta RAM probe (test)", serial `probe`, full speed, `cdc_acm` → `ttyACM1`.
+- **`info` (read only), the dongle's state as the ROM left it:**
+  - sysclk 24 MHz, `mtime` = sysclk;
+  - DWC2 GSNPSID `0x4F54430A`, GHWCFG1–4 `0x02AA9554 0x228F7152 0x09C806E8 0xDA10BA20`, **identical to the keyboard's**;
+  - DCFG `0x08120190` (DSPD 0: the ROM enumerated at high speed), GUSBCFG `0x50002C08`, GAHBCFG `0x1`, GCCFG `0`;
+  - pinmux 22 and 23 both `0` (our USB prelude sets function 1); PHY register `0xB220000C` = `0x88` (we write
+    `0x47` to its low byte); wrapper `0xB2100004` = `0x103`; `0xB0700010` = `0x000BA110`; USB clock `0xA0000000`;
+  - boot mode `0xB0700008` = 3, `0xB0700004` = 3;
+  - polling loop about 10170 passes/s; 103 KB of stack never used.
+- **Mask ROM read through the probe** (`rom`, `work/rom/dongle-rom-0-10000.bin`, not committed): **byte-identical to the
+  keyboard's** (SHA-256 `c2b759bb…625f`).
+- **10:44:51–10:44:58, replug:** the dongle came back as `36b0:2002` `0x0102`, all three interfaces on `usbhid`.
+- **Consequences:**
+  - Code of ours can run on the dongle without any flash write, and a replug ends it. That is the path for bringing up
+    USB and then the radio there.
+  - The same mask ROM and the same USB core configuration as the keyboard: our board support's USB code works on the
+    dongle unchanged.
+  - That the ROM's USB works with pinmux code 0 on pins 22/23 and PHY `0x88` is unexplained (hypotheses: the USB pads do
+    not go through the pinmux, or function 0 is USB too).
+- Tool fixes made during the session:
+  - `xloader.py run` waited for any `1209:0001` and found the keyboard; it now waits for serial `probe`.
+  - `c87-console.py` refuses to guess when several `1209:0001` consoles are present, and has `--serial`.
+
 ## Open questions
 
 Highest priority first:
@@ -1124,4 +1190,6 @@ Highest priority first:
    `a700:0002` "Sagitta"; the flash is 256 KiB; a replug clears boot mode 3; `/srf/pair_info` is in the KV store at
    `0x3E000`; the part is P25Q21U or GT25Q20D; the read past the end is stage 2's doing; a sector write and restore work
    and the dongle boots afterwards (09:51–10:11). Open: which of the two parts; whether a bank-A write (our own firmware)
-   can keep a way back into the loader, since the dongle has no `BOOT` pad.
+   can keep a way back into the loader, since the dongle has no `BOOT` pad. Answered at 10:43: the RAM probe runs on the
+   dongle through the loader without a flash write; its mask ROM equals the keyboard's. Open: why the ROM's USB works
+   with pinmux 0 on pins 22/23 and PHY `0x88`; the dongle's radio bring-up from RAM.

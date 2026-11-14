@@ -71,6 +71,29 @@ The loader is a 32-byte header followed by stage 1 and stage 2. All fields are l
 | `0x18` | stage-1 CRC-32 (zlib) | |
 | `0x1C` | stage-2 byte sum | |
 
+## Stage 1
+
+Disassembled from the container (`work/out/s1.asm`, base `0x10000000`; 2026-11-14). The jump to `0x10002980` with an
+image of ours was confirmed on the dongle on 2026-11-14 (`tools/xloader.py run`):
+
+- Vector table at `0x10000000`, reset handler at `0x10000180`: `sp` = `0x200027FC`, then `0x10000226` (set-up, then the
+  command loop `0x10000390` for the USB boot source), then **`jal 0x10002980` unconditionally**. That is stage 2's entry
+  (load address `0x20002800` + `0x180`, in the instruction view). Stage 1 jumps there even when the command loop returns
+  with an error.
+- Commands (strings at `0x10001BD8`–`0x10001C14`): `GET_VERSION`, `SPL_CONFIG`, `GET_CHIPID`, `DOWNLOAD_STAGE2_XIP` (only
+  answered with `ACK`; the loop then continues; meaning unknown) and `DOWNLOAD_STAGE2`.
+- **`DOWNLOAD_STAGE2`** (`0x10000798`): 16 bytes = load address, length, byte sum, chunk size. For each chunk it sends
+  `GOON` and receives the chunk directly at load address + offset. It then adds up the bytes. On a mismatch it sends `FAIL`
+  and waits for the data again; on a match it sends `SUCC`, calls the active interface's driver operation `+12`
+  (`0x10001832`), and returns, which leads to the jump above.
+- **The load address is not checked.** So any image stored so that its entry is at `0x20002980` runs in place of stage 2:
+  `tools/xloader.py run` sends the RAM probe ([firmware/README.md](../firmware/README.md#ram-probe)) to `0x20002980`, with
+  its entry point first.
+- The mask ROM writes data at `0x20023D48`–`0x20023D60` (ROM `0x4794`, `0x47DA`), so the ROM uses SRAM above the
+  images. Where the ROM's USB driver keeps its state was not traced. `run` therefore only accepts images that end by
+  `0x20011DB0`, the end of NationalChip's stage 2, which is known to load safely.
+- `GET_CHIPID` was not analysed.
+
 Stage 2 is linked for the SRAM instruction alias `0x10002800` (its vector table points to `0x1000xxxx`, `gp` = `0x20011DB0`).
 It is a small command shell (`boot>`). Its command table at `0x1000FA70` has 28-byte entries (name, maximum argument count,
 repeatable flag, handler, short help, long help, completion). The short help texts of `dump` and `download` are swapped in the

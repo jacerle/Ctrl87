@@ -164,6 +164,27 @@ Read through the ROM loader with the user's approval (procedure and logs in [ana
 - **Written and restored once** (sector `0x30000`, 2026-11-14 09:51 and 10:09). The dongle booted after each step, and the
   full flash equals the backup again ([safety.md](safety.md#24-ghz-dongle-read-path-and-sector-write-and-restore-verified-2026-11-14)).
 
+### Dongle state at the ROM loader's hand-over (RAM probe, 2026-11-14)
+
+Read by our RAM probe, which the loader's stage 1 ran from SRAM (no flash write; log in
+[analysis-log.md](analysis-log.md)). Confirmed:
+
+- **Its mask ROM is byte-identical to the keyboard's** (64 KiB from address 0, SHA-256 `c2b759bb…625f`).
+- **USB core:** GSNPSID `0x4F54430A` and GHWCFG1–4 `0x02AA9554 0x228F7152 0x09C806E8 0xDA10BA20`, identical to the
+  keyboard's. The same one-way endpoints and FIFO size.
+- The ROM leaves:
+  - sysclk 24 MHz;
+  - DCFG `0x08120190` (high speed), GUSBCFG `0x50002C08`, GAHBCFG `0x1`, GCCFG `0`;
+  - the USB clock register `0xA0000000`;
+  - pinmux of pins 22 and 23 at `0`;
+  - `0xB220000C` = `0x88`, `0xB2100004` = `0x103`, `0xB0700010` = `0x000BA110`;
+  - `0xB0700004` = 3 and the boot mode 3.
+- Our USB start-up (pinmux function 1 on pins 22/23, `0x47` into `0xB220000C`) enumerates at full speed at the ROM's
+  24 MHz.
+
+Why the ROM's USB works with pinmux 0 and PHY `0x88` is a hypothesis: either the USB pads bypass the pinmux, or
+function 0 is USB too.
+
 ### Installed firmware 0x0102 compared with 1.05 (static, 2026-11-14)
 
 Function-level diff of bank A (`0x0102`, Ghidra project `work/ghidra-dongle-0102`) against 1.05. 467 of 585 functions

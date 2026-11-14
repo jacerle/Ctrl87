@@ -1,8 +1,9 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14 09:30 (**M4 0.4 runs on the keyboard**: RMK's own storage keeps Vial settings across a restart;
+Last updated 2026-11-14 10:45 (**M4 0.4 runs on the keyboard**: RMK's own storage keeps Vial settings across a restart;
 XIP costs about 3 % of the polling loop; the radio analysed statically; **the 2.4 GHz dongle's flash read through the ROM
-loader** after its vendor `0xF0` command, 256 KiB, backed up; a replug leaves the loader). This is a snapshot for picking the work up
+loader** after its vendor `0xF0` command, 256 KiB, backed up; a replug leaves the loader; **our RAM probe ran on the
+dongle from SRAM** through the loader, without a flash write). This is a snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
 
@@ -62,7 +63,8 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
 
 **Where the keyboard is now:** M4 0.4 (RMK, commit `c4f0077`, image SHA-256 `d1fa42e1…e8fe`) in bank A (boots, because
 `bin_boot_ver` 2 beats bank B's 1), with RMK's storage in the partition `0x70000`–`0x78000` holding the user's Vial
-settings (CapsLock = Win, J = `TD0`); vendor 1.13 is untouched in bank B. Whether it stays there between sessions is the
+settings (CapsLock = Win, J = `TD0`); vendor 1.13 is untouched in bank B. A build of today's tree gives a different image
+hash, because the console code changed for the RAM probe. Whether it stays there between sessions is the
 user's decision. A new RMK image keeps the storage as long as RMK's `BUILD_HASH` is unchanged, i.e. as long as the `rmk`
 crate is not recompiled from scratch (then the storage is reset to the defaults; keep a Vial layout backup).
 `keymap reset` erases it. An image of 0.3 or older does not read RMK's storage.
@@ -106,6 +108,16 @@ crate is not recompiled from scratch (then the storage is reset to the defaults;
      - Flash part: P25Q21U or GT25Q20D (stage 2's table; Puya likely from the 42 ms sector time).
      - The installed firmware `0x0102` is diffed against 1.05 ([hardware.md](hardware.md#installed-firmware-0x0102-compared-with-105-static-2026-11-14)).
      - Next options, each with approval:
+       - **Done 10:43–10:45: the RAM probe ran on the dongle** ([firmware/README.md](../firmware/README.md#ram-probe),
+         [hardware.md](hardware.md#dongle-state-at-the-rom-loaders-hand-over-ram-probe-2026-11-14)):
+         `sudo tools/vendor-loader.py --dongle`, `tools/xloader.py run work/fwbuild/ctrl87-probe.bin`,
+         `tools/c87-console.py --serial probe info`, then a replug brought the vendor firmware back.
+         - Stage 1 ran it from SRAM in place of stage 2; nothing touched the flash.
+         - Same mask ROM and USB core as the keyboard; our USB stack enumerates there at full speed.
+         - **Next:** bring up the radio on the dongle (as a lab, not the daily-driver keyboard), still from RAM only.
+           First find the BLE/SmartRF clock IDs statically, then read the radio registers through the probe. The goal
+           is a receiver that learns the vendor link from traffic, so that our keyboard firmware can talk to the
+           unmodified dongle ([firmware-plan.md](firmware-plan.md#wireless-strategy-decided-2026-11-14)).
        - Update the dongle to vendor 1.05 (OTA, or bank B via the loader). Either way the KV store, and so the pairing, is
          erased.
        - **Own firmware on the dongle:** the sector write and restore are verified, but there is no fallback once our
