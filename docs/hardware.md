@@ -1152,6 +1152,12 @@ The card in the box (Korean text) lists:
 | Fn + Shift + I | 원클릭 웹 드라이버 실행 | "One-click web driver launch". Opens the vendor web driver. |
 | Fn + (key drawn with a red mark) | 키 입력 맵핑 기능 ON / OFF | "Key input mapping ON/OFF". Exact key and function unclear from the drawing. |
 
+**Work-mode keys of vendor fw 1.13** (not on the card; used 2026-11-14): **Fn+4 = 2.4 GHz mode** (with the dongle),
+**Fn+5 = wired mode "with factory settings"** (the user's description). The mode is stored (`0x2000E52C`, see
+[SmartRF on the dongle](#smartrf-on-the-dongle-bring-up-phy-and-addressing-fw-0x0102-2026-11-14)). **In 2.4 GHz mode fw 1.13 does
+not enumerate on USB at all** (confirmed 2026-11-14 15:2x: no `36b0:2009` with the cable in, so
+`tools/vendor-loader.py` finds no hidraw node); switch to wired mode first.
+
 The power switch (slide type) is under the magnetic cover next to the display. **With the switch on, the battery keeps
 the SoC running when USB is unplugged** (confirmed 2026-11-14 08:33 under M4 0.4: a replug did not restart the chip).
 **With USB unplugged, switching it off cuts the SoC's power** (confirmed 2026-11-14 13:14: the keyboard sat in the ROM

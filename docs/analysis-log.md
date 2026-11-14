@@ -1499,6 +1499,37 @@ start" and "Our device role, emulated") and [firmware/README.md](../firmware/REA
   - the test forces GINTSTS to 0, so USB and radio activity together are not exercised.
 - Next, with approval: M3 0.7 in bank A of the keyboard, connected to the vendor dongle ([handover.md](handover.md)).
 
+## 2026-11-14 15:2x–15:40 – M3 0.7 on the keyboard with the real dongle: connects, but drifts out of sync
+
+Approved by the user.
+- **Wired mode first:** `sudo tools/vendor-loader.py` failed with "no hidraw node for interface 1 of 36b0:2009". In
+  2.4 GHz mode (Fn+4) fw 1.13 does not enumerate on USB at all (no `36b0:2009` in `lsusb` or sysfs, nothing in the
+  kernel log since 13:15). The user switched to wired mode with **Fn+5** ("wired mode with factory settings";
+  [hardware.md](hardware.md#key-combinations-printed-quick-start-card)); then `vendor-loader.py` worked.
+- **15:29:** `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-m3-abin.bin --yes --reboot`: M3 0.7 (SHA-256
+  `da97d826…1923`) into bank A, `0x2000`–`0x2D000`, verified by read-back (CRC-32 `0x4B0E514D`; log
+  `work/xloader/20261114-152913-write.txt`). It came up as `1209:0001`: high speed, 160 MHz, polling loop about
+  28 000 passes/s. RMK 0.4's image in bank A is overwritten; its storage at `0x70000` and bank B (vendor 1.13) are
+  untouched.
+- **`radio on` with the real dongle** (first time our firmware talks to it): the pairing record was read from the KV
+  store (device `f810e6be`, host `ed31ac4a`, base `afa0cfa9`, prefix `5d`); connected after 4 requests. The dongle
+  sends host data `00 01` once per connect (type 0, byte 1 = 1; probably the LED state, hypothesis). **So the answer
+  turnaround and the cache instructions work on silicon** (confirmed: the dongle accepts our answers).
+- **The link is unstable, in a regular cycle of about 8 s:** after each connect about 37–41 events are answered,
+  interleaved with failures, then 16 fail in a row → link lost → 100–180 connect requests → connected again.
+  Counters at `radio off`: connects 42, events 1313 ok 1390 failed (0 skipped), reports 86 at events 558 between
+  (195 replaced), retries about 107 600, link losses 41, engine timeouts 0, latency mean 234 ms, max 2.66 s.
+- **Typing through the dongle:** the text arrives, but laggy, in bursts, and some characters repeat many times. Most
+  likely the PC's auto-repeat, because releases arrive hundreds of ms late (hypothesis), not true duplicates.
+- **Leading hypothesis: timebase rate mismatch** (unconfirmed). The dongle's host transport (`0x3000AD4E`) schedules
+  its events from `0xA0200094` + interval, so in practice it does not re-anchor on our packets. Our engine µs timer on
+  the keyboard (under our 160 MHz clock set-up) may run about 100–150 ppm off, so we drift out of the dongle's window
+  after a few seconds. On the dongle in the ROM loader, probe 0.4 measured the engine timer correct to about 6 ppm.
+- `radio off` at about 15:40; the keyboard types over USB with M3 0.7.
+- Next: measure the timer (`radio timer`: engine ticks against `mtime`, in ppm), a per-event ring (`radio log`), and
+  how fw 1.13 keeps sync (what `0xA0200094` latches on the device side); then fix the clock source or scale our grid
+  ([handover.md](handover.md)).
+
 ## Open questions
 
 Highest priority first:
@@ -1552,6 +1583,6 @@ Highest priority first:
    decoded (host to keyboard data from its USB task). Open: whitening, how the dongle adapts the channel map, channel
    68's errors, what restarts the keyboard's connect requests after its 20 s window. **Since the afternoon our keyboard
    firmware has the device role** (M3 0.7, offline): in the emulator it connects to the modelled dongle, sends reports
-   between events and reconnects after a link loss. Its two radio starts equal the vendor's write for write. Open:
-   a hardware test with the real dongle (needs approval; risks in the entry above: answer turnaround, the cache
-   instructions, loop jitter under USB load).
+   between events and reconnects after a link loss. Its two radio starts equal the vendor's write for write. **Since
+   15:30 it runs on the keyboard and connects to the real dongle** (answer turnaround and cache instructions work), but
+   it drifts out of sync about every 8 s. Open: the cause (timebase rate mismatch, hypothesis) and the fix.
