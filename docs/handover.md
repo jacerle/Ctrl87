@@ -1,11 +1,12 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14 12:40 (**M4 0.4 runs on the keyboard**: RMK's own storage keeps Vial settings across a restart;
+Last updated 2026-11-14 13:03 (**M4 0.4 runs on the keyboard**: RMK's own storage keeps Vial settings across a restart;
 XIP costs about 3 % of the polling loop; the radio analysed statically; **the 2.4 GHz dongle's flash read through the ROM
 loader** after its vendor `0xF0` command, 256 KiB, backed up; a replug leaves the loader; **our RAM probe ran on the
 dongle from SRAM** through the loader, without a flash write; **probe 0.3 reproduces the vendor's whole SmartRF start**,
-equal write for write in the emulator, **and ran it on the dongle's silicon without a timeout**; the keyboard's first
-2.4 GHz packet was captured in the emulator). This is a snapshot for picking the work up
+equal write for write in the emulator, **and ran it on the dongle's silicon without a timeout**; **the SmartRF link
+layer decoded** and the keyboard's fw 1.13 kept a connection with a modelled dongle in the emulator). This is a
+snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
 
@@ -136,13 +137,23 @@ crate is not recompiled from scratch (then the storage is reset to the defaults;
               values fall smoothly from 67 (channel 0) to 49 (channel 80); AON `0xB07100CC` = 2; **`pair_info`'s second
               word `0xED31AC4A` is the dongle's own address** (FNV-1a over its eFuse); `0x3130382A` is what an
               unclocked block reads. A replug brought the vendor firmware back.
-           2. **Offline:** decode the 20-byte packet and the acknowledgement from the keyboard's
-              `srf_link_layer_device.c` code and the dongle's RX handling (`0x30009EA4`, event 7); then emulate an
-              acknowledgement in `tools/emu-vendor.py` to follow the connection (and the hopping) further.
+           2. **Done offline in the afternoon** ([analysis-log.md](analysis-log.md),
+              [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14)): the link
+              layer of both sides decoded. The 20-byte first packet is the **connect request** (interval 100 000
+              ticks, first event after 65 000, hop increment 5, channel map indices 6/20/32); the dongle answers with a
+              20-byte connect response (opcode 1). Connections then use base **`0xAFA0CFA9`**, pipe 0 prefix `0x5D`,
+              and hop with BLE CSA #1 (RF channels 16, 68, 44, …). `tools/emu-vendor.py --srf-host` models the dongle:
+              the keyboard's fw 1.13 connects and keeps a connection in the emulator. Open: the PID rule (the dongle's
+              code seems to answer with the previous PID), the timer's unit, whitening.
            3. **Listening to real traffic**, with approval: the keyboard has to run vendor firmware in 2.4 GHz mode,
-              and the probe listens with `radio rx 4 f5d7f4f2 0:5d 6:f4`. Booting bank B (1.13) by invalidating only
-              bank A's first sector would keep RMK's storage at `0x70000`; check this offline first (`abin.py
-              select`, the bootloader's bank choice), and keep a Vial layout backup.
+              and the probe listens on the dongle. Pairing/connect address: `radio rx 4 f5d7f4f2 0:5d 6:f4`; the
+              connection: `radio rx 16 afa0cfa9 0:5d` (also 44 and 68; the probe does not hop, so it should catch
+              about a third of the events, and both directions). This answers the PID rule and the timer's unit
+              (packet spacing). Booting bank B (1.13) by invalidating only bank A's first sector would keep RMK's
+              storage at `0x70000`; check this offline first (`abin.py select`, the bootloader's bank choice), and
+              keep a Vial layout backup. Note: while the probe runs on the dongle, the dongle does not answer, so the
+              keyboard will only send connect requests unless it is already connected to it; the first useful run is
+              therefore probably the connect request on channel 4.
            4. Only then: SmartRF in our keyboard firmware, speaking the vendor protocol to the unmodified dongle.
        - Update the dongle to vendor 1.05 (OTA, or bank B via the loader). Either way the KV store, and so the pairing, is
          erased.

@@ -1302,6 +1302,38 @@ Findings ([hardware.md](hardware.md#smartrf-on-the-dongle-bring-up-phy-and-addre
   separately. This supports the reading of the keyboard's BLE block (2026-11-14 08:32) as unclocked.
 - Next: decode the 20-byte packet and the acknowledgement offline (step 2 of the handover plan).
 
+## 2026-11-14 (cont., afternoon) – the SmartRF link layer, and a connection in the emulator (offline)
+
+Nothing was sent to the dongle or the keyboard. Static analysis of `srf_link_layer_device.c` (keyboard fw 1.13) and
+`srf_link_layer_host.c` (dongle `0x0102`): both are state machines with a handler table indexed by the state (keyboard
+`0x3000BB7C`, dongle `0x13013A40`); Ghidra had missed most handlers, which are only reached through these tables.
+
+Findings ([hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14)):
+- **The engine is ESB-like:** the payload gets an address (32-bit base + 1-byte prefix), a length, a 2-bit PID and a
+  24-bit CRC from the hardware; the RX registers for length, pipe, PID, CRC error and CRC are identified.
+- **Payload byte 0 is a link-layer header:** type `0x10` control (opcodes 0–3: connect and disconnect, request and
+  response), `0x11` pairing, `0x12` data, plus three flag bits.
+- **The keyboard's first packet is the connect request:** opcode 0, the connection interval (100 000 ticks), the
+  delay to the first event (65 000), a failure limit (16 events), the hop state (index 0, increment 5) and the channel
+  map (indices 6, 20, 32). The host answers with opcode 1 in a 20-byte packet sent by software.
+- **Pairing:** the host builds `pair_info` from the request; the fourth word is the XOR of the device address, the
+  host address and the generator word (confirmed: `0xBA81855D`), and its low byte is the data pipe's prefix (`0x5D`).
+- **Connections use base address `0xAFA0CFA9`** (the generator's first output, the same for every pair, since the
+  generator is seeded with the fixed pairing hash), pipe 0, and hop with BLE's channel selection algorithm #1 over 37
+  indices; index → RF channel ((i >> 1) + 1) · 4 at 4 Mbit/s.
+- The engine has a compare timer (`0xA0200090`/`0xA02000A8`, status bit 14) that starts the connection events.
+- Open: the PID rule (the dongle's code seems to answer with the previous packet's PID, while the keyboard requires
+  its own); the timer's unit; whitening; the meaning of status bits 2, 4 and 6.
+
+`tools/emu-vendor.py --srf-host` models the dongle's answers and the engine's timer and status register. The keyboard's
+fw 1.13 connected (`SRF_EVENT_CONNECTED`) and kept the connection for 4924 events in 25 million instructions: one
+empty data packet `52` per event, PIDs 0–3 in turn, channels 16, 68, 44, 16, 44, 44, 16, … (checked by hand against
+the algorithm). Model choice: the host echoes the PID it received. A first version overwrote the status register from
+the timer and lost a "transmit done"; the status bits are now set and cleared (write-one-to-clear) separately.
+- Next: on hardware, with approval, the probe as a receiver on the connection address while the keyboard runs vendor
+  firmware (step 3 of the handover plan); it should show the connect request on channel 4 and then the data packets on
+  `0xAFA0CFA9`/`0x5D` on channels 16, 44 and 68.
+
 ## Open questions
 
 Highest priority first:
@@ -1345,4 +1377,7 @@ Highest priority first:
    clock and the SmartRF addressing are decoded, and the pairing base address is `0xF5D7F4F2`, the same on every device.
    Open: the packet format, hopping, the pairing exchange. Answered at 12:37 (probe 0.3 on the dongle): `pair_info`
    holds the keyboard's address, then the dongle's own (`0xED31AC4A`, from its eFuse); the radio start runs on the
-   dongle's silicon without timeouts.
+   dongle's silicon without timeouts. Since the afternoon: the link layer is decoded (packet types, connect and pair
+   exchanges, connection address `0xAFA0CFA9`, BLE CSA #1 hopping), and the keyboard's fw 1.13 keeps a connection with
+   a modelled dongle in the emulator. Open: the PID rule, the timer's unit, whitening, how the dongle adapts the
+   channel map.

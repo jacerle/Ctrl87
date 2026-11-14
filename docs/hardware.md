@@ -801,8 +801,8 @@ first output, `0xAFA0CFA9`, is stored as a context field.
 - The keyboard's fw 1.13 contains the same strings (`/SmartRF/GX83xx`, `/srf/pair_info`, "read mac address failed",
 `srf_link_layer_device.c`), so it presumably uses the same scheme from the device side.
 
-Still open: the packet format (header, payload length, whitening), the channel hopping after pairing (`srf_afh.c`), the
-timing, and what the pairing exchange carries.
+Still open: whitening, the real timing (the timer's unit), how the host adapts the channel map, and the PID rule
+(see the link layer below).
 
 **The keyboard's side (fw 1.13, emulated 2026-11-14).** `tools/emu-vendor.py` ran fw 1.13 from a flash image with the
 keyboard's own settings sector (1.13 placed in bank A, because the emulator has no remap unit) and the keyboard's eFuse:
@@ -812,15 +812,96 @@ keyboard's own settings sector (1.13 placed in bank A, because the emulator has 
 - Same PHY as the dongle (2 Mbit/s first, then 4 Mbit/s; `0xA0200074` field `0xC8` instead of `0xFFFF`), channel 4, base
   `0xF5D7F4F2`, pipe 0 with prefix `0x5D`: the keyboard's own `pair_info` holds the same prefix as the dongle's.
 - **Transmission** (`0x3000A742`–`0x3000A7AA`, confirmed by trace):
-  - `0xA0200048` = 1 (the pipe to transmit on, hypothesis);
-  - `0xA0200020` bits 20:16 = 20 (payload length, hypothesis), `0xA020018C` = `0x30001`;
+  - `0xA0200048` = 1 (bit n = transmit on pipe n; confirmed by the code `0x3000A73C`);
+  - `0xA0200020` bits 23:16 = 20 (payload length), `0xA020018C` = `0x30001` (bits 2:1 = PID, bit 0 a flag; below);
   - DMA from SRAM: `0xA0208018` = buffer & `0x0FFFFFFF`, `0xA020801C` = 20 bytes, `0xA0208008` = 0 (memory to radio;
     1 for reception), `0xA0208004` = 1;
   - then `0xA0200004` = 0, `0xA0200008` = 2 (transmit; reception is 1 and 1).
-- **The first packet** (20 bytes, emulated): `10 00 00 00 00 A0 86 01 00 E8 FD 0F 10 00 05 40 00 10 00 01`. Its meaning
-  is open; bytes 5–8 read as 100 000 (an interval in µs, hypothesis).
-- With "done without a valid packet" injected, it sent nothing more for several simulated seconds; further traffic
-  probably needs an acknowledgement or a key press (hypothesis).
+- **The first packet** (20 bytes, emulated): `10 00 00 00 00 A0 86 01 00 E8 FD 0F 10 00 05 40 00 10 00 01`, the
+  connect request (decoded below).
+- With "done without a valid packet" injected, it sent nothing more for several simulated seconds. With an emulated
+  connect response it connects and keeps a connection running (below).
+
+### SmartRF link layer (fw 1.13 device, dongle `0x0102` host, 2026-11-14)
+
+From the decompiled code of both sides (`srf_link_layer_device.c` in the keyboard, `srf_link_layer_host.c` in the
+dongle) and from `tools/emu-vendor.py --srf-host`, which answers the keyboard's fw 1.13 the way the dongle's code does.
+Addresses: keyboard fw 1.13 unless marked "dongle".
+
+**The engine is ESB-like** (Nordic's Enhanced ShockBurst; confirmed: register use on both sides). The link layer hands
+the engine a payload; the engine adds the address, a length and a 2-bit PID, and a CRC:
+- transmit: `0xA0200020` bits 23:16 = payload length, `0xA020018C` bits 2:1 = PID and bit 0 a flag (the device sets it
+  on its requests and data, the host clears it on its answers; meaning unknown), `0xA0200048` bit n = pipe n;
+- receive: `0xA0200114` bits 23:16 = length, bits 3:1 = the pipe that matched; `0xA0200190` bits 2:1 = the received PID,
+  bit 0 set = CRC error (hypothesis); `0xA020005C` = the received 24-bit CRC (the CRC initial value is `0x555555`;
+  the host uses PID and CRC to drop duplicates).
+- The interrupt handler (`0x3000B7E2`) reads the enables `0xA020000C` and the status `0xA0200010`, acknowledges by
+  writing the status bits to `0xA0200014`, and calls: bit 5 = transmit or receive done, bit 14 = the timer (below),
+  bit 8 = a call to `0x300049A2` (unknown). A reception counts as valid only if status bits 2, 4 and 6 are all set
+  (both sides check this; their individual meaning is unknown).
+
+**Payload byte 0, the link-layer header** (confirmed: code of both sides):
+- bits 4:0 = type: `0x10` control, `0x11` pairing, `0x12` data;
+- bit 5: set by the data path when the queue had a packet (hypothesis: "more data");
+- bit 6: set on the first data packet of each connection event; the host raises its event `0xD` on it (hypothesis:
+  "new event");
+- bit 7: a radio mode flag (`0x2000D550` bit 9). The host copies the device's value into its own state, and both use
+  it to choose the order of the transmit start (engine first, then DMA, or the other way round).
+
+Control and pairing packets carry a 32-bit little-endian opcode in bytes 1–4.
+
+| Packet | Bytes | Pipe, address | Content |
+|---|---|---|---|
+| Connect request (device) | 20 | pipe 0, base `0xF5D7F4F2` | `10`, opcode 0, then 15 bytes of link parameters (below) |
+| Connect response (host) | 20 | pipe 0 | `10`, opcode 1, 15 zero bytes (dongle `0x130118B4`) |
+| Disconnect request (device) | – | pipe 0 | `10`, opcode 2 |
+| Disconnect response (host) | 5 | pipe 0 | `10`, opcode 3 (dongle `0x13011962`) |
+| Pair request (device) | 25 | pipe 6, prefix `0xF4`, base `0xF5D7F4F2` | `11`, opcode 0, the device's address (`0x130316BC`), zeros |
+| Pair response (host) | 25 | pipe 6 | `11`, opcode 1, then the 20-byte `pair_info` record (dongle `0x13011EB2`) |
+| Data (both) | 1–35 | pipe 0, base `0xAFA0CFA9` | `12` with the flags above, then the payload |
+
+- **Pairing:** the host builds the record from the request: magic `0xF180D485`, the device's address, its own
+  address, the generator's first output, and **the XOR of those three words**; the low byte of that last word is the
+  prefix of pipe 0 from then on. Confirmed for the dongle's record: `0xF810E6BE ^ 0xED31AC4A ^ 0xAFA0CFA9 = 0xBA81855D`,
+  prefix `0x5D`. The device accepts the response only with opcode 1, the magic and its own address (`0x1303174C`), then
+  stores the record.
+- **The connect request's parameters** come from the keyboard's SmartRF configuration in `.data` (`0x2000BEA4`):
+  - bytes 5–8: 100 000, the connection interval in timer ticks (below);
+  - bytes 9–10: 65 000, the delay from the connect response to the first connection event, in ticks;
+  - bytes 11–12: a 4-bit field (15) and an 8-bit field (16); the latter is the number of failed connection events that
+    end the connection (`0x3000AB08`, event `0xE`; hypothesis for the 4-bit field);
+  - byte 13: the current unmapped channel index (0), byte 14: the hop increment (5);
+  - bytes 15–19: the channel map, 40 bits: `40 00 10 00 01` = channel indices 6, 20 and 32.
+  The host stores all of them (dongle `0x3000A512`) and answers.
+- **Connection events:** the device's engine timer starts the first event 65 000 ticks after the connect response and
+  then one every 100 000 ticks. At the first event the device switches the base address to `0xAFA0CFA9` (the
+  generator's first output, `0x3000AB08` event 6); at every event it hops, sends one data packet and waits for the
+  host's answer, retransmitting up to 20 times (`0x30009E6A`).
+- **Channel hopping is BLE's channel selection algorithm #1** over 37 indices (confirmed: code `0x300099DC`,
+  `0x3000993A` and the emulated sequence): next = (current + hop) mod 37; an index outside the map is replaced by the
+  (index mod used-count)-th used index. The index becomes an RF channel number (`0xA0200134` bits 7:0) as
+  ((index >> 1) + 1) · 4 at 4 Mbit/s, index · 2 + 2 at 2 Mbit/s (`0x3000A644`). The emulated sequence with the
+  keyboard's map: 16, 68, 44, 16, 44, 44, 16, … The keyboard's configured map uses only three indices; whether the
+  dongle changes it is not known.
+- **The timer** (confirmed: code): `0xA0200090` counts, `0xA02000A8` is the compare value (`0xFFFFFFFF` = off),
+  `0xA0200094` holds the time of the last compare and `0xA02000A4` the time of the last reception; status and enable
+  bit 14. Its unit is not known: with 1 µs ticks the interval would be 100 ms, so the unit is probably smaller, or data
+  is sent outside the regular events (hypothesis; needs hardware).
+- **Data and acknowledgements:** the device sends its queued report (or a 1-byte `0x52`, header only, when idle). The
+  host answers every data packet with its own data packet (`0x12`, 1 byte when it has nothing queued). Both sides pass
+  any payload after the header to the application (callback `0xF`).
+- **The PID rule is open.** The device accepts an answer only if its PID equals the PID it sent (`0x30009D28`) and
+  then counts its PID up. The dongle's code (dongle `0x3000A33C`–`0x3000A3C8`) answers with the PID it stored from the
+  previous data packet and stores the new one afterwards. Either the engine sets the answer's PID itself, or the two
+  meet some other way; to be checked on hardware. `--srf-host` answers with the PID it received.
+- **State machines** (handler tables keyboard `0x3000BB7C`, dongle `0x13013A40`, indexed by state): device 1 = paired,
+  2 = not paired, 3 = pairing, 6 = connecting, 8 = connected, 9 = waiting for an answer; host 1–2 = idle, 3 = pair
+  response sent, 4 = listening, 6 = connect response sent, 7 = reconnect, 8 = connected. The application callback
+  (keyboard `0x30008E46`) prints `SRF_EVENT_PAIR_START` (0), `…_CONNECTE_START` (3), `…_CONNECTED` (7) and so on.
+
+**Emulated (2026-11-14):** with `--srf-host` the keyboard's fw 1.13 sent the connect request, took the modelled answer,
+reported `SRF_EVENT_CONNECTED`, and kept the connection: 4924 connection events in 25 million instructions, each an
+empty data packet `52` with PIDs 0–3 in turn, on the hop sequence above, with every answer accepted.
 
 **Our port (2026-11-14, offline):** `firmware/src/radio.rs` reproduces the whole SmartRF PHY start: the radio clock, the
 vendor's early `0xB4030050` step, the mode-0 RF set-up, the synthesizer and I/Q calibrations, the packet engine, the output
