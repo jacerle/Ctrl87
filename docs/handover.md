@@ -1,6 +1,6 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14 14:30 (**M4 0.4 runs on the keyboard**: RMK's own storage keeps Vial settings across a restart;
+Last updated 2026-11-14 12:35 (**M4 0.4 runs on the keyboard**: RMK's own storage keeps Vial settings across a restart;
 XIP costs about 3 % of the polling loop; the radio analysed statically; **the 2.4 GHz dongle's flash read through the ROM
 loader** after its vendor `0xF0` command, 256 KiB, backed up; a replug leaves the loader; **our RAM probe ran on the
 dongle from SRAM** through the loader, without a flash write; **probe 0.3 reproduces the vendor's whole SmartRF start**,
@@ -119,19 +119,31 @@ crate is not recompiled from scratch (then the storage is reset to the defaults;
          - **Next:** bring up the radio on the dongle (as a lab, not the daily-driver keyboard), still from RAM only.
            The goal is a receiver that learns the vendor link from traffic, so that our keyboard firmware can talk to
            the unmodified dongle ([firmware-plan.md](firmware-plan.md#wireless-strategy-decided-2026-11-14)).
-           Done offline (11:15): the RF init, the radio clock and the addressing are decoded
-           ([hardware.md](hardware.md#smartrf-on-the-dongle-bring-up-phy-and-addressing-fw-0x0102-2026-11-14)); the
-           pairing base address is `0xF5D7F4F2` on every device. Since 12:00: the paired idle dongle listens at 4 Mbit/s
-           on channel 4 (pipes `0x5D` and `0xF4`), and the keyboard's address `0xF810E6BE` is in `pair_info`. Since
-           12:40/13:20: probe 0.3 with the whole SmartRF start (equal to the vendor's 92 040 writes in the emulator,
-           at 2 and 4 Mbit/s) and a receiver (`radio rx`). **Next, with approval:** run probe 0.3 on the dongle
-           (`efuse`, `radio regs`, `radio cal`, `radio cal 2 tx`): real calibration values, and whether the second
-           `pair_info` word is the dongle's own address. Then `radio rx 4 f5d7f4f2 0:5d 6:f4` with the keyboard sending;
-           then the packet format. Since 14:00: the keyboard's fw 1.13 runs in `tools/emu-vendor.py` in 2.4 GHz mode
-           and sends a 20-byte first packet to the dongle's pipe 0 (channel 4, `0xF5D7F4F2`/`0x5D`); its fields and
-           the acknowledgement are open.
-           Listening to real traffic needs vendor firmware on the keyboard: booting bank B (1.13) by invalidating only
-           bank A's first sector would keep RMK's storage at `0x70000` (to be checked before).
+           Done offline in the late morning (details in [analysis-log.md](analysis-log.md) and
+           [hardware.md](hardware.md#smartrf-on-the-dongle-bring-up-phy-and-addressing-fw-0x0102-2026-11-14)):
+           - the RF init, the radio clock and the addressing decoded; the pairing base address is `0xF5D7F4F2` on
+             every device; the paired idle dongle listens at 4 Mbit/s on channel 4 (pipes `0x5D` and `0xF4`); the
+             keyboard's address `0xF810E6BE` is in `pair_info`;
+           - probe 0.3 (`firmware/src/radio.rs`): the whole SmartRF start, equal to the vendor's 92 040 writes in
+             the emulator at 2 and 4 Mbit/s (`tools/compare-radio.py`), and a receiver (`radio rx`);
+           - the keyboard's fw 1.13 in `tools/emu-vendor.py` in 2.4 GHz mode sends a 20-byte first packet to the
+             dongle's pipe 0 (channel 4, `0xF5D7F4F2`/`0x5D`).
+
+           **Next steps, in order:**
+           1. **On the dongle, with approval** (as at 10:43: `sudo tools/vendor-loader.py --dongle`,
+              `tools/xloader.py run work/fwbuild/ctrl87-probe.bin`, then a replug): run probe 0.3 and
+              `tools/c87-console.py --serial probe efuse "radio regs" "radio cal" "radio regs" "radio off"`.
+              It gives real synthesizer values (they should rise smoothly over channels 0–80, with few timeouts),
+              the AON word `0xB07100CC`, and the dongle's eFuse: is the second `pair_info` word (`0xED31AC4A`) the
+              dongle's own address (FNV-1a over eFuse bytes 5–12, sign-extended bytes)?
+           2. **Offline:** decode the 20-byte packet and the acknowledgement from the keyboard's
+              `srf_link_layer_device.c` code and the dongle's RX handling (`0x30009EA4`, event 7); then emulate an
+              acknowledgement in `tools/emu-vendor.py` to follow the connection (and the hopping) further.
+           3. **Listening to real traffic**, with approval: the keyboard has to run vendor firmware in 2.4 GHz mode,
+              and the probe listens with `radio rx 4 f5d7f4f2 0:5d 6:f4`. Booting bank B (1.13) by invalidating only
+              bank A's first sector would keep RMK's storage at `0x70000`; check this offline first (`abin.py
+              select`, the bootloader's bank choice), and keep a Vial layout backup.
+           4. Only then: SmartRF in our keyboard firmware, speaking the vendor protocol to the unmodified dongle.
        - Update the dongle to vendor 1.05 (OTA, or bank B via the loader). Either way the KV store, and so the pairing, is
          erased.
        - **Own firmware on the dongle:** the sector write and restore are verified, but there is no fallback once our

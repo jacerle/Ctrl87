@@ -1153,7 +1153,7 @@ Approved by the user, who ran `sudo tools/vendor-loader.py --dongle` and the rep
   - `xloader.py run` waited for any `1209:0001` and found the keyboard; it now waits for serial `probe`.
   - `c87-console.py` refuses to guess when several `1209:0001` consoles are present, and has `--serial`.
 
-## 2026-11-14 (11:15–) – the dongle's radio bring-up and SmartRF addressing (emulated and static)
+## 2026-11-14 (11:15–12:35, cont.) – the dongle's radio bring-up and SmartRF addressing (emulated and static)
 
 Nothing was sent to the dongle or the keyboard.
 
@@ -1184,7 +1184,7 @@ Nothing was sent to the dongle or the keyboard.
   - decode the packet format, the hopping (`srf_afh.c`) and the pairing exchange;
   - port the RF init to the probe for a receiver on the pairing address.
 
-## 2026-11-14 (12:00–) – the dongle in its paired idle state (emulated)
+## 2026-11-14 (cont.) – the dongle in its paired idle state (emulated)
 
 Nothing was sent to the dongle or the keyboard. `tools/emu-vendor.py` fixes and additions:
 - loads and stores executed by `thead_exec` now reach the peripheral hooks. Before, `th.srw`/`th.lrw` accesses were
@@ -1209,7 +1209,7 @@ Findings ([hardware.md](hardware.md#smartrf-on-the-dongle-bring-up-phy-and-addre
     hopped.
 - The RX-done callback's result words are decoded down to their register sources; the packet format itself is not yet.
 
-## 2026-11-14 (12:40–) – RAM probe 0.2: the RF set-up and synthesizer calibration, ported and compared (offline)
+## 2026-11-14 (cont.) – RAM probe 0.2: the RF set-up and synthesizer calibration, ported and compared (offline)
 
 Nothing was sent to the dongle or the keyboard.
 - `firmware/src/radio.rs` ports the radio clock, the early `0xB4030050` step, the mode-0 RF set-up and the synthesizer
@@ -1229,7 +1229,7 @@ Nothing was sent to the dongle or the keyboard.
   - `radio regs` before and after `radio cal`;
   - the 81 calibration values from real silicon.
 
-## 2026-11-14 (13:20–) – RAM probe 0.3: the whole SmartRF start and a receiver (offline)
+## 2026-11-14 (cont.) – RAM probe 0.3: the whole SmartRF start and a receiver (offline)
 
 Nothing was sent to the dongle or the keyboard.
 - `firmware/src/radio.rs` now covers the vendor's whole SmartRF PHY start:
@@ -1254,7 +1254,7 @@ Nothing was sent to the dongle or the keyboard.
   the keyboard sends over 2.4 GHz. That needs vendor firmware on the keyboard; with our RMK image the keyboard has no
   radio.
 
-## 2026-11-14 (14:00–) – the keyboard's first SmartRF packet (emulated)
+## 2026-11-14 (cont., until 12:35) – the keyboard's first SmartRF packet (emulated)
 
 Nothing was sent to the dongle or the keyboard. `tools/emu-vendor.py` ran the keyboard's fw 1.13: a flash image from the
 keyboard's dump with 1.13 in bank A (no remap unit in the emulator), the keyboard's eFuse, JEDEC `85 60 14`.
@@ -1318,6 +1318,6 @@ Highest priority first:
    and the dongle boots afterwards (09:51–10:11). Open: which of the two parts; whether a bank-A write (our own firmware)
    can keep a way back into the loader, since the dongle has no `BOOT` pad. Answered at 10:43: the RAM probe runs on the
    dongle through the loader without a flash write; its mask ROM equals the keyboard's. Open: why the ROM's USB works
-   with pinmux 0 on pins 22/23 and PHY `0x88`; the dongle's radio bring-up from RAM. Since 11:15: the RF init, the radio
+   with pinmux 0 on pins 22/23 and PHY `0x88`; the dongle's radio bring-up from RAM. Since the late morning: the RF init, the radio
    clock and the SmartRF addressing are decoded, and the pairing base address is `0xF5D7F4F2`, the same on every device.
    Open: the packet format, hopping, the pairing exchange, and which `pair_info` words are whose address.
