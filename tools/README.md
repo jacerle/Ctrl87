@@ -183,6 +183,41 @@ work/venv/bin/python tools/emu-firmware.py $B/ctrl87-rmk-abin.bin --trap $T --lo
 work/venv/bin/python tools/emu-firmware.py $B/ctrl87-rmk-abin.bin --trap $T --log --flash /tmp/flash.bin  # reads it
 ```
 
+## Vendor firmware in the emulator (Linux)
+
+`emu-vendor.py` runs a vendor image from a flash dump the way the bootloader starts it, and prints its peripheral
+writes in order with the PC. It is an analysis tool for register sequences that are hard to follow statically (clock
+set-up, the RF init); it never talks to a device. Vendor code and traces stay in `work/`.
+
+```sh
+work/venv/bin/python tools/emu-vendor.py work/xloader/dongle-flash-1.bin > work/emu-vendor/dongle.txt
+work/venv/bin/python tools/emu-vendor.py work/xloader/dongle-flash-1.bin --trace a0200000-a0210000,b4000000-b4070000
+work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helper below (needs podman)
+```
+
+- Memory: SRAM at its three views, the dump in the XIP window, the mask-ROM dump at 0 (`--rom`, default
+  `work/rom/rom-0-10000.bin`), the peripheral areas as plain memory. The SPI flash is the model from `emu-firmware.py`,
+  answering the dongle's JEDEC ID (`--jedec`).
+- **Polled registers are answered:** after `--poll-limit` reads (default 200) of one register from one instruction, the
+  register takes the next value of a fixed list (its inverse, all ones, zero, each single bit, a few small numbers).
+  Values the code computes from register reads (calibration results) are therefore meaningless; the order and the
+  constant values of the writes are real.
+- **Interrupts:** a small CLIC model (enable and pending bytes at `0xE0801000`, the machine timer from `mtimecmp`)
+  delivers interrupts in vectored or common-handler mode, so RT-Thread's scheduler runs. Pending bits other than the
+  timer's are cleared on entry. Peripheral interrupts only fire if the code sets their pending bit itself. `wfi`
+  continues at once.
+- The run ends after `--max-insns` (default 50 million, about 2–3 minutes) or after `--idle-blocks` blocks without a
+  peripheral access. `--set ADDR=VALUE` presets a register; `--reads` also prints reads in the `--trace` ranges.
+
+`thead_exec.py` executes what Unicorn's RV32 lacks, from its invalid-instruction hook:
+- XThead Ba/Bb/Bs/CondMov/Mac/MemIdx/MemPair, with the cache and sync instructions as no-ops;
+- `th.ipush`/`th.ipop` with the XTheadInt frame (mcause, mepc and 16 caller-saved registers);
+- the P-extension subset;
+- CSRs Unicorn rejects (T-Head's, the CLIC's `mtvt`), kept in a dictionary.
+
+`test_thead_exec.py` runs the instruction vectors of `ghidra-thead/test_lang.py` through it (the XThead cases encoded by
+GNU as) plus an `th.ipush`/`th.ipop` round trip.
+
 ## Console of our own firmware (Linux)
 
 `c87-console.py` talks to the CDC-ACM console of our firmware (`1209:0001`, see
