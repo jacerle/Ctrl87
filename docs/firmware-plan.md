@@ -79,7 +79,8 @@ loop's hot code stays in SRAM.
   (`firmware/link/sram/xip-sections.x`); its `info` loop rate against the XIP build's shows what XIP costs on every pass.
   M4 0.3 fits that way with about 10 KB of stack at start-up (emulated); the images are kept as
   `work/fwbuild/ctrl87-rmk-0.3-sram-abin.bin` (SHA-256 `2cd40aa4…a0e0`) and `ctrl87-rmk-0.3-abin.bin` (`0ba0bce3…a435`,
-  the image on the keyboard). Not measured yet. 0.4 does not fit into SRAM without XIP.
+  the image on the keyboard until 0.4). **Measured 2026-11-14:** all-SRAM 28180–28540 passes/s, XIP 27340: XIP costs
+  about 3 % (about 200 cycles per pass). 0.4 does not fit into SRAM without XIP.
 
 ## Code in XIP (stage 2: RMK's storage, M4 0.4, 2026-11-14)
 
@@ -90,9 +91,9 @@ loop's hot code stays in SRAM.
   is its idle check.
 - **Sizes:** SRAM code 84.6 KB (0.3: 83.5 KB), XIP 58 KB (0.3: 33 KB); the emulated start-up leaves 24.7 KB of stack
   unused (0.3: 35.8 KB).
-- Not yet on the keyboard. To measure there: the start-up time of the first start (8 erases, about 1160 writes) and of a
-  normal start (about 22000 cached reads; the log line `storage: …` has both), the pause of a Vial change, and the stack
-  watermark after a Vial session.
+- **On the keyboard since 2026-11-14 08:23:** first start 2955 ms (8 erases, 1161 writes), normal start 236 ms (21912
+  cached reads), no pause noticed while editing in Vial, 24196 bytes of stack never used after a Vial session, 29670
+  passes/s.
 
 ## Hardware bring-up sequence (from the vendor code)
 

@@ -933,6 +933,33 @@ Offline only. Details in [hardware.md](hardware.md#radio-static-analysis-2026-11
 - Assessment: no open path to BLE without a new RivieraWaves link layer or the vendor blob; 2.4 GHz needs either a
   SmartRF-compatible link layer or our own firmware on the dongle too.
 
+## 2026-11-14 (08:23–08:34) – on the keyboard: loop rate without XIP, M4 0.4 (RMK's storage), RivieraWaves registers
+
+All steps approved by the user, cable secured, Vial layout backup saved. The power switch was on.
+
+- **08:23:03, baseline (M4 0.3, XIP):** 27340 passes/s (5852 cycles per pass).
+- **08:23:14, M4 0.3 all-SRAM written** (`2cd40aa4…a0e0`, verified): 28540, 28230, 28180 passes/s (about 5650 cycles).
+  So code in XIP costs about 3 % of the loop (about 200 cycles per pass). Stack: 9212 bytes never used. Record 7 loaded.
+- **08:23:42, M4 0.4 written** (`d1fa42e1…e8fe`, verified), enumerated at high speed 3.5 s later. Log: `keymap: migrating
+  record 7 of M4 0.2/0.3`, `storage: 8 sectors erased, 1161 writes, 63327 reads, 0 errors in 2955 ms; keymap crc
+  0f2fba5a`. That CRC is the default keymap's (the same as in the emulator): record 7 was 813 bytes long like the default
+  record 1 (the CapsLock = Win record 2 was 814), so the user had probably reverted the change during the 0.3 test.
+  Vial showed CapsLock as `0x39`. Loop rate 29670 passes/s (faster than 0.3, which polled its own store task); stack
+  24644 bytes never used.
+- **Vial (user):** CapsLock → Win, and J → `TD0` (tap dance). No pause noticed. `keymap`: 20 writes, 1239 reads, no
+  error; stack 24196 bytes never used.
+- **RivieraWaves registers (`reg`):** `0xB4000000`, `+0x004`, `+0x800`, `+0x804`, `+0x808` all read `0x3130382A`, and the
+  chip kept running. So the block answers every read with one constant while it is (probably) not clocked; the version
+  needs the block's clock, which our firmware does not enable.
+- **Replug (08:33:01–08:33:06):** the chip did **not** restart: the counters and `383 OUT packets` continued. With the power
+  switch on, the battery keeps the SoC running when USB is unplugged (on 2026-11-13 and 2026-11-14 night a replug did
+  restart it; the switch position then is not recorded).
+- **08:33:38, `reboot`:** `storage: 0 sectors erased, 0 writes, 21912 reads, 0 errors in 236 ms; keymap crc fab27864`; no
+  migration; Vial shows CapsLock = Win (`0xE3`) and J = `TD0` (`0x5700`). So RMK's storage keeps the keymap and the tap
+  dance across a restart, and the cached reads make a normal start 236 ms (the emulator, which has no cache cost model,
+  reported 715 ms at its slower instruction rate). Whether the TD0 behaviour itself is right was not checked.
+- The keyboard stays on M4 0.4.
+
 ## Open questions
 
 Highest priority first:
@@ -941,10 +968,11 @@ Highest priority first:
    (RMK 0.9 with Vial) runs on the keyboard** (2026-11-14), with remote wake-up, the Esc loader entry and Vial editing
    tested, and it works in the PC's BIOS/UEFI set-up. Still to test: the full-speed fallback (needs a USB 1.1 hub), and whether the battery charges under our
    firmware. **M4 0.2 stores the keymap in flash** (2026-11-14 01:18; a Vial change survived a replug), and **M4 0.3 runs
-   its event and start-up code from XIP** (01:56); the stack margin went from about 5 KB to 34 KB. **Ready to test on
-   the keyboard:** M4 0.4 (RMK's own storage, emulator-tested), and the loop-rate comparison (0.3 all-SRAM image). Open
-   for RMK 0.9: the storage reset whenever its `BUILD_HASH` changes. Open: whether boot mode survives `RST`; what powers the SoC in
-   each position of the power switch (a replug restarted it on 2026-11-13 and 2026-11-14).
+   its event and start-up code from XIP** (01:56); the stack margin went from about 5 KB to 34 KB. **M4 0.4 runs on the
+   keyboard** (08:23): RMK's own storage keeps keymap and tap dance across a restart; XIP costs about 3 % of the loop.
+   Open for RMK 0.9: the storage reset whenever its `BUILD_HASH` changes. Open: whether boot mode survives `RST`; what powers the SoC in
+   each position of the power switch (a replug restarted it on 2026-11-13 and 2026-11-14 night; with the switch on, it
+   did not, 2026-11-14 08:33).
 2. **Key matrix, the rest:** the `kscan` register layout; whether row 6 and key indices 112–114 are used; the unit of the
    vendor's time function `0x30006EF4` (the debounce tick). The vendor functions in layer 1 (`0x50` entries) are not decoded.
 3. **Flash:** ~~the JEDEC ID~~ `85 60 14`, Puya P25Q80L, 1 MiB (2026-11-14). The original write-protect state is unknown
@@ -962,5 +990,6 @@ Highest priority first:
    - The display driver and bus, the per-key LED type, and how the Esc LED is driven.
    - Radio: can BLE and 2.4 GHz be driven without the vendor's proprietary stacks? (2026-11-14: BLE is a RivieraWaves
      core with the vendor's controller in the image; SmartRF is a BLE-like link of NationalChip's own. Next: the
-     RivieraWaves version registers (`0xB4000004`, `0xB4000804`, needs approval), the RF set-up sequence, and whether
+     RivieraWaves version registers (`0xB4000004`, `0xB4000804`; unclocked they read a constant `0x3130382A`, so first
+     find the block's clock ID), the RF set-up sequence, and whether
      the dongle can be flashed like the keyboard.)

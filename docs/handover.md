@@ -1,7 +1,8 @@
 # Handover: where we are and the options for the next step
 
 Last updated 2026-11-14, morning (M4 0.4 built: RMK's own storage, emulator-tested; an all-SRAM build for the loop-rate
-comparison; the 2.4 GHz dongle's descriptors). M4 0.3 is still on the keyboard. This is a snapshot for picking the work up
+comparison; the 2.4 GHz dongle's descriptors). **08:34: M4 0.4 runs on the keyboard** and keeps Vial settings across a
+restart. This is a snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
 
@@ -12,8 +13,9 @@ Done: a **verified way back to the vendor firmware**, the static analysis, and t
 usable daily keyboard (full keymap with the Fn layer, NKRO, media keys, remote wake-up), **works on the keyboard** (0.4).
 **M4, RMK 0.9 with Vial, runs on the keyboard**; since 0.2 it **stores the keymap in flash**, and since 0.3 (2026-11-14)
 **its event and start-up code runs from flash (XIP)**, which freed SRAM. **M4 0.4 (RMK's own storage for all Vial
-settings) is built and passes the emulator tests**; it has not run on the keyboard. Next: test 0.4 and the loop-rate
-comparison on the keyboard, and the remaining checks under RMK.
+settings) runs on the keyboard since 08:23**: migration, Vial edits (a key and a tap dance) and a restart all worked;
+a normal start reads the storage in 236 ms. XIP costs about 3 % of the polling loop (all-SRAM 0.3: about 28300
+passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
 
 ## Results of the 2026-11-13 night (details in [analysis-log.md](analysis-log.md))
 

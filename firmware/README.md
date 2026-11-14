@@ -20,8 +20,8 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   2026-11-14 01:18:** it saves Vial keymap changes in flash; a changed key survived a
   replug. **0.3 runs on the keyboard since 2026-11-14 01:56:** its event and start-up code runs from flash
   ([code in XIP](#code-in-xip-m4-03)); typing, Vial saves and the stored keymap work, and 34 KB of stack stay unused.
-  **0.4** (built 2026-11-14, emulator only) replaces our keymap store by RMK's own storage, so all Vial settings
-  survive a restart ([settings storage](#settings-storage-m4-04)), and migrates a keymap saved by 0.2/0.3.
+  **0.4 runs on the keyboard since 2026-11-14 08:23:** it replaces our keymap store by RMK's own storage, so all Vial
+  settings survive a restart (tested with a key and a tap dance) ([settings storage](#settings-storage-m4-04)), and migrates a keymap saved by 0.2/0.3.
 - Neither has lighting, display, motor or wireless.
 
 The board support is a library (`src/lib.rs`); each application is a binary on top of it.
@@ -151,7 +151,9 @@ Details in [docs/firmware-plan.md](../docs/firmware-plan.md#code-in-xip-stage-1-
 ### Settings storage (M4 0.4)
 
 RMK's own storage (`storage` feature) keeps everything Vial can change: the keymap, macros, combos, forks, tap-hold
-(morse) settings, the behaviour timings and the layout options. Built 2026-11-14, tested in the emulator only.
+(morse) settings, the behaviour timings and the layout options. On the keyboard since 2026-11-14 08:23: the first start
+took 2955 ms (8 erases, 1161 writes), a normal start reads the storage in 236 ms, and a key and a tap dance changed in
+Vial survived a restart.
 
 - **Where:** the last 32 KiB of the bank the firmware was booted from (bank A: `0x70000`–`0x78000`), 8 sectors, through
   `store::Partition`, a `NorFlash` adapter over `ctrl87_fw::flash` (`READ_SIZE` 1, `WRITE_SIZE` 4, `ERASE_SIZE` 4 KiB).

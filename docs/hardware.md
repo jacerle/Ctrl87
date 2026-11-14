@@ -496,8 +496,10 @@ and in the BLE core block at `+0x800`: `RWBLECNTL`, `INTCNTL0`/`INTSTAT0`/`INTAC
   control-structure pointer `(n · 0x74 + 0x158) / 4` (control structures of `0x74` bytes), a duration in half-slots or,
   with bit 15, in slots (`/ 0x271`), and 5-bit priorities; then it writes `index | 0x80000000` to `0xB4000100`
   (`ACTSCHCNTL`: start activity). This is the RivieraWaves exchange-table scheme.
-- The version registers (`IP_VERSION` `0xB4000004`, `BLE_VERSION` `0xB4000804`) would name the exact core version.
-  Reading them needs the user's approval, and probably the block's clock on (our firmware does not enable it).
+- The version registers (`IP_VERSION` `0xB4000004`, `BLE_VERSION` `0xB4000804`) would name the exact core version. Read
+  under our firmware (2026-11-14 08:32, approved), every address of the block tried (`+0x000`, `+0x004`, `+0x800`,
+  `+0x804`, `+0x808`) returns `0x3130382A`, without a fault or hang: probably the value of an unclocked block. Its
+  clock ID is still to be found in the vendor's BLE start-up.
 
 **SmartRF (the 2.4 GHz link to the dongle):**
 
@@ -537,7 +539,9 @@ The card in the box (Korean text) lists:
 | Fn + Shift + I | 원클릭 웹 드라이버 실행 | "One-click web driver launch". Opens the vendor web driver. |
 | Fn + (key drawn with a red mark) | 키 입력 맵핑 기능 ON / OFF | "Key input mapping ON/OFF". Exact key and function unclear from the drawing. |
 
-The power switch (slide type) is under the magnetic cover next to the display.
+The power switch (slide type) is under the magnetic cover next to the display. **With the switch on, the battery keeps
+the SoC running when USB is unplugged** (confirmed 2026-11-14 08:33 under M4 0.4: a replug did not restart the chip).
+What the off position does is not confirmed.
 
 Firmware cross-check: the web-driver URL `https://focuslab.rdmctmzt.com/` is referenced from the
 main key-event handler `FUN_10007fca` (`0x10008178`). That fits a shortcut that opens or types the
