@@ -18,7 +18,7 @@ use crate::{matrix, rt, soc};
 #[allow(async_fn_in_trait)]
 pub trait App {
     /// False for the RAM probe, which runs from the ROM loader on any Sagitta board (the 2.4 GHz dongle too): the
-    /// console then leaves out the commands that touch the SPI flash controller, the eFuse reader or the key matrix.
+    /// console then leaves out the commands that touch the SPI flash controller or the key matrix.
     const KEYBOARD_IMAGE: bool = true;
 
     /// Shown by `info` and at start-up.
@@ -217,7 +217,7 @@ fn parse_num(s: &str) -> Option<usize> {
     }
 }
 
-async fn hexdump(addr: usize, len: usize) {
+pub async fn hexdump(addr: usize, len: usize) {
     let mut a = addr & !3;
     let end = addr.saturating_add(len);
     while a < end {
@@ -366,11 +366,11 @@ async fn cmd_scan() {
 
 async fn cmd_help<A: App>(app: &A) {
     out(b"commands:\r\n\
-  info             clocks, PMU, boot-mode and USB registers, stack watermark, loop rate; measures mtime\r\n")
+  info             clocks, PMU, boot-mode and USB registers, stack watermark, loop rate; measures mtime\r\n\
+  efuse            the 32 eFuse bytes (read only)\r\n")
         .await;
     if A::KEYBOARD_IMAGE {
         out(b"\
-  efuse            the 32 eFuse bytes (read only)\r\n\
   flash            SPI flash ID, status registers, controller set-up, storage partition\r\n\
   xip              code in the flash XIP window; cache-miss cost of code and data in XIP and SRAM\r\n")
             .await;
@@ -398,7 +398,7 @@ pub async fn run_command<A: App>(line: &str, app: &A) {
     let Some(cmd) = words.next() else { return };
     let a1 = words.next();
     let a2 = words.next();
-    if !A::KEYBOARD_IMAGE && matches!(cmd, "efuse" | "flash" | "xip" | "scan" | "log") {
+    if !A::KEYBOARD_IMAGE && matches!(cmd, "flash" | "xip" | "scan" | "log") {
         outln!("{cmd}: not available in the RAM probe");
         return;
     }

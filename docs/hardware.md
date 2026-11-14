@@ -802,6 +802,14 @@ first output, `0xAFA0CFA9`, is stored as a context field.
 Still open: the packet format (header, payload length, whitening), the channel hopping after pairing (`srf_afh.c`), the
 timing, and what the pairing exchange carries.
 
+**Our port (2026-11-14, offline):** `firmware/src/radio.rs` reproduces the radio clock, the vendor's early
+`0xB4030050` step, the mode-0 RF set-up and the synthesizer calibration, access by access from the machine code (the
+decompiler merges repeated writes to one register, so it was not used for the order). Run in `tools/emu-vendor.py` with the
+same status-register model as the vendor firmware, it writes the same 1027 registers and values in the same order
+(`tools/compare-radio.py`, part of every probe build). The I/Q calibration and the SmartRF engine are not ported yet. One
+deliberate difference: where the vendor repeats a channel for ever when its done flags come too early, ours gives up after
+eight repeats and counts it.
+
 ## Key combinations (printed quick-start card)
 
 The card in the box (Korean text) lists:

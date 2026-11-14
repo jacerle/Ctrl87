@@ -32,7 +32,7 @@ import sys
 
 from unicorn import (UC_ARCH_RISCV, UC_HOOK_BLOCK, UC_HOOK_INTR, UC_HOOK_MEM_READ,
                      UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_WRITE, UC_MODE_RISCV32, UC_PROT_ALL, Uc, UcError)
-from unicorn.riscv_const import (UC_RISCV_REG_MCAUSE, UC_RISCV_REG_MEPC, UC_RISCV_REG_MSTATUS, UC_RISCV_REG_MTVEC,
+from unicorn.riscv_const import (UC_RISCV_REG_MCAUSE, UC_RISCV_REG_MCYCLE, UC_RISCV_REG_MEPC, UC_RISCV_REG_MSTATUS, UC_RISCV_REG_MTVEC,
                                  UC_RISCV_REG_PC, UC_RISCV_REG_RA, UC_RISCV_REG_SP, UC_RISCV_REG_X0)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -136,8 +136,17 @@ def main():
     ap.add_argument("--efuse", type=bytes.fromhex,
                     help="32 eFuse bytes (hex) for a model of the reader at 0xB0C00000 (default: polled answers)")
     ap.add_argument("--time-scale", type=int, default=1,
-                    help="mtime ticks per emulated instruction (default 1, as at one instruction per cycle); larger "
-                         "values let RTOS timeouts expire sooner")
+                    help="mtime ticks and mcycle cycles per emulated instruction (default 1, as at one instruction per "
+                         "cycle); larger values let timeouts and busy-wait delays expire sooner")
+    ap.add_argument("--ram", type=lambda v: int(v, 0),
+                    help="run a raw RAM image (our probe) stored at this address instead of the flash dump's bank, "
+                         "entered like the loader's stage 1 enters it, with boot mode 3")
+    ap.add_argument("--image", help="the raw RAM image for --ram")
+    ap.add_argument("--poke", action="append", default=[], metavar="ADDR=VALUE@INSNS",
+                    help="write a byte at an instruction count (repeatable)")
+    ap.add_argument("--read-seq", action="append", default=[], metavar="ADDR:N:VALUE",
+                    help="the register reads 0 N times, then VALUE once, and again (repeatable); replaces the polled "
+                         "answers for it, the same for every reading instruction")
     ap.add_argument("--irq", action="append", default=[], metavar="N:PERIOD[:ADDR=VALUE,...]",
                     help="every PERIOD instructions, preset the registers and set interrupt N pending (repeatable); "
                          "e.g. 60:20000:a0200010=20,a0200190=1 for a SmartRF 'done' without a valid packet")
@@ -145,10 +154,11 @@ def main():
 
     dump = open(args.flash, "rb").read()
     flash = bytearray(dump.ljust(XIP_SIZE, b"\xff"))
-    hdr = flash[args.bank:args.bank + 0x40]
-    if hdr[:4] != b"ABIN":
-        sys.exit(f"no ABIN header at {args.bank:#x}")
-    entry, src, copy, load = (struct.unpack_from("<I", hdr, o)[0] for o in (0x14, 0x18, 0x1C, 0x20))
+    if args.ram is None:
+        hdr = flash[args.bank:args.bank + 0x40]
+        if hdr[:4] != b"ABIN":
+            sys.exit(f"no ABIN header at {args.bank:#x}")
+        entry, src, copy, load = (struct.unpack_from("<I", hdr, o)[0] for o in (0x14, 0x18, 0x1C, 0x20))
 
     uc = Uc(UC_ARCH_RISCV, UC_MODE_RISCV32)
     sram = ctypes.create_string_buffer(SRAM_SIZE)
@@ -161,15 +171,23 @@ def main():
     uc.mem_map(SSI, SSI_SIZE)
     for base, size in PERIPH:
         uc.mem_map(base, size)
-    image = bytearray(flash[args.bank + src:args.bank + src + copy])
-    struct.pack_into("<I", image, 0x38, args.bank)
-    uc.mem_write(load, bytes(image))
+    if args.ram is None:
+        image = bytearray(flash[args.bank + src:args.bank + src + copy])
+        struct.pack_into("<I", image, 0x38, args.bank)
+        uc.mem_write(load, bytes(image))
+    else:
+        entry = args.ram - 0x10000000
+        uc.mem_write(args.ram, open(args.image, "rb").read())
+        uc.mem_write(0xB0700008, struct.pack("<I", 3))
+    pokes = sorted((int(at), int(a, 16), int(v, 0)) for a, rest in (p.split("=") for p in args.poke)
+                   for v, at in [rest.split("@")])
     for item in args.set:
         a, v = (int(x, 0) for x in item.split("="))
         uc.mem_write(a, struct.pack("<I", v))
     spi = Flash(uc, flash, bytes.fromhex(args.jedec))
 
     traced = (lambda a: True) if not args.trace else (lambda a: any(lo <= a < hi for lo, hi in args.trace))
+    read_seq = {int(a, 16): [int(n), int(v, 16), 0] for a, n, v in (x.split(":") for x in args.read_seq)}
     injected = []
     for spec in args.irq:
         parts = spec.split(":")
@@ -203,6 +221,11 @@ def main():
             spi.read(addr - SSI)
             return
         if MTIME <= addr < MTIME + 8 or CLINT <= addr < CLINT + 0x10000:
+            return
+        if addr & ~3 in read_seq:
+            n, value, count = read_seq[addr & ~3]
+            uc.mem_write(addr & ~3, struct.pack("<I", value if count == n else 0))
+            read_seq[addr & ~3][2] = 0 if count == n else count + 1
             return
         if args.efuse and EFUSE <= addr < EFUSE + 0x14:
             # Reader as our soc::efuse_read drives it: control (+0) with the byte address in bits 8:4 and start in
@@ -240,6 +263,12 @@ def main():
         st["last_pc"] = addr
         mt = struct.unpack("<Q", uc.mem_read(MTIME, 8))[0] + max(size // 3, 1) * args.time_scale
         uc.mem_write(MTIME, struct.pack("<Q", mt))
+        uc.reg_write(UC_RISCV_REG_MCYCLE, (uc.reg_read(UC_RISCV_REG_MCYCLE) + max(size // 3, 1) * args.time_scale)
+                     & 0xFFFFFFFF)
+        while pokes and st["insns"] >= pokes[0][0]:
+            _, a, v = pokes.pop(0)
+            uc.mem_write(a, bytes([v]))
+            events.append(f"{st['insns']:>10}  poke {a:#010x} = {v:#x}")
         for item in injected:
             if st["insns"] >= item["next"]:
                 item["next"] = st["insns"] + item["period"]

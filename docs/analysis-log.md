@@ -1209,6 +1209,26 @@ Findings ([hardware.md](hardware.md#smartrf-on-the-dongle-bring-up-phy-and-addre
     hopped.
 - The RX-done callback's result words are decoded down to their register sources; the packet format itself is not yet.
 
+## 2026-11-14 (12:40–) – RAM probe 0.2: the RF set-up and synthesizer calibration, ported and compared (offline)
+
+Nothing was sent to the dongle or the keyboard.
+- `firmware/src/radio.rs` ports the radio clock, the early `0xB4030050` step, the mode-0 RF set-up and the synthesizer
+  calibration of channels 0–80 from the dongle firmware's machine code. Ghidra's decompiler merged strobes such as
+  `|= 0x100; &= ~0xF0; |= 0x40; &= ~0x100` into one write and dropped some writes of `0xB4040010` in the calibration
+  loop, so the port follows the assembly.
+- Probe 0.2 has `radio cal`/`cal4`/`off`/`regs` and `efuse` (read only).
+- `tools/emu-vendor.py` gained `--ram`/`--image`/`--poke` (to run the probe), `--read-seq` (one status-register model
+  for both runs) and advances `mcycle` with `--time-scale`.
+- **`tools/compare-radio.py`:** our sequence equals the vendor's: 1027 writes, same registers, values and order. A
+  wrong constant was caught at write 39. The check runs in every `build-firmware.sh probe`.
+- The probe's emulated radio self-test only writes the radio blocks, the radio clock and the USB start-up registers
+  (`--allow-writes`).
+- Next on the dongle (needs approval):
+  - run probe 0.2;
+  - `efuse` (is `pair_info`'s second word, `0xED31AC4A`, the dongle's own address?);
+  - `radio regs` before and after `radio cal`;
+  - the 81 calibration values from real silicon.
+
 ## Open questions
 
 Highest priority first:

@@ -119,9 +119,13 @@ crate is not recompiled from scratch (then the storage is reset to the defaults;
            the unmodified dongle ([firmware-plan.md](firmware-plan.md#wireless-strategy-decided-2026-11-14)).
            Done offline (11:15): the RF init, the radio clock and the addressing are decoded
            ([hardware.md](hardware.md#smartrf-on-the-dongle-bring-up-phy-and-addressing-fw-0x0102-2026-11-14)); the
-           pairing base address is `0xF5D7F4F2` on every device. Then: the packet format and hopping (static, with
-           `tools/emu-vendor.py`), the probe's `efuse` and a radio-register read on the dongle (needs approval), and a
-           port of the RF init for a receiver.
+           pairing base address is `0xF5D7F4F2` on every device. Since 12:00: the paired idle dongle listens at 4 Mbit/s
+           on channel 4 (pipes `0x5D` and `0xF4`), and the keyboard's address `0xF810E6BE` is in `pair_info`. Since
+           12:40: probe 0.2 with the RF set-up and synthesizer calibration, equal to the vendor's sequence in the
+           emulator. **Next, with approval:** run probe 0.2 on the dongle (`efuse`, `radio regs`, `radio cal`). Then:
+           the I/Q calibration and the SmartRF engine in the probe, a receiver on channel 4, and the packet format.
+           Listening to real traffic needs vendor firmware on the keyboard: booting bank B (1.13) by invalidating only
+           bank A's first sector would keep RMK's storage at `0x70000` (to be checked before).
        - Update the dongle to vendor 1.05 (OTA, or bank B via the loader). Either way the KV store, and so the pairing, is
          erased.
        - **Own firmware on the dongle:** the sector write and restore are verified, but there is no fallback once our

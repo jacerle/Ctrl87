@@ -10,6 +10,7 @@ pub mod clock;
 pub mod flash;
 pub mod keymap;
 pub mod matrix;
+pub mod radio;
 pub mod soc;
 pub mod usb;
 pub mod xip;

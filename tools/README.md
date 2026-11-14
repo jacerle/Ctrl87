@@ -147,7 +147,9 @@ the app's, and the version string ends in ", all SRAM": only the `.xip.*` sectio
 comparing the polling loop rate (`info`) with the XIP build of the same version, and only fits while the code does.
 `probe` builds the RAM probe ([firmware/README.md](../firmware/README.md#ram-probe)) with `firmware/link-ram.x`: a raw
 image for `0x20002980` without an `ABIN` header, no XIP check and no bank check. Its emulator run uses `--ram` and
-`--allow-writes` (below), so the build fails if the probe writes a register outside the USB start-up.
+`--allow-writes` (below), so the build fails if the probe writes a register outside the USB start-up. A second run pokes
+the radio self-test and allows the radio registers too, and `compare-radio.py` (below) checks the radio sequence
+against the vendor's.
 
 `check-xip.py` reads the disassembly and the symbol table (`work/fwbuild/<name>.asm`, `.nm`) and checks that the code
 which must not depend on the XIP window (the flash commands, `xip::early_start`, the trap handler, the clock switch, the
@@ -215,7 +217,12 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
   argument at return.
 - `--irq N:PERIOD[:ADDR=VALUE,...]` presets registers and sets interrupt N pending every PERIOD instructions, for example
   `60:20000:a0200010=20,a0200190=1`, a SmartRF "done" without a valid packet.
-- `--time-scale K` advances `mtime` by K per instruction, so RTOS timeouts expire sooner.
+- `--time-scale K` advances `mtime` and `mcycle` by K per instruction, so RTOS timeouts and busy-wait delays expire
+  sooner.
+- `--read-seq ADDR:N:VALUE` makes a register read 0 N times, then VALUE, over and over, the same for every reading
+  instruction (used to give two implementations the same status register).
+- `--ram ADDR --image FILE` runs a raw RAM image of ours (the probe) instead of the dump's bank, entered as the loader's
+  stage 1 enters it, with boot mode 3; `--poke ADDR=VALUE@INSNS` writes a byte at an instruction count.
 - A polled register only counts as polled while its reads follow each other within 2000 instructions. The CLINT is never
   answered, and an answered register gets its old value back as soon as other code reads it.
 - Loads and stores executed by `thead_exec` are passed to the same hooks, so they are traced and modelled too.
@@ -234,6 +241,17 @@ work/venv/bin/python tools/emu-vendor.py work/xloader/dongle-flash-1.bin --efuse
 
 `test_thead_exec.py` runs the instruction vectors of `ghidra-thead/test_lang.py` through it (the XThead cases encoded by
 GNU as) plus an `th.ipush`/`th.ipop` round trip.
+
+`compare-radio.py` runs our RAM probe (its radio self-test, `radio cal`) and the dongle's vendor firmware (its own SmartRF
+start) in `emu-vendor.py`, with the same model of the synthesizer status register. It compares their radio register
+writes from the RF init to the end of the synthesizer calibration and fails at the first difference.
+`build-firmware.sh probe` runs it when `work/xloader/dongle-flash-1.bin` exists; a deliberately wrong constant was caught
+(write 39 of 1027).
+
+```sh
+work/venv/bin/python tools/compare-radio.py work/fwbuild/ctrl87-probe.bin work/fwbuild/ctrl87-probe.nm \
+  work/xloader/dongle-flash-1.bin
+```
 
 ## Console of our own firmware (Linux)
 

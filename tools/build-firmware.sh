@@ -56,6 +56,17 @@ if [[ "$app" == probe ]]; then
       --trap "0x$(cat "$out/$name.trap")" --bss-end "0x$(cat "$out/$name.bss_end")" --allow-writes "$allow" --log \
       > "$out/emu-$app.txt" || { tail -40 "$out/emu-$app.txt"; echo "emulator smoke test FAILED" >&2; exit 1; }
     grep -E "^deepest|settled" "$out/emu-$app.txt"
+    # The radio self-test (`radio cal4` without a host) may only write the radio blocks and the radio clock on top.
+    sym=$(awk '$4 == "RADIO_SELFTEST" { print $1 }' "$out/$name.nm")
+    "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name.bin" --ram 0x20002980 \
+      --trap "0x$(cat "$out/$name.trap")" --poke "0x$sym=4" --log \
+      --allow-writes "$allow,B4020000-B4070000,B06000C0-B06000C4,B0600104-B0600108" > "$out/emu-$app-radio.txt" ||
+      { tail -40 "$out/emu-$app-radio.txt"; echo "emulated radio self-test FAILED" >&2; exit 1; }
+    grep -E "radio selftest|settled" "$out/emu-$app-radio.txt"
+    if [[ -f "$root/work/xloader/dongle-flash-1.bin" ]]; then
+      "$root/work/venv/bin/python" "$root/tools/compare-radio.py" "$out/$name.bin" "$out/$name.nm" \
+        "$root/work/xloader/dongle-flash-1.bin"
+    fi
   fi
   sha256sum "$out/$name.bin"
   exit 0
