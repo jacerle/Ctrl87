@@ -1,9 +1,11 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-15 06:36 (**M3 0.9 built offline, not yet flashed** — item 6: `7f9431b` event delay 850 µs,
-`radio delay`, try diagnostics; `31fb133` radio as the key output at start-up when the pairing record exists, Fn+4 /
-Fn+5 switch radio/USB (Fn+5 sends the releases and the disconnect request), media keys over the radio (`12 0E`);
-image SHA-256 `d78fc79c…a4e7`; before that: **M3 0.8 in daily use through the vendor dongle**: the user reports it as responsive as
+Last updated 2026-11-15 06:55 (**M3 0.9 runs on the keyboard** (06:48, `641ae0c0…e015`): the radio starts by itself
+when paired, Fn+4 / Fn+5 switch radio / USB, media keys work through the dongle (all tested by the user); the dongle
+answers a new packet with the *previous* PID (its code and the keyboard confirm it), fixed in `2d74ba4`, so most
+packets now go once; the remaining first-try misses are channel 16, not timing — item 6; before that: **M3 0.9 built
+offline** — `7f9431b` event delay 850 µs, `radio delay`, try diagnostics; `31fb133` radio at start-up, Fn+4 / Fn+5,
+media keys (`12 0E`); before that: **M3 0.8 in daily use through the vendor dongle**: the user reports it as responsive as
 the factory firmware; about 6 min, 1318 key reports, 0 failed events, no link loss, latency mean 274 µs; distance
 untested; the radio starts only with the console's `radio on` — item 6; before that: **M3 0.8 holds the link on the
 keyboard** (05:57), `0xA0200094` = transmit start confirmed, the dongle answers only the 2nd or 3rd try of each event,
@@ -168,22 +170,27 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
    **Behaviour change for the user:** after 0.9 the keyboard always starts on the radio when paired; with only a
    cable and no dongle, press **Fn+5** to type over USB.
 
-   **Next (needs approval; secure the cable):** from M3 0.8 running: `tools/c87-console.py loader`, then
-   `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-m3-abin.bin --yes --reboot`. Checks: `radio` shows
-   `output: radio (since start-up)` and connected without `radio on`; `radio log` `first:` column (is the first try
-   now answered at 850 µs? if not, which reason) and the `radio` tries line; if first tries still fail, sweep
-   `radio delay 600`, `850`, `1000`; Fn+F10–F12 media keys through the dongle; Fn+5 → types over USB, Fn+4 → back
-   to radio. Later: a distance test (cable out).
+   **Done on the keyboard 06:39–06:50 (with approval): M3 0.9** ([analysis-log.md](analysis-log.md)): the radio
+   starts by itself, media keys work through the dongle, Fn+5 → USB (disconnect answered), Fn+4 → radio. The try
+   diagnostics showed that the dongle answers a new packet with the previous PID (dongle `0x3000A33C`–`0x3000A3C8`),
+   which caused the second transmission of every packet; `2d74ba4` accepts it, flashed at 06:48 (`641ae0c0…e015`):
+   650 events, 0 failed, retries 0.4 per event. The remaining first-try `rx-timeout`s are mostly on channel 16 and
+   do not change with `radio delay` 400–2000 µs (interference or the synthesizer, hypothesis).
+
+   **Next (optional):** a distance test with the cable out (the user, in daily use); why channel 16's first tries are
+   not heard (`radio log` per channel; listen on 16 with the probe); make `--srf-host` and the probe's `radio host`
+   answer with the previous PID like the dongle; a low-power mode (the loop busy-polls at 160 MHz with the radio on,
+   which drains the battery with the cable out).
 7. Unchanged and independent: the RMK checks (battery charging under our firmware), the M4 next steps, the ideas list.
 
 
-**Where the keyboard is now (since 2026-11-15 05:57):** **M3 0.8 from bank A** (`1209:0001`, USB high speed, 160 MHz),
-**radio ON, in daily use over the vendor dongle** (USB HID reports stay empty while the radio is on; media keys do
-nothing then; `radio off` returns typing to USB). **After a reset, power cycle or reflash the radio is off and the
-keyboard types over USB** until `tools/c87-console.py "radio on"` (static: `RADIO_ON` starts false). A link loss
-reconnects by itself; after 20 s without an answer it stops until the next key press. Whether unplugging the cable
-resets the chip is not known (it runs from the battery). Bank A `0x2000`–`0x2E000` holds M3 0.8 (SHA-256 `a66627a6…e5f5`, verified by read-back,
-log `work/xloader/20261115-055719-write.txt`); RMK 0.4's image there is
+**Where the keyboard is now (since 2026-11-15 06:48):** **M3 0.9 from bank A** (`1209:0001`, USB high speed, 160 MHz),
+**radio on, in daily use over the vendor dongle** (USB HID reports stay empty while the radio is the output). At
+every start the radio is the output when the vendor's pairing record exists (it does); **Fn+5** switches to USB (for
+the cable without the dongle), **Fn+4** back to the radio; not stored. A link loss reconnects by itself; after 20 s
+without an answer it stops until the next key press. Bank A `0x2000`–`0x2E000` holds M3 0.9 (SHA-256
+`641ae0c035cd691949d80d57d6ecc032cd46cd94a2b332743f3f54507965e015`, verified by read-back, log
+`work/xloader/20261115-064836-write.txt`); RMK 0.4's image there is
 overwritten. **Bank B still holds vendor 1.13** (set to wired mode with Fn+5 before the 2026-11-14 write). RMK's storage at
 `0x70000`–`0x78000` with the user's Vial settings (CapsLock = Win, J = `TD0`) is untouched. The whole flash before
 13:14 is in `work/xloader/flash-rmk04.bin` (SHA-256 `4940c020…bf21`, copy in `~/Documents/ctrl87-backup/`).

@@ -1747,6 +1747,34 @@ the work mode").
   start-up)` and typing works through the dongle without `radio on`; Fn+F10–F12 (mute, volume) work through the
   dongle; Fn+5 types over USB (and the dongle stops), Fn+4 back.
 
+## 2026-11-15 06:39–06:50 – M3 0.9 on the keyboard: radio at start-up, Fn+4/Fn+5, media keys; the dongle's PID lag
+
+Approved by the user (each flash separately).
+- **06:39, 0.9 (`d78fc79c…a4e7`):** `tools/c87-console.py loader`, then `tools/xloader.py write 0x2000
+  work/fwbuild/ctrl87-m3-abin.bin --yes --reboot`; verify OK `0x2000..0x2E000`. It came up as `1209:0001`, `M3 0.9`,
+  `output: radio (start-up)`, connected after 3 requests without `radio on`; polling loop 30 670 passes/s with the
+  radio on (0.8 with 150 µs: 20 370). Console logs `work/console/20261115-0639*`–`0645*`.
+- **The user tested (confirmed):** Fn+F10–F12 media keys work through the dongle; Fn+5 types over USB (`output: USB
+  (Fn+5)`, then `radio: closed, disconnect answered; radio off`); Fn+4 goes back to the radio (connected after 4
+  requests). Done twice, 0 failed events.
+- **The try diagnostics showed the PID lag (confirmed: hardware and dongle code):** first tries were either
+  `rx-timeout` (62 of 132) or `pid` with received − sent = +3 (70 of 132), and *every* data packet had exactly one
+  `pid` (+3) answer followed by an `ok` on the retransmission. The dongle transmits its answer with its stored PID
+  (`0x3000A33C`–`0x3000A344`) and stores the received PID only afterwards (`0x3000A3A8`–`0x3000A3C8`), so a new
+  packet's answer carries the previous PID; the `ok` on the retransmission shows the first had arrived. So the
+  150 → 850 µs change did not cause the earlier 2nd/3rd tries; this did. fw 1.13's check (`0x30009D28`) also wants
+  equality (inference: it pays the same second transmission). Fix `2d74ba4`: accept the previous PID too
+  (`Try::OkPrevious`, `ok-previous-pid`).
+- **06:48, 0.9 with the fix (`641ae0c0…e015`):** flashed the same way, verify OK. 650 events, 0 failed; first tries
+  `ok-previous-pid` 394, `rx-timeout` 256, no other result; retries 259 (0.4 per event, was about 1.5–2.5).
+- **The remaining first-try `rx-timeout`s depend on the channel, not the delay:** per 64 events with `radio delay`
+  400, 850 and 2000 µs (the due times moved by the delay, so it took effect): channel 16 16–19 of about 23 events,
+  channel 44 5–6 of 23, channel 68 2–4 of 18, nearly identical at every delay. The retransmission about 277 µs later
+  is answered. Hypothesis: interference or a weak synthesizer setting on channel 16 (it also had many CRC errors on
+  2026-11-14 at 14:26); not timing. The delay stays at 850 µs.
+- Open: why channel 16's first try is not heard; whether fw 1.13 pays the PID lag on air; the emulator's `--srf-host`
+  and probe `radio host` answer with the received PID, not the dongle's previous one.
+
 ## Open questions
 
 Highest priority first:
@@ -1807,9 +1835,9 @@ Highest priority first:
    fixes both, and since 2026-11-15 05:57 holds the link on the keyboard** (205 events answered, 0 failed, no link
    loss in about 20 s); `0xA0200094` latches the transmit start (confirmed); the engine timer is −17 ppm against USB
    frames. **Since 05:58 the user types through the dongle** (1318 reports, 0 failed events, latency mean 274 µs,
-   subjectively as good as the factory firmware). Open: distance, why the first try of an event is never answered
-   (dongle not yet listening, or its answer rejected by us; M3 0.9 counts the reasons and defaults to an 850 µs event
-   delay, not yet on the keyboard). M3 0.9 (offline) starts the radio at start-up, switches with Fn+4/Fn+5 and sends
-   media keys (`12 0E`); open: all of that on the keyboard, what the dongle does with held keys on a link loss, what
-   its transport event 9 after a disconnect does, the vendor's long press on Fn+1–4 (pairing?), and whether pin 2 is
-   USB power (would let a future version tell an unplugged cable from a suspended host).
+   subjectively as good as the factory firmware). **Answered 06:39–06:50 (M3 0.9 on the keyboard):** the radio starts
+   by itself, Fn+4/Fn+5 and media keys work; the never-answered first try was the dongle's PID lag (it answers a new
+   packet with the previous PID; accepted since `2d74ba4`). Open: distance; channel 16's first tries that are not
+   heard (not timing); what the dongle does with held keys on a link loss, what its transport event 9 after a
+   disconnect does, the vendor's long press on Fn+1–4 (pairing?), and whether pin 2 is USB power (would let a future
+   version tell an unplugged cable from a suspended host).

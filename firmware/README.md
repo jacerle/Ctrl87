@@ -165,12 +165,14 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
   (connect requests, connects, events answered/failed/skipped, reports at events and between events, retries, link
   losses, latency from queueing to the answer, the last host data), the events answered/failed per channel, and the
   results of the data packets' transmissions, all and an event's first only (`tries (all/first of an event): ok 0/0
-  tx-timeout 0/0 rx-timeout 0/0 rx-engine-timeout 0/0 crc 0/0 invalid 0/0 pipe 0/0 type 0/0 pid 0/0; pid received
-  minus sent: +1 0/0 +2 0/0 +3 0/0; last invalid status 0x0`). `rx-timeout` = the 200 µs receive window ended with
+  tx-timeout 0/0 rx-timeout 0/0 rx-engine-timeout 0/0 crc 0/0 invalid 0/0 pipe 0/0 type 0/0 pid 0/0 ok-previous-pid
+  0/0; pid received minus sent: +1 0/0 +2 0/0 +3 0/0; last invalid status 0x0`). `ok` = answered with the PID sent;
+  `ok-previous-pid` = answered with the PID before it, also accepted (the dongle's answer to a packet new to it;
+  docs/hardware.md, "The PID rule"); `rx-timeout` = the 200 µs receive window ended with
   nothing received (status bit 18); `rx-engine-timeout`/`tx-timeout` = the engine did not finish within our bound;
   `crc` = received with status bit 1 (CRC bad); `invalid` = received without status bits 2, 4 or 6 for another reason
   (the last such status is shown); `pipe` = valid but not on pipe 0; `type` = empty or not type `0x12`; `pid` = type
-  `0x12` with another PID than sent, counted by the difference. Connects, link losses and the end of a connect window
+  `0x12` with any other PID, counted by the difference. Connects, link losses and the end of a connect window
   are logged.
 - **`radio log`** lists the last 64 events, oldest first, on the engine's µs timer:
   `E   1234567 us ch 16 pid 1 tries  1 late    30 anchor +0 latch +5 answer +80 first: ok`. Kind `E` = answered,
@@ -180,8 +182,9 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
   transmission to the one the next event is timed from (0 when the first try was answered); `latch` =
   `0xA0200094` after the exchange minus the anchor (+4/+5 µs on the keyboard: it latches the transmit start; saturated
   at ±127); `answer` = the answer's `0xA02000A4` minus the anchor; `first` = what became of the event's first
-  transmission, as in `radio` (`ok`, `rx-timeout`, `crc`, `pid(got 2)`, …; for `B` the failed event's). Healthy: almost
-  all `E`, `tries 1`, `first: ok`.
+  transmission, as in `radio` (`ok-previous-pid`, `rx-timeout`, `crc`, `pid(got 2)`, …; for `B` the failed event's).
+  Healthy: all `E`; on the keyboard (2026-11-15) about 60 % `tries 1, first: ok-previous-pid`, the rest `tries 2,
+  first: rx-timeout`, mostly on channel 16 and independent of `radio delay` (400–2000 µs).
 - **`radio delay [US]`** shows or sets the event delay, 0–20 000 µs (default 850; not stored, so a reset restores the
   default). It applies from the next anchor on. Above about 1000 µs the between-events window reaches past the
   dongle's hop, so reports sent late in an interval wait for the event.

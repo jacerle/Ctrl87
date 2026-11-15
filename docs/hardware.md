@@ -909,10 +909,15 @@ Control and pairing packets carry a 32-bit little-endian opcode in bytes 1–4.
 - **Data and acknowledgements:** the device sends its queued report (or a 1-byte `0x52`, header only, when idle). The
   host answers every data packet with its own data packet (`0x12`, 1 byte when it has nothing queued). Both sides pass
   any payload after the header to the application (callback `0xF`).
-- **The PID rule (confirmed on air, 2026-11-14 13:47):** the device accepts an answer whose PID equals the PID it sent
-  (`0x30009D28`) and then counts its PID up (0–3). Answering with the received PID worked for 202 packets. The
-  dongle's code (dongle `0x3000A33C`–`0x3000A3C8`) reads as if it answered with the previous packet's PID; either that
-  reading is wrong or the engine replaces the PID. `--srf-host` and `radio host` answer with the received PID.
+- **The PID rule (confirmed on air, 2026-11-14 13:47; corrected 2026-11-15):** the device accepts an answer whose PID
+  equals the PID it sent (`0x30009D28`) and then counts its PID up (0–3). The real dongle answers with the PID it
+  stored last: it transmits its answer (dongle `0x3000A33C`–`0x3000A344`, PID = state bits 17:16) before it stores
+  the received PID (`0x3000A3A8`–`0x3000A3C8`). So the answer to a packet new to it carries the *previous* PID, and a
+  retransmission is answered with its own (confirmed on the keyboard 2026-11-15 with M3 0.9: every first answer had
+  received − sent = +3, and the retransmission after it was always answered with the PID sent). Strict equality, as
+  in fw 1.13's check, therefore costs a second transmission per packet; M3 0.9 since `2d74ba4` accepts the previous
+  PID as well (`ok-previous-pid`). Whether fw 1.13 pays that second transmission on air is not checked. Our probe
+  (`radio host`) and `--srf-host` answer with the received PID, unlike the dongle.
 - **State machines** (handler tables keyboard `0x3000BB7C`, dongle `0x13013A40`, indexed by state): device 1 = paired,
   2 = not paired, 3 = pairing, 6 = connecting, 8 = connected, 9 = waiting for an answer; host 1–2 = idle, 3 = pair
   response sent, 4 = listening, 6 = connect response sent, 7 = reconnect, 8 = connected. The application callback
