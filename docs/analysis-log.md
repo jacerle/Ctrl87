@@ -2038,6 +2038,39 @@ Details in [hardware.md](hardware.md#the-kscan-controller-fw-113-static-2026-11-
   the loop, an emulator model. Open: the timing fields `+0x08`–`+0x14`, `+0x38`, `+0x18`; which lines the block drives;
   toggle vs level events; the block's own current at 20 µs vs a slower period.
 
+## 2026-11-15 15:50– (offline) – `kscan` in the emulator and M3 0.12 with `scan hw` (not flashed)
+
+Nothing was sent to the keyboard (battery run A still running, cable out since 11:48).
+
+- **The WIP of 12:28 builds:** `build-firmware.sh m3` (radio starts still equal fw 1.13's) and `rmk` pass with the
+  moved D-cache helpers and the clock ID `0x17` code.
+- **fw 1.13's set-up traced** (`emu-vendor.py --trace`, keyboard dump with 1.13 in bank A, eFuse of the keyboard): the
+  order is per line pad bit 15 cleared then the pin function (rows, then columns in pin-list order), clock ID `0x17`
+  (source, settle wait, ÷3, gates), the block registers as in hardware.md, `+0x18` bit 16 cleared, interrupt 45
+  enabled, `+0x1004` = 1 and `+0x28` bit 0. Its pad set-up writes 0 to every pad early (`0x13010A50`), and pad 16
+  (column 0) gets pull mode 4 (`0x13028B28(16, 4)`) before `kscan` starts; so under fw 1.13 the matrix lines have no
+  pull except pad 16. The DMA buffer addresses (`+0x1018` + 8 · i) are SRAM offsets (`0x000136C0`), as `0x13032176`
+  computes them (an address in `0x1000_0000`–`0x3FFF_FFFF` keeps only bits 27:0).
+- **A model of the block in `emu-vendor.py` (`--kscan`)**, read from fw 1.13's driver: events as bytes into the DMA
+  buffers, status bits, the position register, the row words on `+0x18` bit 16, interrupt 45; plus the µs timer
+  `0xB0101014`. **Checked against fw 1.13's own driver:** with keys 18, 28, 31 pressed and 18 released, and key 32
+  tapped for 2 ms (inside its 10 ms toggle filter), its key table `0x2001B594` ends with 28 and 31 set and its keys-down
+  count `0x2000E660` = 2; it read the row words after each batch (`0x13032020`) and handled partial buffers.
+- **M3 0.12 (offline):** `src/kscan.rs` (the set-up as fw 1.13's, pads saved and restored, events and row words read
+  from the polling loop), `src/matrix.rs` (modes `gpio`/`hw`, switch once no key is down; the debounce shared and in
+  µs: a release 7 ms after the last closed observation, which equals the old 7 scans for the GPIO scan),
+  `rt::sleep_until(at, wake)` (interrupt 45 enabled in the CLIC during the `wfi`), `power.rs` (no 1 ms wake-up with the
+  block, sleeps of at most 100 ms, a count of sleeps that interrupt 45 ended), console `scan hw [vendor|up|none]` /
+  `scan gpio`. `clock::bus_mhz` for `+0x103C`.
+- **Emulator checks** (now in `build-firmware.sh m3`): M3 switches to the block (`SCAN_SELFTEST`), three scripted keys
+  with a 1 ms bounce come out as `key (1,2)`, `(1,12)`, `(1,15)` down and up once each (kscan columns 2, 11, 8 through
+  the vendor's column table), and 8 idle sleeps were ended by interrupt 45. `tools/compare-kscan.py`: the block's 29
+  register writes and clock ID `0x17`'s 23 writes equal fw 1.13's in order and value (buffer addresses and `+0x103C`
+  aside), and the pads and pin functions are equal at the enable. `build-firmware.sh rmk` passes too (stack margin at
+  the deepest point 18.5 KB, was 23 KB: the shared console and matrix code grew).
+- **Open, for the keyboard:** everything the model assumes (toggle events, the row-word report, the partial-buffer
+  delay, interrupt 45 ending `wfi` without a handler, the pulls), the block's current, and the share in `wfi`.
+
 ## Open questions
 
 Highest priority first:
@@ -2053,8 +2086,9 @@ Highest priority first:
    did not, 2026-11-14 08:33; with USB out, switching off restarted it, 2026-11-14 13:14, while on 2026-11-12 keys
    still reached the dongle with the switch off).
 2. **Key matrix, the rest:** the `kscan` register layout is decoded statically (2026-11-15, init values, DMA events,
-   interrupt 45); open there: the timing fields `+0x08`–`+0x14`, `+0x38` and `+0x18`, which lines it drives, toggle vs
-   level events. Also open: whether row 6 and key indices 112–114 are used; the unit of the
+   interrupt 45) and M3 0.12 drives it in the emulator (`scan hw`); open there (silicon): the timing fields
+   `+0x08`–`+0x14`, `+0x38` and `+0x18`, which lines it drives, toggle vs level events, the row-word report, the delay
+   of a partly filled DMA buffer. Also open: whether row 6 and key indices 112–114 are used; the unit of the
    vendor's time function `0x30006EF4` (the debounce tick). The vendor functions in layer 1 (`0x50` entries) are not
    decoded, apart from `0x34`–`0x38` (Fn+1–5: work mode, 2026-11-15) and `0x4F`/`0x50` (tilt motor).
 3. **Flash:** ~~the JEDEC ID~~ `85 60 14`, Puya P25Q80L, 1 MiB (2026-11-14). The original write-protect state is unknown

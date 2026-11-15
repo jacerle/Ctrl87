@@ -1,9 +1,10 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-15, about 12:40 (**session ended at the user's request**). **Start with
-[Start here](#start-here-2026-11-15-midday)**: battery run A is running on the keyboard (cable out since about 11:48) and
-must not be disturbed. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md),
-and the rules are in [safety.md](safety.md).
+Last updated 2026-11-15, about 16:30. **Start with [Start here](#start-here-2026-11-15-midday)**: battery run A was
+still running at 15:50 (cable out since about 11:48; the user had not replugged) and must not be disturbed until the
+user replugs. Since 15:50, offline: **M3 0.12 with the `kscan` block (`scan hw`) is built and checked in the emulator,
+not flashed** ([The kscan step](#the-kscan-step-offline-from-2026-11-15)). The underlying evidence is in
+[analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in [safety.md](safety.md).
 
 ## Start here (2026-11-15 midday)
 
@@ -31,15 +32,17 @@ and the rules are in [safety.md](safety.md).
    `tools/c87-console.py "power auto" "battery history clear" battery`, cable out for about the same time and similar
    use, replug, read and analyse as in 1. Compare both runs with `tools/battery-report.py A.txt B.txt --from-mv X
    --to-mv Y` over a common voltage range (the Li-ion curve is not linear). Expected wfi share in B: about 65 %.
-3. **Then flash M3 0.11** (quick scan; image `work/fwbuild/m3-0.11/ctrl87-m3-abin.bin`, SHA-256
-   `3260c441b14200ce7c12d023613c95fb340386a6a2bcf292113811de93769907`; rebuild-check first), with approval and the
-   cable secured. Key test as in [analysis-log.md](analysis-log.md) "M3 0.11" (fast typing, rollover, held keys in
-   columns 0/7/15, Fn layer, modifiers; `scan` shows quick ≈ scans when idle), then cable out a few minutes:
-   expected about 85–88 % in `wfi` (emulator 85.8 %). Optionally a run C with 0.11 + `power auto`.
-4. **Hardware key scan (`kscan`), offline work in progress** (plan in
-   [The kscan step](#the-kscan-step-offline-from-2026-11-15)): the vendor's scan block is decoded statically
-   ([hardware.md](hardware.md#the-kscan-controller-fw-113-static-2026-11-15)); with it a key event (interrupt 45)
-   can end `wfi`, so the 1 ms scan wake-ups go and the loop sleeps until the radio needs it.
+3. **Then flash M3 0.12** (it contains 0.11's quick scan; the `kscan` block only after `scan hw`; image
+   `work/fwbuild/m3-0.12/ctrl87-m3-abin.bin`, SHA-256 `82ae95ff9a57b76124fa8ccb90e6d624111682cb0ff1daf815055729df95d197`,
+   `0x2E000` bytes, bank A `0x2000`–`0x30000`; rebuild-check first: `tools/build-firmware.sh m3` must give the same
+   hash), with approval and the cable secured: `tools/c87-console.py loader`, `tools/xloader.py write 0x2000
+   work/fwbuild/m3-0.12/ctrl87-m3-abin.bin --yes --reboot`, `tools/c87-console.py info scan`. First the 0.11 key test
+   in GPIO mode as in [analysis-log.md](analysis-log.md) "M3 0.11" (fast typing, rollover, held keys in columns 0/7/15,
+   Fn layer, modifiers; `scan` shows quick ≈ scans when idle; the debounce is now in µs, which should not be
+   noticeable), then cable out a few minutes: expected about 85–88 % in `wfi` (emulator 85.8 %). (0.11 in
+   `work/fwbuild/m3-0.11/`, `3260c441…9907`, stays the fallback without the debounce change.)
+4. **Then the `kscan` test on the keyboard** (with approval; the block's first run on silicon), as in "Next: silicon
+   tests" under [The kscan step](#the-kscan-step-offline-from-2026-11-15).
 5. Smaller open items: the polling-loop rate drop (0.9: 31 530 passes/s, 0.10: 27 660; check with `info` several
    times under equal conditions, `power off`/`auto`, radio on/off); whether failed radio events stay low; a distance
    test with the cable out; the battery scale against a voltmeter (optional); the RMK checks and M4 next steps
@@ -48,39 +51,40 @@ and the rules are in [safety.md](safety.md).
 ### The kscan step (offline, from 2026-11-15)
 
 Rules: nothing may be flashed before runs A and B are done; builds overwrite `work/fwbuild/ctrl87-m3-abin.bin`, so
-keep the 0.10 and 0.11 copies in `work/fwbuild/m3-0.10/` and `m3-0.11/`.
-1. **Emulator model** of the block in `tools/emu-firmware.py` (and `emu-vendor.py` if needed): the registers fw 1.13
-   writes, the DMA buffers and `+0x1010`/`+0x1014`, interrupt 45 pending in the CLIC, and scripted key events; check
-   it against the vendor's own driver where possible (fw 1.13 in `emu-vendor.py` must get its events through it).
-2. **Driver** `firmware/src/kscan.rs`: the vendor's init (pinmux, clock ID `0x17`, register values), DMA buffers in
-   SRAM, events read from the polling loop (no interrupt handler), our debounce (press at once, release after 7 ms),
-   and the line state words for a resync.
-3. **M3:** a RAM-only switch (`scan hw|gpio`, default `gpio` until it is proven on silicon); in `hw` mode the idle
-   sleep enables interrupt 45 in the CLIC next to the machine timer and no longer wakes for the 1 ms scan. The Esc
-   check at start-up stays on GPIO. RMK unchanged.
-4. **Silicon tests later** (with approval): register read-back, events for single keys in all columns, rollover,
-   held keys, interrupt 45 ending `wfi`, the share in `wfi`, the radio unaffected, then a battery run.
-5. Open questions to settle on silicon: the timing fields `+0x08`–`+0x14`, `+0x38`, `+0x18`; which lines the block
-   drives; toggle vs level events; the block's current at 20 µs vs a slower period.
+keep the copies in `work/fwbuild/m3-0.10/`, `m3-0.11/` and `m3-0.12/`.
 
-**State at the session end (12:40): started, interrupted, WIP commit "WIP kscan" — not compiled, not tested.**
-- In the tree: `soc.rs` (`CLK_KSCAN`, pad bit 15 and pad save/restore helpers, the data-cache helpers moved here from
-  `radio.rs` as `soc::dcache_*`), `radio.rs` (uses them; meant to change no register writes), `clock.rs` (`ID_KSCAN`,
-  `set_divider_bit0_set` after the vendor's `0x30003A4E`, a settle wait for ID `0x17` in `select_source` after
-  `0x1300399E` (cycle count inferred), `kscan_clock_on()`, not called yet).
-- **First thing next time:** `tools/build-firmware.sh m3` and `rmk` must pass with these changes (the radio comparison
-  proves `radio.rs` unchanged in effect); if not, fix or revert them before going on.
-- Not started: `kscan.rs`, the debounce refactor in `matrix.rs`, interrupt 45 in `rt::sleep_until`, `scan hw|gpio`, the
-  emulator model, the vendor-driver validation, build checks, docs, the 0.12 image.
-- **Findings from a fw 1.13 run in `emu-vendor.py`** (`--trace b0800000-b0802000`; to be written into hardware.md):
-  the DMA buffer addresses are written as SRAM offsets (`+0x1018` = `0x000136C0`, `0x00013700`, …), not
-  `0x200136C0` (hardware.md needs this correction); the register write order and values match hardware.md, with
-  `+0x38` = `0x13880` and `+0x103C` = `0x50` (CPU clock / (clock register `+0x10` bits 13:8 + 1), in MHz, from
-  `0x30003F54(0x29)`); interrupt 45 is enabled in the CLIC; the vendor keeps each buffer's read index right after its
-  32 bytes (buffer + `0x20`); `0x30007C6A` stores 1/0 at `0x2001B594[table[scan code]]` and the table at `0x2000C204`
-  matches layout.md; fw 1.13's 10 ms toggle filter reads the µs timer `0xB0101014`, which the emulator must count up
-  (else every release after the first toggle is filtered); M3's switch to 160 MHz fails in `emu-vendor.py` (it
-  stays at 24 MHz, so 1 ms = 24 000 instructions there).
+**Done offline (15:50–16:30)** ([analysis-log.md](analysis-log.md), [firmware/README.md](../firmware/README.md#hardware-key-scan-kscan-m3-012),
+[hardware.md](hardware.md#the-kscan-controller-fw-113-static-2026-11-15)):
+1. The WIP of 12:28 builds (`m3`, `rmk`); the radio starts still equal fw 1.13's.
+2. **Emulator model** `tools/emu-vendor.py --kscan` (class `Kscan`): DMA buffers, status `+0x1010`/`+0x1014`, row
+   words on `+0x18` bit 16, interrupt 45, the µs timer `0xB0101014`, M3's idle sleep woken by interrupt 45; `--dump`.
+   **fw 1.13's own driver gets its key states through it** (key table `0x2001B594`, keys down `0x2000E660`).
+3. **Driver** `firmware/src/kscan.rs`; `src/matrix.rs` with the modes and the shared debounce (in µs); `rt::sleep_until(at,
+   wake)`; `clock::bus_mhz`; M3 `power.rs` (no 1 ms wake-up with the block, sleeps ≤ 100 ms, counts interrupt-45
+   wake-ups); console `scan hw [vendor|up|none] [S]` / `scan gpio` (RAM only; `S` seconds = a test that goes back to
+   GPIO by itself; `scan gpio` releases every key down and goes back at once). M3 0.12.
+4. **Checks in `build-firmware.sh m3`:** M3 switches to the block, three scripted keys (one bouncing) give the right
+   presses and releases at key-index columns 2/12/15, 8 idle sleeps ended by interrupt 45, no GPIO column drive while
+   the block scans, back to GPIO with the pads restored; `tools/compare-kscan.py`: the set-up equals fw 1.13's (29
+   block writes, 23 clock writes, pads and pin functions at the enable). `rmk` passes too.
+
+**Next: silicon tests** (with approval, cable secured, M3 0.12 flashed and its GPIO key test passed; nothing here
+writes flash; a reset always returns to GPIO):
+1. `tools/c87-console.py "log on" "scan hw 60" --log 70`, then press keys in all columns (0–15, rows 0–5),
+   rollover, a held key, fast taps; the log should show `scan: hw, …` once no key is down, then `key (r,c) down/up`
+   per key, and `scan: gpio` after 60 s by itself. Then `tools/c87-console.py scan power`: events, bad bytes, DMA
+   reports full/partial, row-word reports, keys corrected, other status bits, the last row words; interrupt-45
+   wake-ups (only with the cable out or `power test`).
+2. **No events at all:** `scan hw 30` again and read `reg b0800028`, `reg b0801004`, `reg b0801010`, `reg b0801014`,
+   `reg b080001c`, `reg b080003c` … `reg b0800054` while a key is held; then the pulls: `scan hw up 30`, `scan hw none
+   30`. **Wrong keys:** note which key gives which `(r,c)` (the column table or the row order). **Keys late:** the
+   partly filled buffer may wait for the filter time `+0x38` (10 ms; hypothesis); then try a smaller `+0x38` (needs a
+   new build) or the DMA status bits on silicon.
+3. If keys work: the user types for a while with `scan hw 600`; then `power test 60` with `scan hw 120` (wfi share
+   and interrupt-45 wake-ups with the cable in), then cable out a few minutes with `scan hw 600`: the share in `wfi`
+   (expected well above 0.11's 85 %), the radio unaffected (`radio`).
+4. Open questions to settle there: the timing fields `+0x08`–`+0x14`, `+0x38`, `+0x18`; which lines the block drives;
+   toggle vs level events; whether the row words come; the block's current at 20 µs vs a slower period.
 
 ### Earlier status lines (newest first)
 

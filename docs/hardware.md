@@ -333,7 +333,10 @@ accepted change (1 MHz timer `0x30006EF4`, which reads `0xB0101014`). `0x2000E66
   part of a period in 8 MHz ticks = (period − (7 · 0.00200025 + 0.002)) · 8000 = 31 for speed 6, i.e. about 2 µs per
   line for the 7 lines of the first pin list plus 2 µs.
 - Pads: pad bit 15 cleared on all 23 lines (`0x13010AB4`), pinmux: rows `0x3A`–`0x40`, columns 0–7 `0x26`–`0x2D`,
-  columns 8–15 function 2 (tables `0x130453C0`, `0x130522F4`).
+  columns 8–15 function 2 (tables `0x130453C0`, `0x130522F4`); per line bit 15 first, then the function, rows first
+  (`emu-vendor.py` trace). The pull bits are not touched here: fw 1.13's pad set-up (`0x13010A50`) writes 0 to every
+  pad early, and `0x13028B28(16, 4)` gives pad 16 (column 0) pull mode 4 (bits 9:8 = `01`) before `kscan` starts, so
+  under fw 1.13 the matrix lines have no pull except pad 16 (emulator trace; on silicon the reset values could differ).
 - Clock ID `0x17`: `0x30003842(0x17, 0)` (24 MHz crystal), divider 3 (`0x30003A4E`), on (`0x30003CCE`): 8 MHz.
 - Disable (`0x130324DA`: `+0x1004` = 0, `+0x28` bit 0 = 0), configure (`0x1303254A`), clear `+0x18` bit 16
   (`0x1303250C`), interrupt 45 → `0x3000B4E4`, enable (`0x130324B6`: `+0x1004` = 1, `+0x28` bit 0 = 1).
@@ -391,13 +394,16 @@ otherwise it is taken (`0x30007524`). The wake locks are the list at `0x2000E3C4
 interrupt 45); with no key down it may take the deeper path**, where the PM device's suspend hook sets pad bit 15 on
 the 7 rows (wake-up enable, inference) so a key press wakes the chip.
 
-**What our firmware would need to use it** (not done): the init above (pinmux, clock ID `0x17`, the register values),
-4 DMA buffers in SRAM, the DMA status/position handling from the polling loop (no interrupt handler needed), and
-interrupt 45 enabled in the CLIC during the idle sleep (as the machine timer, `mstatus.MIE` = 0), so a key event ends
-the `wfi`; the 1 ms scan timer would go and the loop would sleep until the radio's next deadline. Open: the meaning of
-`+0x08`–`+0x14`, `+0x38` and `+0x18`; whether the block drives the rows (the timing counts 7 lines, while our GPIO
-scan drives the columns; with the diodes this fits if it drives the rows high and senses the columns, inference);
-whether an event is a toggle or carries the level; the current at speed 6 vs a slower speed; an emulator model.
+**Our firmware (M3 0.12, offline, 2026-11-15):** `firmware/src/kscan.rs` does the init above with the same writes in
+the same order (checked against fw 1.13 in `emu-vendor.py` by `tools/compare-kscan.py`), reads the DMA status and the
+row words from its polling loop (no interrupt handler) and enables interrupt 45 in the CLIC during the idle sleep, so
+a key event ends the `wfi`; the 1 ms scan wake-up goes ([firmware/README.md](../firmware/README.md#hardware-key-scan-kscan-m3-012)).
+`tools/emu-vendor.py --kscan` models the block as fw 1.13's driver reads it; fw 1.13 itself gets its key states through
+the model. Not yet run on the keyboard. Open: the meaning of `+0x08`–`+0x14`, `+0x38` and `+0x18`; whether the block
+drives the rows (the timing counts 7 lines, while our GPIO scan drives the columns; with the diodes this fits if it
+drives the rows high and senses the columns, inference); whether an event is a toggle or carries the level; whether
+the block raises `+0x1C` bit 16 with the row words when `+0x18` bit 16 is enabled; how long a partly filled buffer
+waits before status bit 4; the current at speed 6 vs a slower speed.
 
 ### GPIO and board pins (fw 1.13, 2026-11-13)
 
