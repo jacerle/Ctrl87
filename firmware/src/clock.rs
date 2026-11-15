@@ -28,6 +28,9 @@ const ID_7: Id = Id { id: 0x07, offset: 0x84, flags: 0x5F };
 
 /// The SAR ADC (docs/hardware.md, "Battery voltage ADC").
 const ID_SAR: Id = Id { id: 0x19, offset: 0xF4, flags: 0x3F };
+/// The key-scan block `kscan` (docs/hardware.md, "The kscan controller"). For this ID bit 0 = 1 is the 24 MHz crystal and
+/// bit 0 = 0 a low-power clock of about 65 kHz; the vendor's `0x30003842(0x17, 0)` sets bit 0.
+const ID_KSCAN: Id = Id { id: 0x17, offset: 0xE8, flags: 0x7F };
 
 const F_SOURCE: u32 = 0x01;
 const F_DIV8: u32 = 0x02;
@@ -89,8 +92,25 @@ fn set_divider_on_crystal(c: Id, div: u32) {
     }
 }
 
-/// `0x30003842(id, pll)`: switch the source glitch-free. Both gates on, switch, then keep only the gate of the new
-/// source (or none, if the clock was gated off).
+/// `0x30003A4E(id, div)`, the branch for a clock whose bit 0 is set (`0x13003B44`), only as far as clock ID 0x17 needs
+/// it: an ID with both divider fields and `div` at most 64. Gate bit 28 on while the fields change (unless it is on),
+/// the divider into bits 13:8 and ÷1 (field 0) into bits 21:16, then bit 28 back off if it was off.
+fn set_divider_bit0_set(c: Id, div: u32) {
+    debug_assert!(c.flags & (F_DIV8 | F_DIV16) == F_DIV8 | F_DIV16 && div <= 64);
+    let r = CLOCK_BASE + c.offset;
+    let gate28 = c.flags & F_BIT28 != 0 && read(r) & 1 << 28 != 0;
+    if !gate28 {
+        modify(r, |v| v | 1 << 28);
+    }
+    divider_field(r, 8, div);
+    divider_field(r, 16, 0);
+    if !gate28 {
+        modify(r, |v| v & !(1 << 28));
+    }
+}
+
+/// `0x30003842(id, src)`: switch the source glitch-free. Both gates on, switch, then keep only the gate of the new
+/// source (or none, if the clock was gated off). `pll` is the new bit 0 (1 = the PLL for most IDs; see `ID_KSCAN`).
 fn select_source(c: Id, pll: bool) {
     let r = CLOCK_BASE + c.offset;
     if c.flags & F_SOURCE == 0 || (read(r) & 1 != 0) == pll {
@@ -109,6 +129,12 @@ fn select_source(c: Id, pll: bool) {
         modify(CLOCK_BASE + 0x08, |v| v | 0x100);
         rt::delay_cycles(64);
     }
+    if c.id == 0x17 {
+        // `0x1300399E`: a settle wait, 500 passes of a 4-instruction loop, times the PLL over 24 MHz while the CPU runs
+        // from the PLL (the vendor divides the PLL by this ID's bits 13:8 + 1, still 0 at this point). The same in
+        // cycles, from the CPU clock (inference: at 160 MHz both give 6).
+        rt::delay_cycles(4 * 500 * (rt::sysclk_hz() / 24_000_000).max(1));
+    }
     if was_on {
         modify(r, |v| v & !(1 << if pll { 29 } else { 28 }));
     } else {
@@ -123,6 +149,14 @@ pub fn sar_clock_on() {
     select_source(ID_SAR, false);
     set_divider_on_crystal(ID_SAR, 2);
     soc::clock_on(soc::CLK_SAR);
+}
+
+/// The `kscan` clock as the vendor's set-up does it (`0x13032176`): `0x30003842(0x17, 0)` (bit 0 set: the 24 MHz
+/// crystal), `0x30003A4E(0x17, 3)` (÷3: 8 MHz, the 8 000 000 in the vendor's driver state) and `0x30003CCE(0x17, 1)`.
+pub fn kscan_clock_on() {
+    select_source(ID_KSCAN, true);
+    set_divider_bit0_set(ID_KSCAN, 3);
+    soc::clock_on(soc::CLK_KSCAN);
 }
 
 // The routine that writes the regulator mode and sleeps until the PMU is done (vendor `0x100021E0`). Like the

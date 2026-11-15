@@ -50,6 +50,49 @@ pub fn wait_until(us: u32, mut done: impl FnMut() -> bool) -> bool {
     }
 }
 
+/// The data cache's line size (bytes), as `flash.rs` uses it.
+pub const CACHE_LINE: usize = 32;
+
+/// A T-Head data-cache operation by physical address on every line of `[addr, addr + len)`, between fences (the
+/// encoding `flash.rs` uses for `ipa`; the `rs2` field selects the operation: 9 `th.dcache.cpa`, 10 `th.dcache.ipa`,
+/// 11 `th.dcache.cipa`). No MMU: the address the CPU uses is the physical one. DMA blocks (the radio's engine, `kscan`)
+/// read and write SRAM past the data cache.
+fn dcache<const OP: u32>(addr: usize, len: usize) {
+    let start = addr & !(CACHE_LINE - 1);
+    let end = addr + len;
+    // SAFETY: cache maintenance by address; the callers below state what each operation may do to memory.
+    unsafe {
+        core::arch::asm!("fence");
+        for line in (start..end).step_by(CACHE_LINE) {
+            match OP {
+                9 => core::arch::asm!(".insn r 0x0b, 0, 1, x0, {0}, x9", in(reg) line),
+                10 => core::arch::asm!(".insn r 0x0b, 0, 1, x0, {0}, x10", in(reg) line),
+                _ => core::arch::asm!(".insn r 0x0b, 0, 1, x0, {0}, x11", in(reg) line),
+            }
+        }
+        core::arch::asm!("fence");
+    }
+}
+
+/// `th.dcache.cpa`: write the dirty lines of a range back to memory, keep them (before a DMA block reads it).
+pub fn dcache_clean(addr: usize, len: usize) {
+    dcache::<9>(addr, len);
+}
+
+/// `th.dcache.cipa`: write the dirty lines of a range back and drop them, so the next read comes from memory.
+pub fn dcache_clean_invalidate(addr: usize, len: usize) {
+    dcache::<11>(addr, len);
+}
+
+/// `th.dcache.ipa`: drop the lines of a range without writing them back (after a DMA block wrote it).
+///
+/// # Safety
+/// Every line touched (the range rounded out to whole lines) must hold only memory the CPU has not written since the
+/// lines were last cleaned: what the CPU wrote there would be lost.
+pub unsafe fn dcache_invalidate(addr: usize, len: usize) {
+    dcache::<10>(addr, len);
+}
+
 /// A clock ID's register offset and the two descriptor bits that `0x30003CCE` copies into bits 30 and 31.
 #[derive(Clone, Copy)]
 pub struct Clock {
@@ -68,6 +111,9 @@ pub const CLK_USB: Clock = Clock { offset: 0xC4, bit30: false, bit31: true };
 pub const CLK_PAD: Clock = Clock { offset: 0xCC, bit30: true, bit31: false };
 /// Clock ID 0x19, the SAR ADC (descriptor `0x3F0_F419`; `clock::sar_clock_on` also sets its source and divider).
 pub const CLK_SAR: Clock = Clock { offset: 0xF4, bit30: true, bit31: false };
+/// Clock ID 0x17, the key-scan block `kscan` (descriptor `0x7F0_E817`; `clock::kscan_clock_on` also sets its source
+/// and divider).
+pub const CLK_KSCAN: Clock = Clock { offset: 0xE8, bit30: true, bit31: true };
 
 /// Gate a clock on, the way the vendor's `0x30003CCE(id, 1)` does: bit 28 or 29 by the source in bit 0, then bits 30
 /// and 31 from the clock's descriptor, one read-modify-write each.
@@ -119,6 +165,24 @@ pub enum Pull {
 /// Prepare a pad for GPIO use: clear bit 3 (the vendor's pad set-up clears it on every pad) and set the pull bits.
 pub fn pad_config(pin: usize, pull: Pull) {
     modify(PAD_BASE + 4 * pin, |v| v & !0x308 | (pull as u32) << 8);
+}
+
+/// Set or clear pad bit 15 like the vendor's `0x13010AB4(pin, on)`. The `kscan` set-up clears it on the matrix lines;
+/// the vendor sets it on pin 2 and, before its deeper sleep, on the rows (wake-up enable, inference).
+pub fn pad_bit15(pin: usize, on: bool) {
+    assert!(pin <= 44);
+    modify(PAD_BASE + 4 * pin, |v| if on { v | 0x8000 } else { v & !0x8000 });
+}
+
+/// A pad register as a whole (`0xB0730100` + 4 · pin), to save and restore it.
+pub fn pad_word(pin: usize) -> u32 {
+    assert!(pin <= 44);
+    read(PAD_BASE + 4 * pin)
+}
+
+pub fn set_pad_word(pin: usize, value: u32) {
+    assert!(pin <= 44);
+    write(PAD_BASE + 4 * pin, value);
 }
 
 pub fn gpio_port(pin: usize) -> (usize, u32) {
