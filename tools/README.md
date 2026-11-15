@@ -234,6 +234,19 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
 - `--ram ADDR --image FILE` runs a raw RAM image of ours (the probe) instead of the dump's bank, entered as the loader's
   stage 1 enters it, with boot mode 3; `--poke ADDR=VALUE@INSNS` writes a byte at an instruction count.
 - `--log` prints the console log ring of our images at the end (SRAM `0x20000000`, as `emu-firmware.py --log`).
+- `--dump ADDR:LEN` (repeatable) prints LEN bytes of memory at the end.
+- `--kscan T:+K,T:-K,...` adds a model of the key-scan block `kscan` (`0xB0800000`, class `Kscan`;
+  [docs/hardware.md](../docs/hardware.md#the-kscan-controller-fw-113-static-2026-11-15)): key index K (row × 16 +
+  column) pressed (`+`) or released (`-`) T µs of engine time after the block's first enable (`''`: the model without
+  key changes). Each change becomes one event byte (row << 5 | kscan column, through the inverse of the vendor's column
+  table) in the current DMA buffer; a full buffer sets its DMA status bit, a partly filled one bit 4 after
+  `--kscan-timeout` µs (default 100, a guess) with the position in `+0x1014`; enabling `+0x18` bit 16 raises `+0x1C`
+  bit 16 with the key levels in the row words; every new status bit sets interrupt 45 pending. The µs timer
+  `0xB0101014` (fw 1.13's 10 ms toggle filter) then runs on the engine timer, and M3's idle sleep may have interrupt 45
+  enabled next to the machine timer: the model runs on through the sleep and ends it when it raises the interrupt. The
+  summary lists each change and counts the events, the changes while the block was off, and the sleeps interrupt 45
+  ended. Checked against fw 1.13's own driver (2026-11-15, `--time-scale 20`, keys 18, 28 and 31 and a 2 ms tap of key
+  32): its key table `0x2001B594` and its count of keys down (`0x2000E660`) end as the script leaves the keys.
 - A polled register only counts as polled while its reads follow each other within 2000 instructions. The CLINT is never
   answered, and an answered register gets its old value back as soon as other code reads it.
 - Loads and stores executed by `thead_exec` are passed to the same hooks, so they are traced and modelled too.
@@ -359,6 +372,14 @@ work/venv/bin/python tools/compare-radio.py dongle work/fwbuild/ctrl87-probe.bin
   work/xloader/dongle-flash-1.bin
 work/venv/bin/python tools/compare-radio.py keyboard OURS_TRACE work/emu-vendor/kbd-113-bankA.bin
 ```
+
+`compare-kscan.py OURS_TRACE VENDOR_KBD_DUMP` compares the key-scan block's set-up of our firmware (`src/kscan.rs`)
+with fw 1.13's, both in `emu-vendor.py`: OURS_TRACE is a trace of our firmware switching to the block (made by
+`build-firmware.sh m3`, `work/fwbuild/emu-m3-kscan.txt`); fw 1.13 is run from the keyboard dump with the same trace
+ranges (300 000 instructions, about 2 s). Up to each one's block enable it requires the block's register writes and
+those of clock ID `0x17` (`0xB06000E8`) to be equal in order and value, except the four DMA buffer addresses (ours must
+be 32-byte aligned SRAM offsets) and `+0x103C` (the bus clock in MHz), and the 23 matrix pads, their pinmux registers
+and `0xB0700010` to hold the same values at the enable.
 
 ### M3's 2.4 GHz link in the emulator
 

@@ -186,6 +186,56 @@ PY
       "$root/work/venv/bin/python" "$root/tools/compare-radio.py" keyboard "$out/emu-$app-radio.txt" \
         "$root/work/emu-vendor/kbd-113-bankA.bin"
     fi
+    # The key-scan block (src/kscan.rs, M3's `scan hw`) against emu-vendor.py's model of it (--kscan; the radio
+    # connected to the modelled dongle as above, so the idle sleep runs): SCAN_SELFTEST = 1 asks for the block and
+    # turns the key event log on. After the block's enable (times in us of the engine timer, 20 instructions each),
+    # three keys in kscan columns 2, 11 and 8 (key-index columns 2, 12 and 15: the vendor's column table), the second
+    # with a 1 ms bounce on its release. M3's log must show each key down and up once, in order, and at least one idle
+    # sleep must have been ended by interrupt 45. No column may be driven by GPIO while the block scans. SCAN_SELFTEST
+    # = 3 then asks for the GPIO scan again: logged, the 23 pad registers back to their values before the block, and
+    # the GPIO scan running again. Then the block's set-up is compared with fw 1.13's.
+    sym=$(awk '$4 == "SCAN_SELFTEST" { print $1 }' "$out/$name.nm")
+    "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
+      --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
+      --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
+      --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
+      --no-answer b0200000-b0202000,b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0210000,b0700028-b0700030 \
+      --read-seq b40400a0:9:0xda8 --read-seq b40400cc:3:0x8 --read-seq b4040264:5:0x3 --time-scale 1 \
+      --srf-time-scale 0.05 --srf-host --poke "0x$sym=1@2000000" --poke "0x$sym=3@10000000" \
+      --kscan 20000:+0x12,80000:-0x12,120000:+0x1C,125000:-0x1C,126000:+0x1C,200000:-0x1C,250000:+0x1F,300000:-0x1F \
+      --trace b0800000-b0802000,b0730100-b07301b4,b0900000-b09000b4,b0910000-b09100b4,b0700010-b0700014,b06000e8-b06000ec,b020000c-b0200010 \
+      --log --max-insns 12000000 > "$out/emu-$app-kscan.txt"
+    python3 - "$out/emu-$app-kscan.txt" <<'PY' || { echo "kscan check FAILED (see $out/emu-$app-kscan.txt)" >&2; exit 1; }
+import re
+import sys
+
+text = open(sys.argv[1]).read()
+keys = re.findall(r"log: key \((\d+),(\d+)\) (down|up)", text)
+want = [("1", "2", "down"), ("1", "2", "up"), ("1", "12", "down"), ("1", "12", "up"), ("1", "15", "down"),
+        ("1", "15", "up")]
+m = re.search(r"kscan: (\d+) events delivered, (\d+) key changes while the block was off, (\d+) not reached; (\d+) idle "
+              r"sleeps ended by interrupt 45", text)
+if keys != want or not m or m.group(2, 3) != ("0", "0") or int(m.group(4)) < 1 or "log: scan: hw" not in text:
+    sys.exit(f"kscan: key events {keys}, expected {want}; model: {m.group(0) if m else 'no summary'}")
+writes = [(int(t), int(a, 16), int(v, 16)) for t, a, v in
+          re.findall(r"^\s*(\d+)  pc 0x[0-9a-f]+  W (0x[0-9a-f]+) = (0x[0-9a-f]+)", text, re.M)]
+enable = next(t for t, a, v in writes if a == 0xB0800028 and v & 1)
+pokes = {int(v, 16): int(t) for t, v in re.findall(r"^\s*(\d+)  poke 0x[0-9a-f]+ = (0x[0-9a-f]+)$", text, re.M)}
+back = pokes[3]
+pads = lambda upto: {a: v for t, a, v in writes if 0xB0730100 <= a < 0xB07301B4 and t < upto}
+gpio = lambda lo, hi: sum(1 for t, a, v in writes if a == 0xB020000C and lo < t < hi)
+before, after = pads(pokes[1]), pads(1 << 62)
+if "log: scan: gpio" not in text or before != after or gpio(enable, back) or not gpio(back, 1 << 62):
+    sys.exit(f"kscan: way back to GPIO: logged {'log: scan: gpio' in text}, pads restored {before == after}, column "
+             f"drives while the block scanned {gpio(enable, back)}, after {gpio(back, 1 << 62)}")
+print(f"kscan: {len(keys)} key events as scripted (a bounce filtered); {m.group(1)} events delivered, "
+      f"{m.group(4)} idle sleeps ended by interrupt 45; no GPIO scan while the block scanned; back to GPIO with the "
+      f"pads restored")
+PY
+    if [[ -f "$root/work/emu-vendor/kbd-113-bankA.bin" ]]; then
+      "$root/work/venv/bin/python" "$root/tools/compare-kscan.py" "$out/emu-$app-kscan.txt" \
+        "$root/work/emu-vendor/kbd-113-bankA.bin"
+    fi
   fi
   if [[ "$app" == rmk ]]; then
     emu=("$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")"

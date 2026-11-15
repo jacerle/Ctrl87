@@ -188,6 +188,138 @@ def srf_host_answer(pkt, pipe, pid, host_addr, gen):
     return None
 
 
+class Kscan:
+    """The key-scan block `kscan` at 0xB0800000 (docs/hardware.md, "The kscan controller") in its DMA mode, as far as
+    fw 1.13's driver and firmware/src/kscan.rs use it, with scripted key changes (--kscan). Each change is one event
+    byte, row << 5 | kscan column, written by "DMA" into the current buffer (+0x1018 + 8 i: SRAM offset, +0x101C + 8 i:
+    length; +0x1038 = buffers - 1); a full buffer sets DMA status bit i (+0x1010, write 1 to clear) and the next
+    buffer follows; a partly filled one sets bit 4 after --kscan-timeout us, with the position in +0x1014 (bytes << 16
+    | buffer). Hypotheses, as fw 1.13's driver reads them: an event toggles the key; +0x18 bit 16 (enable) makes the
+    block raise +0x1C bit 16 (cleared by writing it to +0x20) at its next scan, with the current key levels in the row
+    words +0x3C + 4 row (bit = kscan column). Every new status bit sets interrupt 45 pending in the CLIC. Times are the
+    emulator's microseconds (the engine timer), from the block's first enable (+0x28 bit 0 and +0x1004 bit 0)."""
+
+    BASE, SIZE, IRQ = 0xB0800000, 0x2000, 45
+    # Key-index column -> kscan column: fw 1.13's table at 0x2000C204 maps kscan columns 8-15 to key-index columns
+    # 15, 14, 13, 12, 8, 9, 10, 11 (docs/layout.md); this is its inverse.
+    KCOL = list(range(8)) + [12, 13, 14, 15, 11, 10, 9, 8]
+
+    def __init__(self, uc, script, timeout_us):
+        self.uc = uc
+        self.script = sorted(script)
+        self.timeout_us = timeout_us
+        self.down = set()
+        self.status = self.state = 0
+        self.buf = self.pos = 0
+        self.t0 = self.timeout_at = None
+        self.r18 = self.r28 = self.r1004 = 0
+        self.log = []
+        self.delivered = self.missed = self.wakes = 0
+
+    @staticmethod
+    def parse(spec):
+        """`T:+K` / `T:-K`, comma-separated: key index K (row * 16 + column) pressed or released at T us."""
+        out = []
+        for item in spec.split(","):
+            t, k = item.split(":")
+            out.append((int(t), int(k[1:], 0), k[0] == "+"))
+        return out
+
+    def reg(self, off):
+        return struct.unpack("<I", self.uc.mem_read(self.BASE + off, 4))[0]
+
+    def enabled(self):
+        return self.r28 & 1 and self.r1004 & 1
+
+    def irq(self):
+        self.uc.mem_write(CLIC_INT + 4 * self.IRQ, b"\1")
+
+    def rows(self):
+        words = [0] * 12
+        for k in self.down:
+            words[k // 16] |= 1 << self.KCOL[k % 16]
+        return words
+
+    def on_write(self, off, value, now):
+        """Before the CPU's write lands; the registers the model owns are restored in on_read."""
+        if off == 0x18:
+            self.r18 = value
+        elif off == 0x28:
+            self.r28 = value
+        elif off == 0x1004:
+            if value & 1 and not self.r1004 & 1:
+                self.buf = self.pos = 0
+                self.timeout_at = None
+            self.r1004 = value
+        elif off == 0x1010:
+            self.status &= ~value
+        elif off == 0x20:
+            self.state &= ~value
+        if self.t0 is None and self.enabled():
+            self.t0 = now
+            self.log.append(f"kscan: enabled at {now} us")
+
+    def on_read(self, off):
+        value = None
+        if off == 0x1010:
+            value = self.status
+        elif off == 0x1014:
+            value = self.pos << 16 | self.buf
+        elif off == 0x1C:
+            value = self.state
+        elif 0x3C <= off < 0x3C + 4 * 12:
+            value = self.rows()[(off - 0x3C) // 4]
+        if value is not None:
+            self.uc.mem_write(self.BASE + off, struct.pack("<I", value))
+
+    def next_due(self):
+        """The next model time (us) at which step() has something to do, or None."""
+        due = []
+        if self.t0 is not None and self.script:
+            due.append(self.t0 + self.script[0][0])
+        if self.timeout_at is not None:
+            due.append(self.timeout_at)
+        return min(due) if due else None
+
+    def step(self, now):
+        if self.r18 & 0x10000 and self.enabled() and not self.state & 0x10000:
+            self.state |= 0x10000
+            self.irq()
+        while self.t0 is not None and self.script and self.t0 + self.script[0][0] <= now:
+            t, k, down = self.script.pop(0)
+            if down == (k in self.down):
+                sys.exit(f"--kscan: key {k} is already {'down' if down else 'up'} at {t} us")
+            (self.down.add if down else self.down.discard)(k)
+            what = f"kscan: {now - self.t0} us: key {k} {'down' if down else 'up'}"
+            if not self.enabled():
+                self.missed += 1
+                self.log.append(f"{what}, block off: no event")
+                continue
+            byte = (k // 16) << 5 | self.KCOL[k % 16]
+            self.log.append(f"{what}, event byte {byte:#04x} into buffer {self.buf} at {self.pos}")
+            self.event(byte, now)
+        if self.timeout_at is not None and self.timeout_at <= now:
+            self.timeout_at = None
+            if self.pos:
+                self.status |= 0x10
+                self.irq()
+
+    def event(self, byte, now):
+        n = (self.reg(0x1038) & 3) + 1
+        addr = 0x20000000 | self.reg(0x1018 + 8 * self.buf) & 0x0FFFFFFF
+        size = self.reg(0x101C + 8 * self.buf) or 0x20
+        self.uc.mem_write(addr + self.pos, bytes([byte]))
+        self.delivered += 1
+        self.pos += 1
+        if self.pos >= size:
+            self.status |= 1 << self.buf
+            self.buf, self.pos = (self.buf + 1) % n, 0
+            self.timeout_at = None
+            self.irq()
+        else:
+            self.timeout_at = now + self.timeout_us
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("flash", help="flash dump (the dongle's 256 KiB or the keyboard's 1 MiB)")
@@ -288,6 +420,16 @@ def main():
     ap.add_argument("--log", action="store_true",
                     help="our images: print the text in the console's log ring (SRAM 0x20000000, as "
                          "tools/emu-firmware.py --log) at the end")
+    ap.add_argument("--kscan", metavar="T:+K,T:-K,...",
+                    help="model the key-scan block kscan (class Kscan) with these key changes: key index K (row * 16 + "
+                         "column; decimal or 0x) pressed (+) or released (-) T us (engine timer) after the block's "
+                         "first enable; '' for the model without key changes. Also runs the us timer 0xB0101014 on "
+                         "the engine timer and lets M3's idle sleep wake on interrupt 45")
+    ap.add_argument("--kscan-timeout", type=int, default=100, metavar="US",
+                    help="--kscan: us after an event until a partly filled DMA buffer is reported (status bit 4; "
+                         "default 100, a guess: the silicon's value is not known)")
+    ap.add_argument("--dump", action="append", default=[], metavar="ADDR:LEN",
+                    help="print LEN bytes of memory at ADDR (hex) at the end (repeatable)")
     args = ap.parse_args()
     engine_scale = args.srf_time_scale if args.srf_time_scale is not None else args.time_scale
 
@@ -324,6 +466,8 @@ def main():
         a, v = (int(x, 0) for x in item.split("="))
         uc.mem_write(a, struct.pack("<I", v))
     spi = Flash(uc, flash, bytes.fromhex(args.jedec))
+    kscan = Kscan(uc, Kscan.parse(args.kscan) if args.kscan else [], args.kscan_timeout) if args.kscan is not None \
+        else None
 
     traced = (lambda a: True) if not args.trace else (lambda a: any(lo <= a < hi for lo, hi in args.trace))
     read_seq = {int(a, 16): [int(n), int(v, 16), 0] for a, n, v in (x.split(":") for x in args.read_seq)}
@@ -377,6 +521,8 @@ def main():
                               f"{value:#010x} ({size})")
             return
         writes[addr & ~0xFFF] += 1
+        if kscan is not None and Kscan.BASE <= addr < Kscan.BASE + Kscan.SIZE:
+            kscan.on_write(addr - Kscan.BASE, value, srf_time())
         if srf is not None and addr == 0xA0200008:
             # 2 = transmit, 1 = receive; anything else (0xC) stops the engine. The buffer and the DMA registers may
             # be written after the start, so the packet is read when the interrupt is due.
@@ -416,6 +562,17 @@ def main():
             return
         if srf is not None and addr & ~3 == 0xA0200014:
             uc.mem_write(0xA0200014, bytes(4))
+            return
+        if kscan is not None and (Kscan.BASE <= addr < Kscan.BASE + Kscan.SIZE or addr & ~3 == 0xB0101014):
+            st["idle"] = 0
+            if addr & ~3 == 0xB0101014:
+                uc.mem_write(0xB0101014, struct.pack("<I", srf_now()))
+            else:
+                kscan.on_read((addr & ~3) - Kscan.BASE)
+            if args.reads and traced(addr):
+                v = int.from_bytes(uc.mem_read(addr, size), "little")
+                events.append(f"{st['insns']:>10}  pc {uc.reg_read(UC_RISCV_REG_PC):#010x}  R {addr:#010x} -> "
+                              f"{v:#010x} ({size})")
             return
         if addr & ~3 in read_seq:
             n, value, count = read_seq[addr & ~3]
@@ -860,6 +1017,8 @@ def main():
             srf_interrupt() if srf["role"] == "host" else srf_device_done()
         if srf is not None:
             srf_timer()
+        if kscan is not None:
+            kscan.step(srf_time())
         if st["insns"] > args.max_insns or st["idle"] > args.idle_blocks:
             uc.emu_stop()
         elif uc.reg_read(UC_RISCV_REG_MSTATUS) & 8:
@@ -935,21 +1094,38 @@ def main():
     def wfi_sleep():
         """A `wfi` with interrupts globally off and the machine timer the only enabled interrupt, not yet pending (M3's
         idle sleep, firmware/src/rt.rs `sleep_until`), lasts until mtime reaches mtimecmp: time jumps there (mtime, and
-        the instruction count with the engine timer; mcycle stops, as a clock-gated core's would). Any other `wfi`
-        continues at once (the model cannot tell when another interrupt would come). Returns the instructions skipped."""
+        the instruction count with the engine timer; mcycle stops, as a clock-gated core's would). With --kscan,
+        interrupt 45 may be enabled too: the model then runs through the sleep (key changes, DMA timeouts) and the sleep
+        ends early when it raises the interrupt. Any other `wfi` continues at once (the model cannot tell when another
+        interrupt would come). Returns the instructions skipped."""
         if uc.reg_read(UC_RISCV_REG_MSTATUS) & 8:
             return 0
         table = uc.mem_read(CLIC_INT, 4 * CLIC_COUNT)
-        if [n for n in range(CLIC_COUNT) if table[4 * n + 1] & 1] != [7] or table[4 * 7] & 1:
+        enabled = [n for n in range(CLIC_COUNT) if table[4 * n + 1] & 1]
+        if enabled not in ([7], [7, Kscan.IRQ] if kscan is not None else [7]) or any(table[4 * n] & 1 for n in enabled):
             return 0
         mt = struct.unpack("<Q", uc.mem_read(MTIME, 8))[0]
         due = struct.unpack("<Q", uc.mem_read(MTIMECMP, 8))[0]
         if due <= mt:
             return 0
-        skip = max(min(-(-(due - mt) // args.time_scale), args.max_insns + 1 - st["insns"]), 0)
-        st["insns"] += skip
-        uc.mem_write(MTIME, struct.pack("<Q", mt + skip * args.time_scale))
-        return skip
+        start = st["insns"]
+        end = min(start + -(-(due - mt) // args.time_scale), args.max_insns + 1)
+        if Kscan.IRQ in enabled:
+            if kscan.r18 & 0x10000 and kscan.enabled() and not kscan.state & 0x10000:
+                return 0
+            while (at := kscan.next_due()) is not None:
+                n = max(int(-(-(at - srf_time()) // engine_scale)), 1)
+                if st["insns"] + n >= end:
+                    break
+                st["insns"] += n
+                kscan.step(srf_time())
+                if uc.mem_read(CLIC_INT + 4 * Kscan.IRQ, 1)[0] & 1:
+                    kscan.wakes += 1
+                    end = st["insns"]
+                    break
+        st["insns"] = max(end, st["insns"])
+        uc.mem_write(MTIME, struct.pack("<Q", mt + (st["insns"] - start) * args.time_scale))
+        return st["insns"] - start
 
     pc = entry
     wfi = slept = 0
@@ -981,6 +1157,15 @@ def main():
         if wfi <= 3:
             events.append(f"{st['insns']:>10}  pc {pc - 4:#010x}  wfi" + (f", slept {skip} instructions" if skip else ""))
     print("interrupts taken:", dict(taken), f"wfi {wfi} (sleeping until mtimecmp: {slept} instructions)")
+    if kscan is not None:
+        for line in kscan.log:
+            print(line)
+        print(f"kscan: {kscan.delivered} events delivered, {kscan.missed} key changes while the block was off, "
+              f"{len(kscan.script)} not reached; {kscan.wakes} idle sleeps ended by interrupt 45; keys down at the "
+              f"end {sorted(kscan.down)}")
+    for spec in args.dump:
+        a, n = (int(v, 16) for v in spec.split(":"))
+        print(f"dump {a:#010x}: {bytes(uc.mem_read(a, n)).hex(' ')}")
     if srf is not None and srf["role"] == "device":
         print("srf device:", dict(srf["stats"]), f"phase {srf['phase']}")
         lat = srf["key_latency"]
