@@ -1,9 +1,70 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-15, after 12:00 (**battery run A (`power off`) is running since 11:47:55 with the cable out —
-do not reset or flash the keyboard; when the user replugs, read `battery history` at once** (item 6, Next 2); offline
-meanwhile: `tools/battery-report.py`, M3 0.11 (quick scan, built, not flashed), the vendor's `kscan` controller
-decoded statically; before that, after 11:42: **M3 0.10 runs on the keyboard** (11:32, `6dff489e…6140`): the battery reading
+Last updated 2026-11-15, about 12:15. **Start with [Start here](#start-here-2026-11-15-midday)**: battery run A is running on
+the keyboard (cable out since about 11:48) and must not be disturbed. The underlying evidence is in
+[analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in [safety.md](safety.md).
+
+## Start here (2026-11-15 midday)
+
+### Where the keyboard and dongle are
+
+- **Keyboard: M3 0.10 in bank A** (`0x2000`–`0x2F000`, SHA-256
+  `6dff489eaac5d23c7cfa47d6b7f717f491c5c4075af56bf0ab93e454e0446140`, flashed 11:32, log
+  `work/xloader/20261115-113159-write.txt`; copy in `work/fwbuild/m3-0.10/`). Radio (vendor dongle) is the key
+  output; idle sleep; battery history in RAM. Bank B: vendor 1.13. RMK's storage `0x70000`–`0x78000` untouched. Ways
+  back: [below](#where-the-keyboard-is-now-since-2026-11-15-1052) (unchanged).
+- **Battery run A (`power off`) is running**: started 11:47:55 with `power off`, `battery history clear`, `battery`
+  (4475 mV with the cable in, charging); the user then pulled the cable (power switch on). `power off` is RAM only:
+  **any reset (power switch off, a flash, `reboot`, `loader`) ends the run and clears the history.**
+- **Dongle:** unchanged vendor firmware `0x0102`, in the PC.
+
+### Plan, in order
+
+1. **End of run A** (when the user replugs after 3–4 h or more; read-only, no approval needed beyond the user's
+   go): at once `tools/c87-console.py "battery history" battery power radio` (the console log lands in
+   `work/console/`), then `tools/battery-report.py work/console/<file>.txt` (only entries with pin 2 = 0 count; see
+   [tools/README.md](../tools/README.md)). Record mV/h, the voltage range, the hours and the user's rough usage in
+   [analysis-log.md](analysis-log.md).
+2. **Run B (`power auto`)**, with approval: charge until full (the charger shows `pins 10` in `battery`: pin 25 low),
+   ideally to about the start of run A (4124 mV on battery after a full charge), then
+   `tools/c87-console.py "power auto" "battery history clear" battery`, cable out for about the same time and similar
+   use, replug, read and analyse as in 1. Compare both runs with `tools/battery-report.py A.txt B.txt --from-mv X
+   --to-mv Y` over a common voltage range (the Li-ion curve is not linear). Expected wfi share in B: about 65 %.
+3. **Then flash M3 0.11** (quick scan; image `work/fwbuild/m3-0.11/ctrl87-m3-abin.bin`, SHA-256
+   `3260c441b14200ce7c12d023613c95fb340386a6a2bcf292113811de93769907`; rebuild-check first), with approval and the
+   cable secured. Key test as in [analysis-log.md](analysis-log.md) "M3 0.11" (fast typing, rollover, held keys in
+   columns 0/7/15, Fn layer, modifiers; `scan` shows quick ≈ scans when idle), then cable out a few minutes:
+   expected about 85–88 % in `wfi` (emulator 85.8 %). Optionally a run C with 0.11 + `power auto`.
+4. **Hardware key scan (`kscan`), offline work in progress** (plan in
+   [The kscan step](#the-kscan-step-offline-from-2026-11-15)): the vendor's scan block is decoded statically
+   ([hardware.md](hardware.md#the-kscan-controller-fw-113-static-2026-11-15)); with it a key event (interrupt 45)
+   can end `wfi`, so the 1 ms scan wake-ups go and the loop sleeps until the radio needs it.
+5. Smaller open items: the polling-loop rate drop (0.9: 31 530 passes/s, 0.10: 27 660; check with `info` several
+   times under equal conditions, `power off`/`auto`, radio on/off); whether failed radio events stay low; a distance
+   test with the cable out; the battery scale against a voltmeter (optional); the RMK checks and M4 next steps
+   (item 7 below).
+
+### The kscan step (offline, from 2026-11-15)
+
+Rules: nothing may be flashed before runs A and B are done; builds overwrite `work/fwbuild/ctrl87-m3-abin.bin`, so
+keep the 0.10 and 0.11 copies in `work/fwbuild/m3-0.10/` and `m3-0.11/`.
+1. **Emulator model** of the block in `tools/emu-firmware.py` (and `emu-vendor.py` if needed): the registers fw 1.13
+   writes, the DMA buffers and `+0x1010`/`+0x1014`, interrupt 45 pending in the CLIC, and scripted key events; check
+   it against the vendor's own driver where possible (fw 1.13 in `emu-vendor.py` must get its events through it).
+2. **Driver** `firmware/src/kscan.rs`: the vendor's init (pinmux, clock ID `0x17`, register values), DMA buffers in
+   SRAM, events read from the polling loop (no interrupt handler), our debounce (press at once, release after 7 ms),
+   and the line state words for a resync.
+3. **M3:** a RAM-only switch (`scan hw|gpio`, default `gpio` until it is proven on silicon); in `hw` mode the idle
+   sleep enables interrupt 45 in the CLIC next to the machine timer and no longer wakes for the 1 ms scan. The Esc
+   check at start-up stays on GPIO. RMK unchanged.
+4. **Silicon tests later** (with approval): register read-back, events for single keys in all columns, rollover,
+   held keys, interrupt 45 ending `wfi`, the share in `wfi`, the radio unaffected, then a battery run.
+5. Open questions to settle on silicon: the timing fields `+0x08`–`+0x14`, `+0x38`, `+0x18`; which lines the block
+   drives; toggle vs level events; the block's current at 20 µs vs a slower period.
+
+### Earlier status lines (newest first)
+
+After 11:42: **M3 0.10 runs on the keyboard** (11:32, `6dff489e…6140`): the battery reading
 works on silicon (130 µs, Vref 1796 mV, 0 failed, radio unaffected); **cable-out test 11:37–11:42: on battery 4124 mV
 (full cells, steady ±1 mV), with USB in input 8 reads a power-path node** (about 4.65 V full, 4.45 V charging); pins
 2 = USB power, 25 low = full, observed; 65 % in `wfi` on battery; loop 27 660 passes/s (cause of the drop from 31 530
@@ -40,10 +101,7 @@ dongle from SRAM** through the loader, without a flash write; **probe 0.3 reprod
 equal write for write in the emulator, **and ran it on the dongle's silicon without a timeout**; **the SmartRF link
 layer decoded** and the keyboard's fw 1.13 kept a connection with a modelled dongle in the emulator; **the keyboard
 ran vendor 1.13 (bank B) from 13:14 to 15:29, its connect requests were received on air, and it connected to probe 0.6
-acting as the dongle**). This is a
-snapshot for picking the work up
-again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
-[safety.md](safety.md).
+acting as the dongle**.
 
 ## Goal of this phase
 
