@@ -1,0 +1,324 @@
+//! Battery voltage (`battery`): readings through the SoC's SAR ADC the way fw 1.13 takes them (`ctrl87_fw::battery`),
+//! and a history in RAM, so that the drain can be followed with the cable out (no console then) and read back after the
+//! replug. RAM survives as long as the battery keeps the SoC running; a reset clears the history.
+//!
+//! - The ADC is set up at the first reading (the vendor's init and self-calibration, about a millisecond) and stays on,
+//!   as in the vendor firmware while it is awake.
+//! - The history: an entry every `PERIOD_S` (the first at the first pass of the polling loop), the mean of `READINGS`
+//!   readings, with the time since start-up, the power mode, the share of time in `wfi` since the entry before, the USB
+//!   state, the key output and the two charger pins. The last `ENTRIES` entries are kept (about 17 hours).
+//! - Readings never run while the radio is busy or due within `RADIO_GUARD_US` (`srf::Device::next_deadline`); a due
+//!   entry waits for the next pass that is clear of the radio.
+
+use core::cell::RefCell;
+use core::fmt::Write;
+use core::sync::atomic::Ordering;
+
+use critical_section::Mutex;
+use ctrl87_fw::battery::{self, Adc, Error, Reading};
+use ctrl87_fw::console::{self, Line};
+use ctrl87_fw::{outln, radio, rt};
+use embassy_futures::yield_now;
+
+use crate::{RADIO_ON, RADIO_OUTPUT, SUSPENDED, USB_RESET, power, with_link};
+
+/// Seconds between history entries.
+const PERIOD_S: u64 = 60;
+/// Readings averaged per entry (each three conversions).
+const READINGS: u32 = 4;
+/// History depth: 1024 entries of 12 bytes, about 17 hours at one a minute.
+const ENTRIES: usize = 1024;
+/// Read only when the radio's next deadline is at least this far away (µs). One reading takes well under 1 ms; the
+/// first one (with the set-up and the calibration) a few.
+const RADIO_GUARD_US: i32 = 5000;
+/// `battery` waits at most this long for the radio to be clear (ms), then reads anyway.
+const WAIT_MS: u64 = 1000;
+
+const MODES: [&str; 3] = ["off", "auto", "test"];
+const USB_STATES: [&str; 3] = ["none", "active", "suspended"];
+
+#[derive(Clone, Copy)]
+struct Entry {
+    /// Seconds since start-up (the first pass of the polling loop).
+    t: u32,
+    /// Mean of the readings that succeeded (0 if none did).
+    mv: u16,
+    /// Tenths of a percent of the time since the entry before spent in `wfi` (`power.rs`).
+    wfi: u16,
+    /// Bits 1:0 power mode (`MODES`), bits 3:2 USB state (`USB_STATES`), `F_RADIO`, `F_PIN_POWER`, `F_PIN_FULL`.
+    flags: u8,
+    /// Readings that succeeded, of `READINGS`.
+    ok: u8,
+}
+
+const F_RADIO: u8 = 0x10;
+const F_PIN_POWER: u8 = 0x20;
+const F_PIN_FULL: u8 = 0x40;
+
+/// All zero, so the ring lands in `.bss` and not in the image.
+static RING: Mutex<RefCell<[Entry; ENTRIES]>> =
+    Mutex::new(RefCell::new([Entry { t: 0, mv: 0, wfi: 0, flags: 0, ok: 0 }; ENTRIES]));
+
+struct State {
+    adc: Option<Adc>,
+    /// `mtime` of the first pass.
+    start: Option<u64>,
+    /// `mtime` at which the next entry is due (0: at once).
+    next_due: u64,
+    /// Entries recorded since start-up or the last `battery history clear`; the ring keeps the last `ENTRIES`.
+    count: u32,
+    /// `mtime` and the ticks slept in `wfi` at the entry before.
+    prev: Option<(u64, u64)>,
+    /// Passes that found an entry due but the radio busy.
+    deferred: u32,
+    /// Duration of the last and the slowest reading (µs).
+    last_us: u32,
+    max_us: u32,
+    failed: u32,
+    last_error: Option<Error>,
+    /// The last entry had no successful reading (failures are logged once per change).
+    failing: bool,
+}
+
+static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
+    adc: None,
+    start: None,
+    next_due: 0,
+    count: 0,
+    prev: None,
+    deferred: 0,
+    last_us: 0,
+    max_us: 0,
+    failed: 0,
+    last_error: None,
+    failing: false,
+}));
+
+fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    critical_section::with(|cs| f(&mut STATE.borrow_ref_mut(cs)))
+}
+
+/// The radio is off, has nothing timed, or its next deadline is at least `RADIO_GUARD_US` away.
+fn radio_clear() -> bool {
+    !RADIO_ON.load(Ordering::Relaxed)
+        || with_link(|l| {
+            l.device.next_deadline().is_none_or(|t| t.wrapping_sub(radio::timer()) as i32 >= RADIO_GUARD_US)
+        })
+}
+
+fn usb_state() -> u8 {
+    if !USB_RESET.load(Ordering::Relaxed) {
+        0
+    } else if SUSPENDED.load(Ordering::Relaxed) {
+        2
+    } else {
+        1
+    }
+}
+
+impl State {
+    /// The ADC, set up (with the charger pins) on first use.
+    fn adc(&mut self) -> Adc {
+        *self.adc.get_or_insert_with(|| {
+            battery::charge_pins_init();
+            battery::init()
+        })
+    }
+
+    fn read(&mut self, adc: &Adc) -> Result<Reading, Error> {
+        let r = adc.read();
+        match r {
+            Ok(r) => {
+                self.last_us = r.us;
+                self.max_us = self.max_us.max(r.us);
+            }
+            Err(e) => {
+                self.failed = self.failed.wrapping_add(1);
+                self.last_error = Some(e);
+            }
+        }
+        r
+    }
+}
+
+/// Called on every pass of the polling loop, after the other tasks: record a history entry when one is due and the
+/// radio is clear.
+pub fn poll() {
+    let now = rt::mtime();
+    let due = with_state(|s| {
+        s.start.get_or_insert(now);
+        now >= s.next_due
+    });
+    if !due {
+        return;
+    }
+    if !radio_clear() {
+        with_state(|s| s.deferred = s.deferred.wrapping_add(1));
+        return;
+    }
+    let (mode, slept) = power::snapshot();
+    let mut flags = mode | usb_state() << 2;
+    if RADIO_OUTPUT.load(Ordering::Relaxed) {
+        flags |= F_RADIO;
+    }
+    let mut log = None;
+    with_state(|s| {
+        let first = s.count == 0;
+        let adc = s.adc();
+        let (mut sum, mut ok) = (0, 0);
+        for _ in 0..READINGS {
+            if let Ok(r) = s.read(&adc) {
+                sum += r.mv;
+                ok += 1;
+            }
+        }
+        let (power_pin, full_pin) = battery::charge_pins();
+        flags |= if power_pin { F_PIN_POWER } else { 0 } | if full_pin { F_PIN_FULL } else { 0 };
+        let start = s.start.unwrap_or(now);
+        let (t0, slept0) = s.prev.unwrap_or((start, slept));
+        let wfi = ((slept - slept0) * 1000 / (now - t0).max(1)) as u16;
+        let mv = if ok > 0 { sum / ok } else { 0 };
+        let entry = Entry { t: ((now - start) / rt::mtime_hz() as u64) as u32, mv: mv as u16, wfi, flags, ok: ok as u8 };
+        critical_section::with(|cs| RING.borrow_ref_mut(cs)[s.count as usize % ENTRIES] = entry);
+        s.count = s.count.wrapping_add(1);
+        s.prev = Some((now, slept));
+        let period = PERIOD_S * rt::mtime_hz() as u64;
+        s.next_due = if s.next_due == 0 || s.next_due + period <= now { now + period } else { s.next_due + period };
+        let mut l = Line::new();
+        if first {
+            let _ = write!(l, "battery: {mv} mV ({ok} of {READINGS} readings), history started; ");
+            write_adc(&mut l, &adc);
+            let _ = write!(l, "; one reading {} us", s.last_us);
+            log = Some(l);
+        } else if (ok == 0) != s.failing {
+            let _ = match s.last_error {
+                Some(e) if ok == 0 => write!(l, "battery: readings failed ({e:?})"),
+                _ => write!(l, "battery: readings work again, {mv} mV"),
+            };
+            log = Some(l);
+        }
+        s.failing = ok == 0;
+    });
+    if let Some(l) = log {
+        console::log_line(&l);
+    }
+}
+
+/// Reference, trim, calibration and set-up time.
+fn write_adc(l: &mut Line, adc: &Adc) {
+    let _ = match adc.trim {
+        Some(t) => write!(l, "vref {} mV (eFuse trim {t:+})", adc.vref_mv),
+        None => write!(l, "vref {} mV (eFuse read failed: trim 0)", adc.vref_mv),
+    };
+    let _ = match adc.calibration {
+        Ok(c) => write!(
+            l,
+            ", calibration gain {}/2048 offset {} (means {} and {}, expected {} and {})",
+            c.gain, c.offset, c.a, c.b, c.hi, c.lo
+        ),
+        Err(e) => write!(l, ", calibration failed ({e:?}): +0x0C left as it was"),
+    };
+    let _ = write!(l, ", set-up {} us", adc.init_us);
+}
+
+/// `battery`: one reading now, the ADC's state, the charger pins and the history's state.
+async fn reading() {
+    let until = rt::mtime() + WAIT_MS * rt::mtime_hz() as u64 / 1000;
+    while !radio_clear() && rt::mtime() < until {
+        yield_now().await;
+    }
+    let clear = radio_clear();
+    let (adc, r, (power_pin, full_pin)) = with_state(|s| {
+        let adc = s.adc();
+        let r = s.read(&adc);
+        (adc, r, battery::charge_pins())
+    });
+    let mut l = Line::new();
+    let _ = match r {
+        Ok(r) => write!(
+            l,
+            "battery: {} mV, {} % (vendor table, this reading alone); codes {:#06x} {:#06x} {:#06x} (the first is \
+             dropped); {} us",
+            r.mv,
+            battery::percent(r.mv),
+            r.samples[0],
+            r.samples[1],
+            r.samples[2],
+            r.us
+        ),
+        Err(e) => write!(l, "battery: reading failed ({e:?})"),
+    };
+    if !clear {
+        let _ = write!(l, " (the radio was busy for {WAIT_MS} ms; read anyway)");
+    }
+    console::out_line(&l).await;
+    let mut l = Line::new();
+    let _ = write!(l, "adc: ");
+    write_adc(&mut l, &adc);
+    console::out_line(&l).await;
+    outln!(
+        "pins: 2 = {} (high: USB/charger power), 25 = {} (low: charge full); meanings inferred from fw 1.13",
+        power_pin as u8,
+        full_pin as u8
+    );
+    let s = with_state(|s| (s.count, s.next_due, s.deferred, s.last_us, s.max_us, s.failed, s.last_error));
+    let (count, next_due, deferred, last, max, failed, last_error) = s;
+    let next = next_due.saturating_sub(rt::mtime()) / rt::mtime_hz() as u64;
+    let mut l = Line::new();
+    let _ = write!(
+        l,
+        "history: {count} entries (every {PERIOD_S} s, the last {ENTRIES} kept), next in {next} s; deferred for the \
+         radio {deferred} times; one reading last {} us, max {} us; failed readings {failed}",
+        last,
+        max
+    );
+    if let Some(e) = last_error {
+        let _ = write!(l, " (last: {e:?})");
+    }
+    console::out_line(&l).await;
+}
+
+/// `battery history`: one line per entry, oldest first.
+async fn history() {
+    let count = with_state(|s| s.count);
+    let first = count.saturating_sub(ENTRIES as u32);
+    outln!(
+        "battery history: {} entries, oldest first; t = s since start-up, wfi = time in wfi since the entry before, \
+         pins 2/25, ok = readings of {READINGS}",
+        count - first
+    );
+    for i in first..count {
+        let e = critical_section::with(|cs| RING.borrow_ref(cs)[i as usize % ENTRIES]);
+        outln!(
+            "{i:5} {:6} s {:5} mV  wfi {:3}.{} %  {:4}  usb {:9}  out {:5}  pins {}{}  ok {}",
+            e.t,
+            e.mv,
+            e.wfi / 10,
+            e.wfi % 10,
+            MODES[(e.flags & 3).min(2) as usize],
+            USB_STATES[(e.flags >> 2 & 3).min(2) as usize],
+            if e.flags & F_RADIO != 0 { "radio" } else { "usb" },
+            (e.flags & F_PIN_POWER != 0) as u8,
+            (e.flags & F_PIN_FULL != 0) as u8,
+            e.ok
+        );
+    }
+    outln!("battery history: end");
+}
+
+/// `battery [history [clear]]`.
+pub async fn command(args: &str) {
+    let mut words = args.split_ascii_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (None, _, _) => reading().await,
+        (Some("history"), None, _) => history().await,
+        (Some("history"), Some("clear"), None) => {
+            with_state(|s| {
+                s.count = 0;
+                s.prev = None;
+            });
+            outln!("battery history cleared");
+        }
+        _ => outln!("usage: battery [history [clear]]"),
+    }
+}

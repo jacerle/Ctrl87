@@ -664,7 +664,8 @@ tilt motor current.
 9. Register interrupt 52 (not needed for polling).
 10. **Reference trim from eFuse** (`0x3000B1FA`, one byte each at offsets `0x1E` and `0x1D`): a 6-bit sign-magnitude
     value, magnitude = ((byte `0x1D` & 7) << 2) | (byte `0x1E` >> 6), sign = byte `0x1D` bit 3. The reference is
-    **Vref = 1800 + trim** (mV, inference from the use below). A failed read gives trim 0.
+    **Vref = 1800 + trim** (mV, inference from the use below). A failed read gives trim 0. Our keyboard's eFuse (read by
+    our console, 2026-11-13) has `0x09`, `0x06` there: trim −4, Vref = 1796 mV (computed).
 11. **Self-calibration** (once per power-up; skipped with the log "sar cal failed, already caled" if the flag is set):
     two runs of 10 conversions on input 6 (slot `0x10F6`, slot time 40). Run A with SAR `+0x240` = `+0x23C` = 1 and
     `+0x244` = `+0x238` = 0; run B with the opposite. The expected codes are 24/25 and 1/25 of full scale:

@@ -1866,6 +1866,40 @@ Nothing was sent to the keyboard or the dongle. Details and a read recipe in
 - Next: a read-only `battery` console command in our firmware (Phase B), then logging the voltage with the cable out
   to compare `power off` with `power auto`.
 
+## 2026-11-15 (offline) – M3 0.10: battery voltage and a history in RAM
+
+Nothing was sent to the keyboard or the dongle; built and checked in the emulators only.
+
+- **`src/battery.rs`** (library): fw 1.13's battery reading as decoded
+  ([hardware.md](hardware.md#battery-voltage-adc-fw-113-static-2026-11-15)): clock ID `0x19` through the existing clock
+  helpers (`clock::sar_clock_on`: crystal, ÷2, gate with bit 30), the `0xB5000038`–`0x44` steps and the SAR/FIFO init
+  in the vendor's order, Vref = 1800 mV + the eFuse trim (`soc::efuse_read` of bytes `0x1D`/`0x1E`), the vendor's
+  self-calibration (integer arithmetic, rounded like the vendor's double), and the reading (three conversions of input
+  8, the first dropped, mV = (s1 + s2)·Vref >> 11). Every run is bounded (2 ms on `mtime`; `Timeout`, `Stuck`,
+  `Count`). Deviations: a calibration with the means out of order is not written (`Order`), and the reference switches
+  go back to 0 after a failed run. The vendor's percentage table is in `battery::percent` (its exact bands and slopes).
+  Pins 2 and 25 become GPIO inputs exactly as in fw 1.13's main init (`gpio_mode(2, 2)`, `gpio_mode(25, 3)`, via the
+  new `soc::gpio_mode_input`); its pad bit 15 and wake-up interrupt on pin 2 are left out.
+- **M3 0.10** (`src/bin/m3/battery.rs`): `battery` (one reading with codes, vendor %, time taken, reference, trim,
+  calibration, pins 2/25, history state) and `battery history [clear]`; the history takes an entry every 60 s from the
+  polling loop's first pass (mean of 4 readings; time since start-up, power mode, share of time in `wfi` since the entry
+  before, USB state, key output, pins), 1024 entries (17 h, 12 KiB in `.bss`). Readings wait for the radio: only when
+  `next_deadline` is at least 5 ms away. RMK is unchanged (SRAM is tight there; M3 only).
+- **The keyboard's eFuse** (bytes `0x1D` = `0x09`, `0x1E` = `0x06`, read by our console on 2026-11-13) gives trim −4, so
+  Vref = 1796 mV (computed; confirmed only in the emulator, which uses those bytes).
+- **Emulator:** `tools/emu-firmware.py` now models the SAR ADC and its FIFO; `build-firmware.sh m3` requires the first
+  history entry to read 3919 mV with gain 2085 and offset −39 (calibration codes 3900/200, battery code 2230, a junk
+  first conversion and a tag in bits 15:12 that must be ignored). One reading cost about 384 emulated instructions
+  (16 µs at the emulator's 24 MHz `mtime`, about 2.4 µs of CPU at 160 MHz), the set-up with calibration about 2540; the
+  conversion time itself is unknown until the keyboard runs it (inference: about 100–150 µs for three). In
+  `emu-vendor.py` (SAR not modelled) the readings fail with `Stuck` and the radio link, sleep and SmartRF comparison
+  checks still pass. `build-firmware.sh rmk` passes unchanged.
+- `mcycle` in the emulator follows the host's clock (about 100 000 cycles between two reads three instructions apart),
+  so timeouts on `mcycle` (`soc::wait_until`) end at once there; the battery code times with `mtime`.
+- Image `0x2D000` bytes (bank A `0x2000`–`0x2F000`), SHA-256 `6dff489eaac5d23c7cfa47d6b7f717f491c5c4075af56bf0ab93e454e0446140`.
+- Next: on the keyboard (approval needed), `battery` with the cable in, then the drain with `power off` and `power auto`
+  ([handover.md](handover.md)).
+
 ## Open questions
 
 Highest priority first:

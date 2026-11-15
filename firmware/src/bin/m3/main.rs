@@ -11,11 +11,13 @@
 //!
 //! Everything runs in one polling loop without interrupts. A USB session lasts until the console asks for a reboot
 //! into the firmware or the ROM loader. With the radio as the key output and no active USB host (on battery), the loop
-//! sleeps in `wfi` between its passes until the next matrix scan or the radio's next deadline (`power.rs`).
+//! sleeps in `wfi` between its passes until the next matrix scan or the radio's next deadline (`power.rs`). The
+//! battery voltage is recorded once a minute into a history in RAM (`battery.rs`).
 
 #![no_std]
 #![no_main]
 
+mod battery;
 mod keyboard;
 mod power;
 
@@ -43,7 +45,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.9";
+const VERSION: &str = "M3 0.10";
 
 /// One driver state per USB session: the first one, and a full-speed one if the host turns out to be full speed only.
 static OTG_STATES: [StateStorage<USB_ENDPOINTS>; 2] = [StateStorage::new(), StateStorage::new()];
@@ -525,7 +527,8 @@ impl Handler for DeviceEvents {
     }
 }
 
-/// The M3 part of the console: HID, radio and power state in `info`, the `hid`, `nkro`, `radio` and `power` commands.
+/// The M3 part of the console: HID, radio and power state in `info`, the `hid`, `nkro`, `radio`, `power` and
+/// `battery` commands.
 struct M3;
 
 impl App for M3 {
@@ -548,6 +551,7 @@ impl App for M3 {
         match cmd {
             "radio" => radio_command(args).await,
             "power" => xip::cold(power::command(args)).await,
+            "battery" => xip::cold(battery::command(args)).await,
             _ => return self.command(cmd, args.split_ascii_whitespace().next()).await,
         }
         true
@@ -580,7 +584,10 @@ impl App for M3 {
   radio tune [on|off] tune to the next event's channel ahead of the event (default on; not stored)\r\n\
   power [auto|off] idle sleep in wfi between the polling loop's passes: auto (default) = when the radio is the key\r\n\
                    output and no USB host is active, off = never (not stored); without an argument: counters\r\n\
-  power test N     sleep for N seconds even with USB active (the console gets slower), then back to the mode\r\n"
+  power test N     sleep for N seconds even with USB active (the console gets slower), then back to the mode\r\n\
+  battery          one battery reading now (mV, codes, vendor %), ADC calibration, charger pins 2/25, history state\r\n\
+  battery history [clear] the battery history: one entry a minute since start-up (mean of 4 readings, power mode,\r\n\
+                   time in wfi, USB state, key output, pins), the last 1024 kept (17 h); clear empties it\r\n"
     }
 }
 
@@ -835,9 +842,11 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
         }
     };
 
-    // Last in each pass, after every task has run: the idle sleep, up to the next matrix scan at most.
+    // Last in each pass, after every task has run: a battery history entry when one is due and the radio is clear,
+    // then the idle sleep, up to the next matrix scan at most.
     let idle = async {
         loop {
+            battery::poll();
             power::idle(next_scan.get());
             yield_now().await;
         }

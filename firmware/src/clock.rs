@@ -26,6 +26,9 @@ struct Id {
 const ID_CPU: Id = Id { id: 0x00, offset: 0x0C, flags: 0x7B };
 const ID_7: Id = Id { id: 0x07, offset: 0x84, flags: 0x5F };
 
+/// The SAR ADC (docs/hardware.md, "Battery voltage ADC").
+const ID_SAR: Id = Id { id: 0x19, offset: 0xF4, flags: 0x3F };
+
 const F_SOURCE: u32 = 0x01;
 const F_DIV8: u32 = 0x02;
 const F_DIV16: u32 = 0x04;
@@ -112,6 +115,14 @@ fn select_source(c: Id, pll: bool) {
         modify(r, |v| v & !(1 << 28));
         modify(r, |v| v & !(1 << 29));
     }
+}
+
+/// The SAR ADC's clock as the vendor's battery code sets it (`0x1301AC96`): `0x30003842(0x19, 0)` (the crystal),
+/// `0x30003A4E(0x19, 2)` (÷2, so 12 MHz; inference) and `0x30003CCE(0x19, 1)`.
+pub fn sar_clock_on() {
+    select_source(ID_SAR, false);
+    set_divider_on_crystal(ID_SAR, 2);
+    soc::clock_on(soc::CLK_SAR);
 }
 
 // The routine that writes the regulator mode and sleeps until the PMU is done (vendor `0x100021E0`). Like the

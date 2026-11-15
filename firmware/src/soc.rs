@@ -66,6 +66,8 @@ pub const CLK_GPIO: Clock = Clock { offset: 0xAC, bit30: false, bit31: false };
 pub const CLK_USB: Clock = Clock { offset: 0xC4, bit30: false, bit31: true };
 /// Clock ID 0x12 (descriptor `0x200_CC12`), switched on by the vendor's pad set-up `0x13010A2C`.
 pub const CLK_PAD: Clock = Clock { offset: 0xCC, bit30: true, bit31: false };
+/// Clock ID 0x19, the SAR ADC (descriptor `0x3F0_F419`; `clock::sar_clock_on` also sets its source and divider).
+pub const CLK_SAR: Clock = Clock { offset: 0xF4, bit30: true, bit31: false };
 
 /// Gate a clock on, the way the vendor's `0x30003CCE(id, 1)` does: bit 28 or 29 by the source in bit 0, then bits 30
 /// and 31 from the clock's descriptor, one read-modify-write each.
@@ -132,6 +134,16 @@ pub fn gpio_make_output(pin: usize) {
 pub fn gpio_make_input(pin: usize) {
     let (port, bit) = gpio_port(pin);
     write(port + 0x10, bit);
+}
+
+/// A GPIO input like the vendor's `gpio_mode(pin, 2)` (no pull) or `gpio_mode(pin, 3)` (pull-up) (`0x13028B28`):
+/// pin function 3, for the pull-up pad bits 9:8 set (unlike `pad_config`, bit 3 is left as it is), then input.
+pub fn gpio_mode_input(pin: usize, pull_up: bool) {
+    pinmux(pin, 3);
+    if pull_up {
+        modify(PAD_BASE + 4 * pin, |v| v | 0x300);
+    }
+    gpio_make_input(pin);
 }
 
 pub fn gpio_set_level(pin: usize, high: bool) {

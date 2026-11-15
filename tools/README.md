@@ -175,6 +175,13 @@ flash must only read (no erase, no write) and log the same keymap CRC; a flash w
 keymap, followed by a half-programmed header) must be migrated, the new storage holding the record's keymap (its CRC);
 and a start on the migrated flash must read it back without writing. The logs are `work/fwbuild/emu-rmk*.txt`.
 
+The SAR ADC (`0xB0300000`) and its result FIFO (`0xA8000000`) are modelled too, as far as `firmware/src/battery.rs` uses
+them: a start queues the conversions at once, the battery input (8) reads `--sar-battery CODE` (default 2230) except
+the first conversion of each run (`0x800`, which the driver must drop), the calibration input (6) reads A or B of
+`--sar-cal A,B` (default 3900,200) by the switch `+0x240`, and with `+0x0C` bit 28 set the codes are corrected as
+(raw + offset) · gain / 2048 (our inference of the hardware). For M3, `build-firmware.sh` requires the first battery
+history entry to log 3919 mV with gain 2085 and offset −39 ([firmware/README.md](../firmware/README.md#battery-voltage-and-its-history-m3-010)).
+
 `--ram ADDR` runs a raw RAM image instead (the probe): it is stored at `ADDR` and entered at `ADDR - 0x10000000`, as the
 loader's stage 1 does, with the boot-mode register reading 3. `--allow-writes START-END,...` (hex, end exclusive) fails the
 run on any peripheral write outside the ranges, writes to the SPI flash controller included.

@@ -76,7 +76,9 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
   - the CPU switches to 160 MHz like the vendor (core voltage first). If the switch is refused (wrong chip ID in eFuse,
     or a clock already on the PLL), it stays at 24 MHz and USB runs at full speed;
   - (0.9) the key output: the radio if the vendor firmware's pairing record is there, else USB
-    ([below](#24-ghz-through-the-vendor-dongle-m3-08-09)); the radio's start (two calibrations) runs before USB connects.
+    ([below](#24-ghz-through-the-vendor-dongle-m3-08-09)); the radio's start (two calibrations) runs before USB connects;
+  - (0.10) at the polling loop's first pass: the battery ADC's set-up and calibration, pins 2 and 25 as GPIO inputs,
+    and the battery history's first entry ([below](#battery-voltage-and-its-history-m3-010)).
 
   The results are the first console lines. If Esc is held right after the matrix set-up (0.5 on), before the clock
   switch and the radio, the firmware reboots into the ROM USB loader instead, like QMK's "bootmagic lite": a way to
@@ -106,7 +108,8 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 - **Remote wake-up:** the configuration descriptor offers it. If the host enabled it and suspends the bus, a key press wakes
   the host (tested from S3 on Linux, 2026-11-13; the root hub's `power/wakeup` must be `enabled` too). The key reports
   written during the suspend are dropped at the host's bus reset.
-- **Battery:** the firmware does nothing about the battery itself. Up to the idle sleep (0.9, 2026-11-15) it busy-polled at
+- **Battery:** the firmware does not control charging. Since 0.10 it measures the battery voltage like fw 1.13 and keeps
+  a history in RAM ([below](#battery-voltage-and-its-history-m3-010)). Up to the idle sleep (0.9, 2026-11-15) it busy-polled at
   160 MHz; now, with the radio as the key output and no USB host active (cable out), the polling loop sleeps in `wfi`
   between its passes ([idle sleep](#24-ghz-through-the-vendor-dongle-m3-08-09)), but the CPU clock stays at 160 MHz and
   the radio on, so it still drains the battery faster than the vendor firmware (its current is not measured). Whether
@@ -243,6 +246,54 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
   pass after the event's time) stays within what the dongle accepts, and the data cache: images the bootloader starts
   probably run with it on, so `src/radio.rs` cleans and invalidates the DMA buffers' lines (untested on silicon).
 
+### Battery voltage and its history (M3 0.10)
+
+For measuring what the idle sleep saves: the battery voltage with the cable out, over hours, recorded by the firmware
+itself (no console without the cable). `src/battery.rs` (library) and `src/bin/m3/battery.rs`.
+
+- **The reading is fw 1.13's** ([docs/hardware.md](../docs/hardware.md#battery-voltage-adc-fw-113-static-2026-11-15)):
+  SAR ADC at `0xB0300000` with its FIFO at `0xA8000000`, clock ID `0x19` (crystal ÷2), the vendor's analog set-up at
+  `0xB5000038`–`0x44`, Vref = 1800 mV + the eFuse trim (bytes `0x1D`/`0x1E`; −4 on our keyboard, so 1796 mV), the
+  vendor's self-calibration (two runs of 10 conversions on input 6, gain and offset to `+0x0C`), then per reading three
+  conversions of input 8 with the first dropped: mV = (code 2 + code 3) · Vref >> 11. Only registers the vendor writes
+  for this are written; every wait ends after 2 ms at most (`Error::Timeout`). The set-up runs at the first reading and
+  the ADC stays on, as in fw 1.13 while it is awake. Deviation: a calibration whose two means are not in order is not
+  written (`Order`), and the switches go back to 0 also after a failed run.
+- **Charger pins**, set up at the first reading exactly as fw 1.13's main init does (`gpio_mode(2, 2)`: GPIO input
+  without pull; `gpio_mode(25, 3)`: GPIO input with pull-up; not its pad bit 15 or the wake-up interrupt on pin 2).
+  Pin 2 high = USB/charger power, pin 25 low = charge full (fw 1.13's use; the meanings are inferences).
+- **`battery`**: one reading now (mV, the vendor's percentage for it, the three FIFO words, the time it took), the
+  reference and trim, the calibration (gain/2048, offset, the two means and the expected 3931/164), the set-up time,
+  the two pins, and the history's state (entries, next entry, deferrals for the radio, last and slowest reading,
+  failed readings). The percentage is the vendor's table (`ctrl87_fw::battery::percent`, its bands and slopes as
+  decoded), applied here to one reading; fw 1.13 applies it to a trimmed mean of 10 or 15.
+- **History** (RAM only, cleared by any reset): one entry every 60 s, the first at the first pass of the polling loop,
+  each the mean of 4 readings, with the time since start-up, the power mode (`off`, `auto`, `test`), the share of the
+  time since the entry before spent in `wfi`, the USB state (`none` = no bus reset, `active`, `suspended`), the key
+  output (`radio`/`usb`), pins 2/25 and how many of the 4 readings worked. 1024 entries (12 bytes each, in `.bss`) =
+  about 17 hours; older ones are overwritten. `battery history` prints one line per entry, oldest first, ending with
+  `battery history: end`:
+  `   42   2520 s  3874 mV  wfi  64.8 %  auto  usb suspended  out radio  pins 01  ok 4`.
+  `battery history clear` empties it. The first entry and a change between working and failing readings are also
+  logged.
+- **The radio comes first:** an entry is only taken when the radio is off or its next deadline
+  (`srf::Device::next_deadline`) is at least 5 ms away; otherwise the next pass tries again (counted as deferrals).
+  `battery` waits up to 1 s for the same, then reads anyway.
+- **Cost:** in the emulator one reading is about 400 instructions (16 µs at its 24 MHz `mtime`; on the keyboard about
+  2.5 µs of CPU at 160 MHz) plus the conversion time, which only the keyboard can show: three conversions with slot time
+  400 at a 12 MHz ADC clock should take roughly 100–150 µs (inference). An entry is four readings, once a minute. The
+  set-up with the calibration is about 2500 emulated instructions plus 20 short conversions. `battery` prints the
+  measured times.
+- **Emulator check** (every `tools/build-firmware.sh m3` with the venv): `tools/emu-firmware.py` models the SAR ADC
+  and the FIFO (battery code 2230, calibration codes 3900/200, the first conversion of each run 0x800, the input
+  number in bits 15:12, correction (raw + offset) · gain / 2048 when `+0x0C` bit 28 is set). The first history entry
+  must log `3919 mV (4 of 4 readings)` with gain 2085, offset −39. In the radio test (`emu-vendor.py`, SAR not
+  modelled) the readings fail with `Stuck` and the radio checks must still pass; that run also shows the keyboard's
+  eFuse trim (−4, Vref 1796 mV).
+- **To check on the keyboard:** that the ADC answers at all (timeouts or `Stuck` would show at once), that the
+  calibration means come out near 3931 and 164, that the voltage is plausible (3.0–4.2 V; compare with a meter at the
+  battery if possible), and how long a reading takes.
+
 ### Console commands
 
 `tools/c87-console.py` finds the `ttyACM` device of `1209:0001`. Any serial terminal also works; the firmware echoes input.
@@ -259,6 +310,8 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
 | `log on/off` | key event log (default off) | no |
 | `hid on/off`, `nkro on/off` | M3 only: HID reports, NKRO bitmap vs. the 6-key boot report | no |
 | `power [auto\|off]`, `power test N` | M3 only (0.9, 2026-11-15): the idle sleep in `wfi` ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); `off` busy-polls as before, `test N` sleeps for N s even with USB active; without an argument the mode and counters | the sleep mode (RAM only) |
+| `battery` | M3 only (0.10): one battery reading through the SAR ADC with the vendor's percentage, the ADC's reference, trim and calibration, charger pins 2/25, the history's state ([above](#battery-voltage-and-its-history-m3-010)) | no (the ADC and pins 2/25 are set up at start-up by the history's first entry, as fw 1.13 does: clock ID `0x19`, `0xB5000038`–`0x44`, calibration in `0xB030000C`, pins 2/25 GPIO inputs) |
+| `battery history [clear]` | M3 only (0.10): the history, one entry a minute since start-up, oldest first; `clear` empties it | `clear`: the history (RAM) |
 | `radio [on\|off]`, `radio log`, `radio timer`, `radio delay [US]` | M3 only (0.7; `delay` 0.9; since 0.9 `on`/`off` switch the key output like Fn+4/Fn+5): the 2.4 GHz link through the vendor dongle ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); without an argument the output, the radio's state and counters | radio registers, radio clock, `0xB0700028`; reads the vendor's KV store; `delay` changes the event timing |
 | `keymap` | M4 only: the storage partition, a migration, flash operations at start-up and since, errors, the keymap's CRC | no |
 | `keymap reset` | M4 only: erase the storage partition (keymap and all Vial settings), then soft reset: the defaults | **yes** (flash) |

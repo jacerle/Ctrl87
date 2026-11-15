@@ -1,6 +1,8 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-15 11:00 (**the idle sleep runs on the keyboard** (10:52, `3aea5969…c723`): `power test 10`
+Last updated 2026-11-15, after 11:00 (**M3 0.10 built offline, not flashed: the battery voltage measured like fw 1.13,
+with a history in RAM** (`6dff489e…6140`): `battery`, `battery history` — item 6, Next 2; before that:
+**the idle sleep runs on the keyboard** (10:52, `3aea5969…c723`): `power test 10`
 and about 64 s with the cable out (`power auto`) worked; the machine timer wakes `wfi` with `MIE` = 0; about 65 % of
 the time in `wfi`, the rest is mostly the matrix scan's 240 µs of settle delays; 0 failed events, typing and media
 keys unchanged for the user; pulling the cable shows as a USB suspend — item 6; before that:
@@ -198,9 +200,28 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
       1501 events 0 failed, 539 reports, latency mean 125 µs max 746 µs; the user noticed no difference.
       **Next option:** most of the awake time is `matrix::scan`'s 16 × 15 µs settle busy-wait per 1 ms; sleeping
       through those waits (or a shorter settle, or the vendor's `kscan` hardware) would raise the time in `wfi`.
-   2. **Measuring the saving needs the battery work** (item 7, task 1): once the battery voltage ADC channel is
-      known, log the voltage with the cable out for a few hours with `power off` vs `power auto`. A USB-C power
-      meter measures only with the cable in (then the battery charges); with a full battery it gives a usable figure.
+   2. **Measure the saving: M3 0.10 is ready, offline** (`6dff489e…6140`; [analysis-log.md](analysis-log.md),
+      [firmware/README.md](../firmware/README.md#battery-voltage-and-its-history-m3-010)). It records the battery
+      voltage once a minute (mean of 4 readings, with power mode, time in `wfi`, USB state, key output, pins 2/25) into a
+      RAM history of 17 h; a reset clears it, a replug does not (the battery keeps the SoC running). Procedure, each
+      step on the keyboard only with the user's approval; ask the user to secure the cable before the write:
+      1. Flash: `tools/c87-console.py loader`, then
+         `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-m3-abin.bin --yes --reboot` (rebuild first with
+         `tools/build-firmware.sh m3` and check the SHA-256 `6dff489eaac5d23c7cfa47d6b7f717f491c5c4075af56bf0ab93e454e0446140`).
+      2. Cable in: `tools/c87-console.py info battery`. Expect `M3 0.10`, a plausible voltage (3000–4300 mV; with the
+         cable in the charger may raise it), `vref 1796 mV (eFuse trim -4)`, calibration means near 3931 and 164, and
+         the time of one reading. Stop here if the reading fails (`Timeout`/`Stuck`/`Count`) or the calibration is far
+         off, and note the codes. Optional: `battery history` after a few minutes (one entry a minute).
+      3. Run A: `tools/c87-console.py "power off" "battery history clear" battery`, note the time, pull the cable,
+         leave the keyboard idle (radio on, dongle in the PC) for N hours (3–4 is enough to see a trend), replug,
+         then at once `tools/c87-console.py "battery history"` (the entries before the replug count; the replug
+         starts charging) and save the output (`work/console/` has it too).
+      4. Charge back to about the same voltage as the start of run A (or note the difference), then run B the same
+         way with `power auto`.
+      5. Compare the mV per hour of both runs over the same voltage range (the Li-ion curve is not linear; the
+         vendor's table puts 50 % at about 3.69 V).
+      A USB-C power meter measures only with the cable in (then the battery charges); with a full battery it gives
+      a usable figure.
    3. Optional: watch whether failed events stay (`tools/c87-console.py radio`); listen on channels 16/44/68 with
       the probe on the dongle to see the interference; a distance test with the cable out.
 7. Unchanged and independent: the RMK checks (battery charging under our firmware), the M4 next steps, the ideas list.

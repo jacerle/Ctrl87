@@ -9,9 +9,9 @@
 # backup work/xloader/flash-1.bin exists, it also checks that the bootloader would boot the image from bank A, and with
 # a venv that has unicorn (work/venv), it runs tools/emu-firmware.py as a smoke test (trace in work/fwbuild/emu-<app>.txt);
 # for rmk it also checks RMK's storage in the emulated flash: set-up, reading back, and the migration of a keymap
-# record of M4 0.2/0.3; for m3 it runs the 2.4 GHz link (src/srf.rs) in tools/emu-vendor.py against the modelled
-# dongle, and compares M3's two SmartRF starts with the keyboard's vendor firmware if work/emu-vendor/kbd-113-bankA.bin
-# exists.
+# record of M4 0.2/0.3; for m3 it checks the battery reading against the emulator's SAR ADC model, runs the 2.4 GHz
+# link (src/srf.rs) in tools/emu-vendor.py against the modelled dongle, and compares M3's two SmartRF starts with the
+# keyboard's vendor firmware if work/emu-vendor/kbd-113-bankA.bin exists.
 set -euo pipefail
 
 app="${1:-m3}"
@@ -101,6 +101,18 @@ if [[ -x "$root/work/venv/bin/python" ]] && "$root/work/venv/bin/python" -c 'imp
   "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")" \
     --bss-end "0x$(cat "$out/$name.bss_end")" --max-insns 400000000 --log --flash-out "$out/emu-flash.bin" > "$out/emu-$app.txt" || { tail -40 "$out/emu-$app.txt"; echo "emulator smoke test FAILED" >&2; exit 1; }
   grep -E "^deepest|settled" "$out/emu-$app.txt"
+  if [[ "$app" == m3 ]]; then
+    # The battery history's first entry (src/bin/m3/battery.rs, at the first pass of the polling loop) against the SAR
+    # model of emu-firmware.py (battery code 2230, calibration codes 3900 and 200; no eFuse model, so Vref = 1800 mV):
+    # gain (3931 - 164) * 2048 / (3900 - 200) = 2085, offset round(164 * 2048 / 2085 - 200) = -39, battery code
+    # (2230 - 39) * 2085 / 2048 = 2230, so (2230 + 2230) * 1800 >> 11 = 3919 mV. The model's first conversion of each
+    # run reads 0x800 and the input number sits in bits 15:12, so the result also shows that the first sample is
+    # dropped and only bits 11:0 are used.
+    want="log: battery: 3919 mV (4 of 4 readings), history started; vref 1800 mV (eFuse read failed: trim 0), "
+    want+="calibration gain 2085/2048 offset -39 (means 3900 and 200, expected 3931 and 164)"
+    grep -E "^sar:|log: battery" "$out/emu-$app.txt"
+    grep -qF "$want" "$out/emu-$app.txt" || { echo "battery reading check FAILED" >&2; exit 1; }
+  fi
   if [[ "$app" == m3 && -f "$root/work/xloader/flash-1.bin" ]]; then
     # The SmartRF device role against the modelled dongle (emu-vendor.py --srf-host): M3 in bank A of a copy of the
     # keyboard's flash dump (the vendor's KV store there holds the pairing record), so M3 starts the radio as its key

@@ -116,6 +116,13 @@ pub fn idle(next_scan: u64) {
     with_power(|p| p.idle(next_scan));
 }
 
+/// For the battery history: the mode (0 off, 1 auto, 2 a `power test` running) and the `mtime` ticks slept in `wfi`
+/// since start-up.
+pub fn snapshot() -> (u8, u64) {
+    let now = rt::mtime();
+    with_power(|p| (if p.test_until.is_some_and(|end| now < end) { 2 } else { p.auto as u8 }, p.slept))
+}
+
 impl Power {
     fn idle(&mut self, next_scan: u64) {
         let now = rt::mtime();
