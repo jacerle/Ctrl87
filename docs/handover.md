@@ -12,7 +12,7 @@ the keyboard (cable out since about 11:48) and must not be disturbed. The underl
   `6dff489eaac5d23c7cfa47d6b7f717f491c5c4075af56bf0ab93e454e0446140`, flashed 11:32, log
   `work/xloader/20261115-113159-write.txt`; copy in `work/fwbuild/m3-0.10/`). Radio (vendor dongle) is the key
   output; idle sleep; battery history in RAM. Bank B: vendor 1.13. RMK's storage `0x70000`–`0x78000` untouched. Ways
-  back: [below](#where-the-keyboard-is-now-since-2026-11-15-1052) (unchanged).
+  back: "Where the keyboard is now" in [Next session: plan](#next-session-plan) (unchanged).
 - **Battery run A (`power off`) is running**: started 11:47:55 with `power off`, `battery history clear`, `battery`
   (4475 mV with the cable in, charging); the user then pulled the cable (power switch on). `power off` is RAM only:
   **any reset (power switch off, a flash, `reboot`, `loader`) ends the run and clears the history.**
@@ -157,7 +157,8 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
 
 ## Next session: plan
 
-**Plan from here (2026-11-15 05:59), in order** (details and history in the task list below):
+**History of the plan; the current plan is in [Start here](#start-here-2026-11-15-midday).** Plan from here
+(2026-11-15 05:59), in order (details and history in the task list below):
 1. **Done offline 14:00–14:25** ([analysis-log.md](analysis-log.md),
    [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14)):
    - **latency:** the keyboard sends a queued report at once, between events, on the channel of its last event, and
@@ -302,8 +303,8 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
 
 **Where the keyboard is now (since 2026-11-15 11:32):** **M3 0.10 from bank A** (`1209:0001`, USB high speed, 160 MHz):
 the idle sleep of 0.9 plus the battery reading and its history in RAM; **radio on, in daily use over the vendor
-dongle** (USB HID reports stay empty while the radio is the output), `power auto` (sleeps only with the cable out or
-the host suspended). At
+dongle** (USB HID reports stay empty while the radio is the output), `power auto` after a reset (sleeps only with
+the cable out or the host suspended; **since 11:47:55 `power off` for battery run A**). At
 every start the radio is the output when the vendor's pairing record exists (it does); **Fn+5** switches to USB (for
 the cable without the dongle), **Fn+4** back to the radio; not stored. A link loss reconnects by itself; after 20 s
 without an answer it stops until the next key press. Bank A `0x2000`–`0x2F000` holds this image (SHA-256
