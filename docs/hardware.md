@@ -320,7 +320,7 @@ are ours; the values are what fw 1.13 writes on this keyboard (chip ID `0xD21383
 timing fields `+0x08`–`+0x22`, the mode (`+0x24`), line counts (`+0x28` = 7, `+0x29` = 16), DMA on (`+0x2A` = 1), 4 DMA
 buffer descriptors (`+0x34` + 8·i: address, length), callbacks `+0x54` (status) and `+0x58` (DMA). The per-key state is a
 heap array of 112 words at `*0x2000E650`: bit 31 = down, bit 29 = "no accepted change yet", bits 27:0 = time of the last
-accepted change (1 MHz timer `0x30006EF4`). `0x2000E660` = keys down.
+accepted change (1 MHz timer `0x30006EF4`, which reads `0xB0101014`). `0x2000E660` = keys down.
 
 **Init** (`0x13032176(params, config)`, called from `main` at `0x1302C938`; the same sequence again in `0x13031F5C` and
 `0x13031F92` after a sleep):
@@ -358,9 +358,9 @@ accepted change (1 MHz timer `0x30006EF4`). `0x2000E660` = keys down.
 | `+0x1008` | 3 | |
 | `+0x100C` | `0x3F` | (1 << buffers) − 1 \| `0x30` |
 | `+0x1010` | `0x3F` | DMA status, write 1 to clear (below) |
-| `+0x1018` + 8·i, `+0x101C` + 8·i | `0x200136C0` + `0x40`·i, `0x20` | 4 DMA buffers of 32 bytes |
+| `+0x1018` + 8·i, `+0x101C` + 8·i | `0x000136C0` + `0x40`·i, `0x20` | 4 DMA buffers of 32 bytes at SRAM `0x200136C0` + `0x40`·i, written as SRAM offsets (confirmed in `emu-vendor.py`) |
 | `+0x1038` | 3 | buffers − 1 |
-| `+0x103C` | MHz of clock ID `0x29` | (the bus clock) |
+| `+0x103C` | MHz of clock ID `0x29` | (the bus clock) CPU clock / (clock register `+0x10` bits 13:8 + 1), from `0x30003F54(0x29)`; `0x50` (80) in `emu-vendor.py` |
 
 Read: `+0x1C` status (bit 16 handled), `+0x20` status clear (write the value read), `+0x3C`… one status word per row
 (bit = column; the handler reads 12 words), `+0x1010` DMA status, `+0x1014` DMA position (bits 1:0 buffer, bits 31:16
@@ -373,10 +373,17 @@ and write it to `+0x20`. After DMA events the vendor sets `+0x18` bit 16; `0x130
 reads the row status words, sets every key's state from them, and clears `+0x18` bit 16 again. Hypothesis: a one-shot
 "matrix state" interrupt that resynchronises the key states after the events.
 
+**Checked in `emu-vendor.py` (2026-11-15, fw 1.13, `--trace b0800000-b0802000`):** the register writes come in the order
+and with the values of the table above, with `+0x38` = `0x13880` (80 000) and `+0x103C` = `0x50`; the DMA buffer
+addresses are written as SRAM offsets (`0x000136C0`, `0x00013700`, …), not as `0x200136C0`; interrupt 45 is enabled in
+the CLIC. The vendor keeps each buffer's read index in the word right after its 32 bytes (buffer + `0x20`).
+
 **DMA events** (`0x3000B4FA`): one byte per event, **scan code = (byte >> 5) · 16 + (byte & `0x1F`)** (row, column). Each
 event toggles the key. A toggle is accepted only if the key has none yet (bit 29) or at least 10 000 µs (10 × 1000,
-`0x2000E66C`) have passed since its last accepted toggle; an accepted toggle stores the time, calls `0x30007C6A`
-(the key-index table, [layout.md](layout.md)) and counts keys down. The vendor's own debounce `0x130223BA` follows.
+`0x2000E66C`) have passed since its last accepted toggle (timer `0xB0101014`; a model must count it up, or every
+release after the first toggle is filtered); an accepted toggle stores the time, calls `0x30007C6A`, which stores 1/0
+at `0x2001B594[table[scan code]]` (the table at `0x2000C204`, equal to the key-index table in [layout.md](layout.md)),
+and counts keys down. The vendor's own debounce `0x130223BA` follows.
 
 **Power management.** After each batch of events: keys down = 0 → the `kscan` wake lock is released (`0x1301B2A4`),
 otherwise it is taken (`0x30007524`). The wake locks are the list at `0x2000E3C4` (`gp`+484) that the idle hook
