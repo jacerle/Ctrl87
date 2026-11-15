@@ -1,9 +1,10 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-15 06:55 (**M3 0.9 runs on the keyboard** (06:48, `641ae0c0…e015`): the radio starts by itself
-when paired, Fn+4 / Fn+5 switch radio / USB, media keys work through the dongle (all tested by the user); the dongle
-answers a new packet with the *previous* PID (its code and the keyboard confirm it), fixed in `2d74ba4`, so most
-packets now go once; the remaining first-try misses are channel 16, not timing — item 6; before that: **M3 0.9 built
+Last updated 2026-11-15 07:12 (**M3 0.9 with tune ahead runs on the keyboard** (07:03, `d5207fa6…dc80`): first-try
+misses followed the hop 16 ↔ 44; setting the synthesizer early helps (A/B 54 % vs 77 % misses), but the room got
+noisier (about 8 % failed events, no link loss); `--srf-host` answers with the dongle's previous PID — item 6; before
+that: **M3 0.9 runs on the keyboard** (06:48): radio at start-up, Fn+4 / Fn+5, media keys (user-tested); the dongle's
+PID lag fixed in `2d74ba4`; before that: **M3 0.9 built
 offline** — `7f9431b` event delay 850 µs, `radio delay`, try diagnostics; `31fb133` radio at start-up, Fn+4 / Fn+5,
 media keys (`12 0E`); before that: **M3 0.8 in daily use through the vendor dongle**: the user reports it as responsive as
 the factory firmware; about 6 min, 1318 key reports, 0 failed events, no link loss, latency mean 274 µs; distance
@@ -177,20 +178,24 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
    650 events, 0 failed, retries 0.4 per event. The remaining first-try `rx-timeout`s are mostly on channel 16 and
    do not change with `radio delay` 400–2000 µs (interference or the synthesizer, hypothesis).
 
-   **Next (optional):** a distance test with the cable out (the user, in daily use); why channel 16's first tries are
-   not heard (`radio log` per channel; listen on 16 with the probe); make `--srf-host` and the probe's `radio host`
-   answer with the previous PID like the dongle; a low-power mode (the loop busy-polls at 160 MHz with the radio on,
-   which drains the battery with the cable out).
+   **07:03, flashed with approval: `c4283b6` tune ahead** (`d5207fa6…dc80`; [analysis-log.md](analysis-log.md)):
+   first-try misses followed the hop 16 ↔ 44, not channel 16; setting the synthesizer about 1.8 ms early cut them
+   from about 77 % to 54 % in an A/B (`radio tune on|off`), but the room was much noisier than at 06:48 (about 8 %
+   failed events in both modes, no link loss). `3af07d3`: `--srf-host` now answers with the dongle's previous PID.
+
+   **Next (optional):** watch whether failed events stay (`tools/c87-console.py radio`: `failed`, tries line); listen
+   on channels 16/44/68 with the probe on the dongle to see the interference; a distance test with the cable out;
+   a low-power mode (the loop busy-polls at 160 MHz with the radio on, which drains the battery with the cable out).
 7. Unchanged and independent: the RMK checks (battery charging under our firmware), the M4 next steps, the ideas list.
 
 
-**Where the keyboard is now (since 2026-11-15 06:48):** **M3 0.9 from bank A** (`1209:0001`, USB high speed, 160 MHz),
+**Where the keyboard is now (since 2026-11-15 07:03):** **M3 0.9 from bank A** (`1209:0001`, USB high speed, 160 MHz),
 **radio on, in daily use over the vendor dongle** (USB HID reports stay empty while the radio is the output). At
 every start the radio is the output when the vendor's pairing record exists (it does); **Fn+5** switches to USB (for
 the cable without the dongle), **Fn+4** back to the radio; not stored. A link loss reconnects by itself; after 20 s
-without an answer it stops until the next key press. Bank A `0x2000`–`0x2E000` holds M3 0.9 (SHA-256
-`641ae0c035cd691949d80d57d6ecc032cd46cd94a2b332743f3f54507965e015`, verified by read-back, log
-`work/xloader/20261115-064836-write.txt`); RMK 0.4's image there is
+without an answer it stops until the next key press. Bank A `0x2000`–`0x2E000` holds M3 0.9 with tune ahead
+(`c4283b6`, SHA-256 `d5207fa6dcc1601bed2133706595abd809698fa6681a8eca1bc53f54409ddc80`, verified by read-back, log
+`work/xloader/20261115-070306-write.txt`); RMK 0.4's image there is
 overwritten. **Bank B still holds vendor 1.13** (set to wired mode with Fn+5 before the 2026-11-14 write). RMK's storage at
 `0x70000`–`0x78000` with the user's Vial settings (CapsLock = Win, J = `TD0`) is untouched. The whole flash before
 13:14 is in `work/xloader/flash-rmk04.bin` (SHA-256 `4940c020…bf21`, copy in `~/Documents/ctrl87-backup/`).

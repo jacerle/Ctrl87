@@ -1775,6 +1775,32 @@ Approved by the user (each flash separately).
 - Open: why channel 16's first try is not heard; whether fw 1.13 pays the PID lag on air; the emulator's `--srf-host`
   and probe `radio host` answer with the received PID, not the dongle's previous one.
 
+## 2026-11-15 06:55–07:10 – first-try misses follow the hop, not channel 16; tuning ahead; emulator PID lag
+
+- **Offline, from the 06:48–06:50 logs:** sorted by the hop before the event, first tries went unanswered after
+  16 → 44 in 21 of 21 events, 44 → 16 in 61 of 76, 16 → 68 11 of 69, 68 → 16 1 of 13, 68 → 44 0 of 62. So it is
+  the jump between RF channels 16 and 44, at any event delay. Hypothesis: our synthesizer, set right before the
+  first packet, settles slowly on that jump.
+- **`c4283b6`:** the synthesizer is set to the next event's channel when the between-events window closes (about
+  1.8 ms before the first packet); `radio tune [on|off]` to compare. **`3af07d3`:** `--srf-host` answers with the
+  dongle's stored (previous) PID; M3 passes the build check (58 such answers, 2 harmless keep-alive drops); vendor
+  1.13 in the model keeps the link and retransmits each packet once, about 46 µs later (so fw 1.13 pays the PID lag
+  too, cheaply; inference from the model).
+- **07:03, flashed with approval** (`d5207fa6…dc80`, verify OK, log `work/xloader/20261115-070306-write.txt`). A/B in
+  20 s windows (`work/console/*-tune-ab.txt`), about 200 events each:
+
+  | `radio tune` | first try missed | events failed |
+  |---|---|---|
+  | on | 103 (52 %), 111 (56 %) | 16, 18 |
+  | off | 156 (78 %), 153 (77 %) | 12, 18 |
+
+  Tuning ahead helps the first try consistently. But in both modes the conditions were much worse than at 06:48
+  (then 40 % first-try misses and 0 failed events in 650, now 77 % with tune off and about 8 % failed events, no link
+  loss); failed events now show 21 unanswered tries over about 7.7 ms, then an answer between events. Hypothesis:
+  more 2.4 GHz traffic in the room this morning. Kept: tune on (default).
+- Open: what changed between 06:48 and 07:05 (listen on the channels with the probe; the user's Wi-Fi); whether the
+  16 ↔ 44 effect is ours (synthesizer) or the dongle's.
+
 ## Open questions
 
 Highest priority first:
