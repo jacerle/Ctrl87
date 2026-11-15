@@ -336,7 +336,8 @@ def main():
         host_addr, gen = (int(x, 16) for x in args.srf_host.split(":"))
         srf = {"role": "host", "mode": None, "due": None, "answer": None, "crc": 0x3A5C11, "host": (host_addr, gen),
                "timer_events": 0, "link": None, "last_pid": None, "pending": None, "stats": collections.Counter(),
-               "offsets": [], "logged": 0, "last_payload": None, "rng": random.Random(args.srf_seed)}
+               "offsets": [], "logged": 0, "last_payload": None, "rng": random.Random(args.srf_seed),
+               "types": collections.Counter()}
         early, _, late = args.srf_host_window.partition(":")
         late = late or early
         srf["window"] = (int(early), None if late == "next" else int(late))
@@ -572,6 +573,8 @@ def main():
             else:
                 srf["last_pid"], srf["last_payload"] = pid, pkt
                 stats["key reports"] += report
+                if len(pkt) >= 2:  # what the dongle forwards (dongle 0x1300BEDC): 0x0B keyboard, 0x0E consumer, ...
+                    srf["types"][pkt[1]] += 1
         offset = d - link["start"]
         counted = False
         if kind == 0x12 and pkt[0] & 0x40:
@@ -972,6 +975,8 @@ def main():
         if off:
             print(f"srf host event timing: {len(off)} events' first event-start packets, {min(off):+.0f} to "
                   f"{max(off):+.0f} us from the host's event time, mean {sum(off) / len(off):+.0f} us")
+        print("srf host payload types (accepted data payloads by byte 1): "
+              + (", ".join(f"{t:#04x} {n}" for t, n in sorted(srf["types"].items())) or "none"))
     for line in events:
         print(line)
     for line in spi.log:

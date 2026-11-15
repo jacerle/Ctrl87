@@ -4,9 +4,10 @@
 //! - The matrix is scanned every millisecond (columns drive); layers 0 and Fn come from the vendor's defaults.
 //! - USB: a boot keyboard, an NKRO keyboard with consumer control (media keys), and a CDC-ACM console that keeps the
 //!   `loader` command, so the next image can be flashed without `JP1`.
-//! - 2.4 GHz (console `radio on`, 0.7): the SmartRF device role (src/srf.rs) towards the unmodified vendor dongle, with
-//!   the pairing record of the vendor firmware. While the radio is on, the boot report of the held keys goes over the
-//!   radio and the USB HID reports stay empty; USB stays up for the console. Media keys are not sent over the radio.
+//! - 2.4 GHz (0.7–0.9): the SmartRF device role (src/srf.rs) towards the unmodified vendor dongle, with the pairing
+//!   record of the vendor firmware. One key output at a time: the radio (boot keyboard and consumer reports; the USB
+//!   HID reports stay empty, USB stays up for the console) or USB. At start-up the radio when the pairing record is
+//!   there, else USB; Fn+4 / Fn+5 and the console's `radio on` / `radio off` switch until the next reset.
 //!
 //! Everything runs in one busy-polling loop without interrupts. A USB session lasts until the console asks for a reboot
 //! into the firmware or the ROM loader.
@@ -38,7 +39,7 @@ use embassy_usb_synopsys_otg::StateStorage;
 use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 
 use keyboard::Keyboard;
-use ctrl87_fw::keymap::Action;
+use ctrl87_fw::keymap::{self, Action};
 
 const VERSION: &str = "M3 0.9";
 
@@ -54,8 +55,26 @@ static HID_ON: AtomicBool = AtomicBool::new(true);
 static NKRO_ON: AtomicBool = AtomicBool::new(true);
 /// A key was pressed while the bus was suspended: the device task signals a remote wake-up.
 static WAKE_REQUEST: AtomicBool = AtomicBool::new(false);
-/// The radio is on (console `radio on`): key reports go over the radio, the USB HID reports stay empty.
+/// The radio is running (engine on, link polled): from `radio_on` until `radio_off`, which may come after the output
+/// went back to USB (closing: the releases and the disconnect request still go out).
 static RADIO_ON: AtomicBool = AtomicBool::new(false);
+/// The key output is the radio: key reports go there, the USB HID reports stay empty.
+static RADIO_OUTPUT: AtomicBool = AtomicBool::new(false);
+/// Why the key output is what it is (`Why`).
+static OUTPUT_WHY: AtomicU8 = AtomicU8::new(Why::Startup as u8);
+
+/// What switched the key output.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Why {
+    Startup,
+    Fn4,
+    Fn5,
+    Console,
+    SelfTest,
+}
+
+const WHY: [&str; 5] = ["start-up", "Fn+4", "Fn+5", "console", "self-test"];
 
 /// The radio and the SmartRF device link. Only the polling loop's tasks use it, one at a time (no interrupts).
 struct Link {
@@ -72,10 +91,12 @@ fn with_link<R>(f: impl FnOnce(&mut Link) -> R) -> R {
     critical_section::with(|cs| f(&mut LINK.borrow_ref_mut(cs)))
 }
 
-/// For the emulator (`tools/emu-vendor.py --poke`, tools/build-firmware.sh): writing 1 here turns the radio on from
-/// the polling loop as `radio on` does, and replaces the matrix with test key reports: from 95 ms after each connect
-/// response (30 ms after the first event) a press every 230 ms (usages 4–23 in turn), each released 45 ms later, so
-/// they fall between connection events. M3 sets 2 while the test runs, 0x80 if the radio could not be turned on.
+/// For the emulator (`tools/emu-vendor.py --poke`, tools/build-firmware.sh): writing 1 here switches the key output to
+/// the radio from the polling loop (nothing to do if the start-up already did) and replaces the matrix with test
+/// reports: from 95 ms after each connect response (30 ms after the first event) a press every 230 ms, each released
+/// 45 ms later, so they fall between connection events; every third press is the consumer usage Volume Up (`0xE9`),
+/// the others usages 4–23 in turn. M3 sets 2 while the test runs, 0x80 if the radio could not be turned on. Writing 3
+/// switches the output back to USB as Fn+5 does (M3 sets 4).
 #[unsafe(no_mangle)]
 static SRF_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
@@ -106,6 +127,59 @@ fn radio_off() {
         l.device.stop();
         l.radio.stop();
     });
+}
+
+/// Make the radio the key output (a no-op if it is): `radio_on`, restarted if the radio is still closing.
+fn output_radio(why: Why) -> Result<srf::PairInfo, srf::KvError> {
+    if RADIO_OUTPUT.load(Ordering::Relaxed) {
+        return Ok(with_link(|l| l.device.pair()));
+    }
+    if RADIO_ON.load(Ordering::Relaxed) {
+        radio_off();
+    }
+    let pair = radio_on()?;
+    RADIO_OUTPUT.store(true, Ordering::Relaxed);
+    OUTPUT_WHY.store(why as u8, Ordering::Relaxed);
+    Ok(pair)
+}
+
+/// Make USB the key output (a no-op if it is). The radio queues the releases (keyboard and consumer), sends them and
+/// the disconnect request, and goes off (`srf::Event::Closed`); from now on new key states go only over USB.
+fn output_usb(why: Why) {
+    if !RADIO_OUTPUT.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    OUTPUT_WHY.store(why as u8, Ordering::Relaxed);
+    with_link(|l| {
+        l.device.queue(srf::Report::Keyboard([0; 8]));
+        l.device.queue(srf::Report::Consumer(0));
+        l.device.close();
+    });
+}
+
+/// Switch the key output (Fn+4/Fn+5, the console, start-up, self-test); the line to show, if anything changed. Like
+/// fw 1.13 (`0x13029DFC`), a request for the current output does nothing.
+#[inline(never)]
+fn switch_output(radio: bool, why: Why) -> Option<Line> {
+    if radio == RADIO_OUTPUT.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut l = Line::new();
+    let why_name = WHY[why as usize];
+    let _ = if !radio {
+        output_usb(why);
+        write!(l, "output: USB ({why_name}); the radio sends the releases and disconnects")
+    } else {
+        match output_radio(why) {
+            Ok(p) => write!(
+                l,
+                "output: radio ({why_name}), connecting with prefix {:02x}; USB HID reports stay empty",
+                p.prefix()
+            ),
+            Err(e) => write!(l, "output: stays USB ({why_name}): {}", kv_error(e)),
+        }
+    };
+    Some(l)
 }
 
 fn kv_error(e: srf::KvError) -> &'static str {
@@ -151,6 +225,10 @@ fn log_radio_event(e: srf::Event, s: &srf::Stats) {
             srf::Event::Connected => "connected",
             srf::Event::LinkLost => "link lost, connecting again",
             srf::Event::ConnectFailed => "no answer for 20 s, stopped connecting (a key press starts again)",
+            srf::Event::Closed { answered: true } => "closed, disconnect answered; radio off",
+            srf::Event::Closed { answered: false } => {
+                "closed without an answer to the disconnect request (link not up, or 300 ms passed); radio off"
+            }
         }
     );
     write_stats(&mut l, s);
@@ -159,6 +237,8 @@ fn log_radio_event(e: srf::Event, s: &srf::Stats) {
 
 /// The radio's state and counters on the console (`radio`, `info`).
 async fn radio_status() {
+    let output = if RADIO_OUTPUT.load(Ordering::Relaxed) { "radio" } else { "USB" };
+    outln!("output: {output} (since {})", WHY[OUTPUT_WHY.load(Ordering::Relaxed) as usize]);
     if !RADIO_ON.load(Ordering::Relaxed) {
         return outln!("radio off");
     }
@@ -307,26 +387,25 @@ async fn radio_delay(arg: Option<&str>) {
 }
 
 async fn radio_command(args: &str) {
-    let on = RADIO_ON.load(Ordering::Relaxed);
     let mut words = args.split_ascii_whitespace();
     match (words.next(), words.next(), words.next()) {
-        (Some("on"), None, _) if !on => match radio_on() {
-            Ok(_) => outln!("radio on: connecting; USB HID reports stay empty until `radio off`"),
-            Err(e) => outln!("radio stays off: {}", kv_error(e)),
-        },
-        (Some("off"), None, _) if on => radio_off(),
+        (Some(w @ ("on" | "off")), None, _) => {
+            if let Some(l) = switch_output(w == "on", Why::Console) {
+                console::out_line(&l).await;
+            }
+        }
         // Their own functions in XIP (as `radio_status`), so the console's command state machine stays small enough to
         // be inlined into its `xip::Cold` poll (in XIP, not SRAM).
         (Some("log"), None, _) => return xip::cold(radio_log()).await,
         (Some("timer"), None, _) => return xip::cold(radio_timer()).await,
         (Some("delay"), us, None) => return xip::cold(radio_delay(us)).await,
-        (None | Some("on") | Some("off"), None, _) => {}
+        (None, None, _) => {}
         _ => return outln!("usage: radio [on|off|log|timer|delay [US]]"),
     }
     xip::cold(radio_status()).await;
 }
 
-/// The emulator's self-test (`SRF_SELFTEST`): test key reports on a fixed schedule from each connection.
+/// The emulator's self-test (`SRF_SELFTEST`): test reports on a fixed schedule from each connection.
 struct SelfTest {
     active: bool,
     /// The connect counter the schedule belongs to.
@@ -335,10 +414,15 @@ struct SelfTest {
     next: u32,
     /// The next report due is the release.
     release: bool,
+    /// The press (and so its release) is the consumer usage.
+    consumer: bool,
     presses: u32,
 }
 
 impl SelfTest {
+    /// Volume Up, in the dongle's consumer range (usages 1–`0x2A0`).
+    const CONSUMER: u16 = 0xE9;
+
     /// Queue the report that is due, if any; true after every fourth press (time for a progress line).
     fn step(&mut self, d: &mut srf::Device) -> bool {
         if !self.active || d.state() != srf::State::Connected {
@@ -353,12 +437,17 @@ impl SelfTest {
             return false;
         }
         if self.release {
-            d.queue([0; 8]);
+            d.queue(if self.consumer { srf::Report::Consumer(0) } else { srf::Report::Keyboard([0; 8]) });
             self.release = false;
             self.next = self.next.wrapping_add(185_000);
             return false;
         }
-        d.queue([0, 0, 4 + (self.presses % 20) as u8, 0, 0, 0, 0, 0]);
+        self.consumer = self.presses % 3 == 2;
+        d.queue(if self.consumer {
+            srf::Report::Consumer(Self::CONSUMER)
+        } else {
+            srf::Report::Keyboard([0, 0, 4 + (self.presses % 20) as u8, 0, 0, 0, 0, 0])
+        });
         self.release = true;
         self.presses += 1;
         self.next = self.next.wrapping_add(45_000);
@@ -445,8 +534,9 @@ impl App for M3 {
     fn help(&self) -> &'static [u8] {
         b"  hid on|off       HID reports (default on)\r\n\
   nkro on|off      NKRO bitmap instead of the 6-key boot report (default on)\r\n\
-  radio [on|off]   2.4 GHz through the vendor dongle (pairing record of the vendor firmware); USB HID reports stay\r\n\
-                   empty while it is on; without an argument: state and counters\r\n\
+  radio [on|off]   key output: on = 2.4 GHz through the vendor dongle (pairing record of the vendor firmware; USB HID\r\n\
+                   reports stay empty), off = USB; as Fn+4 / Fn+5, until the next reset (start-up: radio if\r\n\
+                   paired); without an argument: output, state and counters\r\n\
   radio log        the last 64 connection events (time, channel, tries, anchor, PID, first try's result)\r\n\
   radio timer      the radio's timer and mtime against the USB frames over 1 s (ppm)\r\n\
   radio delay [US] the connection events' delay after anchor + interval (default 850 us, 0 to 20000; not stored)\r\n"
@@ -538,8 +628,9 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
     let scan = async {
         let period = (rt::mtime_hz() / 1_000_000 * matrix::SCAN_PERIOD_US) as u64;
         let mut last_tick = rt::mtime();
-        // The boot report last queued for the radio.
+        // The boot report and consumer usage last queued for the radio.
         let mut radio_report = [0u8; 8];
+        let mut radio_consumer = 0u16;
         loop {
             console::LOOPS.fetch_add(1, Ordering::Relaxed);
             if rt::mtime().wrapping_sub(last_tick) < period {
@@ -547,54 +638,81 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                 continue;
             }
             last_tick = rt::mtime();
-            let radio_on = RADIO_ON.load(Ordering::Relaxed);
+            let radio_output = RADIO_OUTPUT.load(Ordering::Relaxed);
             let mut pressed = false;
+            // Fn+4 / Fn+5 pressed: the key output requested (true = the radio).
+            let mut request = None;
             let mut kb = keys.borrow_mut();
             matrix::scan(|e| {
                 let a = kb.event(&e);
-                if e.down && SUSPENDED.load(Ordering::Relaxed) && !radio_on {
+                if e.down && SUSPENDED.load(Ordering::Relaxed) && !radio_output {
                     WAKE_REQUEST.store(true, Ordering::Relaxed);
+                }
+                match a {
+                    Action::Vendor(keymap::VENDOR_OUTPUT_RADIO, _) if e.down => request = Some(true),
+                    Action::Vendor(keymap::VENDOR_OUTPUT_USB, _) if e.down => request = Some(false),
+                    _ => {}
                 }
                 pressed |= e.down;
                 log_key_event(&e, a);
             });
-            // Over the radio: the boot report on every change (independent of `nkro`), and a key press restarts
-            // connecting after the connect window ended. The self-test sends its own reports instead.
-            let report = if radio_on { kb.boot_report() } else { [0; 8] };
+            // Over the radio: the boot report (independent of `nkro`) and the consumer usage on every change, and a
+            // key press restarts connecting after the connect window ended. The self-test sends its own reports.
+            let (report, consumer) = if radio_output { (kb.boot_report(), kb.consumer()) } else { ([0; 8], 0) };
             drop(kb);
-            if radio_on && SRF_SELFTEST.load(Ordering::Relaxed) == 0 && (pressed || report != radio_report) {
+            let changed = report != radio_report || consumer != radio_consumer;
+            if radio_output && SRF_SELFTEST.load(Ordering::Relaxed) == 0 && (pressed || changed) {
                 with_link(|l| {
                     if pressed {
                         l.device.wake(&l.radio);
                     }
                     if report != radio_report {
-                        l.device.queue(report);
+                        l.device.queue(srf::Report::Keyboard(report));
+                    }
+                    if consumer != radio_consumer {
+                        l.device.queue(srf::Report::Consumer(consumer));
                     }
                 });
             }
             radio_report = report;
+            radio_consumer = consumer;
+            if let Some(radio) = request {
+                if let Some(l) = switch_output(radio, if radio { Why::Fn4 } else { Why::Fn5 }) {
+                    console::log_line(&l);
+                }
+            }
             yield_now().await;
         }
     };
 
     // The radio link: one step per pass (at most one exchange of about 0.3 ms), and the emulator's self-test.
     let radio_link = async {
-        let mut test = SelfTest { active: false, connects: 0, next: 0, release: false, presses: 0 };
+        let mut test = SelfTest { active: false, connects: 0, next: 0, release: false, consumer: false, presses: 0 };
         loop {
-            if SRF_SELFTEST.load(Ordering::Relaxed) == 1 {
-                let mut l = Line::new();
-                match radio_on() {
-                    Ok(p) => {
-                        let _ = write!(l, "srf selftest: radio on, prefix {:02x}", p.prefix());
-                        test.active = true;
-                        SRF_SELFTEST.store(2, Ordering::Relaxed);
+            match SRF_SELFTEST.load(Ordering::Relaxed) {
+                1 => {
+                    let mut l = Line::new();
+                    match output_radio(Why::SelfTest) {
+                        Ok(p) => {
+                            let _ = write!(l, "srf selftest: radio on, prefix {:02x}", p.prefix());
+                            test.active = true;
+                            SRF_SELFTEST.store(2, Ordering::Relaxed);
+                        }
+                        Err(e) => {
+                            let _ = write!(l, "srf selftest: radio stays off: {}", kv_error(e));
+                            SRF_SELFTEST.store(0x80, Ordering::Relaxed);
+                        }
                     }
-                    Err(e) => {
-                        let _ = write!(l, "srf selftest: radio stays off: {}", kv_error(e));
-                        SRF_SELFTEST.store(0x80, Ordering::Relaxed);
+                    console::log_line(&l);
+                }
+                3 => {
+                    test.active = false;
+                    SRF_SELFTEST.store(4, Ordering::Relaxed);
+                    if let Some(l) = switch_output(false, Why::SelfTest) {
+                        console::log_line(&l);
                     }
                 }
-                console::log_line(&l);
+                _ => {}
             }
             if RADIO_ON.load(Ordering::Relaxed) {
                 let (event, progress, stats) = with_link(|l| {
@@ -602,6 +720,9 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                     (l.device.poll(&l.radio), progress, l.device.stats)
                 });
                 if let Some(e) = event {
+                    if let srf::Event::Closed { .. } = e {
+                        radio_off();
+                    }
                     log_radio_event(e, &stats);
                 }
                 if progress {
@@ -616,7 +737,7 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
     };
 
     let nkro_active = || NKRO_ON.load(Ordering::Relaxed) && !BOOT_PROTOCOL.load(Ordering::Relaxed);
-    let hid_on = || HID_ON.load(Ordering::Relaxed) && !RADIO_ON.load(Ordering::Relaxed);
+    let hid_on = || HID_ON.load(Ordering::Relaxed) && !RADIO_OUTPUT.load(Ordering::Relaxed);
 
     // Each interface has its own writer, so that a host that never polls one of them (a BIOS ignores interface 1)
     // does not hold up the other.
@@ -692,6 +813,13 @@ extern "C" fn main() -> ! {
         let _ = write!(l, "; staying at 24 MHz, USB full speed");
     }
     console::log_line(&l);
+
+    // The key output at start-up, after the Esc check (`xip::early_start`): the radio when the vendor firmware's
+    // pairing record is there (as fw 1.13 in 2.4 GHz mode), else USB. Before the USB pull-up (`run_session`), so the
+    // radio's start (two calibrations) does not delay the enumeration.
+    if let Some(l) = switch_output(true, Why::Startup) {
+        console::log_line(&l);
+    }
 
     let mut session = 0;
     loop {

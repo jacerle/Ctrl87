@@ -15,8 +15,9 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   `flash` command, a smaller log ring, the stack watermark) and of M4 0.3 (the XIP start-up check, the `xip` command,
   the loop rate in `info`; only its console commands and the cache probe run from flash, about 9 KB). Neither has run on the keyboard yet.
   **0.7** adds the 2.4 GHz link through the unmodified vendor dongle (on the keyboard since 2026-11-14 15:29; loses
-  sync every ~8 s); **0.8** (offline, emulator only) re-anchors events and keeps one content per PID
-  (`radio on`, [below](#24-ghz-through-the-vendor-dongle-m3-08)).
+  sync every ~8 s); **0.8** re-anchors events and keeps one content per PID (in daily use over the dongle since
+  2026-11-15 05:57); **0.9** (offline, emulator only) adds the event delay setting, the radio as the key output at
+  start-up, Fn+4 / Fn+5 and media keys over the radio ([below](#24-ghz-through-the-vendor-dongle-m3-08-09)).
 - **M4** (`src/bin/rmk`), the same board support under [RMK](https://github.com/rmk-rs/rmk) 0.9 with Vial. **0.1 runs on
   the keyboard since 2026-11-14** (bank A): typing, the Fn layer, Vial (read and edit), remote wake-up, the Esc loader
   entry and the BIOS/UEFI set-up (boot protocol) work (see [below](#behaviour-of-m4-rmk)). **0.2 runs on the keyboard since
@@ -25,7 +26,7 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   ([code in XIP](#code-in-xip-m4-03)); typing, Vial saves and the stored keymap work, and 34 KB of stack stay unused.
   **0.4 runs on the keyboard since 2026-11-14 08:23:** it replaces our keymap store by RMK's own storage, so all Vial
   settings survive a restart (tested with a key and a tap dance) ([settings storage](#settings-storage-m4-04)), and migrates a keymap saved by 0.2/0.3.
-- Neither has lighting, display or motor; of the wireless modes only M3 (0.7, 0.8) has the vendor's 2.4 GHz link (no
+- Neither has lighting, display or motor; of the wireless modes only M3 (0.7–0.9) has the vendor's 2.4 GHz link (no
   pairing).
 - **RAM probe** (`src/bin/probe`): a USB console that the mask ROM's loader runs from SRAM (`tools/xloader.py run`), so
   nothing is written to flash. It is meant for the 2.4 GHz dongle, which has no verified way back once its flash holds
@@ -72,17 +73,21 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
   - the tilt-motor and LED enables are driven low;
   - the 23 matrix lines become GPIO inputs with pull-ups; the firmware checks that the 7 rows idle high;
   - the CPU switches to 160 MHz like the vendor (core voltage first). If the switch is refused (wrong chip ID in eFuse,
-    or a clock already on the PLL), it stays at 24 MHz and USB runs at full speed.
+    or a clock already on the PLL), it stays at 24 MHz and USB runs at full speed;
+  - (0.9) the key output: the radio if the vendor firmware's pairing record is there, else USB
+    ([below](#24-ghz-through-the-vendor-dongle-m3-08-09)); the radio's start (two calibrations) runs before USB connects.
 
-  Both results are the first console lines. If Esc is held at that point (0.5 on), the firmware reboots into the ROM USB
-  loader instead, like QMK's "bootmagic lite": a way to flash that does not need the console (tested with M4, 2026-11-14). A replug restarts the chip
-  when it runs from USB power only (see Battery below).
+  The results are the first console lines. If Esc is held right after the matrix set-up (0.5 on), before the clock
+  switch and the radio, the firmware reboots into the ROM USB loader instead, like QMK's "bootmagic lite": a way to
+  flash that does not need the console (tested with M4, 2026-11-14). A replug restarts the chip when it runs from USB
+  power only (see Battery below).
 - **Scan:** every millisecond, each column in turn is driven low for 15 µs and the rows are read. A press counts at the first
   scan that sees it; a release after 7 ms without contact (the vendor's `0x38` ticks, see
   [docs/layout.md](../docs/layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)).
 - **Keymap:** the vendor's default layers 0 and 1. Holding Fn selects layer 1; each key keeps the action it got when pressed.
   Fn+F1–F12 send consumer usages (brightness, home, mail, calculator, media player, previous/play/next, mute, volume);
-  Fn+`, . /` send PrtSc, ScrLk and Pause. Vendor functions (lighting, wireless and the like) do nothing.
+  Fn+`, . /` send PrtSc, ScrLk and Pause. Fn+4 and Fn+5 switch the key output to the radio or USB (0.9). The other
+  vendor functions (lighting, BLE and the like) do nothing.
 - **USB (`1209:0001`, "CTRL87 M3 (test)"):**
 
   | Interface | Endpoint | Contents |
@@ -100,28 +105,45 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 - **Remote wake-up:** the configuration descriptor offers it. If the host enabled it and suspends the bus, a key press wakes
   the host (tested from S3 on Linux, 2026-11-13; the root hub's `power/wakeup` must be `enabled` too). The key reports
   written during the suspend are dropped at the host's bus reset.
-- **Battery:** the firmware does nothing about the battery and never sleeps; it busy-polls at 160 MHz. Whether the chip stays
-  powered from the battery with the cable unplugged depends on the power switch (a replug restarted it once), and whether
-  the charger needs the SoC to charge is not known.
+- **Battery:** the firmware does nothing about the battery and never sleeps; it busy-polls at 160 MHz, and with the radio
+  as the key output the radio stays on too, so on battery (cable out) it drains much faster than the vendor firmware,
+  which sleeps. Whether the chip stays powered from the battery with the cable unplugged depends on the power switch (a
+  replug restarted it once), and whether the charger needs the SoC to charge is not known.
 - **Console:** output waits until DTR has been up for 100 ms, so the host tty's echo during opening does not come back as
   input. The key event log is off by default, because anyone who can open the console could read what is typed. USB bus
   events (bus reset with speed, suspend, resume, remote wake-up, stopped transfers) are always logged, with the time since
   start in milliseconds.
 
-### 2.4 GHz through the vendor dongle (M3 0.8)
+### 2.4 GHz through the vendor dongle (M3 0.8, 0.9)
 
 0.7 ran on the keyboard (2026-11-14 15:29) and connected to the real dongle, but lost sync about every 8 s. 0.8 fixed
 both causes; on the keyboard (2026-11-15 05:57–06:03) it held the link with 0 failed events, but the first transmission
 of an event was never answered. 0.9 makes the event delay a console setting (`radio delay`, default 850 µs instead of
-150 µs) and counts why transmissions go unanswered; it is checked in the emulator only, not yet on the keyboard. The
+150 µs), counts why transmissions go unanswered, starts the radio as the key output at start-up, switches the output
+with Fn+4 / Fn+5 and sends media keys over the radio; it is checked in the emulator only, not yet on the keyboard. The
 protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14).
 
-- **`radio on`** reads the pairing record `/srf/pair_info` from the vendor firmware's KV store (`0xEE000`–`0xF0000`, only
-  read). Without a valid record (magic, 20 bytes, correct XOR) the radio stays off with a message: pairing is not
-  implemented, so the keyboard must have been paired with the dongle under the vendor firmware. Then the keyboard's
-  radio start as fw 1.13 runs it (the early step once, the PHY start at 2 and at 4 Mbit/s on channel 24, +9 dBm; about
-  two calibrations' time, during which the polling loop stops) and connect requests on channel 4 for 20 s. After that
-  window, a key press starts a new one.
+- **One key output at a time (0.9):** the radio or USB, never both, so the dongle and the cable can be on the same PC
+  without doubled keys.
+  - *At start-up* the radio when a valid pairing record is there (as fw 1.13 in 2.4 GHz mode), else USB. Nothing is
+    stored: the firmware never writes the flash, and the vendor's own stored mode (`Switch_Mode`, read only) is USB
+    and could only be changed by the vendor firmware, so it is not used.
+  - *Fn+4* (vendor function `0x37`) or `radio on` switches to the radio, *Fn+5* (`0x38`) or `radio off` to USB, until
+    the next reset; asking for the current output does nothing (as fw 1.13). Unlike fw 1.13, nothing restarts, and USB
+    stays enumerated for the console in both.
+  - *To the radio:* the radio starts (below) and from then on key reports go only there; the USB HID reports become
+    empty (as with `hid off`), so held keys are released on USB first.
+  - *To USB:* at once key reports go only to USB. The radio queues the releases (boot report and consumer usage),
+    sends them and then the vendor's disconnect request (`10 02 00 00 00`, answered with `10 03 00 00 00`), and goes off
+    (`radio: closed, disconnect answered; radio off`). Without an answer within 300 ms, or without a connection, it
+    goes off anyway. Fn+4 during that time restarts the radio.
+  - `radio` and `info` show the output and what set it (`output: radio (since start-up)`); every switch is logged.
+- **The radio's start** reads the pairing record `/srf/pair_info` from the vendor firmware's KV store
+  (`0xEE000`–`0xF0000`, only read). Without a valid record (magic, 20 bytes, correct XOR) the output stays USB with a
+  message: pairing is not implemented, so the keyboard must have been paired with the dongle under the vendor firmware.
+  Then the keyboard's radio start as fw 1.13 runs it (the early step once, the PHY start at 2 and at 4 Mbit/s on
+  channel 24, +9 dBm; about two calibrations' time, during which the polling loop stops) and connect requests on
+  channel 4 for 20 s. After that window, a key press starts a new one.
 - **Connected:** a connection event about every 100 ms on the hopped channel (a 1-byte keep-alive when nothing is
   queued). As in fw 1.13, each next event is due at the start of the event's last transmission (the answered one, or
   the last of 21 tries) plus 100 000 µs, plus the event delay (default 850 µs, `radio delay`) so that the dongle has
@@ -129,13 +151,16 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
   follow each other. A packet stays in flight, unchanged and under the same PID, until it is answered; only then does
   the PID advance and the next packet carry new content (the dongle drops new content under an old PID). After each
   connect the first packet is a keep-alive. The boot report of the held keys (modifiers and up to six keys, whatever
-  `nkro` says) is queued on every change and sent at once, between events, on the last event's channel, where the
-  dongle listens; up to 8 reports wait, and when full the newest is replaced by the latest state. 16 failed events in
-  a row lose the link; the keyboard then connects again.
-- **Not over the radio:** media keys (consumer usages), the host's LED state (an answer's data is only recorded), and any
-  power saving: the CPU busy-polls and the radio stays on.
-- **While the radio is on** the USB HID reports stay empty (as with `hid off`) and a key press does not wake a suspended
-  USB host; the USB console and `loader` stay. `radio off` stops the engine and the radio clock.
+  `nkro` says; `12 0B` + 8 bytes) and, since 0.9, the consumer usage of the held media key (`12 0E` + the usage,
+  little-endian, 0 when released; the dongle sends it as its consumer report ID 4) are queued on every change and sent
+  at once, between events, on the last event's channel, where the dongle listens; up to 8 reports wait, and when full
+  the newest of the same kind is replaced by the latest state. 16 failed events in a row lose the link; the keyboard
+  then connects again.
+- **Not over the radio:** more than six keys (the boot report then reports `ErrorRollOver`; fw 1.13 sends the rest as
+  an NKRO bitmap, type `0C`), system control, the host's LED state (an answer's data is only recorded), and any power
+  saving: the CPU busy-polls and the radio stays on.
+- **While the radio is the output** the USB HID reports stay empty and a key press does not wake a suspended USB host;
+  the USB console and `loader` stay. Plugging or unplugging the cable changes nothing (neither does it in fw 1.13).
 - **Console:** `radio` and `info` show the state, the channel, the queue, the pairing record's addresses and counters
   (connect requests, connects, events answered/failed/skipped, reports at events and between events, retries, link
   losses, latency from queueing to the answer, the last host data), the events answered/failed per channel, and the
@@ -163,10 +188,13 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
 - **`radio timer`** (radio on) measures the engine's µs timer and `mtime` against the USB (micro)frame counter over
   about 1 s and prints both errors in ppm, plus the engine against `mtime`.
 - **Emulator test** (every `tools/build-firmware.sh m3` with the keyboard's flash dump and the venv): M3 in bank A of a
-  copy of the dump runs in `tools/emu-vendor.py --srf-host` with `SRF_SELFTEST` poked: it must connect, have at least 8
-  events and 4 test reports answered between events, lose the link while the modelled dongle is deaf and connect again;
-  its two SmartRF starts must equal the vendor's write for write (`tools/compare-radio.py keyboard`). See
-  [tools/README.md](../tools/README.md#m3s-24-ghz-link-in-the-emulator).
+  copy of the dump runs in `tools/emu-vendor.py --srf-host`. It starts the radio at start-up (the dump has the
+  pairing record), and `SRF_SELFTEST` poked to 1 adds test reports (every third one a consumer press or release). It
+  must connect, have at least 8 events and 4 test reports answered between events, lose the link while the modelled
+  dongle is deaf and connect again, get at least 2 consumer reports (`0E`) accepted, and, poked to 3, switch back to
+  USB with the disconnect request answered. Its two SmartRF starts must equal the vendor's write for write
+  (`tools/compare-radio.py keyboard`). The smoke test (`tools/emu-firmware.py`, erased flash, so no pairing record)
+  starts on USB. See [tools/README.md](../tools/README.md#m3s-24-ghz-link-in-the-emulator).
 - **Assumptions to check on the keyboard:** that the dongle hears our answers' timing (we start the reception right after
   our packet, in software), that the events' jitter from the polling loop (a report or keep-alive goes out on the first
   pass after the event's time) stays within what the dongle accepts, and the data cache: images the bootloader starts
@@ -187,7 +215,7 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
 | `scan` | idle row levels, scan and press counts, keys down | no |
 | `log on/off` | key event log (default off) | no |
 | `hid on/off`, `nkro on/off` | M3 only: HID reports, NKRO bitmap vs. the 6-key boot report | no |
-| `radio [on\|off]`, `radio log`, `radio timer`, `radio delay [US]` | M3 only (0.7; `delay` 0.9): the 2.4 GHz link through the vendor dongle ([above](#24-ghz-through-the-vendor-dongle-m3-08)); without an argument its state and counters | radio registers, radio clock, `0xB0700028`; reads the vendor's KV store; `delay` changes the event timing |
+| `radio [on\|off]`, `radio log`, `radio timer`, `radio delay [US]` | M3 only (0.7; `delay` 0.9; since 0.9 `on`/`off` switch the key output like Fn+4/Fn+5): the 2.4 GHz link through the vendor dongle ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); without an argument the output, the radio's state and counters | radio registers, radio clock, `0xB0700028`; reads the vendor's KV store; `delay` changes the event timing |
 | `keymap` | M4 only: the storage partition, a migration, flash operations at start-up and since, errors, the keymap's CRC | no |
 | `keymap reset` | M4 only: erase the storage partition (keymap and all Vial settings), then soft reset: the defaults | **yes** (flash) |
 | `reboot` | soft reset through CSR `0x7E1`; boot-mode register untouched | **yes** |

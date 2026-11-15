@@ -102,9 +102,11 @@ none. Entries that equal layer 0 are kept as they are, so Fn+letter types the le
 
 - The consumer usages on F3–F6 are AC Home (`0x223`), AL Email Reader (`0x18A`), AL Calculator (`0x192`) and AL Consumer
   Control Configuration (`0x183`, usually the media player).
-- The vendor functions are not decoded. Guesses from their positions (hypotheses): `v33` on Esc is the factory reset (hold
-  Fn+Esc); `v34`–`v38` on 1–5 select the connection; `v3C` on LGui is the Windows-key lock; the arrow, Ins/Home/PgUp and
-  Del/End/PgDn functions control the lighting. Our firmware ignores all of them.
+- Most vendor functions are not decoded. Decoded (2026-11-15, [hardware.md](hardware.md#key-combinations-printed-quick-start-card)):
+  `v34`–`v38` on 1–5 select the work mode (Fn+1–3 BLE channels 1–3, Fn+4 2.4 GHz, Fn+5 USB). Guesses from their
+  positions (hypotheses): `v33` on Esc is the factory reset (hold Fn+Esc); `v3C` on LGui is the Windows-key lock; the
+  arrow, Ins/Home/PgUp and Del/End/PgDn functions control the lighting. M3 0.9 uses `v37`/`v38` to switch its key
+  output between the radio and USB; our firmware ignores all the others.
 - The Fn key's own position (5,10) is empty in layer 1.
 
 ## Vendor layout table

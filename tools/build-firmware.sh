@@ -103,12 +103,13 @@ if [[ -x "$root/work/venv/bin/python" ]] && "$root/work/venv/bin/python" -c 'imp
   grep -E "^deepest|settled" "$out/emu-$app.txt"
   if [[ "$app" == m3 && -f "$root/work/xloader/flash-1.bin" ]]; then
     # The SmartRF device role against the modelled dongle (emu-vendor.py --srf-host): M3 in bank A of a copy of the
-    # keyboard's flash dump (the vendor's KV store there holds the pairing record), self-test poked on
-    # (SRF_SELFTEST = 1: `radio on`, then test key reports between connection events). The engine timer runs 0.05 us
-    # per instruction: the polling loop takes about 780 emulated instructions per pass and about 36 us on silicon
-    # (28 000 passes/s at 160 MHz), so M3's own delays around the radio come out as on the keyboard; the modelled
-    # dongle checks channel and timing. The dongle goes deaf from 1.5 s to 3.5 s, so the link must be lost and
-    # connected again.
+    # keyboard's flash dump (the vendor's KV store there holds the pairing record), so M3 starts the radio as its key
+    # output at start-up; the self-test poked on (SRF_SELFTEST = 1) adds test reports between connection events
+    # (keyboard and consumer), and 3 at the end switches the output back to USB as Fn+5 does (releases, disconnect
+    # request). The engine timer runs 0.05 us per instruction: the polling loop takes about 780 emulated instructions
+    # per pass and about 36 us on silicon (28 000 passes/s at 160 MHz), so M3's own delays around the radio come out as
+    # on the keyboard; the modelled dongle checks channel and timing. The dongle goes deaf from 1.5 s to 3.5 s, so the
+    # link must be lost and connected again.
     # GINTSTS (0xB2000014) reads 0: the plain-memory model cannot clear its write-1-to-clear bits, so USB events would
     # repeat for ever and starve the polling loop. The GPIO inputs read high (no key pressed: Esc held would enter the
     # ROM loader).
@@ -128,16 +129,18 @@ PY
       --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
       --no-answer b0200000-b0202000,b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0210000,b0700028-b0700030 \
       --read-seq b40400a0:9:0xda8 --read-seq b40400cc:3:0x8 --read-seq b4040264:5:0x3 --time-scale 1 \
-      --srf-time-scale 0.05 --srf-host --srf-host-off 1500000-3500000 --poke "0x$sym=1@1000000" --trace "$radio" \
-      --log --max-insns 100000000 > "$out/emu-$app-srf.txt"
+      --srf-time-scale 0.05 --srf-host --srf-host-off 1500000-3500000 --poke "0x$sym=1@1000000" \
+      --poke "0x$sym=3@95000000" --trace "$radio" --log --max-insns 100000000 > "$out/emu-$app-srf.txt"
     # M3's own counters (console log ring): connected; before the dongle went deaf at least 8 events answered and at
     # least 4 test reports answered between events (the counters in the link-lost line); the link lost and connected
-    # again; events answered after that.
+    # again; events answered after that; at least 2 consumer reports (`12 0E`, press and release) accepted by the
+    # modelled dongle; the output switched back to USB with the disconnect request answered.
     python3 - "$out/emu-$app-srf.txt" <<'PY' || { echo "radio link check FAILED (see $out/emu-$app-srf.txt)" >&2; exit 1; }
 import re
 import sys
 
-log = [l.strip()[5:] for l in open(sys.argv[1]) if l.startswith("  log: ") and ("radio" in l or "srf" in l)]
+lines = open(sys.argv[1]).read().splitlines()
+log = [l.strip()[5:] for l in lines if l.startswith("  log: ") and ("radio" in l or "srf" in l)]
 count = lambda pattern, line: int(re.search(pattern, line).group(1))
 first = lambda prefix, after=0: next((i for i, l in enumerate(log) if i >= after and l.startswith(prefix)), None)
 connected, lost = first("radio: connected"), first("radio: link lost")
@@ -152,9 +155,16 @@ after = count(r"events (\d+) ok", log[later]) - ok
 if ok < 8 or between < 4 or after < 1:
     sys.exit("\n".join(log) + f"\nradio link: {ok} events and {between} reports between events before the loss, "
              f"{after} events after the reconnect")
+types = next((l for l in lines if l.startswith("srf host payload types")), "")
+consumer = int(m.group(1)) if (m := re.search(r"0x0e (\d+)", types)) else 0
+closed = first("radio: closed, disconnect answered", later)
+if consumer < 2 or first("output: USB (self-test)") is None or closed is None:
+    sys.exit("\n".join(log) + f"\n{types}\nradio link: {consumer} consumer reports accepted (at least 2), output to "
+             "USB with the disconnect request answered: " + ("yes" if closed is not None else "no"))
 print(f"radio link: connected; {ok} events answered and {between} test reports answered between events before the "
       f"dongle went deaf (queue to answer: mean {lat} us emulated); link lost after {failed} failed events, connected "
-      f"again, {after} more events answered")
+      f"again, {after} more events answered; {consumer} consumer reports accepted; output back to USB, disconnect "
+      "answered")
 PY
     awk '/ W 0xa0200008 = 0x00000002/ { exit } { print }' "$out/emu-$app-srf.txt" > "$out/emu-$app-radio.txt"
     if [[ -f "$root/work/emu-vendor/kbd-113-bankA.bin" ]]; then

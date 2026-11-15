@@ -25,8 +25,14 @@
 //!   answered, at later events and between events too (`0x30009DB2`/`0x3000AF4E` resend the buffer as it was); only
 //!   an accepted answer advances the PID and lets the next packet carry new content (`0x30009D6A`). The dongle drops
 //!   a packet whose PID equals the last one it accepted but still answers it (dongle `0x3000A36A`), so new content
-//!   under an old PID would be lost. A fresh event packet is the oldest queued report (`12 0B` + the 8-byte boot
-//!   report) or the keep-alive `52`, both with header bit 6 (an event's packet).
+//!   under an old PID would be lost. A fresh event packet is the oldest queued report or the keep-alive `52`, both
+//!   with header bit 6 (an event's packet).
+//! - **Reports** (`Report`), as fw 1.13 sends them (`0x30007CB6`) and the dongle forwards them (dongle `0x1300BEDC`):
+//!   `12 0B` + the 8-byte boot report (to its interface 0), `12 0E` + one consumer usage, little-endian (to its
+//!   interface 2, report ID 4; 0 = released).
+//! - **Closing** (`Device::close`, the keyboard leaving 2.4 GHz mode): the queued reports go out first, then the
+//!   disconnect request `10 02 00 00 00` (fw 1.13 `0x13031532`), which the dongle answers with `10 03 00 00 00`
+//!   (dongle `0x3000A402` → `0x13011962`); then `poll` reports `Event::Closed` and the device is off.
 //! - **After each connect** the PID starts at 0, as in fw 1.13 (`0x3000A0A8`), and the first packet is a keep-alive:
 //!   whatever PID the dongle kept from before, only a keep-alive can be dropped as a duplicate.
 //! - **Between events** (`0x3000A4D6`): the packet in flight, else a queued report (header `12`), goes at once on the
@@ -93,19 +99,40 @@ const RX_LIMIT_US: u32 = 1_200;
 /// receive window ended with nothing received.
 const STATUS_CRC_BAD: u32 = 1 << 1;
 const STATUS_RX_TIMEOUT: u32 = 1 << 18;
-/// Reports waiting to go out. When full, the newest is replaced, so the latest state still goes out.
+/// Reports waiting to go out. When full, the newest of the same kind is replaced, so the latest state still goes out.
 const QUEUE: usize = 8;
+/// How long `Device::close` waits for the queued reports and the disconnect request to be answered.
+const CLOSE_LIMIT_US: u32 = 300_000;
 
 /// Link-layer header (payload byte 0): bits 4:0 the type, bit 6 an event's first packet.
 const TYPE_MASK: u8 = 0x1F;
 const TYPE_CONTROL: u8 = 0x10;
 const TYPE_DATA: u8 = 0x12;
 const EVENT_START: u8 = 0x40;
-/// Byte 1 of a key report: the boot keyboard report follows (as on air, 2026-11-14).
-const KEY_REPORT: u8 = 0x0B;
+/// Byte 1 of a data packet with a report (fw 1.13 `0x30007CB6`, dongle `0x1300BEDC`): the boot keyboard report (as on
+/// air, 2026-11-14), or one consumer usage.
+const REPORT_KEYBOARD: u8 = 0x0B;
+const REPORT_CONSUMER: u8 = 0x0E;
 /// Opcodes of control packets (bytes 1–4).
 const OP_CONNECT_REQUEST: u32 = 0;
 const OP_CONNECT_RESPONSE: u32 = 1;
+const OP_DISCONNECT_REQUEST: u32 = 2;
+const OP_DISCONNECT_RESPONSE: u32 = 3;
+
+/// A report for the dongle to forward to its host.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Report {
+    /// The boot keyboard report: modifiers, reserved, six keys.
+    Keyboard([u8; 8]),
+    /// One consumer-control usage (page `0x0C`), 0 when none is held.
+    Consumer(u16),
+}
+
+impl Report {
+    fn same_kind(&self, other: &Report) -> bool {
+        core::mem::discriminant(self) == core::mem::discriminant(other)
+    }
+}
 
 /// The KV store of the vendor firmware (EasyFlash, "KV40" records): two 4 KiB sectors at the end of the vendor's
 /// settings area. A sector starts with a 16-byte header ("EF40" at +4); records follow it unaligned, each with a
@@ -233,6 +260,9 @@ pub enum Event {
     LinkLost,
     /// The connect window is over.
     ConnectFailed,
+    /// `close` is done and the device is off: the disconnect request was answered, or not (the link was not up, or
+    /// `CLOSE_LIMIT_US` passed).
+    Closed { answered: bool },
 }
 
 /// Counters since `start`, for the console.
@@ -433,17 +463,26 @@ pub struct ChannelCount {
 
 #[derive(Clone, Copy)]
 struct Queued {
-    report: [u8; 8],
+    report: Report,
     /// Engine time of `queue`, for the latency.
     at: u32,
 }
 
-/// The data packet in `Device::tx` that waits for its answer.
+/// What the data packet in flight carries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Packet {
+    KeepAlive,
+    /// The queue's head, removed when answered.
+    Report,
+    /// The disconnect request of `close`.
+    Disconnect,
+}
+
+/// The packet in `Device::tx` that waits for its answer.
 #[derive(Clone, Copy)]
 struct Inflight {
     len: u8,
-    /// It is the queue's head, removed when answered.
-    report: bool,
+    kind: Packet,
 }
 
 /// The device's link layer. One instance, used by the polling loop only.
@@ -481,6 +520,10 @@ pub struct Device {
     /// No data packet has been answered since the connection: the next fresh packet is a keep-alive.
     fresh: bool,
     inflight: Option<Inflight>,
+    /// `close` was called: its deadline. No more reports are queued; after the queue the disconnect request goes out.
+    closing: Option<u32>,
+    /// The disconnect request was answered.
+    closed: bool,
     /// Engine times of the last data exchange: its transmit start (the anchor), `0xA0200094` after it, and the
     /// accepted answer's `0xA02000A4`.
     last_tx: u32,
@@ -524,10 +567,12 @@ impl Device {
             had_event: false,
             fresh: true,
             inflight: None,
+            closing: None,
+            closed: false,
             last_tx: 0,
             last_latch: 0,
             last_answer: 0,
-            queue: [Queued { report: [0; 8], at: 0 }; QUEUE],
+            queue: [Queued { report: Report::Consumer(0), at: 0 }; QUEUE],
             head: 0,
             len: 0,
             tx: [0; 20],
@@ -607,29 +652,50 @@ impl Device {
         self.connect(r);
     }
 
-    /// Stop; the caller stops the radio.
+    /// Stop at once; the caller stops the radio.
     pub fn stop(&mut self) {
         self.state = State::Off;
         self.len = 0;
         self.inflight = None;
+        self.closing = None;
+        self.closed = false;
+    }
+
+    /// Leave the link politely (the keyboard switches to USB): no more reports are queued; the queued ones (the caller
+    /// queues the releases first) and then the disconnect request go out, and `poll` reports `Event::Closed` when it is
+    /// answered, at once if the link is not up, or after `CLOSE_LIMIT_US`. Then the device is off.
+    pub fn close(&mut self) {
+        if self.state != State::Off && self.closing.is_none() {
+            self.closing = Some(radio::timer().wrapping_add(CLOSE_LIMIT_US));
+        }
+    }
+
+    /// `close` was called and `Event::Closed` is still to come.
+    pub fn closing(&self) -> bool {
+        self.closing.is_some()
     }
 
     /// After `ConnectFailed`: connect again with a new window (the application's answer to a key press).
     pub fn wake(&mut self, r: &Radio) {
-        if self.state == State::Failed {
+        if self.state == State::Failed && self.closing.is_none() {
             self.connect(r);
         }
     }
 
-    /// Queue a boot keyboard report (modifiers, reserved, six keys). Dropped while off. When the queue is full, the
-    /// newest entry is replaced; never the head, which may be in flight.
-    pub fn queue(&mut self, report: [u8; 8]) {
-        if self.state == State::Off {
+    /// Queue a report. Dropped while off or closing. When the queue is full, the newest entry of the same kind is
+    /// replaced (never the head, which may be in flight), else the newest entry.
+    pub fn queue(&mut self, report: Report) {
+        if self.state == State::Off || self.closing.is_some() {
             return;
         }
         let entry = Queued { report, at: radio::timer() };
         if self.len == QUEUE {
-            self.queue[(self.head + QUEUE - 1) % QUEUE] = entry;
+            let slot = (1..QUEUE)
+                .rev()
+                .map(|k| (self.head + k) % QUEUE)
+                .find(|&i| self.queue[i].report.same_kind(&report))
+                .unwrap_or((self.head + QUEUE - 1) % QUEUE);
+            self.queue[slot] = entry;
             self.stats.reports_replaced += 1;
         } else {
             self.queue[(self.head + self.len) % QUEUE] = entry;
@@ -639,6 +705,13 @@ impl Device {
 
     /// Run the link layer: at most one exchange (about 0.3 ms). Call on every pass of the polling loop.
     pub fn poll(&mut self, r: &Radio) -> Option<Event> {
+        if let Some(deadline) = self.closing {
+            if self.closed || self.state != State::Connected || until(deadline) <= 0 {
+                let answered = self.closed;
+                self.stop();
+                return Some(Event::Closed { answered });
+            }
+        }
         match self.state {
             State::Off | State::Failed => None,
             State::Connecting => self.poll_connecting(r),
@@ -739,10 +812,13 @@ impl Device {
             self.in_event = true;
             self.tries = 0;
             if self.inflight.is_none() {
-                // `0x30009DB2(…, 2)` → `0x3000AF4E`: the queue's head, else the keep-alive, with header bit 6.
-                if self.fresh || self.len == 0 {
+                // `0x30009DB2(…, 2)` → `0x3000AF4E`: the queue's head, else the keep-alive, with header bit 6. Closing
+                // with an empty queue: the disconnect request (fw 1.13 queues it like a report, `0x13031532`).
+                if self.len == 0 && self.closing.is_some() {
+                    self.load_disconnect(EVENT_START);
+                } else if self.fresh || self.len == 0 {
                     self.tx[0] = TYPE_DATA | EVENT_START;
-                    self.inflight = Some(Inflight { len: 1, report: false });
+                    self.inflight = Some(Inflight { len: 1, kind: Packet::KeepAlive });
                 } else {
                     self.load_report(EVENT_START);
                 }
@@ -754,12 +830,15 @@ impl Device {
         }
         // Between events: the packet in flight, else the oldest report (after the first keep-alive was answered).
         if self.inflight.is_none() {
-            if self.len == 0 || self.fresh {
+            if self.len == 0 && self.closing.is_some() {
+                self.load_disconnect(0);
+            } else if self.len == 0 || self.fresh {
                 return None;
+            } else {
+                self.load_report(0);
             }
-            self.load_report(0);
         }
-        let report = self.inflight.is_some_and(|p| p.report);
+        let report = self.inflight.is_some_and(|p| p.kind == Packet::Report);
         let event_packet = self.tx[0] & EVENT_START != 0;
         self.tries = self.tries.saturating_add(1);
         if !self.send(r) {
@@ -782,7 +861,7 @@ impl Device {
     /// One transmission of the event's packet.
     fn event_try(&mut self, r: &Radio) -> Option<Event> {
         self.tries += 1;
-        let report = self.inflight.is_some_and(|p| p.report);
+        let report = self.inflight.is_some_and(|p| p.kind == Packet::Report);
         let answered = self.send(r);
         if self.tries == 1 {
             self.event_first = self.last_tx;
@@ -859,12 +938,31 @@ impl Device {
         });
     }
 
-    /// Make the queue's head the packet in flight: `12 0B` + the boot report, with header `flags`.
+    /// Make the queue's head the packet in flight: `12 0B` + the boot report or `12 0E` + the consumer usage, with
+    /// header `flags`.
     fn load_report(&mut self, flags: u8) {
         self.tx[0] = TYPE_DATA | flags;
-        self.tx[1] = KEY_REPORT;
-        self.tx[2..10].copy_from_slice(&self.queue[self.head].report);
-        self.inflight = Some(Inflight { len: 10, report: true });
+        let len = match self.queue[self.head].report {
+            Report::Keyboard(r) => {
+                self.tx[1] = REPORT_KEYBOARD;
+                self.tx[2..10].copy_from_slice(&r);
+                10
+            }
+            Report::Consumer(u) => {
+                self.tx[1] = REPORT_CONSUMER;
+                self.tx[2..4].copy_from_slice(&u.to_le_bytes());
+                4
+            }
+        };
+        self.inflight = Some(Inflight { len, kind: Packet::Report });
+    }
+
+    /// Make the disconnect request the packet in flight: `10 02 00 00 00`, with header `flags` (fw 1.13 `0x13031532`
+    /// queues the opcode word with type `0x10`; `0x3000AF4E` adds bit 6 at an event).
+    fn load_disconnect(&mut self, flags: u8) {
+        self.tx[0] = TYPE_CONTROL | flags;
+        self.tx[1..5].copy_from_slice(&OP_DISCONNECT_REQUEST.to_le_bytes());
+        self.inflight = Some(Inflight { len: 5, kind: Packet::Disconnect });
     }
 
     fn pop_report(&mut self) {
@@ -877,14 +975,22 @@ impl Device {
 
     /// Send the packet in flight, unchanged, with the current PID; true if the answer is accepted (type `0x12` with
     /// our PID). Then the PID moves on, a report leaves the queue, and the next packet may carry new content. Host data
-    /// in the answer is recorded. The result is counted in `try_stats`.
+    /// in the answer is recorded. The disconnect request is accepted with the disconnect response (`10 03 00 00 00`,
+    /// dongle `0x13011962`; its PID is not checked), which ends `close`. The result is counted in `try_stats`.
     fn send(&mut self, r: &Radio) -> bool {
         let Some(p) = self.inflight else { return false };
         self.pid_sent = self.pid;
         let answer = self.exchange(r, p.len as usize, self.pid);
         self.last_latch = radio::timer_latch();
+        let disconnect = p.kind == Packet::Disconnect;
         let (result, got) = match answer {
             Err(miss) => (Err(miss), 0),
+            Ok(info) if disconnect => {
+                let response = info.len() >= 5
+                    && self.rx[0] & TYPE_MASK == TYPE_CONTROL
+                    && le32(&self.rx[1..5]) == OP_DISCONNECT_RESPONSE;
+                if response { (Ok(info), self.pid) } else { (Err(Try::Type), 0) }
+            }
             Ok(info) if info.len() < 1 || self.rx[0] & TYPE_MASK != TYPE_DATA => (Err(Try::Type), 0),
             Ok(info) if info.pid() != self.pid as u32 => (Err(Try::Pid), info.pid() as u8),
             Ok(info) => (Ok(info), self.pid),
@@ -892,10 +998,14 @@ impl Device {
         self.count_try(result.as_ref().err().copied().unwrap_or(Try::Ok), got);
         let Ok(info) = result else { return false };
         self.last_answer = if info.time != 0 { info.time } else { radio::timer() };
-        self.pid = (self.pid + 1) & 3;
         self.inflight = None;
+        if disconnect {
+            self.closed = true;
+            return true;
+        }
+        self.pid = (self.pid + 1) & 3;
         self.fresh = false;
-        if p.report {
+        if p.kind == Packet::Report {
             self.pop_report();
         }
         if info.len() > 1 {

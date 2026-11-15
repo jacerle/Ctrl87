@@ -275,8 +275,10 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
     (connects and reconnects; events with and without an event-start packet, event-start packets again and too late;
     packets heard between events; packets not heard: out of window (before the first event), wrong channel, wrong
     address, deaf, ignored; duplicate-PID drops, the key reports among them, and those whose payload differed from the
-    accepted packet under that PID, i.e. data lost to the PID rule; injected losses; link losses) and
-    `srf host event timing:` (when each event's first event-start packet came, relative to the host's event time).
+    accepted packet under that PID, i.e. data lost to the PID rule; injected losses; link losses; disconnects),
+    `srf host event timing:` (when each event's first event-start packet came, relative to the host's event time) and
+    `srf host payload types` (accepted data payloads by byte 1, the report type the dongle dispatches on: `0x0b`
+    keyboard, `0x0e` consumer, …).
     The trace lines `host …` show each counted event, each missed event, every connect and link loss, and every
     duplicate-PID drop (lost payloads marked `LOST`).
   - The emulated CPU runs at one instruction per `--srf-time-scale` µs, so the code's own delay between its timer and
@@ -349,10 +351,13 @@ work/venv/bin/python tools/compare-radio.py keyboard OURS_TRACE work/emu-vendor/
 against the modelled dongle in one `emu-vendor.py` run of 100 million instructions (about 3 minutes):
 
 - M3's `ABIN` image goes into bank A of a copy of the keyboard's flash dump (`work/fwbuild/emu-m3-flash-srf.bin`), so the
-  vendor's KV store with the pairing record is there, and boots as the bootloader starts it.
-- `--poke <SRF_SELFTEST>=1@1000000` (the address from `ctrl87-m3.nm`): M3 runs `radio on` from its polling loop and
-  replaces the matrix by test key reports (a press every 230 ms from 30 ms after the first event, each released 45 ms
-  later), so they fall between connection events.
+  vendor's KV store with the pairing record is there, and boots as the bootloader starts it. So M3 starts the radio as
+  its key output at start-up, before USB.
+- `--poke <SRF_SELFTEST>=1@1000000` (the address from `ctrl87-m3.nm`): M3 keeps the radio (it does not start it a
+  second time, so the trace has exactly two SmartRF starts) and replaces the matrix by test reports (a press every
+  230 ms from 30 ms after the first event, each released 45 ms later, every third one the consumer usage `0xE9`), so
+  they fall between connection events. `--poke <SRF_SELFTEST>=3@95000000` switches the output back to USB as Fn+5 does:
+  the releases, then the disconnect request.
 - `--srf-host --srf-host-off 1500000-3500000 --time-scale 1 --srf-time-scale 0.05`: one instruction is 0.05 µs of
   engine time (connection events every 2 million instructions). M3's polling loop takes about 780 emulated
   instructions per pass and about 36 µs on the keyboard (28 000 passes/s at 160 MHz), so its own delays around the
@@ -363,10 +368,12 @@ against the modelled dongle in one `emu-vendor.py` run of 100 million instructio
   and M3 enters the ROM loader, Esc held); `--read-seq b2000014:1:0`, so GINTSTS reads 0 (the plain-memory model cannot
   clear its write-1-to-clear bits, so USB events would repeat for ever and starve the polling loop); `--no-answer`
   over the GPIO, radio and SmartRF registers; the calibrations' read sequences of `compare-radio.py`.
-- `--log` prints M3's log ring: `radio: connected`, `radio: link lost …` and every fourth test press
-  `srf selftest: …`, each with M3's counters. The build requires: connected; before the loss at least 8 events and
-  4 test reports answered between events (the counters in the link-lost line); the link lost and connected again
-  (`connects 2`); events answered after that. Output: `work/fwbuild/emu-m3-srf.txt`.
+- `--log` prints M3's log ring: `output: …`, `radio: connected`, `radio: link lost …`, every fourth test press
+  `srf selftest: …`, each with M3's counters, and `radio: closed …`. The build requires: connected; before the loss at
+  least 8 events and 4 test reports answered between events (the counters in the link-lost line); the link lost and
+  connected again (`connects 2`); events answered after that; at least 2 consumer reports (`0x0e`) in
+  `srf host payload types`; `output: USB (self-test)` and then `radio: closed, disconnect answered`. Output:
+  `work/fwbuild/emu-m3-srf.txt`.
 - The same trace up to the first transmission is `work/fwbuild/emu-m3-radio.txt`: M3's two SmartRF starts. With
   `work/emu-vendor/kbd-113-bankA.bin` present, `compare-radio.py keyboard` compares them with the vendor's.
 

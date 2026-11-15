@@ -333,12 +333,12 @@ handler is registered on interrupt 23 (`0x30003354(0x17, handler, 0)`).
 
 | Pin | Use | Evidence | Status |
 |---|---|---|---|
-| 2 | Input without pull, with a GPIO interrupt that enables wake-up on this pin (`0x13029DCA`) | main init `0x1302C7AE`, which also sets pad bit 15 | Supported; meaning open (USB VBUS detect or the mode switch?) |
+| 2 | Input without pull, with a GPIO interrupt that enables wake-up on this pin (`0x13029DCA`) | main init `0x1302C7AE`, which also sets pad bit 15; the main loop's charge state (`0x1302D4BE`): low = on battery | Supported; very likely USB/charger power present (2026-11-15, [Key combinations](#key-combinations-printed-quick-start-card)) |
 | 3 | **Per-key LED data**, pinmux code `0x2E` (IODMA output) | LED init `0x13028C02`: IODMA at `0xB0D00000`, clock `0x16`, interrupt 47, a buffer of `0x696` words at `0x3001C7E0` | Supported; LED type (probably WS2812-style serial RGB) and data format open |
 | 4 | LED power enable, active high (hypothesis) | set high in LED init; set low after the LEDs are blanked (`0x13029C0E`) and before sleep | Hypothesis |
 | 17 | Second enable, active high, used with the LEDs | set high in LED init; low on "enter sleep" (`0x1301DB16`) | Hypothesis |
 | 22, 23 | Probably **USB D+/D−** (pinmux function 1); wake-up is refused on them | `0x13010E90`, called right before both USB start-ups | Supported |
-| 25 | Input with pull (mode 3) in main init; returned to mode 0 when the block at `0xB5000000` is shut down (`0x13028E48`) | | Hypothesis: related to the analog block (battery or charger?) |
+| 25 | Input with pull (mode 3) in main init; returned to mode 0 when the block at `0xB5000000` is shut down (`0x13028E48`) | read with pin 2 high: low = charge state "full" (`0x1302D4CE`) | Supported: charger "full" status (hypothesis for the polarity's meaning) |
 | 36, 41 | **Tilt motor**, PWM: one pin per direction | vendor key functions `0x4F`/`0x50` start PWM on 41 or 36 while held, and stop it on release (`0x13020B40`, cases `0x46`/`0x47`) | Supported |
 | 40, 43 | Tilt motor enables, active high, both set while the motor runs | same code | Supported |
 | 0–1, 10–16, 18–21, 26–32, 34, 37, 38 | Key matrix | `kscan` configuration above | Confirmed |
@@ -1186,6 +1186,52 @@ transmit-start time, not `0x94`, which it only logs. The same packet stays in fl
 at events and between events. After each connect the PID is 0 and the first packet is a keep-alive. An event packet
 answered between events re-anchors. 21 transmissions per event.
 
+**Reports over the link and how the dongle forwards them (static, 2026-11-15).** From the machine code of both sides
+(`work/out/kbd113_sram.asm`, `work/out/dongle0102_flash.asm`) and the dongle image's report descriptor.
+- *Keyboard fw 1.13* (confirmed: code). Its report state at `0x2001B3C0` holds the boot report (+0..7), dirty flags
+  (+8: bit 0 boot, 1 NKRO, 2 system, 3 consumer, 4 mouse), the NKRO report (+10 modifiers, +11.. bitmap, byte =
+  usage >> 3), the system usage (+41, little-endian), the consumer usage (+43, little-endian) and the mouse report
+  (+45..49: buttons, X, Y, wheel, pan). Key entries of type `0x20` set the system usage (`0x1301CAB4`, called at
+  `0x3000858C`) and of type `0x30` the consumer usage (`0x1301CAF4`, `0x30008514`), from the entry's bytes +58/+59 (low,
+  high). A key goes into the boot report's six slots; only when they are full and NKRO is on (`0x2000C1EA`) into the
+  bitmap (`0x30007618`). The flush `0x30007EB8`, called only from the key-event paths, sends each dirty part through
+  `0x30007CB6(type, data, length)`. That function switches on the work mode `0x2000E52C`. In USB mode it sends report
+  ID 6 NKRO (31 bytes), 2 mouse (5), 4 consumer (2) and 3 system (2), and the boot report on its own interface. In
+  2.4 GHz mode, when not connected, it starts connecting (`0x13031406`) and keeps the report dirty. Otherwise it
+  passes `srf_send_data` (`0x30009CC4`) the type byte and the payload (`0x30007D74`–`0x30007DEE`).
+- **The payloads after the header `12`:**
+
+  | Byte 1 | Bytes | Content | Dongle (`0x1300BEDC`) forwards to |
+  |---|---|---|---|
+  | `0B` | 9 | boot keyboard report (8 bytes) | interface 0 (`0x30009292`) |
+  | `0C` | 17 | NKRO: modifiers + bitmap bytes for usages `0x00`–`0x77` (16 of the 31 bytes) | interface 2, ID 6, 31 bytes, the rest zero |
+  | `0D` | 6 | mouse: buttons, X, Y, wheel, pan | interface 2, ID 2 |
+  | `0E` | 3 | **consumer usage**, 16-bit little-endian, 0 = released | interface 2, **ID 4** |
+  | `0F` | 3 | system-control usage, 16-bit little-endian | interface 2, ID 3 |
+  | `AA` | 32 | vendor (web-driver replies, from the raw path `0x3000756E`) | interface 1 (`0x1300BDD8`; inference) |
+  | `A7` | 2 | sent about every 900 ms while connected and `0x2001B3A2` is set (`0x1302D2C0`) | dropped |
+
+  The dongle dispatches on byte 1 (jump table `0x13013244` for `0C`–`0F`); `0x300091D2(report ID, data, length)` puts a
+  message for interface 2's IN endpoint together; other types are logged as errors (confirmed: code).
+- **The dongle's interface-2 report descriptor** (image `0x0102` file offset `0x113E0`, 211 bytes; confirmed): ID 2
+  mouse, ID 3 system control (usages `0x01`–`0xB7`), ID 4 consumer control (16-bit array, usages `0x001`–`0x2A0`,
+  logical minimum 1), ID 6 NKRO (modifiers + 240-bit bitmap for usages `0x00`–`0xEF`, LED output), ID `0x3F` vendor
+  (63 bytes). So every consumer usage of the default Fn layer (`0x070`, `0x06F`, `0x223`, `0x18A`, `0x192`, `0x183`,
+  `0x0B6`, `0x0CD`, `0x0B5`, `0x0E2`, `0x0EA`, `0x0E9`) reaches the host through the dongle, and NKRO keys above
+  `0x77` do not.
+- Not checked dynamically: fw 1.13 in the emulator, with its report state poked after the connection, sent nothing,
+  because nothing called the flush (the emulator does not drive the key matrix).
+- **Disconnect** (confirmed: code of both sides). fw 1.13 leaves 2.4 GHz mode through `0x1301B4DE` → `0x13031532`, which
+  queues type `0x10` with the opcode word 2 like a report (`0x3000AEAA`; `0x3000AF4E` adds header bit 6 at an
+  event). So the packet is `10 02 00 00 00`. The dongle, connected, sends a type-`0x10` packet to `0x3000A402`. For
+  opcode 2 it calls `0x13011962`, which answers `10 03 00 00 00` (5 bytes). Then it raises transport event 9
+  (`0x3000A496`), whose effect was not followed. Control packets skip its PID/CRC duplicate check (the type branch at
+  `0x3000A30A` comes first).
+
+**M3 0.9 sends** `12 0B` + the boot report and `12 0E` + the consumer usage (`srf::Report`). When it leaves the radio
+(Fn+5, `radio off`) it sends releases of both, then the disconnect request, and accepts the disconnect response
+without checking its PID ([firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-08-09)).
+
 **Probe 0.3 on the dongle (2026-11-14 12:37, approved; RAM only, no flash write).** Entered through
 `sudo tools/vendor-loader.py --dongle`, run with `tools/xloader.py run work/fwbuild/ctrl87-probe.bin` (SHA-256
 `357b7021…6b85`), then `tools/c87-console.py --serial probe efuse "radio regs" "radio cal" "radio regs" "radio off"`;
@@ -1233,10 +1279,38 @@ The card in the box (Korean text) lists:
 | Fn + (key drawn with a red mark) | 키 입력 맵핑 기능 ON / OFF | "Key input mapping ON/OFF". Exact key and function unclear from the drawing. |
 
 **Work-mode keys of vendor fw 1.13** (not on the card; used 2026-11-14): **Fn+4 = 2.4 GHz mode** (with the dongle),
-**Fn+5 = wired mode "with factory settings"** (the user's description). The mode is stored (`0x2000E52C`, see
+**Fn+5 = wired mode "with factory settings"** (the user's description; the code shows only the mode change). The mode
+is stored (`0x2000E52C`, see
 [SmartRF on the dongle](#smartrf-on-the-dongle-bring-up-phy-and-addressing-fw-0x0102-2026-11-14)). **In 2.4 GHz mode fw 1.13 does
 not enumerate on USB at all** (confirmed 2026-11-14 15:2x: no `36b0:2009` with the cable in, so
 `tools/vendor-loader.py` finds no hidraw node); switch to wired mode first.
+
+**How fw 1.13 selects and switches the work mode** (static, 2026-11-15; confirmed: code unless marked):
+- **At power-up** (`0x1302C642`) it reads the KV record `Switch_Mode`, 3 bytes, into `0x2000E52C`–`E`: the mode (0 USB,
+  1 2.4 GHz, 2 BLE), the BLE channel, and the previous mode. Values above 2 become 0. When the record is missing it
+  writes zeros. Esc held: USB, without storing it ("ESC Switch_Mode USB"). Mode 1 starts SmartRF (`0x1301B3CC`:
+  connect if paired, else "2.4G No pair" and `0x1303148E`, probably pairing). Mode 0 starts USB (`0x1301B504`). The
+  USB stack starts only there and in the wake-up path `0x1301DCBE` for mode 0, hence no enumeration in 2.4 GHz mode.
+- **The keys:** the Fn layer's 1–5 hold vendor functions `0x34`–`0x38`. Their handler `0x13020B40` (switch on
+  function − 9) calls `0x13025484(0x0D…0x11)`, which sets request bytes `0x20010974`–`0x20010978`. Functions
+  `0x34`–`0x37` also keep a held flag (`0x2001B472`–`75`; probably for a long press, e.g. pairing, not followed).
+- **The main loop** (`0x1302D524`–`0x1302D57A`) turns the requests into `User_Switch_Mode_Change` (`0x13029DFC`): Fn+1/2/3
+  = (BLE, channel 1/2/3), **Fn+4 = (2.4 GHz, keep the channel)**, **Fn+5 = (USB, keep the channel)**. These are its
+  only callers. The same mode again only logs "Repet". Otherwise it shuts down the old transport (2.4 GHz:
+  `0x1301B4DE`, the disconnect request above), stores `Switch_Mode` (`0x13011FD8`, the KV set) and calls `0x1301AC4C`.
+  That function disables interrupts, runs shutdown hooks, writes 2 to `*0x2000DDBC` and spins, as after the OTA's KV
+  erase. So a mode change is stored and the chip restarts (the restart is a strong inference).
+- **USB plug and unplug do not change the mode.** The sleep and wake-up paths (`0x1301DB16`, `0x1301DB86`) only stop
+  and restart the current mode's transport. The main loop reads pin 2 and pin 25 (`0x1302D4BE`–`0x1302D4CE`) only for
+  the charge state `0x200103E7`: 0 = on battery (pin 2 low), 1 = charging, 2 = full (pin 25 low); the battery
+  percentage is `0x2000E12C`. So pin 2 is very likely "USB/charger power present" (inference; not measured).
+- **The stored value:** `Switch_Mode` = `00 00 01` (USB, previous 2.4 GHz) in the dumps of 2026-11-13 and 2026-11-14
+  13:12. After that the user pressed Fn+4, then Fn+5, under 1.13, so it is most likely still USB (inference; no later
+  dump).
+
+**M3 0.9** does not write the flash, so it stores no mode. It starts with the radio as its key output when the
+pairing record is there, and Fn+4 / Fn+5 switch the output until the next reset, without a restart
+([firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-08-09)).
 
 The power switch (slide type) is under the magnetic cover next to the display. **With the switch on, the battery keeps
 the SoC running when USB is unplugged** (confirmed 2026-11-14 08:33 under M4 0.4: a replug did not restart the chip).

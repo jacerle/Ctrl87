@@ -1701,6 +1701,52 @@ Nothing was sent to the keyboard or the dongle. Inputs: `work/console/20261115-0
 - **To check on the keyboard (needs approval):** flash 0.9, `radio on`, then `radio` and `radio log`: whether first
   tries are now `ok`, and if not, why (`first:`); `radio delay N` to try other delays without flashing.
 
+## 2026-11-15 (offline) – report types over SmartRF, the vendor's mode switching; M3 0.9: radio at start-up, Fn+4/Fn+5, media keys
+
+Nothing was sent to the keyboard or the dongle. Static analysis of fw 1.13 (`work/ghidra`, `work/out/kbd113_sram.asm`,
+`app113_flash.asm`) and dongle `0x0102` (`work/out/dongle0102_*.asm`, the image's report descriptor); details with
+addresses in [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14) ("Reports over
+the link") and [hardware.md](hardware.md#key-combinations-printed-quick-start-card) ("How fw 1.13 selects and switches
+the work mode").
+- **Report types (confirmed: code of both sides):** after the header `12`, byte 1 is the type: `0B` boot report,
+  `0C` NKRO (16 bytes: modifiers + usages `0x00`–`0x77`), `0D` mouse, `0E` consumer usage (16-bit little-endian), `0F`
+  system control, `AA` vendor (32 bytes), `A7` a 1-byte heartbeat the dongle drops. The dongle's dispatcher
+  `0x1300BEDC` sends `0B` to interface 0 and `0C`/`0D`/`0E`/`0F` to interface 2 as report IDs 6/2/4/3; its consumer
+  report takes usages 1–`0x2A0`, so all Fn-layer media keys pass. fw 1.13 in the emulator, with its report state
+  poked, sent nothing (only its key-event paths call the flush), so this was not checked dynamically.
+- **Disconnect (confirmed: code of both sides):** `10 02 00 00 00` from the keyboard (`0x13031532`), answered
+  `10 03 00 00 00` by the dongle (`0x3000A402` → `0x13011962`), which then raises transport event 9 (not followed).
+- **Mode switching in fw 1.13 (confirmed: code):** `Switch_Mode` (KV, 3 bytes: mode, BLE channel, previous mode) is
+  read at power-up; Esc held = USB without storing; Fn+1–5 = vendor functions `0x34`–`0x38` → requests →
+  `0x13029DFC`: BLE 1–3, 2.4 GHz, USB; a change is stored and followed by `0x1301AC4C` (a restart; strong
+  inference). USB plug/unplug does not change the mode; pin 2 (probably USB/charger power) and pin 25 feed only the
+  charge state. The stored mode is USB in every dump (`00 00 01`) and most likely still is, so M3 does not use it.
+- **M3 0.9, continued** (`firmware/src/srf.rs`, `firmware/src/bin/m3/main.rs`, `firmware/src/keymap.rs`; built,
+  emulator only):
+  - `srf::Report` (`Keyboard([u8; 8])` → `12 0B` + 8 bytes, `Consumer(u16)` → `12 0E` + the usage); a full queue
+    replaces the newest entry of the same kind. The scan queues the consumer usage on every change, as the boot report.
+  - One key output, RAM only: `RADIO_OUTPUT` (key reports over the radio, USB HID empty) apart from `RADIO_ON` (radio
+    running). Start-up: `switch_output(radio)` after the Esc check and the clock switch, before `run_session` (the USB
+    pull-up): the radio if `PairInfo::from_kv` finds the record, else USB. Fn+4 (`VENDOR_OUTPUT_RADIO` `0x37`) /
+    `radio on` and Fn+5 (`VENDOR_OUTPUT_USB` `0x38`) / `radio off` switch at runtime; the current output again does
+    nothing. To USB: releases (keyboard and consumer) queued, then `Device::close`: the queue drains, the disconnect
+    request goes out, the answer (type `0x10`, opcode 3, PID not checked) or 300 ms or a link that is not up ends it
+    with `Event::Closed`, and the radio goes off. `radio`/`info` show `output: … (since …)`.
+  - Self-test: `SRF_SELFTEST` = 1 keeps a radio started at start-up (no second start), every third test press is the
+    consumer usage `0xE9`; 3 switches to USB like Fn+5. `tools/emu-vendor.py --srf-host` prints the accepted payload
+    types; `tools/build-firmware.sh m3` adds `--poke <SRF_SELFTEST>=3@95000000` and requires at least 2 `0x0e`, the
+    switch and `radio: closed, disconnect answered`.
+  - **`tools/build-firmware.sh m3` passed:** `work/fwbuild/ctrl87-m3-abin.bin`, `0x2C000` bytes (bank A
+    `0x2000`–`0x2E000`), SHA-256 `d78fc79cf1faf50255c2b09fc39fff4e881e811736f147e00be44166791aa4e7`; `.xip` 14928,
+    `.text` 54664, `.rodata` 9036, `.data` 3616, `.bss` 168 bytes. Smoke test (erased flash): `output: stays USB
+    (start-up): no /srf/pair_info record …`, settled in the USB polling loop. Radio link: `output: radio (start-up)`;
+    14 events and 12 test reports between events before the modelled dongle went deaf; link lost, connected again,
+    5 more events; payload types `0x0b 22, 0x0e 11`; `output: USB (self-test)`, then `radio: closed, disconnect
+    answered` (host: `disconnects 1`). The two radio starts still equal the vendor's write for write.
+- **To check on the keyboard (needs approval):** flash 0.9; after the start `radio` shows `output: radio (since
+  start-up)` and typing works through the dongle without `radio on`; Fn+F10–F12 (mute, volume) work through the
+  dongle; Fn+5 types over USB (and the dongle stops), Fn+4 back.
+
 ## Open questions
 
 Highest priority first:
@@ -1716,7 +1762,8 @@ Highest priority first:
    did not, 2026-11-14 08:33; with USB out, switching off restarted it, 2026-11-14 13:14, while on 2026-11-12 keys
    still reached the dongle with the switch off).
 2. **Key matrix, the rest:** the `kscan` register layout; whether row 6 and key indices 112–114 are used; the unit of the
-   vendor's time function `0x30006EF4` (the debounce tick). The vendor functions in layer 1 (`0x50` entries) are not decoded.
+   vendor's time function `0x30006EF4` (the debounce tick). The vendor functions in layer 1 (`0x50` entries) are not
+   decoded, apart from `0x34`–`0x38` (Fn+1–5: work mode, 2026-11-15) and `0x4F`/`0x50` (tilt motor).
 3. **Flash:** ~~the JEDEC ID~~ `85 60 14`, Puya P25Q80L, 1 MiB (2026-11-14). The original write-protect state is unknown
    (`download` clears the protect bits, non-volatile; SR1 reads `00` now).
 4. **USB:** the meaning of `0xB220000C` = `0x47` and of GCCFG bit 23 on this core; the FIFO RAM size (`GHWCFG3`).
@@ -1762,4 +1809,7 @@ Highest priority first:
    frames. **Since 05:58 the user types through the dongle** (1318 reports, 0 failed events, latency mean 274 µs,
    subjectively as good as the factory firmware). Open: distance, why the first try of an event is never answered
    (dongle not yet listening, or its answer rejected by us; M3 0.9 counts the reasons and defaults to an 850 µs event
-   delay, not yet on the keyboard), starting the radio without the console.
+   delay, not yet on the keyboard). M3 0.9 (offline) starts the radio at start-up, switches with Fn+4/Fn+5 and sends
+   media keys (`12 0E`); open: all of that on the keyboard, what the dongle does with held keys on a link loss, what
+   its transport event 9 after a disconnect does, the vendor's long press on Fn+1–4 (pairing?), and whether pin 2 is
+   USB power (would let a future version tell an unplugged cable from a suspended host).

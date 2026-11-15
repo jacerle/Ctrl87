@@ -124,6 +124,11 @@ impl Keyboard {
         r
     }
 
+    /// The consumer usage held (0 = none).
+    pub fn consumer(&self) -> u16 {
+        self.consumer
+    }
+
     pub fn consumer_report(&self) -> [u8; CONSUMER_REPORT_LEN] {
         let [lo, hi] = self.consumer.to_le_bytes();
         [CONSUMER_REPORT_ID, lo, hi]
