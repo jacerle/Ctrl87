@@ -453,6 +453,16 @@ compare value (from 1000 and 900 × clock / 10⁹). `0x13028F80`/`0x13028FF4` st
 **Not found yet:** the dot-matrix display interface (`0xFC000` holds a 16 × 12 RGB565 image, so the display may be a second
 chain of RGB LEDs on the same IODMA stream), the Esc/side/logo lights, and the charger status.
 
+**LED chain size (static, 2026-11-15, `work/out/led-init.c`):** the LED init `0x13028C02` sets up one IODMA transfer of
+`0x696` = 1686 words from SRAM `0x3001C7E0` (descriptor at `0x20011DF4`: 4, `0x1C7E0`, 0, `0x696`, then a per-word delay
+from the IODMA clock, clamped to `IODMA_DELAY_MAX` = `0xFFFFF` cycles), registers interrupt 47, and sets pins 4 and 17
+(`0x13028B28`/`0x13028722`). The blanking routine `0x13029C0E` clears three 281-byte buffers (`0x2001AD36`,
+`0x2001AE4F`, `0x2001AF68`: probably R, G and B) before pin 4 goes low. 1686 = 281 × 6, so **281 RGB LEDs at 6 words
+each** (hypothesis); 281 = 87 keys + 192 (16 × 12, the display) + 2, which would put the display on the same chain as
+the keys. In `emu-vendor.py` fw 1.13 resets the block (`0x13026B30`: `+0x04`–`+0x18`, channel registers `+0x1004`–
+`+0x103C`, `+0x1010` = `0x3F`) and then stops on an XThead instruction the emulator lacks (`0x13010C1E`) before the
+first transfer, so the word format and the chain order are still open.
+
 ## USB controller: Synopsys DWC2 (confirmed)
 
 The firmware contains the standard DWC2 core-reset and identification logic:
