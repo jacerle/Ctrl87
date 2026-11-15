@@ -13,7 +13,8 @@ instruction, the register is set to the next value of a fixed list (its inverse,
 few small numbers), so loops that wait for a bit, or for a small field value, end. The SPI flash controller is
 modelled as in tools/emu-firmware.py, with the dongle's JEDEC ID by default. Interrupts are delivered from a small
 CLIC model (enable and pending bytes at 0xE0801000, the machine timer from mtimecmp), so an RTOS scheduler runs;
-peripheral interrupts only fire if the code itself sets their pending bit. `wfi` continues at once. The run ends
+peripheral interrupts only fire if the code itself sets their pending bit. `wfi` continues at once, except with
+interrupts globally off and only the machine timer enabled (M3's idle sleep): then time jumps to mtimecmp. The run ends
 after --max-insns or when the code runs --idle-blocks blocks without touching a peripheral. --srf-host adds a model
 of a paired SmartRF host (the dongle) that ends transmissions, answers the device and runs the engine's timer; once
 connected it keeps its own event schedule, receive windows and channel, so a device's timing can lose the link.
@@ -931,8 +932,27 @@ def main():
     thead_exec.on_load = lambda uc, a, size: on_read(uc, None, a, size, 0, None) if a >= 0xA0000000 else None
     thead_exec.on_store = lambda uc, a, size, v: on_write(uc, None, a, size, v, None) if a >= 0x40000000 else None
 
+    def wfi_sleep():
+        """A `wfi` with interrupts globally off and the machine timer the only enabled interrupt, not yet pending (M3's
+        idle sleep, firmware/src/rt.rs `sleep_until`), lasts until mtime reaches mtimecmp: time jumps there (mtime, and
+        the instruction count with the engine timer; mcycle stops, as a clock-gated core's would). Any other `wfi`
+        continues at once (the model cannot tell when another interrupt would come). Returns the instructions skipped."""
+        if uc.reg_read(UC_RISCV_REG_MSTATUS) & 8:
+            return 0
+        table = uc.mem_read(CLIC_INT, 4 * CLIC_COUNT)
+        if [n for n in range(CLIC_COUNT) if table[4 * n + 1] & 1] != [7] or table[4 * 7] & 1:
+            return 0
+        mt = struct.unpack("<Q", uc.mem_read(MTIME, 8))[0]
+        due = struct.unpack("<Q", uc.mem_read(MTIMECMP, 8))[0]
+        if due <= mt:
+            return 0
+        skip = max(min(-(-(due - mt) // args.time_scale), args.max_insns + 1 - st["insns"]), 0)
+        st["insns"] += skip
+        uc.mem_write(MTIME, struct.pack("<Q", mt + skip * args.time_scale))
+        return skip
+
     pc = entry
-    wfi = 0
+    wfi = slept = 0
     taken = collections.Counter()
     while True:
         st["irq"] = None
@@ -956,9 +976,11 @@ def main():
             st["unhandled"] = ("stopped", pc)
             break
         wfi += 1
+        skip = wfi_sleep()
+        slept += skip
         if wfi <= 3:
-            events.append(f"{st['insns']:>10}  pc {pc - 4:#010x}  wfi")
-    print("interrupts taken:", dict(taken), f"wfi {wfi}")
+            events.append(f"{st['insns']:>10}  pc {pc - 4:#010x}  wfi" + (f", slept {skip} instructions" if skip else ""))
+    print("interrupts taken:", dict(taken), f"wfi {wfi} (sleeping until mtimecmp: {slept} instructions)")
     if srf is not None and srf["role"] == "device":
         print("srf device:", dict(srf["stats"]), f"phase {srf['phase']}")
         lat = srf["key_latency"]

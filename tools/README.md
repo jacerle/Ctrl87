@@ -208,7 +208,8 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
 - **Interrupts:** a small CLIC model (enable and pending bytes at `0xE0801000`, the machine timer from `mtimecmp`)
   delivers interrupts in vectored or common-handler mode, so RT-Thread's scheduler runs. Pending bits other than the
   timer's are cleared on entry. Peripheral interrupts only fire if the code sets their pending bit itself. `wfi`
-  continues at once.
+  continues at once, except with interrupts globally off and the machine timer the only enabled interrupt (M3's idle
+  sleep, `rt::sleep_until`): then `mtime` and the instruction count (and with it the engine timer) jump to `mtimecmp`.
 - The run ends after `--max-insns` (default 50 million, about 2–3 minutes) or after `--idle-blocks` blocks without a
   peripheral access. `--set ADDR=VALUE` presets a register; `--reads` also prints reads in the `--trace` ranges.
 - `--efuse HEX` models the eFuse reader with 32 given bytes. The dongle's flash driver and KV store refuse to start

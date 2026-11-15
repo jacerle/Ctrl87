@@ -7,18 +7,13 @@
 use core::fmt::Write;
 
 use crate::console::Line;
-use crate::rt;
+use crate::rt::{self, IRQ_MTIMER, clic_ie, clic_ip};
 use crate::soc::{self, AON_BASE, CLOCK_BASE, SYS_BASE, modify, read, wait_until, write};
 
 const PLL: usize = CLOCK_BASE + 0x14;
 const SYS_DIV: usize = CLOCK_BASE + 0x1C;
-const CLIC_IP: usize = 0xE080_1000;
-const CLIC_IE: usize = 0xE080_1001;
-const MTIMECMP_LO: usize = 0xE000_4000;
-const MTIMECMP_HI: usize = 0xE000_4004;
 /// Interrupt raised by the PMU when a regulator mode change is done (the vendor waits for it with `wfi`).
 const IRQ_PMU: usize = 11;
-const IRQ_MTIMER: usize = 7;
 
 /// One clock ID: register offset and descriptor flags (bits 31:20 of the vendor's table at `0x2000D5C4`).
 #[derive(Clone, Copy)]
@@ -147,15 +142,6 @@ unsafe extern "C" {
     fn c87_pmu_wfi(addr: usize, value: u32);
 }
 
-fn clic_ie(irq: usize) -> *mut u8 {
-    (CLIC_IE + 4 * irq) as *mut u8
-}
-
-fn clic_ip(irq: usize) -> u8 {
-    // SAFETY: CLIC pending byte of an interrupt below 64.
-    unsafe { ((CLIC_IP + 4 * irq) as *const u8).read_volatile() }
-}
-
 /// `0x3000728E`: change the regulator mode in `0xB07100B8` and wait in `wfi` with only the PMU interrupt enabled.
 /// Deviation: if `mtime` runs, the machine timer is enabled as well, 50 ms ahead, so a missing PMU interrupt cannot
 /// hang the firmware. Interrupts stay globally off (`mstatus.MIE` = 0); `wfi` wakes on a pending enabled interrupt.
@@ -179,10 +165,7 @@ fn set_regulator_mode(value: u32, log: &mut Line) {
         rt::mtime() != t
     };
     if use_timer {
-        let at = rt::mtime() + rt::mtime_hz() as u64 / 20;
-        write(MTIMECMP_HI, u32::MAX);
-        write(MTIMECMP_LO, at as u32);
-        write(MTIMECMP_HI, (at >> 32) as u32);
+        rt::set_mtimecmp(rt::mtime() + rt::mtime_hz() as u64 / 20);
     }
     let ip_before = clic_ip(IRQ_PMU);
     let t0 = rt::mcycle();
@@ -200,8 +183,7 @@ fn set_regulator_mode(value: u32, log: &mut Line) {
     let slept = rt::mcycle().wrapping_sub(t0);
     let ip_after = clic_ip(IRQ_PMU);
     if use_timer {
-        write(MTIMECMP_HI, u32::MAX);
-        write(MTIMECMP_LO, u32::MAX);
+        rt::set_mtimecmp(u64::MAX);
     }
     for (irq, s) in saved.iter().enumerate() {
         // SAFETY: as above.

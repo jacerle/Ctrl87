@@ -1,0 +1,307 @@
+//! Idle sleep (`power`): on battery the polling loop would spin at 160 MHz without a pause. While the radio is the key
+//! output and no USB host is active, the loop sleeps in `wfi` (`rt::sleep_until`) at the end of each pass, until the
+//! next matrix scan (every millisecond) or until the radio needs it (`srf::Device::next_deadline`), whichever comes
+//! first. Interrupts stay off: the machine timer only ends the `wfi`, and the next pass checks everything as before, so
+//! a wake-up that comes early (or at once) costs one pass and nothing else.
+//!
+//! - Modes (RAM only; `auto` after a reset). `auto` sleeps when the radio is the key output and no USB host is active
+//!   (no bus reset since start-up, or the bus suspended, as it is once the cable is pulled), from `START_WAIT_US` after
+//!   start-up on, so that with the cable in, the host has reset the bus before a first sleep could happen (the
+//!   emulator's self-test, `SRF_SELFTEST`, skips the wait). `off` never sleeps. `power test N` sleeps for N seconds even
+//!   with USB active or as the key output (a first test with the cable in; the console gets slower), then goes back to
+//!   the mode by itself.
+//! - Never while the radio is busy (`next_deadline` at or before now), and not on the radio's account before the rate
+//!   of the radio's µs timer against `mtime` has been measured (`RATE_BASE_US` after each radio start): the deadline is
+//!   converted with the measured rate, 160 `mtime` ticks per µs on the keyboard, but not in the emulator.
+//! - Counters for `power`: sleeps, the time in `wfi`, early wake-ups and the latest wake-up after its time, and why the
+//!   passes that did not sleep did not.
+
+use core::cell::RefCell;
+use core::fmt::Write;
+use core::sync::atomic::Ordering;
+
+use critical_section::Mutex;
+use ctrl87_fw::console::{self, Line};
+use ctrl87_fw::{outln, radio, rt};
+
+use crate::{RADIO_ON, RADIO_OUTPUT, SRF_SELFTEST, SUSPENDED, USB_CONFIGURED, USB_RESET, with_link};
+
+/// `auto` waits this long after start-up before the first sleep (µs).
+const START_WAIT_US: u64 = 3_000_000;
+/// The radio timer's rate against `mtime` is measured over this many µs after each radio start.
+const RATE_BASE_US: u32 = 10_000;
+/// Shorter sleeps are not worth it (µs).
+const MIN_SLEEP_US: u64 = 20;
+/// `power test` accepts up to this many seconds.
+const TEST_MAX_S: u32 = 3600;
+
+/// Why a pass of the polling loop did not sleep.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Why {
+    Off,
+    StartUp,
+    UsbOutput,
+    UsbActive,
+    Radio,
+    Short,
+}
+
+const WHY: [&str; 6] =
+    ["off", "start-up wait", "USB is the key output", "USB host active", "radio busy", "next wake-up too close"];
+
+#[derive(Clone, Copy)]
+struct Power {
+    auto: bool,
+    /// `power test`: sleep regardless of USB until this `mtime`.
+    test_until: Option<u64>,
+    /// `mtime` of the first pass: the counts start there.
+    start: Option<u64>,
+    /// `mtime` and the radio timer when the rate measurement began, and the measured rate (`mtime` ticks per 1000 µs of
+    /// the radio timer; 0 until measured).
+    rate_ref: Option<(u64, u32)>,
+    ticks_per_ms: u64,
+    sleeps: u32,
+    /// `mtime` ticks spent in `rt::sleep_until`.
+    slept: u64,
+    /// Sleeps that ended before their time (another interrupt, a spurious wake-up), and the latest end after it.
+    early: u32,
+    late_max: u64,
+    /// Passes that did not sleep, by `Why`.
+    awake: [u32; 6],
+    /// Why the last pass did not sleep; `None` if it slept.
+    last: Option<Why>,
+    /// `mtime` and `slept` at the last status output.
+    shown: Option<(u64, u64)>,
+}
+
+static POWER: Mutex<RefCell<Power>> = Mutex::new(RefCell::new(Power {
+    auto: true,
+    test_until: None,
+    start: None,
+    rate_ref: None,
+    ticks_per_ms: 0,
+    sleeps: 0,
+    slept: 0,
+    early: 0,
+    late_max: 0,
+    awake: [0; 6],
+    last: None,
+    shown: None,
+}));
+
+fn with_power<R>(f: impl FnOnce(&mut Power) -> R) -> R {
+    critical_section::with(|cs| f(&mut POWER.borrow_ref_mut(cs)))
+}
+
+fn ticks_per_us() -> u64 {
+    (rt::mtime_hz() / 1_000_000).max(1) as u64
+}
+
+/// A USB host is active: it has reset the bus (enumerating or configured) and the bus is not suspended.
+fn usb_active() -> bool {
+    USB_RESET.load(Ordering::Relaxed) && !SUSPENDED.load(Ordering::Relaxed)
+}
+
+/// The radio has (re)started its timer (`radio_on`): measure its rate again.
+pub fn radio_started() {
+    with_power(|p| {
+        p.rate_ref = None;
+        p.ticks_per_ms = 0;
+    });
+}
+
+/// The end of a pass of the polling loop: sleep until `next_scan` (`mtime`) or the radio's deadline, if allowed.
+pub fn idle(next_scan: u64) {
+    with_power(|p| p.idle(next_scan));
+}
+
+impl Power {
+    fn idle(&mut self, next_scan: u64) {
+        let now = rt::mtime();
+        let start = *self.start.get_or_insert(now);
+        if self.ticks_per_ms == 0 && RADIO_ON.load(Ordering::Relaxed) {
+            self.measure(now);
+        }
+        match self.wake_time(now, start, next_scan) {
+            Ok(at) => {
+                let before = rt::mtime();
+                rt::sleep_until(at);
+                let after = rt::mtime();
+                self.sleeps = self.sleeps.wrapping_add(1);
+                self.slept += after - before;
+                if after < at {
+                    self.early = self.early.wrapping_add(1);
+                } else {
+                    self.late_max = self.late_max.max(after - at);
+                }
+                self.last = None;
+            }
+            Err(why) => {
+                self.awake[why as usize] = self.awake[why as usize].wrapping_add(1);
+                self.last = Some(why);
+            }
+        }
+    }
+
+    /// The radio timer's rate against `mtime`, from a reference pair to one `RATE_BASE_US` later. If the timer does
+    /// not run, the rate stays unmeasured and the radio's deadlines keep the loop awake.
+    fn measure(&mut self, now: u64) {
+        let t = radio::timer();
+        match self.rate_ref {
+            None => self.rate_ref = Some((now, t)),
+            Some((m0, t0)) => {
+                let dt = t.wrapping_sub(t0);
+                if dt >= RATE_BASE_US {
+                    self.ticks_per_ms = (now - m0) * 1000 / dt as u64;
+                }
+            }
+        }
+    }
+
+    /// When to wake up (`mtime`), or why not to sleep.
+    fn wake_time(&mut self, now: u64, start: u64, next_scan: u64) -> Result<u64, Why> {
+        let test = match self.test_until {
+            Some(end) if now < end => true,
+            Some(_) => {
+                self.test_until = None;
+                console::log(if self.auto { b"power: test over, back to auto\r\n" } else { b"power: test over, back to off\r\n" });
+                false
+            }
+            None => false,
+        };
+        if !test {
+            if !self.auto {
+                return Err(Why::Off);
+            }
+            if now - start < START_WAIT_US * ticks_per_us() && SRF_SELFTEST.load(Ordering::Relaxed) == 0 {
+                return Err(Why::StartUp);
+            }
+            if !RADIO_OUTPUT.load(Ordering::Relaxed) {
+                return Err(Why::UsbOutput);
+            }
+            if usb_active() {
+                return Err(Why::UsbActive);
+            }
+        }
+        let mut at = next_scan;
+        if RADIO_ON.load(Ordering::Relaxed) {
+            // µs until the radio's deadline, if it has one.
+            if let Some(us) = with_link(|l| l.device.next_deadline().map(|t| t.wrapping_sub(radio::timer()) as i32)) {
+                if us <= 0 || self.ticks_per_ms == 0 {
+                    return Err(Why::Radio);
+                }
+                at = at.min(now + us as u64 * self.ticks_per_ms / 1000);
+            }
+        }
+        if at <= now + MIN_SLEEP_US * ticks_per_us() {
+            return Err(Why::Short);
+        }
+        Ok(at)
+    }
+}
+
+fn mode(p: &Power) -> &'static str {
+    if p.auto { "auto" } else { "off" }
+}
+
+/// Tenths of a percent of `part` in `whole`.
+fn permille(part: u64, whole: u64) -> u64 {
+    part * 1000 / whole.max(1)
+}
+
+/// `power`: mode, counters, USB and radio state.
+pub async fn status() {
+    let now = rt::mtime();
+    let (p, shown) = with_power(|p| {
+        let shown = p.shown.unwrap_or((p.start.unwrap_or(now), 0));
+        p.shown = Some((now, p.slept));
+        (*p, shown)
+    });
+    let tpu = ticks_per_us();
+    let mut l = Line::new();
+    let _ = write!(l, "power: {}", mode(&p));
+    if let Some(end) = p.test_until.filter(|&end| now < end) {
+        let _ = write!(l, ", test for {} s more", (end - now) / tpu / 1_000_000 + 1);
+    }
+    let _ = match p.last {
+        None => write!(l, "; the last pass slept"),
+        Some(w) => write!(l, "; the last pass did not sleep: {}", WHY[w as usize]),
+    };
+    console::out_line(&l).await;
+    let total = now - p.start.unwrap_or(now);
+    let since = now - shown.0;
+    let (a, b) = (permille(p.slept, total), permille(p.slept - shown.1, since));
+    outln!(
+        "sleeps {}; in wfi {}.{} % of the {} s since start-up, {}.{} % of the {} ms since the last status; early \
+         wake-ups {}, latest wake-up {} us after its time",
+        p.sleeps,
+        a / 10,
+        a % 10,
+        total / tpu / 1_000_000,
+        b / 10,
+        b % 10,
+        since / tpu / 1000,
+        p.early,
+        p.late_max / tpu
+    );
+    let w = &p.awake;
+    outln!(
+        "passes awake: off {}, start-up wait {}, USB is the key output {}, USB host active {}, radio busy {}, next \
+         wake-up too close {}",
+        w[0],
+        w[1],
+        w[2],
+        w[3],
+        w[4],
+        w[5]
+    );
+    let host = if !USB_RESET.load(Ordering::Relaxed) {
+        "no bus reset (no host)"
+    } else if USB_CONFIGURED.load(Ordering::Relaxed) {
+        "configured"
+    } else {
+        "reset, not configured"
+    };
+    let suspended = if SUSPENDED.load(Ordering::Relaxed) { "suspended" } else { "not suspended" };
+    let nominal = rt::mtime_hz() as u64 / 1000;
+    if p.ticks_per_ms != 0 {
+        outln!("usb: {host}, {suspended}; radio timer: {} mtime ticks per ms (nominal {nominal})", p.ticks_per_ms);
+    } else {
+        outln!("usb: {host}, {suspended}; radio timer: rate not measured (radio off or just started)");
+    }
+    // Any of these ends a sleep early while it is pending.
+    let mut l = Line::new();
+    let _ = write!(l, "CLIC interrupts enabled now:");
+    for irq in 0..64 {
+        // SAFETY: CLIC enable byte of an interrupt below 64.
+        if unsafe { rt::clic_ie(irq).read_volatile() } & 1 != 0 {
+            let _ = write!(l, " {irq}");
+        }
+    }
+    console::out_line(&l).await;
+}
+
+/// `power [auto|off|test SECONDS]`.
+pub async fn command(args: &str) {
+    let mut words = args.split_ascii_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (None, _, _) => {}
+        (Some(w @ ("auto" | "off")), None, _) => with_power(|p| {
+            p.auto = w == "auto";
+            p.test_until = None;
+        }),
+        (Some("test"), Some(n), None) => match n.parse::<u32>() {
+            Ok(s @ 1..=TEST_MAX_S) => {
+                let m = with_power(|p| {
+                    p.test_until = Some(rt::mtime() + s as u64 * rt::mtime_hz() as u64);
+                    mode(p)
+                });
+                outln!("power: sleeping for {s} s even with USB active (the console is slower), then back to {m}");
+            }
+            _ => return outln!("power test: 1 to {TEST_MAX_S} seconds"),
+        },
+        _ => return outln!("usage: power [auto|off|test SECONDS]"),
+    }
+    status().await;
+}

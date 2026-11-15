@@ -58,7 +58,8 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 | `src/flash.rs` | SPI NOR flash through the DWC_ssi controller ([docs/hardware.md](../docs/hardware.md#spi-flash-controller-dwc_ssi-2026-11-14)): reads through the cached XIP window, status/erase/program commands with the XIP set-up saved and restored, writes only inside the boot bank's last 32 KiB, every write read back. The commands run from SRAM and block while the flash is busy |
 | `src/console.rs` | Log ring buffer (3.75 KiB in `.lowram`), the console commands, the CDC-ACM console task; applications add commands through `console::App` |
 | `src/usb.rs` | Wraps `embassy-usb-synopsys-otg` 0.4.0: DWC2 core reset and PHY set-up, endpoint numbers from GHWCFG1/2 (this core has IN-only endpoints 1–6 and OUT-only 7–12), OUT endpoints re-armed with EPENA, high-speed `bInterval` encoding, full speed unless the clock switch succeeded. Back-ports two upstream fixes made after 0.4.0: queued IN transfers are stopped properly on a bus reset (and when an endpoint is disabled or stalled), and control-transfer stages end on a bus reset. Logs bus events to the console |
-| `src/bin/m3/main.rs` | M3: start-up, then the USB session: HID interfaces, console, scan and report tasks, the radio link task (`radio on`, the emulator's `SRF_SELFTEST`), remote wake-up, in a busy-polling loop without interrupts |
+| `src/bin/m3/main.rs` | M3: start-up, then the USB session: HID interfaces, console, scan and report tasks, the radio link task (`radio on`, the emulator's `SRF_SELFTEST`), remote wake-up, in a polling loop without interrupts |
+| `src/bin/m3/power.rs` | M3: the idle sleep in `wfi` between the polling loop's passes, its modes and counters (`power`) |
 | `src/bin/m3/keyboard.rs` | M3: layer choice per key at press time; the boot, NKRO and consumer reports; the NKRO/consumer report descriptor |
 | `src/bin/rmk/main.rs` | M4: the vendor keymap converted to RMK actions, the matrix scan as an RMK input device, RMK's USB transport plus our console, all in the same busy-polling loop |
 | `src/bin/rmk/store.rs` | M4: the flash partition as a `NorFlash` for RMK's storage, and the reader that migrates a keymap record of 0.2/0.3 |
@@ -105,10 +106,12 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 - **Remote wake-up:** the configuration descriptor offers it. If the host enabled it and suspends the bus, a key press wakes
   the host (tested from S3 on Linux, 2026-11-13; the root hub's `power/wakeup` must be `enabled` too). The key reports
   written during the suspend are dropped at the host's bus reset.
-- **Battery:** the firmware does nothing about the battery and never sleeps; it busy-polls at 160 MHz, and with the radio
-  as the key output the radio stays on too, so on battery (cable out) it drains much faster than the vendor firmware,
-  which sleeps. Whether the chip stays powered from the battery with the cable unplugged depends on the power switch (a
-  replug restarted it once), and whether the charger needs the SoC to charge is not known.
+- **Battery:** the firmware does nothing about the battery itself. Up to the idle sleep (0.9, 2026-11-15) it busy-polled at
+  160 MHz; now, with the radio as the key output and no USB host active (cable out), the polling loop sleeps in `wfi`
+  between its passes ([idle sleep](#24-ghz-through-the-vendor-dongle-m3-08-09)), but the CPU clock stays at 160 MHz and
+  the radio on, so it still drains the battery faster than the vendor firmware (its current is not measured). Whether
+  the chip stays powered from the battery with the cable unplugged depends on the power switch (a replug restarted it
+  once), and whether the charger needs the SoC to charge is not known.
 - **Console:** output waits until DTR has been up for 100 ms, so the host tty's echo during opening does not come back as
   input. The key event log is off by default, because anyone who can open the console could read what is typed. USB bus
   events (bus reset with speed, suspend, resume, remote wake-up, stopped transfers) are always logged, with the time since
@@ -157,10 +160,33 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
   the newest of the same kind is replaced by the latest state. 16 failed events in a row lose the link; the keyboard
   then connects again.
 - **Not over the radio:** more than six keys (the boot report then reports `ErrorRollOver`; fw 1.13 sends the rest as
-  an NKRO bitmap, type `0C`), system control, the host's LED state (an answer's data is only recorded), and any power
-  saving: the CPU busy-polls and the radio stays on.
+  an NKRO bitmap, type `0C`), system control, the host's LED state (an answer's data is only recorded), and the
+  vendor's deeper power saving (a lower clock, its sleep timer, stopping the link after an idle time): only the idle
+  sleep below, with the CPU at 160 MHz and the radio on.
 - **While the radio is the output** the USB HID reports stay empty and a key press does not wake a suspended USB host;
   the USB console and `loader` stay. Plugging or unplugging the cable changes nothing (neither does it in fw 1.13).
+- **Idle sleep (`power`, 0.9, 2026-11-15, `src/bin/m3/power.rs`):** at the end of each pass the polling loop may sleep
+  in `wfi` until the next matrix scan (at most 1 ms ahead) or the radio's next deadline, whichever comes first
+  (`srf::Device::next_deadline`: 300 µs before the next connect request, or 300 µs before the between-events window
+  closes, i.e. 1.3 ms before the next event, so tuning ahead and the event's first packet stay on time; never during
+  an event, with a packet in flight, with reports queued or while closing). The radio's µs deadline is converted to
+  `mtime` with the rate measured over the first 10 ms after each radio start (until then the radio keeps the loop
+  awake). The machine timer ends the sleep: `mtimecmp` set, its CLIC enable (interrupt 7) and `mie.MTIE` set,
+  `mstatus.MIE` left at 0 (no interrupt handler), `wfi`, then both enables cleared and `mtimecmp` at its maximum
+  (`rt::sleep_until`). An early or spurious wake-up only costs a pass.
+  - `auto` (default after a reset): sleep when the radio is the key output and no USB host is active (no bus reset
+    since start-up, or the bus suspended, which is what pulling the cable should look like; enumerating or configured
+    and not suspended = active), and only from 3 s after start-up, so with the cable in the host has reset the bus
+    first. With USB active the loop keeps busy-polling, as USB needs.
+  - `power off`: never sleep; `power auto`: back to the default (RAM only, not stored).
+  - `power test N` (1–3600 s): sleep for N seconds even with USB active or as the key output, then back to the mode
+    (`power: test over, back to auto` in the log). Meant for a first test with the cable in: the console and USB keep
+    working, at most 1 ms slower per step.
+  - `power` (also in `info`) shows the mode, whether the last pass slept or why not, the sleeps, the share of `mtime`
+    spent in `wfi` since start-up and since the last status, early wake-ups and the latest wake-up after its time,
+    the passes that stayed awake by reason (`off`, `start-up wait`, `USB is the key output`, `USB host active`, `radio
+    busy`, `next wake-up too close`), the USB host state, the measured radio timer rate (nominal 160 000 `mtime` ticks
+    per ms) and the CLIC interrupts enabled (each would end a sleep early).
 - **Console:** `radio` and `info` show the state, the channel, the queue, the pairing record's addresses and counters
   (connect requests, connects, events answered/failed/skipped, reports at events and between events, retries, link
   losses, latency from queueing to the answer, the last host data), the events answered/failed per channel, and the
@@ -196,8 +222,11 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
   must connect, have at least 8 events and 4 test reports answered between events, lose the link while the modelled
   dongle is deaf and connect again, get at least 2 consumer reports (`0E`) accepted, and, poked to 3, switch back to
   USB with the disconnect request answered. Its two SmartRF starts must equal the vendor's write for write
-  (`tools/compare-radio.py keyboard`). The smoke test (`tools/emu-firmware.py`, erased flash, so no pairing record)
-  starts on USB. See [tools/README.md](../tools/README.md#m3s-24-ghz-link-in-the-emulator).
+  (`tools/compare-radio.py keyboard`). USB is never configured there, so the idle sleep is on from the self-test's start
+  (it skips the start-up wait); `emu-vendor.py` models M3's `wfi` (interrupts off, only the machine timer enabled) by
+  letting time jump to `mtimecmp`, so the radio's deadlines are tested with real sleeps (the `wfi` count and the
+  instructions slept are in `emu-m3-srf.txt`). The smoke test (`tools/emu-firmware.py`, erased flash, so no pairing
+  record) starts on USB. See [tools/README.md](../tools/README.md#m3s-24-ghz-link-in-the-emulator).
 - **Assumptions to check on the keyboard:** that the dongle hears our answers' timing (we start the reception right after
   our packet, in software), that the events' jitter from the polling loop (a report or keep-alive goes out on the first
   pass after the event's time) stays within what the dongle accepts, and the data cache: images the bootloader starts
@@ -218,6 +247,7 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
 | `scan` | idle row levels, scan and press counts, keys down | no |
 | `log on/off` | key event log (default off) | no |
 | `hid on/off`, `nkro on/off` | M3 only: HID reports, NKRO bitmap vs. the 6-key boot report | no |
+| `power [auto\|off]`, `power test N` | M3 only (0.9, 2026-11-15): the idle sleep in `wfi` ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); `off` busy-polls as before, `test N` sleeps for N s even with USB active; without an argument the mode and counters | the sleep mode (RAM only) |
 | `radio [on\|off]`, `radio log`, `radio timer`, `radio delay [US]` | M3 only (0.7; `delay` 0.9; since 0.9 `on`/`off` switch the key output like Fn+4/Fn+5): the 2.4 GHz link through the vendor dongle ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); without an argument the output, the radio's state and counters | radio registers, radio clock, `0xB0700028`; reads the vendor's KV store; `delay` changes the event timing |
 | `keymap` | M4 only: the storage partition, a migration, flash operations at start-up and since, errors, the keymap's CRC | no |
 | `keymap reset` | M4 only: erase the storage partition (keymap and all Vial settings), then soft reset: the defaults | **yes** (flash) |

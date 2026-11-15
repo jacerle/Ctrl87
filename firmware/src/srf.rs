@@ -53,6 +53,8 @@
 //!   jumps). `Device::set_tune_ahead` turns it off for comparison.
 //! - Diagnostics: an event log (`LogEntry`, the last `LOG_ENTRIES`, with the result of each event's first try), event
 //!   counts per channel, and the result of every data packet's transmission (`TryStats`: answered, or why not).
+//! - **Idle sleep:** `Device::next_deadline` tells the application how long the polling loop may sleep before `poll`
+//!   has to run again (M3's `power`, firmware/README.md).
 //!
 //! Polled: `Device::poll` runs on every pass of the polling loop and does at most one exchange per call (a packet, then
 //! at once the answer's window: about 0.3 ms of busy-waiting). All times are on the engine's µs timer
@@ -96,6 +98,10 @@ pub const EVENT_DELAY_MAX_US: u32 = 20_000;
 /// A report goes between events only while the next event is at least this far away, and an event's retries stop that
 /// close to the next one. The vendor uses 171 µs; we keep room for one whole exchange and the polling loop's jitter.
 const BETWEEN_GUARD_US: u32 = 1_000;
+/// How long before the time it has to act at (the between-events window closing, the next connect request) the device
+/// asks to be polled again (`Device::next_deadline`): room for the wake-up from an idle sleep and a pass of the
+/// polling loop (about 35 µs at 160 MHz), several times over.
+const WAKE_EARLY_US: u32 = 300;
 /// Entries of the event log (`Device::log`).
 pub const LOG_ENTRIES: usize = 64;
 /// Channel indices of the hop state (the 40-bit map), for the counts per channel.
@@ -702,6 +708,24 @@ impl Device {
     /// `close` was called and `Event::Closed` is still to come.
     pub fn closing(&self) -> bool {
         self.closing.is_some()
+    }
+
+    /// The engine time by which `poll` has to run again, for an idle sleep of the polling loop: `None` while nothing
+    /// is timed (off, or the connect window over: only `wake` or `close` start something); a time at or before now
+    /// while the device is busy (an event in progress, a packet in flight, reports queued, closing), so the loop keeps
+    /// polling. Otherwise `WAKE_EARLY_US` before the next connect request, or before the between-events window closes
+    /// ahead of the next event (`BETWEEN_GUARD_US`), so tuning ahead and the event's first packet stay on time.
+    pub fn next_deadline(&self) -> Option<u32> {
+        let now = radio::timer();
+        if self.closing.is_some() {
+            return Some(now);
+        }
+        match self.state {
+            State::Off | State::Failed => None,
+            State::Connecting => Some(self.next_try.wrapping_sub(WAKE_EARLY_US)),
+            State::Connected if self.in_event || self.inflight.is_some() || self.len > 0 => Some(now),
+            State::Connected => Some(self.next_event.wrapping_sub(BETWEEN_GUARD_US + WAKE_EARLY_US)),
+        }
     }
 
     /// After `ConnectFailed`: connect again with a new window (the application's answer to a key press).

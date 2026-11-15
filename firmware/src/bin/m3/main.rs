@@ -9,15 +9,17 @@
 //!   HID reports stay empty, USB stays up for the console) or USB. At start-up the radio when the pairing record is
 //!   there, else USB; Fn+4 / Fn+5 and the console's `radio on` / `radio off` switch until the next reset.
 //!
-//! Everything runs in one busy-polling loop without interrupts. A USB session lasts until the console asks for a reboot
-//! into the firmware or the ROM loader.
+//! Everything runs in one polling loop without interrupts. A USB session lasts until the console asks for a reboot
+//! into the firmware or the ROM loader. With the radio as the key output and no active USB host (on battery), the loop
+//! sleeps in `wfi` between its passes until the next matrix scan or the radio's next deadline (`power.rs`).
 
 #![no_std]
 #![no_main]
 
 mod keyboard;
+mod power;
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::fmt::Write;
 use core::future::poll_fn;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -28,7 +30,7 @@ use ctrl87_fw::console::{self, App, Line, Request};
 use ctrl87_fw::radio::{self, Board};
 use ctrl87_fw::{USB_ENDPOINTS, clock, matrix, outln, rt, soc, srf, usb, xip};
 use embassy_futures::block_on;
-use embassy_futures::join::{join, join4};
+use embassy_futures::join::{join, join5};
 use embassy_futures::select::{Either, select};
 use embassy_futures::yield_now;
 use embassy_usb::class::cdc_acm::{self, CdcAcmClass};
@@ -49,6 +51,10 @@ static OTG_STATES: [StateStorage<USB_ENDPOINTS>; 2] = [StateStorage::new(), Stat
 /// The host has put the boot keyboard (interface 0) into boot protocol: a BIOS, which reads only that interface.
 static BOOT_PROTOCOL: AtomicBool = AtomicBool::new(false);
 static SUSPENDED: AtomicBool = AtomicBool::new(false);
+/// A host has reset the bus (enumerating or configured) since start-up, the session's start or the loss of its power.
+static USB_RESET: AtomicBool = AtomicBool::new(false);
+/// The host has set a configuration.
+static USB_CONFIGURED: AtomicBool = AtomicBool::new(false);
 /// HID reports on (console `hid`).
 static HID_ON: AtomicBool = AtomicBool::new(true);
 /// NKRO bitmap instead of the 6-key boot report (console `nkro`).
@@ -116,6 +122,7 @@ fn radio_on() -> Result<srf::PairInfo, srf::KvError> {
         l.radio.start(4, 24, false, Board::Keyboard);
         l.device.start(&l.radio, pair);
     });
+    power::radio_started();
     RADIO_ON.store(true, Ordering::Relaxed);
     Ok(pair)
 }
@@ -487,14 +494,29 @@ impl hid::RequestHandler for BootKeyboardRequests {
 }
 
 /// Bus events: a bus reset returns the boot keyboard to report protocol (USB HID 1.11, 7.2.6), and the suspend state
-/// decides whether a key press triggers a remote wake-up.
+/// decides whether a key press triggers a remote wake-up. The host's state also decides whether the polling loop may
+/// sleep (`power.rs`).
 struct DeviceEvents;
 
 impl Handler for DeviceEvents {
+    fn enabled(&mut self, enabled: bool) {
+        if !enabled {
+            USB_RESET.store(false, Ordering::Relaxed);
+            USB_CONFIGURED.store(false, Ordering::Relaxed);
+        }
+    }
+
     fn reset(&mut self) {
         BOOT_PROTOCOL.store(false, Ordering::Relaxed);
-        // `embassy-usb` leaves the suspend state on a bus reset without calling `suspended(false)`.
+        // `embassy-usb` leaves the suspend state on a bus reset without calling `suspended(false)`, and the
+        // configuration without calling `configured(false)`.
         SUSPENDED.store(false, Ordering::Relaxed);
+        USB_RESET.store(true, Ordering::Relaxed);
+        USB_CONFIGURED.store(false, Ordering::Relaxed);
+    }
+
+    fn configured(&mut self, configured: bool) {
+        USB_CONFIGURED.store(configured, Ordering::Relaxed);
     }
 
     fn suspended(&mut self, suspended: bool) {
@@ -503,7 +525,7 @@ impl Handler for DeviceEvents {
     }
 }
 
-/// The M3 part of the console: HID and radio state in `info`, the `hid`, `nkro` and `radio` commands.
+/// The M3 part of the console: HID, radio and power state in `info`, the `hid`, `nkro`, `radio` and `power` commands.
 struct M3;
 
 impl App for M3 {
@@ -519,14 +541,16 @@ impl App for M3 {
             if SUSPENDED.load(Ordering::Relaxed) { "suspended" } else { "not suspended" }
         );
         xip::cold(radio_status()).await;
+        xip::cold(power::status()).await;
     }
 
     async fn command_args(&self, cmd: &str, args: &str) -> bool {
-        if cmd == "radio" {
-            radio_command(args).await;
-            return true;
+        match cmd {
+            "radio" => radio_command(args).await,
+            "power" => xip::cold(power::command(args)).await,
+            _ => return self.command(cmd, args.split_ascii_whitespace().next()).await,
         }
-        self.command(cmd, args.split_ascii_whitespace().next()).await
+        true
     }
 
     async fn command(&self, cmd: &str, arg: Option<&str>) -> bool {
@@ -553,7 +577,10 @@ impl App for M3 {
   radio log        the last 64 connection events (time, channel, tries, anchor, PID, first try's result)\r\n\
   radio timer      the radio's timer and mtime against the USB frames over 1 s (ppm)\r\n\
   radio delay [US] the connection events' delay after anchor + interval (default 850 us, 0 to 20000; not stored)\r\n\
-  radio tune [on|off] tune to the next event's channel ahead of the event (default on; not stored)\r\n"
+  radio tune [on|off] tune to the next event's channel ahead of the event (default on; not stored)\r\n\
+  power [auto|off] idle sleep in wfi between the polling loop's passes: auto (default) = when the radio is the key\r\n\
+                   output and no USB host is active, off = never (not stored); without an argument: counters\r\n\
+  power test N     sleep for N seconds even with USB active (the console gets slower), then back to the mode\r\n"
     }
 }
 
@@ -571,6 +598,9 @@ fn log_key_event(e: &matrix::Event, a: Action) {
 fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) -> Request {
     let mut ep_out_buffer = [0u8; 1024];
     let driver = usb::Driver::new(state, &mut ep_out_buffer, high_speed);
+    // A new session's host has yet to reset the bus.
+    USB_RESET.store(false, Ordering::Relaxed);
+    USB_CONFIGURED.store(false, Ordering::Relaxed);
 
     let mut config = UsbConfig::new(0x1209, 0x0001);
     config.manufacturer = Some("ctrl87 open firmware");
@@ -638,10 +668,13 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
     };
 
     let keys = RefCell::new(Keyboard::new());
+    // `mtime` of the next matrix scan, for the idle sleep.
+    let next_scan = Cell::new(0u64);
 
     let scan = async {
         let period = (rt::mtime_hz() / 1_000_000 * matrix::SCAN_PERIOD_US) as u64;
         let mut last_tick = rt::mtime();
+        next_scan.set(last_tick + period);
         // The boot report and consumer usage last queued for the radio.
         let mut radio_report = [0u8; 8];
         let mut radio_consumer = 0u16;
@@ -652,6 +685,7 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                 continue;
             }
             last_tick = rt::mtime();
+            next_scan.set(last_tick + period);
             let radio_output = RADIO_OUTPUT.load(Ordering::Relaxed);
             let mut pressed = false;
             // Fn+4 / Fn+5 pressed: the key output requested (true = the radio).
@@ -801,8 +835,16 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
         }
     };
 
+    // Last in each pass, after every task has run: the idle sleep, up to the next matrix scan at most.
+    let idle = async {
+        loop {
+            power::idle(next_scan.get());
+            yield_now().await;
+        }
+    };
+
     let keyboard = join(scan, join(radio_link, join(boot_reports, shared_reports)));
-    let session = join4(run_device, console::serve(cdc, &M3), keyboard, usb::poll_interrupts(state));
+    let session = join5(run_device, console::serve(cdc, &M3), keyboard, usb::poll_interrupts(state), idle);
     match block_on(select(session, console::wait_request())) {
         Either::First(_) => unreachable!(),
         Either::Second(r) => r,
