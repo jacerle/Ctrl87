@@ -14,8 +14,12 @@
 //!   (`Device::event_delay`, default `EVENT_DELAY_US`).
 //!   Each event hops (BLE channel selection #1, `radio::Hop`, from the index the request carried) and sends one data
 //!   packet, tried up to 21 times. An answer counts if it is valid (status bits 2, 4, 6), on pipe 0, of type `0x12`
-//!   and carries the PID sent (`0x30009D28`); then the PID counts up (0–3). 16 failed events in a row lose the link:
-//!   back to connect requests.
+//!   and carries the PID sent or the one before it; then the PID counts up (0–3). The dongle answers with the PID it
+//!   stored last and stores the received one only after its answer has gone out (dongle `0x3000A33C`–`0x3000A344`
+//!   answer, `0x3000A3A8`–`0x3000A3C8` store), so the answer to a new packet carries the previous PID and only a
+//!   retransmission is answered with its own. Both mean that the dongle has the packet (confirmed on the keyboard
+//!   2026-11-15: the retransmission after an answer with the previous PID was always answered with the PID sent).
+//!   16 failed events in a row lose the link: back to connect requests.
 //! - **Re-anchoring, as fw 1.13:** the next event is due at the start of the event's last transmission plus the
 //!   interval: the answered try, or the last try when none was answered (transport `0x3000AB08`: events 12, 13 and 14
 //!   set the compare to `0xA0200094` + 100 000, read after the transmit start and after the answer). The dongle
@@ -390,12 +394,14 @@ pub enum Try {
     Pipe,
     /// Empty, or not of type `0x12`.
     Type,
-    /// Of type `0x12` with another PID than the one sent.
+    /// Of type `0x12` with another PID than the one sent or the one before it.
     Pid,
+    /// Accepted: of type `0x12` with the PID before the one sent (the dongle's answer to a packet new to it).
+    OkPrevious,
 }
 
 /// The results of `Try`, in its order.
-pub const TRY_RESULTS: usize = 9;
+pub const TRY_RESULTS: usize = 10;
 
 impl Try {
     pub const ALL: [Try; TRY_RESULTS] = [
@@ -408,6 +414,7 @@ impl Try {
         Try::Pipe,
         Try::Type,
         Try::Pid,
+        Try::OkPrevious,
     ];
 
     pub fn name(self) -> &'static str {
@@ -421,6 +428,7 @@ impl Try {
             Try::Pipe => "pipe",
             Try::Type => "type",
             Try::Pid => "pid",
+            Try::OkPrevious => "ok-previous-pid",
         }
     }
 }
@@ -974,29 +982,35 @@ impl Device {
     }
 
     /// Send the packet in flight, unchanged, with the current PID; true if the answer is accepted (type `0x12` with
-    /// our PID). Then the PID moves on, a report leaves the queue, and the next packet may carry new content. Host data
-    /// in the answer is recorded. The disconnect request is accepted with the disconnect response (`10 03 00 00 00`,
-    /// dongle `0x13011962`; its PID is not checked), which ends `close`. The result is counted in `try_stats`.
+    /// our PID or the one before it, see the module doc). Then the PID moves on, a report leaves the queue, and the
+    /// next packet may carry new content. Host data in the answer is recorded. The disconnect request is accepted with
+    /// the disconnect response (`10 03 00 00 00`, dongle `0x13011962`; its PID is not checked), which ends `close`. The
+    /// result is counted in `try_stats`.
     fn send(&mut self, r: &Radio) -> bool {
         let Some(p) = self.inflight else { return false };
         self.pid_sent = self.pid;
         let answer = self.exchange(r, p.len as usize, self.pid);
         self.last_latch = radio::timer_latch();
         let disconnect = p.kind == Packet::Disconnect;
+        let previous = (self.pid + 3) & 3;
         let (result, got) = match answer {
             Err(miss) => (Err(miss), 0),
             Ok(info) if disconnect => {
                 let response = info.len() >= 5
                     && self.rx[0] & TYPE_MASK == TYPE_CONTROL
                     && le32(&self.rx[1..5]) == OP_DISCONNECT_RESPONSE;
-                if response { (Ok(info), self.pid) } else { (Err(Try::Type), 0) }
+                if response { (Ok((info, Try::Ok)), self.pid) } else { (Err(Try::Type), 0) }
             }
             Ok(info) if info.len() < 1 || self.rx[0] & TYPE_MASK != TYPE_DATA => (Err(Try::Type), 0),
-            Ok(info) if info.pid() != self.pid as u32 => (Err(Try::Pid), info.pid() as u8),
-            Ok(info) => (Ok(info), self.pid),
+            Ok(info) if info.pid() == self.pid as u32 => (Ok((info, Try::Ok)), self.pid),
+            Ok(info) if info.pid() == previous as u32 => (Ok((info, Try::OkPrevious)), previous),
+            Ok(info) => (Err(Try::Pid), info.pid() as u8),
         };
-        self.count_try(result.as_ref().err().copied().unwrap_or(Try::Ok), got);
-        let Ok(info) = result else { return false };
+        let t = match result {
+            Ok((_, t)) | Err(t) => t,
+        };
+        self.count_try(t, got);
+        let Ok((info, _)) = result else { return false };
         self.last_answer = if info.time != 0 { info.time } else { radio::timer() };
         self.inflight = None;
         if disconnect {
