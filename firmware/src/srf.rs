@@ -713,8 +713,9 @@ impl Device {
     /// The engine time by which `poll` has to run again, for an idle sleep of the polling loop: `None` while nothing
     /// is timed (off, or the connect window over: only `wake` or `close` start something); a time at or before now
     /// while the device is busy (an event in progress, a packet in flight, reports queued, closing), so the loop keeps
-    /// polling. Otherwise `WAKE_EARLY_US` before the next connect request, or before the between-events window closes
-    /// ahead of the next event (`BETWEEN_GUARD_US`), so tuning ahead and the event's first packet stay on time.
+    /// polling. Otherwise `WAKE_EARLY_US` before the next connect request, before the between-events window closes
+    /// ahead of the next event (`BETWEEN_GUARD_US`), when tuning ahead is still to do, or, once the window has closed
+    /// (and tuning ahead is done), before the event itself, so tuning ahead and the event's first packet stay on time.
     pub fn next_deadline(&self) -> Option<u32> {
         let now = radio::timer();
         if self.closing.is_some() {
@@ -724,7 +725,11 @@ impl Device {
             State::Off | State::Failed => None,
             State::Connecting => Some(self.next_try.wrapping_sub(WAKE_EARLY_US)),
             State::Connected if self.in_event || self.inflight.is_some() || self.len > 0 => Some(now),
-            State::Connected => Some(self.next_event.wrapping_sub(BETWEEN_GUARD_US + WAKE_EARLY_US)),
+            State::Connected if until(self.next_event) >= BETWEEN_GUARD_US as i32 => {
+                Some(self.next_event.wrapping_sub(BETWEEN_GUARD_US + WAKE_EARLY_US))
+            }
+            State::Connected if self.tune_ahead && self.tuned == 0 => Some(now),
+            State::Connected => Some(self.next_event.wrapping_sub(WAKE_EARLY_US)),
         }
     }
 

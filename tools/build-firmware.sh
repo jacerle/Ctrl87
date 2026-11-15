@@ -134,7 +134,8 @@ PY
     # M3's own counters (console log ring): connected; before the dongle went deaf at least 8 events answered and at
     # least 4 test reports answered between events (the counters in the link-lost line); the link lost and connected
     # again; events answered after that; at least 2 consumer reports (`12 0E`, press and release) accepted by the
-    # modelled dongle; the output switched back to USB with the disconnect request answered.
+    # modelled dongle; the output switched back to USB with the disconnect request answered; the idle sleep (power.rs,
+    # on in the self-test: USB is never configured there) slept in `wfi` until mtimecmp.
     python3 - "$out/emu-$app-srf.txt" <<'PY' || { echo "radio link check FAILED (see $out/emu-$app-srf.txt)" >&2; exit 1; }
 import re
 import sys
@@ -158,13 +159,15 @@ if ok < 8 or between < 4 or after < 1:
 types = next((l for l in lines if l.startswith("srf host payload types")), "")
 consumer = int(m.group(1)) if (m := re.search(r"0x0e (\d+)", types)) else 0
 closed = first("radio: closed, disconnect answered", later)
-if consumer < 2 or first("output: USB (self-test)") is None or closed is None:
+slept = int(m.group(1)) if (m := re.search(r"sleeping until mtimecmp: (\d+) instructions", "\n".join(lines))) else 0
+if consumer < 2 or first("output: USB (self-test)") is None or closed is None or slept == 0:
     sys.exit("\n".join(log) + f"\n{types}\nradio link: {consumer} consumer reports accepted (at least 2), output to "
-             "USB with the disconnect request answered: " + ("yes" if closed is not None else "no"))
+             "USB with the disconnect request answered: " + ("yes" if closed is not None else "no") +
+             f", {slept} instructions slept in wfi (more than 0)")
 print(f"radio link: connected; {ok} events answered and {between} test reports answered between events before the "
       f"dongle went deaf (queue to answer: mean {lat} us emulated); link lost after {failed} failed events, connected "
       f"again, {after} more events answered; {consumer} consumer reports accepted; output back to USB, disconnect "
-      "answered")
+      f"answered; {slept} instructions slept in wfi")
 PY
     awk '/ W 0xa0200008 = 0x00000002/ { exit } { print }' "$out/emu-$app-srf.txt" > "$out/emu-$app-radio.txt"
     if [[ -f "$root/work/emu-vendor/kbd-113-bankA.bin" ]]; then

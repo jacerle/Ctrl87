@@ -167,13 +167,18 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
   the USB console and `loader` stay. Plugging or unplugging the cable changes nothing (neither does it in fw 1.13).
 - **Idle sleep (`power`, 0.9, 2026-11-15, `src/bin/m3/power.rs`):** at the end of each pass the polling loop may sleep
   in `wfi` until the next matrix scan (at most 1 ms ahead) or the radio's next deadline, whichever comes first
-  (`srf::Device::next_deadline`: 300 µs before the next connect request, or 300 µs before the between-events window
-  closes, i.e. 1.3 ms before the next event, so tuning ahead and the event's first packet stay on time; never during
-  an event, with a packet in flight, with reports queued or while closing). The radio's µs deadline is converted to
+  (`srf::Device::next_deadline`: 300 µs before the next connect request; 300 µs before the between-events window
+  closes, i.e. 1.3 ms before the next event, where tuning ahead sets the synthesizer; after that 300 µs before the event
+  itself, so tuning ahead and the event's first packet stay on time; never during an event, with a packet in flight,
+  with reports queued or while closing). The radio's µs deadline is converted to
   `mtime` with the rate measured over the first 10 ms after each radio start (until then the radio keeps the loop
   awake). The machine timer ends the sleep: `mtimecmp` set, its CLIC enable (interrupt 7) and `mie.MTIE` set,
   `mstatus.MIE` left at 0 (no interrupt handler), `wfi`, then both enables cleared and `mtimecmp` at its maximum
-  (`rt::sleep_until`). An early or spurious wake-up only costs a pass.
+  (`rt::sleep_until`). An early or spurious wake-up only costs a pass. This is the light sleep of fw 1.13: its idle
+  hook (`0x1301A704`, registered at `0x1301AC24`) executes `wfi` with interrupts on while a list at `gp+484` sums to
+  non-zero (probably wake locks, inference), and its 1 kHz OS tick (interrupt 7) ends it; otherwise it takes a deeper
+  path (`0x1301A750`, not followed; `0x1301A9B8`, called from the context-save code at `0x1302A562`, writes a resume
+  address `0x10002180` to the PMU before its `wfi` at `0x1301AA08`), which we do not use (static, 2026-11-15).
   - `auto` (default after a reset): sleep when the radio is the key output and no USB host is active (no bus reset
     since start-up, or the bus suspended, which is what pulling the cable should look like; enumerating or configured
     and not suspended = active), and only from 3 s after start-up, so with the cable in the host has reset the bus
