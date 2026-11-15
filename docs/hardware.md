@@ -335,12 +335,12 @@ handler is registered on interrupt 23 (`0x30003354(0x17, handler, 0)`).
 
 | Pin | Use | Evidence | Status |
 |---|---|---|---|
-| 2 | Input without pull, with a GPIO interrupt that enables wake-up on this pin (`0x13029DCA`) | main init `0x1302C7AE`, which also sets pad bit 15; the main loop's charge state (`0x1302D4BE`): low = on battery | Supported; very likely USB/charger power present (2026-11-15, [Key combinations](#key-combinations-printed-quick-start-card)) |
+| 2 | Input without pull, with a GPIO interrupt that enables wake-up on this pin (`0x13029DCA`) | main init `0x1302C7AE`, which also sets pad bit 15; the main loop's charge state (`0x1302D4BE`): low = on battery | **USB/charger power present**: supported by observation (M3 0.10, 2026-11-15: 1 with the cable, 0 without; [Battery voltage ADC](#on-silicon-m3-010-2026-11-15-1132-cable-in)) |
 | 3 | **Per-key LED data**, pinmux code `0x2E` (IODMA output) | LED init `0x13028C02`: IODMA at `0xB0D00000`, clock `0x16`, interrupt 47, a buffer of `0x696` words at `0x3001C7E0` | Supported; LED type (probably WS2812-style serial RGB) and data format open |
 | 4 | LED power enable, active high (hypothesis) | set high in LED init; set low after the LEDs are blanked (`0x13029C0E`) and before sleep | Hypothesis |
 | 17 | Second enable, active high, used with the LEDs | set high in LED init; low on "enter sleep" (`0x1301DB16`) | Hypothesis |
 | 22, 23 | Probably **USB D+/D−** (pinmux function 1); wake-up is refused on them | `0x13010E90`, called right before both USB start-ups | Supported |
-| 25 | Input with pull (mode 3) in main init; returned to mode 0 when the block at `0xB5000000` is shut down (`0x13028E48`) | read with pin 2 high: low = charge state "full" (`0x1302D4CE`) | Supported: charger "full" status (hypothesis for the polarity's meaning) |
+| 25 | Input with pull (mode 3) in main init; returned to mode 0 when the block at `0xB5000000` is shut down (`0x13028E48`) | read with pin 2 high: low = charge state "full" (`0x1302D4CE`) | **Charger "full" status, low = full**: supported by observation (2026-11-15: 0 with USB and full cells, 1 while charging and on battery) |
 | 36, 41 | **Tilt motor**, PWM: one pin per direction | vendor key functions `0x4F`/`0x50` start PWM on 41 or 36 while held, and stop it on release (`0x13020B40`, cases `0x46`/`0x47`) | Supported |
 | 40, 43 | Tilt motor enables, active high, both set while the motor runs | same code | Supported |
 | 0–1, 10–16, 18–21, 26–32, 34, 37, 38 | Key matrix | `kscan` configuration above | Confirmed |
@@ -732,6 +732,18 @@ cells; the charger cannot hold the cell there). Codes about `0xA5A` = 2650 of 40
   scale (for example 1/3, which would make today's reading 3.49 V) the table would put 100 % at 2.95 V. The table
   only fits if the result is in mV, so the scale is probably right and the node is the question.
 - The decisive test: a reading with the cable out (then the node should drop to the cell's voltage, 3.6–4.2 V).
+
+**Cable-out test (2026-11-15 11:37–11:42): hypothesis (a) confirmed.** History entries (one a minute, mean of 4):
+4659, 4645, 4649, 4651 mV with USB in (pins 2/25 = 1/0), then **4124, 4123, 4124, 4125, 4124 mV** with the cable out
+(`usb suspended`, pins 0/1), and right after the replug 4452 mV (pins 1/1, charging). So:
+
+- **With USB power in, input 8 is not the cell**: about 4.65 V with the charge full (pin 25 low) and about 4.45 V while
+  charging (pin 25 high). Readings are the cell voltage only with the cable out (pin 2 low).
+- **On battery: 4124 mV, steady within ±1 mV over 4 minutes** (full cells; the vendor's table gives 100 %). This is
+  plausible for a full Li-ion cell, so the 1/4 scale is plausible too (not checked with a voltmeter).
+- The keyboard has two 4000 mAh packs (left and right, user), most likely in parallel (8000 mAh), so one cell voltage.
+- **Charger pins, supported by observation:** pin 2 high = USB power (1 with the cable, 0 without); pin 25 low = charge
+  full (0 with USB and full cells, 1 on battery thanks to the pull-up, 1 while charging after the replug).
 
 ### Percentage (`0x13024584(n)`)
 

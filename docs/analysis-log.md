@@ -1929,6 +1929,38 @@ Flashed with the user's approval at 11:32 (verify OK, SHA-256 `6dff489e…6140`,
   `info`). No rate was recorded for the 10:52 build with USB active, so the cause is open. To separate them without a
   rebuild: `info` several times under the same conditions with `power off` and `power auto`, radio on and off.
 
+## 2026-11-15 11:37–11:42 – cable-out test: the battery reading is the cell only without USB
+
+The user pulled the cable at about 11:37 (`[206900 ms] usb: suspend`) and replugged at about 11:42 (`[518075 ms] usb:
+suspend`, `[518255 ms] bus reset`). `battery history` (one entry a minute, mean of 4 readings):
+
+```
+    0      0 s  4659 mV  wfi   0.0 %  auto  usb none       out radio  pins 10  ok 4
+    1     60 s  4645 mV  wfi   0.0 %  auto  usb active     out radio  pins 10  ok 4
+    2    120 s  4649 mV  wfi   0.0 %  auto  usb active     out radio  pins 10  ok 4
+    3    180 s  4651 mV  wfi   0.0 %  auto  usb active     out radio  pins 10  ok 4
+    4    240 s  4124 mV  wfi  36.1 %  auto  usb suspended  out radio  pins 01  ok 4
+    5    300 s  4123 mV  wfi  65.0 %  auto  usb suspended  out radio  pins 01  ok 4
+    6    360 s  4124 mV  wfi  65.1 %  auto  usb suspended  out radio  pins 01  ok 4
+    7    420 s  4125 mV  wfi  65.1 %  auto  usb suspended  out radio  pins 01  ok 4
+    8    480 s  4124 mV  wfi  65.1 %  auto  usb suspended  out radio  pins 01  ok 4
+```
+
+Right after the replug: `battery: 4452 mV, 100 % …; codes 0x09ec 0x09eb 0x09ea; 130 us`, `pins: 2 = 1, 25 = 1`.
+Power: 309 930 sleeps, 0 early wake-ups. Radio since the flash: 5317 events ok, 0 failed, 930 reports, latency mean
+137 µs, max 1410 µs, 0 link losses. History: 320 deferrals for the radio, 0 failed readings.
+
+- **Hypothesis (a) confirmed** ([hardware.md](hardware.md#on-silicon-m3-010-2026-11-15-1132-cable-in)): with USB power
+  in, input 8 sits at about 4.65 V (charge full, pin 25 low) or about 4.45 V (charging, pin 25 high, just after the
+  replug). Only readings with the cable out are the cell voltage.
+- **On battery: 4124 mV**, steady within ±1 mV over 4 minutes (full cells; the vendor's table gives 100 %). The 1/4
+  scale is plausible; it is not checked with a voltmeter.
+- **Charger pins supported by observation:** pin 2 = USB power, pin 25 low = charge full (`10` with USB and full,
+  `01` on battery, `11` charging after the replug).
+- The two 4000 mAh packs (one left, one right, user) are most likely in parallel (8000 mAh), so this is one cell voltage.
+- **For the drain comparison:** only entries with `usb suspended`/`none` and pin 2 low count. Five minutes are flat at
+  full charge, so runs of several hours are needed. On battery the history shows 65 % of the time in `wfi` (`power auto`).
+
 ## Open questions
 
 Highest priority first:
@@ -1955,12 +1987,13 @@ Highest priority first:
 6. **Chip identity:** the exact NationalChip part. The family is Sagitta = GX831x (confirmed 2026-11-14, strings in the dongle's
    flash); GX8312B for the keyboard is a hypothesis. Read the package marking.
 7. **Wishlist-driven hardware questions** (see [wishlist.md](wishlist.md)):
-   - Charger IC (is `U5` `LP5314` the charger?). Can the SoC enable or disable charging, and read a charge-status pin?
-   - Battery voltage sensing: answered statically 2026-11-15 (SAR ADC input 8, 1/4 scale, Vref 1800 mV + eFuse trim,
-     [hardware.md](hardware.md#battery-voltage-adc-fw-113-static-2026-11-15)); the reading works on silicon (11:32) but
-     gives about 4650 mV with the cable in. Open: what input 8 measures (a USB power-path node while the cable is in?
-     the cell, behind the power switch or a protection FET?), the scale against a voltmeter, and the M3 0.10 loop-rate
-     drop (27 660 against 31 530 passes/s). fw 1.13 reads no NTC; is the `N` pin wired only to the charger?
+   - Charger IC (is `U5` `LP5314` the charger?). Can the SoC enable or disable charging? (Status: pin 2 = USB power,
+     pin 25 low = full, supported by observation 2026-11-15.)
+   - Battery voltage sensing: SAR ADC input 8 works on silicon; with the cable out it reads the cell (4124 mV, full),
+     with USB in a power-path node (about 4.45–4.65 V), 2026-11-15
+     ([hardware.md](hardware.md#on-silicon-m3-010-2026-11-15-1132-cable-in)). Open: the 1/4 scale against a voltmeter,
+     and the M3 0.10 loop-rate drop (27 660 against 31 530 passes/s). fw 1.13 reads no NTC; is the `N` pin wired only
+     to the charger?
    - CC pull-down resistors on the USB-C port.
    - Tilt mechanism: end-stop switches, a position sensor, or motor current sensing? The vendor runs the motor only while a
      button is held and has no time limit in that handler.

@@ -290,11 +290,12 @@ itself (no console without the cable). `src/battery.rs` (library) and `src/bin/m
   must log `3919 mV (4 of 4 readings)` with gain 2085, offset −39. In the radio test (`emu-vendor.py`, SAR not
   modelled) the readings fail with `Stuck` and the radio checks must still pass; that run also shows the keyboard's
   eFuse trim (−4, Vref 1796 mV).
-- **On the keyboard (2026-11-15 11:32, cable in):** the readings work (0 failed, 130 µs each, set-up 196 µs, Vref
-  1796 mV, calibration means 4020/109, gain 1973, offset 59), the radio was unaffected (110 events, 0 failed), but the
-  result was about 4650 mV, above any Li-ion cell: input 8 probably sees a USB power-path node while the cable is in
-  ([docs/hardware.md](../docs/hardware.md#on-silicon-m3-010-2026-11-15-1132-cable-in)). Still to check: a reading with
-  the cable out, and the scale against a meter at the battery.
+- **On the keyboard (2026-11-15 11:32–11:42):** the readings work (0 failed, 130 µs each, set-up 196 µs, Vref 1796 mV,
+  calibration means 4020/109, gain 1973, offset 59) and the radio is unaffected (5317 events, 0 failed). **`battery`
+  is the cell voltage only with the cable out** (pin 2 = 0): on battery 4124 mV (full); with USB in, input 8 reads a
+  power-path node, about 4.65 V when full and 4.45 V while charging
+  ([docs/hardware.md](../docs/hardware.md#on-silicon-m3-010-2026-11-15-1132-cable-in)). For drain measurements use only
+  history entries with `usb suspended`/`none` and pins `0x`. The scale is not yet checked against a meter.
 
 ### Console commands
 

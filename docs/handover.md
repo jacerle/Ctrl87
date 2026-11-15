@@ -1,9 +1,10 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-15, after 11:32 (**M3 0.10 runs on the keyboard** (11:32, `6dff489e…6140`): the battery reading
-works on silicon (130 µs, Vref 1796 mV, calibration means 4020/109, 0 failed, radio unaffected) but reads about
-4650 mV with the cable in, above any Li-ion cell (power-path node? next: a reading with the cable out); loop
-27 660 passes/s (cause of the drop from 31 530 open) — item 6, Next 2; before that: **M3 0.10 built offline: the
+Last updated 2026-11-15, after 11:42 (**M3 0.10 runs on the keyboard** (11:32, `6dff489e…6140`): the battery reading
+works on silicon (130 µs, Vref 1796 mV, 0 failed, radio unaffected); **cable-out test 11:37–11:42: on battery 4124 mV
+(full cells, steady ±1 mV), with USB in input 8 reads a power-path node** (about 4.65 V full, 4.45 V charging); pins
+2 = USB power, 25 low = full, observed; 65 % in `wfi` on battery; loop 27 660 passes/s (cause of the drop from 31 530
+open) — item 6, Next 2 (next: run A `power off`); before that: **M3 0.10 built offline: the
 battery voltage measured like fw 1.13, with a history in RAM** (`battery`, `battery history`); before that:
 **the idle sleep runs on the keyboard** (10:52, `3aea5969…c723`): `power test 10`
 and about 64 s with the cable out (`power auto`) worked; the machine timer wakes `wfi` with `MIE` = 0; about 65 % of
@@ -209,11 +210,11 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
       RAM history of 17 h; a reset clears it, a replug does not (the battery keeps the SoC running). Procedure, each
       step on the keyboard only with the user's approval:
       1. ~~Flash~~ done 11:32 (verify OK, log `work/xloader/20261115-113159-write.txt`).
-      2. ~~Cable in: `battery`~~ done: the reading works (130 µs, Vref 1796 mV, calibration means 4020/109, 0 failed),
-         but it reads about 4650 mV with the cable in, above any Li-ion cell
-         ([hardware.md](hardware.md#on-silicon-m3-010-2026-11-15-1132-cable-in)). **Next: one `battery` reading with
-         the cable out** (pull it for a few minutes, replug, `tools/c87-console.py "battery history"`): if it drops to
-         3.6–4.2 V, input 8 sees a power-path node with USB in and the history is usable with the cable out only.
+      2. ~~Cable in: `battery`~~ done: the reading works (130 µs, Vref 1796 mV, calibration means 4020/109, 0 failed).
+         ~~Cable out~~ done 11:37–11:42: on battery 4124 mV, steady within ±1 mV over 4 min; with USB in, input 8 is a
+         power-path node (about 4.65 V full, 4.45 V charging), so **only entries with `usb suspended`/`none` and pins
+         `0x` count** ([hardware.md](hardware.md#on-silicon-m3-010-2026-11-15-1132-cable-in)). Five minutes are flat at
+         full charge: runs of several hours are needed. **Next: run A (`power off`).**
       3. Run A: `tools/c87-console.py "power off" "battery history clear" battery`, note the time, pull the cable,
          leave the keyboard idle (radio on, dongle in the PC) for N hours (3–4 is enough to see a trend), replug,
          then at once `tools/c87-console.py "battery history"` (the entries before the replug count; the replug
