@@ -9,9 +9,9 @@
 # backup work/xloader/flash-1.bin exists, it also checks that the bootloader would boot the image from bank A, and with
 # a venv that has unicorn (work/venv), it runs tools/emu-firmware.py as a smoke test (trace in work/fwbuild/emu-<app>.txt);
 # for rmk it also checks RMK's storage in the emulated flash: set-up, reading back, and the migration of a keymap
-# record of M4 0.2/0.3; for m3 it runs the 2.4 GHz link (src/srf.rs) in tools/emu-vendor.py against the modelled
-# dongle, and compares M3's two SmartRF starts with the keyboard's vendor firmware if work/emu-vendor/kbd-113-bankA.bin
-# exists.
+# record of M4 0.2/0.3; for m3 it checks the battery reading against the emulator's SAR ADC model, runs the 2.4 GHz
+# link (src/srf.rs) in tools/emu-vendor.py against the modelled dongle, and compares M3's two SmartRF starts with the
+# keyboard's vendor firmware if work/emu-vendor/kbd-113-bankA.bin exists.
 set -euo pipefail
 
 app="${1:-m3}"
@@ -31,6 +31,31 @@ esac
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="$root/work/fwbuild"
 mkdir -p "$out"
+
+# RMK 0.9.0 with firmware/patches/rmk-0.9.0.patch (firmware/Cargo.toml [patch.crates-io]): the published crate, checked
+# against Cargo.lock's checksum, unpacked into work/rmk-0.9.0 with the patch applied; redone when the patch changes.
+# Every app needs it, because cargo resolves the patch even when RMK is not built. `tar -m` gives the files the current
+# time, so cargo rebuilds RMK after a new patch.
+rmk_crate_sha=b6e673c9d3f508dfed96a3eba93de67b7b5ad3de8b48068fdeb73334b4de06ec
+rmk_dir="$root/work/rmk-0.9.0"
+rmk_patch="$root/firmware/patches/rmk-0.9.0.patch"
+rmk_stamp="$(sha256sum "$rmk_patch" | cut -d' ' -f1)"
+if [[ "$(cat "$rmk_dir/.ctrl87-patch" 2>/dev/null)" != "$rmk_stamp" ]]; then
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  crate="$(ls "$root"/work/cargo/cache/*/rmk-0.9.0.crate 2>/dev/null | head -1 || true)"
+  if [[ -z "$crate" ]]; then
+    crate="$tmp/rmk-0.9.0.crate"
+    curl -sSfL -o "$crate" https://static.crates.io/crates/rmk/rmk-0.9.0.crate
+  fi
+  echo "$rmk_crate_sha  $crate" | sha256sum -c --quiet
+  tar -m -xzf "$crate" -C "$tmp"
+  (cd "$tmp/rmk-0.9.0" && git apply "$rmk_patch")
+  rm -rf "$rmk_dir"
+  mv "$tmp/rmk-0.9.0" "$rmk_dir"
+  echo "$rmk_stamp" > "$rmk_dir/.ctrl87-patch"
+  echo "work/rmk-0.9.0: RMK 0.9.0 with firmware/patches/rmk-0.9.0.patch"
+fi
 bin="ctrl87-$app"
 name="$bin"
 [[ $all_sram == 1 ]] && name="$bin-sram"
@@ -101,11 +126,27 @@ if [[ -x "$root/work/venv/bin/python" ]] && "$root/work/venv/bin/python" -c 'imp
   "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")" \
     --bss-end "0x$(cat "$out/$name.bss_end")" --max-insns 400000000 --log --flash-out "$out/emu-flash.bin" > "$out/emu-$app.txt" || { tail -40 "$out/emu-$app.txt"; echo "emulator smoke test FAILED" >&2; exit 1; }
   grep -E "^deepest|settled" "$out/emu-$app.txt"
+  if [[ "$app" == m3 ]]; then
+    # The battery history's first entry (src/bin/m3/battery.rs, at the first pass of the polling loop) against the SAR
+    # model of emu-firmware.py (battery code 2230, calibration codes 3900 and 200; no eFuse model, so Vref = 1800 mV):
+    # gain (3931 - 164) * 2048 / (3900 - 200) = 2085, offset round(164 * 2048 / 2085 - 200) = -39, battery code
+    # (2230 - 39) * 2085 / 2048 = 2230, so (2230 + 2230) * 1800 >> 11 = 3919 mV. The model's first conversion of each
+    # run reads 0x800 and the input number sits in bits 15:12, so the result also shows that the first sample is
+    # dropped and only bits 11:0 are used.
+    want="log: battery: 3919 mV (4 of 4 readings), history started; vref 1800 mV (eFuse read failed: trim 0), "
+    want+="calibration gain 2085/2048 offset -39 (means 3900 and 200, expected 3931 and 164)"
+    grep -E "^sar:|log: battery" "$out/emu-$app.txt"
+    grep -qF "$want" "$out/emu-$app.txt" || { echo "battery reading check FAILED" >&2; exit 1; }
+  fi
   if [[ "$app" == m3 && -f "$root/work/xloader/flash-1.bin" ]]; then
     # The SmartRF device role against the modelled dongle (emu-vendor.py --srf-host): M3 in bank A of a copy of the
-    # keyboard's flash dump (the vendor's KV store there holds the pairing record), self-test poked on
-    # (SRF_SELFTEST = 1: `radio on`, then test key reports between connection events). One instruction is 1 us of
-    # engine time. The dongle goes deaf from 3.8 s to 6.3 s, so the link must be lost and connected again.
+    # keyboard's flash dump (the vendor's KV store there holds the pairing record), so M3 starts the radio as its key
+    # output at start-up; the self-test poked on (SRF_SELFTEST = 1) adds test reports between connection events
+    # (keyboard and consumer), and 3 at the end switches the output back to USB as Fn+5 does (releases, disconnect
+    # request). The engine timer runs 0.05 us per instruction: the polling loop takes about 780 emulated instructions
+    # per pass and about 36 us on silicon (28 000 passes/s at 160 MHz), so M3's own delays around the radio come out as
+    # on the keyboard; the modelled dongle checks channel and timing. The dongle goes deaf from 1.5 s to 3.5 s, so the
+    # link must be lost and connected again.
     # GINTSTS (0xB2000014) reads 0: the plain-memory model cannot clear its write-1-to-clear bits, so USB events would
     # repeat for ever and starve the polling loop. The GPIO inputs read high (no key pressed: Esc held would enter the
     # ROM loader).
@@ -125,16 +166,19 @@ PY
       --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
       --no-answer b0200000-b0202000,b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0210000,b0700028-b0700030 \
       --read-seq b40400a0:9:0xda8 --read-seq b40400cc:3:0x8 --read-seq b4040264:5:0x3 --time-scale 1 \
-      --srf-host --srf-host-off 3800000-6300000 --poke "0x$sym=1@1000000" --trace "$radio" --log \
-      --max-insns 8000000 > "$out/emu-$app-srf.txt"
+      --srf-time-scale 0.05 --srf-host --srf-host-off 1500000-3500000 --poke "0x$sym=1@1000000" \
+      --poke "0x$sym=3@95000000" --trace "$radio" --log --max-insns 100000000 > "$out/emu-$app-srf.txt"
     # M3's own counters (console log ring): connected; before the dongle went deaf at least 8 events answered and at
     # least 4 test reports answered between events (the counters in the link-lost line); the link lost and connected
-    # again; events answered after that.
+    # again; events answered after that; at least 2 consumer reports (`12 0E`, press and release) accepted by the
+    # modelled dongle; the output switched back to USB with the disconnect request answered; the idle sleep (power.rs,
+    # on in the self-test: USB is never configured there) slept in `wfi` until mtimecmp.
     python3 - "$out/emu-$app-srf.txt" <<'PY' || { echo "radio link check FAILED (see $out/emu-$app-srf.txt)" >&2; exit 1; }
 import re
 import sys
 
-log = [l.strip()[5:] for l in open(sys.argv[1]) if l.startswith("  log: ") and ("radio" in l or "srf" in l)]
+lines = open(sys.argv[1]).read().splitlines()
+log = [l.strip()[5:] for l in lines if l.startswith("  log: ") and ("radio" in l or "srf" in l)]
 count = lambda pattern, line: int(re.search(pattern, line).group(1))
 first = lambda prefix, after=0: next((i for i, l in enumerate(log) if i >= after and l.startswith(prefix)), None)
 connected, lost = first("radio: connected"), first("radio: link lost")
@@ -149,15 +193,105 @@ after = count(r"events (\d+) ok", log[later]) - ok
 if ok < 8 or between < 4 or after < 1:
     sys.exit("\n".join(log) + f"\nradio link: {ok} events and {between} reports between events before the loss, "
              f"{after} events after the reconnect")
+types = next((l for l in lines if l.startswith("srf host payload types")), "")
+consumer = int(m.group(1)) if (m := re.search(r"0x0e (\d+)", types)) else 0
+closed = first("radio: closed, disconnect answered", later)
+slept = int(m.group(1)) if (m := re.search(r"sleeping until mtimecmp: (\d+) instructions", "\n".join(lines))) else 0
+if consumer < 2 or first("output: USB (self-test)") is None or closed is None or slept == 0:
+    sys.exit("\n".join(log) + f"\n{types}\nradio link: {consumer} consumer reports accepted (at least 2), output to "
+             "USB with the disconnect request answered: " + ("yes" if closed is not None else "no") +
+             f", {slept} instructions slept in wfi (more than 0)")
 print(f"radio link: connected; {ok} events answered and {between} test reports answered between events before the "
       f"dongle went deaf (queue to answer: mean {lat} us emulated); link lost after {failed} failed events, connected "
-      f"again, {after} more events answered")
+      f"again, {after} more events answered; {consumer} consumer reports accepted; output back to USB, disconnect "
+      f"answered; {slept} instructions slept in wfi")
 PY
     awk '/ W 0xa0200008 = 0x00000002/ { exit } { print }' "$out/emu-$app-srf.txt" > "$out/emu-$app-radio.txt"
     if [[ -f "$root/work/emu-vendor/kbd-113-bankA.bin" ]]; then
       "$root/work/venv/bin/python" "$root/tools/compare-radio.py" keyboard "$out/emu-$app-radio.txt" \
         "$root/work/emu-vendor/kbd-113-bankA.bin"
     fi
+    # The key-scan block (src/kscan.rs, M3's `scan hw`) against emu-vendor.py's model of it (--kscan; the radio
+    # connected to the modelled dongle as above, so the idle sleep runs): SCAN_SELFTEST = 1 asks for the block and
+    # turns the key event log on. After the block's enable (times in us of the engine timer, 20 instructions each),
+    # three keys in kscan columns 2, 11 and 8 (key-index columns 2, 12 and 15: the vendor's column table), the second
+    # with a 1 ms bounce on its release. M3's log must show each key down and up once, in order, and at least one idle
+    # sleep must have been ended by interrupt 45. No column may be driven by GPIO while the block scans. SCAN_SELFTEST
+    # = 3 then asks for the GPIO scan again: logged, the 23 pad registers back to their values before the block, and
+    # the GPIO scan running again. Then the block's set-up is compared with fw 1.13's.
+    sym=$(awk '$4 == "SCAN_SELFTEST" { print $1 }' "$out/$name.nm")
+    "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
+      --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
+      --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
+      --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
+      --no-answer b0200000-b0202000,b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0210000,b0700028-b0700030 \
+      --read-seq b40400a0:9:0xda8 --read-seq b40400cc:3:0x8 --read-seq b4040264:5:0x3 --time-scale 1 \
+      --srf-time-scale 0.05 --srf-host --poke "0x$sym=1@2000000" --poke "0x$sym=3@10000000" \
+      --kscan 20000:+0x12,80000:-0x12,120000:+0x1C,125000:-0x1C,126000:+0x1C,200000:-0x1C,250000:+0x1F,300000:-0x1F \
+      --trace b0800000-b0802000,b0730100-b07301b4,b0900000-b09000b4,b0910000-b09100b4,b0700010-b0700014,b06000e8-b06000ec,b020000c-b0200010 \
+      --log --max-insns 12000000 > "$out/emu-$app-kscan.txt"
+    python3 - "$out/emu-$app-kscan.txt" <<'PY' || { echo "kscan check FAILED (see $out/emu-$app-kscan.txt)" >&2; exit 1; }
+import re
+import sys
+
+text = open(sys.argv[1]).read()
+keys = re.findall(r"log: key \((\d+),(\d+)\) (down|up)", text)
+want = [("1", "2", "down"), ("1", "2", "up"), ("1", "12", "down"), ("1", "12", "up"), ("1", "15", "down"),
+        ("1", "15", "up")]
+m = re.search(r"kscan: (\d+) events delivered, (\d+) key changes while the block was off, (\d+) not reached; (\d+) idle "
+              r"sleeps ended by interrupt 45", text)
+if keys != want or not m or m.group(2, 3) != ("0", "0") or int(m.group(4)) < 1 or "log: scan: hw" not in text:
+    sys.exit(f"kscan: key events {keys}, expected {want}; model: {m.group(0) if m else 'no summary'}")
+writes = [(int(t), int(a, 16), int(v, 16)) for t, a, v in
+          re.findall(r"^\s*(\d+)  pc 0x[0-9a-f]+  W (0x[0-9a-f]+) = (0x[0-9a-f]+)", text, re.M)]
+enable = next(t for t, a, v in writes if a == 0xB0800028 and v & 1)
+pokes = {int(v, 16): int(t) for t, v in re.findall(r"^\s*(\d+)  poke 0x[0-9a-f]+ = (0x[0-9a-f]+)$", text, re.M)}
+back = pokes[3]
+pads = lambda upto: {a: v for t, a, v in writes if 0xB0730100 <= a < 0xB07301B4 and t < upto}
+gpio = lambda lo, hi: sum(1 for t, a, v in writes if a == 0xB020000C and lo < t < hi)
+before, after = pads(pokes[1]), pads(1 << 62)
+if "log: scan: gpio" not in text or before != after or gpio(enable, back) or not gpio(back, 1 << 62):
+    sys.exit(f"kscan: way back to GPIO: logged {'log: scan: gpio' in text}, pads restored {before == after}, column "
+             f"drives while the block scanned {gpio(enable, back)}, after {gpio(back, 1 << 62)}")
+print(f"kscan: {len(keys)} key events as scripted (a bounce filtered); {m.group(1)} events delivered, "
+      f"{m.group(4)} idle sleeps ended by interrupt 45; no GPIO scan while the block scanned; back to GPIO with the "
+      f"pads restored")
+PY
+    if [[ -f "$root/work/emu-vendor/kbd-113-bankA.bin" ]]; then
+      "$root/work/venv/bin/python" "$root/tools/compare-kscan.py" "$out/emu-$app-kscan.txt" \
+        "$root/work/emu-vendor/kbd-113-bankA.bin"
+    fi
+    # The switch to 160 MHz, now including clock ID 6 (the flash controller) and its timing (src/clock.rs,
+    # src/flash.rs set_input_clock): the clock and controller registers preset as the bootloader leaves them on the
+    # keyboard (+0x80 0xA0000000, SSIENR 1, BAUDR 2, RX_SAMPLE_DLY 1), the clock-ready bit and the PLL lock answered.
+    # The controller must be disabled while clock ID 6 changes, and end as fw 1.13 leaves it after `0x30003430`
+    # (emulated 2026-11-15): clock ID 6 0x90C0C001 (PLL, divider 1, gated on), RX_SAMPLE_DLY 2, BAUDR 2, enabled.
+    "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
+      --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
+      --set 0xB0600080=0xA0000000 --set 0xA1000008=1 --set 0xA1000014=2 --set 0xA10000F0=1 \
+      --read-seq b0600008:0:0x7 --read-seq b0600014:0:0x80113014 \
+      --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
+      --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
+      --trace b0600080-b0600084,a1000008-a100000c,a1000014-a1000018,a10000f0-a10000f4 \
+      --log --max-insns 3000000 > "$out/emu-$app-clock.txt"
+    python3 - "$out/emu-$app-clock.txt" <<'PY' || { echo "flash clock check FAILED (see $out/emu-$app-clock.txt)" >&2; exit 1; }
+import re
+import sys
+
+text = open(sys.argv[1]).read()
+writes = [(int(a, 16), int(v, 16)) for a, v in re.findall(r"^\s*\d+  pc 0x[0-9a-f]+  W (0x[0-9a-f]+) = (0x[0-9a-f]+)", text, re.M)]
+state = {0xB0600080: 0xA0000000, 0xA1000008: 1, 0xA1000014: 2, 0xA10000F0: 1}
+for a, v in writes:
+    if a == 0xB0600080 and state[0xA1000008]:
+        sys.exit(f"flash clock: clock ID 6 written ({v:#x}) while the controller was enabled")
+    state[a] = v
+want = {0xB0600080: 0x90C0C001, 0xA1000008: 1, 0xA1000014: 2, 0xA10000F0: 2}
+log = re.search(r"log: 160 MHz: .*", text)
+if state != want or not log or "flash clock 160 MHz, rx delay 0x2" not in log.group(0):
+    sys.exit(f"flash clock: end state { {hex(a): hex(v) for a, v in state.items()} }, expected "
+             f"{ {hex(a): hex(v) for a, v in want.items()} }; {log.group(0) if log else 'no 160 MHz log line'}")
+print("flash clock: clock ID 6 on the PLL (0x90c0c001) with the controller disabled, RX_SAMPLE_DLY 2, BAUDR 2, as fw 1.13")
+PY
   fi
   if [[ "$app" == rmk ]]; then
     emu=("$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")"

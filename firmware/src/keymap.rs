@@ -12,10 +12,15 @@ pub enum Action {
     Consumer(u16),
     /// Layer 1 while held.
     Fn,
-    /// A vendor function (entry type `0x50`: function, argument). Lighting, wireless modes and the like; none of
-    /// them is implemented, so the key does nothing.
+    /// A vendor function (entry type `0x50`: function, argument). Lighting, wireless modes and the like. M3 implements
+    /// only `VENDOR_OUTPUT_RADIO` and `VENDOR_OUTPUT_USB`; the others do nothing.
     Vendor(u8, u8),
 }
+
+/// The vendor functions on Fn+4 and Fn+5: fw 1.13's dispatcher `0x13020B40` requests the work mode 2.4 GHz or USB
+/// (`0x13025484(0x10/0x11)` → `User_Switch_Mode_Change` `0x13029DFC`). M3 switches its key output with them.
+pub const VENDOR_OUTPUT_RADIO: u8 = 0x37;
+pub const VENDOR_OUTPUT_USB: u8 = 0x38;
 
 const NO: Action = Action::None;
 const FN: Action = Action::Fn;

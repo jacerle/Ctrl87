@@ -1460,7 +1460,7 @@ typed (`work/probe-dongle-0.7-host-1426.txt`). Nothing was written to either fla
 
 Nothing was sent to the keyboard or the dongle. Details in
 [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14) ("The keyboard's radio
-start" and "Our device role, emulated") and [firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-07).
+start" and "Our device role, emulated") and [firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-08-09).
 - **The keyboard's radio start (emulated):** fw 1.13 runs the dongle's SmartRF start twice, at 2 Mbit/s at boot and at
   4 Mbit/s when it enters 2.4 GHz mode, both on channel 24 in the transmit direction. It differs from the dongle in
   three places: the early step (8, 8) (`0x30002654`), the 200 µs receive timeout (`0x13031ABC`), and the output power
@@ -1539,6 +1539,661 @@ Approved by the user.
 - Next: re-anchor every event, one content per PID, a keep-alive first after each connect, and diagnostics (`radio
   timer`, `radio log`) ([handover.md](handover.md)).
 
+## 2026-11-14 (cont., offline) – M3 0.8: re-anchoring, one content per PID, diagnostics
+
+Nothing was sent to the keyboard or the dongle. Static details, with addresses, in
+[hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14) ("Event timing,
+re-anchoring and the PID rule").
+- **Confirmed (code):** fw 1.13 sets each next event to `0xA0200094` + 100 000, read after the event's transmit start
+  and again after the answer (transport event 13) or the final failure (event 14). A packet stays in flight unchanged,
+  under the same PID, until it is answered, across failed events too. The PID is set to 0 at every connect and link
+  loss. 21 transmissions per event.
+- **Confirmed (code):** the dongle opens its receive window at its own event time, with nothing early, and listens on
+  that channel until its next event. It re-anchors (`0x94` + interval) on every event packet (header bit 6) it answers,
+  after its answer's transmit start. It drops the payload of a packet whose PID or CRC equals the last one's, but
+  answers it.
+- **On air (probe 0.6/0.7 logs, re-read):** fw 1.13's next event follows its **answered** transmission by 100 058–100 314
+  µs, also when that was a resend, and intervals are never below 100 054 µs. So it anchors on its answered
+  transmission, and `0xA0200094` latches the last transmit start (inference).
+- **Why 0.7 failed (emulated, final model):** `tools/emu-vendor.py --srf-host` now models the dongle as its code
+  reads: window `0:next`, re-timed by any bit-6 packet (tx anchor), 20 µs assumed latency for unanchored events, link
+  lost after more than 16 missed events. Vendor 1.13 at 0.05 µs/instruction holds the link at 0 and ±150 ppm (55
+  events answered, 0 missed). M3 0.7 loses it about every 3.7 s: 4 connects, 29 events answered, 53 missed, 3 losses
+  in 12 s. The trigger is a repeated hop channel (44, 44): 0.7's next packet arrives about 20 µs before the dongle's
+  event time, the dongle re-times on the old channel and stays one hop behind. So the model reproduces the failure
+  and its mechanism, with a cycle about twice as fast as the hardware's 8 s. The PID bug is **not** shown offline:
+  with 10 % answer loss 0.7 had 18 duplicate-PID drops, all same-payload retries, 0 lost key reports. The risk is
+  real by the code, but rare with the self-test's typing.
+- **M3 0.8** (`firmware/src/srf.rs`, `src/radio.rs`, `src/bin/m3/main.rs`):
+  - next event = start of the event's last transmission + 100 000 + 150 µs (`EVENT_DELAY_US`). It uses its own
+    transmit-start time and only logs `0x94`;
+  - one content per PID, at events and between events;
+  - a keep-alive first after each connect, with the PID at 0 as in fw 1.13;
+  - an event packet answered between events re-anchors;
+  - console: `radio log` (the last 64 events) and `radio timer` (engine timer and `mtime` against USB frames, in ppm);
+    `radio` shows events per channel.
+- **Emulated** (`--srf-time-scale 0.05`, about the silicon's loop timing):
+  - `tools/build-firmware.sh m3` passes against the default model (window `0:next`, tx anchor): connected, 14 events
+    and 12 reports between events answered before the dongle went deaf, the link lost after 16 events, reconnected,
+    15 more events. Event packets came +158 to +454 µs after the model's event time. The two radio starts still equal
+    vendor 1.13's (92 040 writes each).
+  - Earlier interim model, every variant held the link with 49 of 49 events answered and all 42 test reports
+    delivered: windows `0:1000` and `0:100000`, rx and tx anchors, turnaround 60 µs, `--srf-latch compare`, ±150 ppm,
+    and losses of 10 % and 30 % each way, with no report lost to a duplicate-PID drop.
+  - Only a strict-grid host (`--srf-host-anchor grid`) loses 0.8 (+150 µs and jitter per event). The dongle's code
+    rules that out.
+- **Images:** M3 0.8 is 64 266 bytes in SRAM (copy `0xFB60`) plus 13 224 bytes of `.xip`, ABIN `0x2C000` bytes (bank A
+  `0x2000`–`0x2E000`), SHA-256 `a66627a6…e5f5`. M3 0.7 was 60 938 + 10 104. The radio console commands run through
+  `xip::cold`; without that, the console's command state machine fell out of XIP into SRAM (about 11 KB).
+- **Open risks:**
+  - the 150 µs margin against the dongle's hop latency on silicon (if short, the first try is lost and the second
+    re-anchors);
+  - `0x94`'s meaning (the `latch` column of `radio log` will show it);
+  - the timer rate (`radio timer`);
+  - after a failed event 0.8 retries the in-flight packet continuously between events, as fw 1.13 does;
+  - an event packet without bit 6 (a report still in flight from between events) does not re-anchor the dongle.
+- Next, with approval: flash M3 0.8 and check `radio log` and `radio timer` ([handover.md](handover.md)).
+
+## 2026-11-15 05:57 – M3 0.8 on the keyboard with the real dongle: the link holds
+
+Approved by the user for this session: enter the loader, write M3 0.8 to bank A, and the radio commands below. Nothing
+else was sent to the keyboard or the dongle. Console logs in `work/console/20261115-0557*`.
+- **Commands** (2026-11-15, CET): image SHA-256 checked first (`a66627a6…e5f5`); 05:57:15 `tools/c87-console.py
+  loader` (from M3 0.7, radio off); 05:57:18 `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-m3-abin.bin --yes
+  --reboot`; 05:57:29 `info`; 05:57:30 `"radio on" --log 5`; 05:57:35 `"radio timer"`; wait 10 s; 05:57:46 `"radio
+  log"`; 05:57:50 `"radio"`. The radio was left on.
+- **Write:** log `work/xloader/20261115-055719-write.txt`, `0x2000+0x2c000`, CRC-32 `0xDF0BDBB8`, read back: `verify
+  OK: 0x2000..0x2e000 matches (SHA-256 a66627a6eb4158f80efda1d9277bfa95ced7980f821a35adc380c06e592ae5f5)`. The
+  keyboard re-enumerated as `1209:0001`; `info`: `M3 0.8; sysclk 160000000 Hz`.
+- **Polling loop:** 20 370 passes/s (7854 cycles per pass) with the radio on, against about 28 000 at 0.7 with the
+  radio off. Inference: the retries' busy-waits.
+- **Connect:** pairing record read as at 0.7; connected after 3 requests.
+- **`radio timer`** (verbatim):
+  ```
+  radio timer: 1000125 us of USB frames; engine timer 1000107 us (-17 ppm), mtime 160015632 ticks at 160000799 Hz (-32 ppm); engine against mtime +14 ppm
+  ```
+- **`radio`** after about 20 s (verbatim):
+  ```
+  radio on: Connected, channel 16, 0 reports queued; pairing record: device f810e6be, host ed31ac4a, base afa0cfa9, prefix 5d
+    connects 1, requests 3, events 205 ok 0 failed (0 skipped), reports 0 at events 0 between (0 replaced), retries 312, link losses 0, windows over 0, engine timeouts 0, latency mean 0 us max 0 us, host data 1; last host data: 00 01
+    events per channel (ok/failed): ch 16 (index 6) 73/0 ch 44 (index 20) 72/0 ch 68 (index 32) 60/0
+  ```
+- **`radio log`** (167 entries, the last 64 shown): all 64 `E` (no `F`, `B`, `S`); tries 2 in 30, tries 3 in 34,
+  never 1; `latch` +4 or +5 µs throughout; `answer` +79 to +82 µs; `late` mostly 26–39 µs (median 32), outliers
+  84, 123–138 and 312–325 µs; `anchor` +711..714 (28), +433..436 (17), +118..121 (10), +396/397 (4).
+- **Confirmed (silicon):** `0xA0200094` latches the transmit start (`latch` +4/+5 µs); the earlier inference holds.
+- **Finding (observed):** the first try of an event is never answered. The answered try is the 2nd (+433..435 µs,
+  mostly channel 16) or the 3rd (+711..714 µs, channels 44 and 68), a few at +118..121. So `EVENT_DELAY_US = 150` is
+  too short for the dongle's hop. Inference: its hop plus synthesizer settling takes longer than about 180 µs after its
+  event time, and longer on some channels. The link still holds because both sides re-anchor on the answered try.
+  Candidate fix: about 750 µs (not built).
+- **Untested at 05:57:** key reports over the radio; typed at 05:58–06:03 (below).
+
+## 2026-11-15 06:03 – typing through the dongle with M3 0.8
+
+Approved: `tools/c87-console.py "radio"` and `"radio log"` only (logs `work/console/20261115-060343-radio*.txt`); the
+radio stays on.
+- **The user's report (subjective):** "very responsive, none of the earlier problems, works as well as the factory
+  firmware over the dongle". Distance not tested: the USB cable was still plugged in.
+- **Confirmed (counters, 06:03:43, verbatim):**
+  ```
+  radio on: Connected, channel 68, 0 reports queued; pairing record: device f810e6be, host ed31ac4a, base afa0cfa9, prefix 5d
+    connects 1, requests 3, events 3713 ok 0 failed (0 skipped), reports 25 at events 1293 between (0 replaced), retries 6886, link losses 0, windows over 0, engine timeouts 0, latency mean 274 us max 1589 us, host data 1; last host data: 00 01
+    events per channel (ok/failed): ch 16 (index 6) 1305/0 ch 44 (index 20) 1304/0 ch 68 (index 32) 1104/0
+  ```
+  So about 6 min with 0 failed events, 0 link losses, one connect; 1318 key reports, 98 % between events; latency mean
+  274 µs, max 1.6 ms (0.7: mean 234 ms, max 2.66 s). `radio log` (3721 entries, last 64): all `E`, tries 2 in 38, 3 in
+  26: the first try is still never answered (`EVENT_DELAY_US`).
+- **Daily use, from the code (static):**
+  - the radio never starts by itself: `RADIO_ON` is `false` at boot (`firmware/src/bin/m3/main.rs:58`) and is set only
+    by `radio_on()` (`:98`), called from the console's `radio on` (`:284`) and the emulator's self-test (`:551`, only
+    when `SRF_SELFTEST` is poked). After any reset or power cycle the keyboard types over USB until `radio on` again;
+  - after a link loss (16 failed events in a row, `srf.rs:55`, `:684–691`) it reconnects by itself (`connect()`, a new
+    20 s window, `srf.rs:61`, `:515–521`). If no answer comes in 20 s it reports `ConnectFailed` and stops
+    (`srf.rs:526–531`); the next key press calls `wake` (`main.rs:530–534`, `srf.rs:483–487`), which connects again;
+  - while the radio is on, both USB HID interfaces send empty reports (`hid_on`, `main.rs:584`) and a key press does
+    not request USB remote wake-up (`main.rs:520`); USB stays up for the console. Media keys go only over USB
+    (`main.rs:7–9`), so they do nothing while the radio is on. `radio off` (`main.rs:103`) returns typing to USB.
+  - Whether unplugging the cable resets the chip (and so turns the radio off) is not known: the keyboard runs from its
+    battery (inference: it keeps running).
+
+## 2026-11-15 (offline) – M3 0.9: event delay and try diagnostics
+
+Nothing was sent to the keyboard or the dongle. Inputs: `work/console/20261115-055729-radio-log.txt` and
+`20261115-060343-radio-log.txt` (M3 0.8, 64 `radio log` entries each).
+- **Arithmetic (from the logs):** in every one of the 126 `E` entries that follow an `E` entry, `due` = the previous
+  entry's anchor (`due` + `late` + `anchor`) + 100 000 + 150, as the code says. The dongle's event time is taken as
+  D = previous anchor + previous `answer` (79–82 µs) + 100 000: the dongle re-anchors on `0x94` after its own
+  transmit start, and our `0xA4` latches after its preamble and address, so the true D is a few µs earlier. A try's
+  time after D is r = 150 + `late` (+ the try's offset) − previous `answer`. A timed-out retry takes about 279 µs
+  (`anchor` +433 → +711 and +118 → +397), so the 2nd try of a 3-try event was at the answered time − 279.
+- **Per channel (r in µs after D; observed):**
+  - ch 16 (45 events): try 1 failed at 96–435; try 2 answered in 44 (224–556); one try 2 failed (230), its try 3
+    answered (509);
+  - ch 44 (43 events): try 1 failed at 98–382; try 2 answered in 10, failed in 33 (227–556); tries 3 answered;
+  - ch 68 (38 events): try 1 failed at 97–396; try 2 answered in 14, failed in 24 (228–545); tries 3 answered.
+  Every try later than r = 556 (51 third tries on channels 44 and 68, 591–835) was answered; the earliest answered try
+  was at 216. Answered and unanswered tries overlap between 216 and 556 on every channel.
+- **Not a fixed hop time (inference):** first tries failed at r 380–435 too (when `late` was about 310), while second
+  tries at r about 220–235 were often answered. First tries before r ≈ 104 took 433 µs (our 200 µs window timed out);
+  later first tries took about 118 µs, about the time a received answer ends (`answer` +80 plus the packet), which fits
+  a reception that we rejected (CRC, PID or type; the log could not tell). After a 433 µs first try, the 2nd try at
+  r ≈ 535 failed on channels 44 and 68 in 31 of 33 events, while after a 118 µs first try (with `late` < 60) the 2nd
+  try at r 216–235 succeeded in 26 of 32 (ch 16 17/18, ch 44 7/11, ch 68 2/3). So the event delay may not be the
+  only cause.
+- **M3 0.9** (`firmware/src/srf.rs`, `firmware/src/bin/m3/main.rs`; built, emulator only):
+  - the event delay is a field of `srf::Device` (`event_delay`, `set_event_delay`, 0–`EVENT_DELAY_MAX_US` = 20 000),
+    default `EVENT_DELAY_US` = **850 µs** (was 150): the first try then goes 876–900 µs after anchor + interval
+    (`late` 26–50), r ≈ 796–820, in the range where all 51 later tries were answered and 240 µs after the last
+    unanswered try seen. Console `radio delay [US]` shows or sets it (not stored). Above about 1000 µs the
+    between-events window would reach past the dongle's hop;
+  - each data packet transmission is classified (`srf::Try`): `ok`, `tx-timeout`, `rx-timeout` (status bit 18),
+    `rx-engine-timeout`, `crc` (status bit 1), `invalid` (the last status kept), `pipe`, `type`, `pid` (counted by
+    received minus sent PID). Counts for all transmissions and for an event's first only (`srf::TryStats`, kept out of
+    `Stats`, which the polling loop copies every pass) are a new line of `radio`; each `radio log` entry shows its
+    event's first try (`first: rx-timeout`, `first: pid(got 2)`, …). `LogEntry` stays 16 bytes: `latch` is now an
+    `i8` (saturated at ±127; it read +4/+5 on silicon);
+  - `VERSION` "M3 0.9". `tools/build-firmware.sh m3` passed: image `work/fwbuild/ctrl87-m3-abin.bin`, `0x2C000` bytes
+    (bank A `0x2000`–`0x2E000`, as 0.8), SHA-256 `c6bbcc345b768ea8040314b6b76610c20177d00dfab5cad67c1592b9328c63e8`;
+    `.xip` 14768, `.text` 52784, `.rodata` 8632, `.data` 3584, `.bss` 164 bytes; radio link check passed (0 retries
+    before the modelled dongle went deaf); the radio starts still equal the vendor's write for write. The modelled
+    dongle saw the first event-start packets +839 to +1073 µs after its event time (mean +892).
+- **To check on the keyboard (needs approval):** flash 0.9, `radio on`, then `radio` and `radio log`: whether first
+  tries are now `ok`, and if not, why (`first:`); `radio delay N` to try other delays without flashing.
+
+## 2026-11-15 (offline) – report types over SmartRF, the vendor's mode switching; M3 0.9: radio at start-up, Fn+4/Fn+5, media keys
+
+Nothing was sent to the keyboard or the dongle. Static analysis of fw 1.13 (`work/ghidra`, `work/out/kbd113_sram.asm`,
+`app113_flash.asm`) and dongle `0x0102` (`work/out/dongle0102_*.asm`, the image's report descriptor); details with
+addresses in [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14) ("Reports over
+the link") and [hardware.md](hardware.md#key-combinations-printed-quick-start-card) ("How fw 1.13 selects and switches
+the work mode").
+- **Report types (confirmed: code of both sides):** after the header `12`, byte 1 is the type: `0B` boot report,
+  `0C` NKRO (16 bytes: modifiers + usages `0x00`–`0x77`), `0D` mouse, `0E` consumer usage (16-bit little-endian), `0F`
+  system control, `AA` vendor (32 bytes), `A7` a 1-byte heartbeat the dongle drops. The dongle's dispatcher
+  `0x1300BEDC` sends `0B` to interface 0 and `0C`/`0D`/`0E`/`0F` to interface 2 as report IDs 6/2/4/3; its consumer
+  report takes usages 1–`0x2A0`, so all Fn-layer media keys pass. fw 1.13 in the emulator, with its report state
+  poked, sent nothing (only its key-event paths call the flush), so this was not checked dynamically.
+- **Disconnect (confirmed: code of both sides):** `10 02 00 00 00` from the keyboard (`0x13031532`), answered
+  `10 03 00 00 00` by the dongle (`0x3000A402` → `0x13011962`), which then raises transport event 9 (not followed).
+- **Mode switching in fw 1.13 (confirmed: code):** `Switch_Mode` (KV, 3 bytes: mode, BLE channel, previous mode) is
+  read at power-up; Esc held = USB without storing; Fn+1–5 = vendor functions `0x34`–`0x38` → requests →
+  `0x13029DFC`: BLE 1–3, 2.4 GHz, USB; a change is stored and followed by `0x1301AC4C` (a restart; strong
+  inference). USB plug/unplug does not change the mode; pin 2 (probably USB/charger power) and pin 25 feed only the
+  charge state. The stored mode is USB in every dump (`00 00 01`) and most likely still is, so M3 does not use it.
+- **M3 0.9, continued** (`firmware/src/srf.rs`, `firmware/src/bin/m3/main.rs`, `firmware/src/keymap.rs`; built,
+  emulator only):
+  - `srf::Report` (`Keyboard([u8; 8])` → `12 0B` + 8 bytes, `Consumer(u16)` → `12 0E` + the usage); a full queue
+    replaces the newest entry of the same kind. The scan queues the consumer usage on every change, as the boot report.
+  - One key output, RAM only: `RADIO_OUTPUT` (key reports over the radio, USB HID empty) apart from `RADIO_ON` (radio
+    running). Start-up: `switch_output(radio)` after the Esc check and the clock switch, before `run_session` (the USB
+    pull-up): the radio if `PairInfo::from_kv` finds the record, else USB. Fn+4 (`VENDOR_OUTPUT_RADIO` `0x37`) /
+    `radio on` and Fn+5 (`VENDOR_OUTPUT_USB` `0x38`) / `radio off` switch at runtime; the current output again does
+    nothing. To USB: releases (keyboard and consumer) queued, then `Device::close`: the queue drains, the disconnect
+    request goes out, the answer (type `0x10`, opcode 3, PID not checked) or 300 ms or a link that is not up ends it
+    with `Event::Closed`, and the radio goes off. `radio`/`info` show `output: … (since …)`.
+  - Self-test: `SRF_SELFTEST` = 1 keeps a radio started at start-up (no second start), every third test press is the
+    consumer usage `0xE9`; 3 switches to USB like Fn+5. `tools/emu-vendor.py --srf-host` prints the accepted payload
+    types; `tools/build-firmware.sh m3` adds `--poke <SRF_SELFTEST>=3@95000000` and requires at least 2 `0x0e`, the
+    switch and `radio: closed, disconnect answered`.
+  - **`tools/build-firmware.sh m3` passed:** `work/fwbuild/ctrl87-m3-abin.bin`, `0x2C000` bytes (bank A
+    `0x2000`–`0x2E000`), SHA-256 `d78fc79cf1faf50255c2b09fc39fff4e881e811736f147e00be44166791aa4e7`; `.xip` 14928,
+    `.text` 54664, `.rodata` 9036, `.data` 3616, `.bss` 168 bytes. Smoke test (erased flash): `output: stays USB
+    (start-up): no /srf/pair_info record …`, settled in the USB polling loop. Radio link: `output: radio (start-up)`;
+    14 events and 12 test reports between events before the modelled dongle went deaf; link lost, connected again,
+    5 more events; payload types `0x0b 22, 0x0e 11`; `output: USB (self-test)`, then `radio: closed, disconnect
+    answered` (host: `disconnects 1`). The two radio starts still equal the vendor's write for write.
+- **To check on the keyboard (needs approval):** flash 0.9; after the start `radio` shows `output: radio (since
+  start-up)` and typing works through the dongle without `radio on`; Fn+F10–F12 (mute, volume) work through the
+  dongle; Fn+5 types over USB (and the dongle stops), Fn+4 back.
+
+## 2026-11-15 06:39–06:50 – M3 0.9 on the keyboard: radio at start-up, Fn+4/Fn+5, media keys; the dongle's PID lag
+
+Approved by the user (each flash separately).
+- **06:39, 0.9 (`d78fc79c…a4e7`):** `tools/c87-console.py loader`, then `tools/xloader.py write 0x2000
+  work/fwbuild/ctrl87-m3-abin.bin --yes --reboot`; verify OK `0x2000..0x2E000`. It came up as `1209:0001`, `M3 0.9`,
+  `output: radio (start-up)`, connected after 3 requests without `radio on`; polling loop 30 670 passes/s with the
+  radio on (0.8 with 150 µs: 20 370). Console logs `work/console/20261115-0639*`–`0645*`.
+- **The user tested (confirmed):** Fn+F10–F12 media keys work through the dongle; Fn+5 types over USB (`output: USB
+  (Fn+5)`, then `radio: closed, disconnect answered; radio off`); Fn+4 goes back to the radio (connected after 4
+  requests). Done twice, 0 failed events.
+- **The try diagnostics showed the PID lag (confirmed: hardware and dongle code):** first tries were either
+  `rx-timeout` (62 of 132) or `pid` with received − sent = +3 (70 of 132), and *every* data packet had exactly one
+  `pid` (+3) answer followed by an `ok` on the retransmission. The dongle transmits its answer with its stored PID
+  (`0x3000A33C`–`0x3000A344`) and stores the received PID only afterwards (`0x3000A3A8`–`0x3000A3C8`), so a new
+  packet's answer carries the previous PID; the `ok` on the retransmission shows the first had arrived. So the
+  150 → 850 µs change did not cause the earlier 2nd/3rd tries; this did. fw 1.13's check (`0x30009D28`) also wants
+  equality (inference: it pays the same second transmission). Fix `2d74ba4`: accept the previous PID too
+  (`Try::OkPrevious`, `ok-previous-pid`).
+- **06:48, 0.9 with the fix (`641ae0c0…e015`):** flashed the same way, verify OK. 650 events, 0 failed; first tries
+  `ok-previous-pid` 394, `rx-timeout` 256, no other result; retries 259 (0.4 per event, was about 1.5–2.5).
+- **The remaining first-try `rx-timeout`s depend on the channel, not the delay:** per 64 events with `radio delay`
+  400, 850 and 2000 µs (the due times moved by the delay, so it took effect): channel 16 16–19 of about 23 events,
+  channel 44 5–6 of 23, channel 68 2–4 of 18, nearly identical at every delay. The retransmission about 277 µs later
+  is answered. Hypothesis: interference or a weak synthesizer setting on channel 16 (it also had many CRC errors on
+  2026-11-14 at 14:26); not timing. The delay stays at 850 µs.
+- Open: why channel 16's first try is not heard; whether fw 1.13 pays the PID lag on air; the emulator's `--srf-host`
+  and probe `radio host` answer with the received PID, not the dongle's previous one.
+
+## 2026-11-15 06:55–07:10 – first-try misses follow the hop, not channel 16; tuning ahead; emulator PID lag
+
+- **Offline, from the 06:48–06:50 logs:** sorted by the hop before the event, first tries went unanswered after
+  16 → 44 in 21 of 21 events, 44 → 16 in 61 of 76, 16 → 68 11 of 69, 68 → 16 1 of 13, 68 → 44 0 of 62. So it is
+  the jump between RF channels 16 and 44, at any event delay. Hypothesis: our synthesizer, set right before the
+  first packet, settles slowly on that jump.
+- **`c4283b6`:** the synthesizer is set to the next event's channel when the between-events window closes (about
+  1.8 ms before the first packet); `radio tune [on|off]` to compare. **`3af07d3`:** `--srf-host` answers with the
+  dongle's stored (previous) PID; M3 passes the build check (58 such answers, 2 harmless keep-alive drops); vendor
+  1.13 in the model keeps the link and retransmits each packet once, about 46 µs later (so fw 1.13 pays the PID lag
+  too, cheaply; inference from the model).
+- **07:03, flashed with approval** (`d5207fa6…dc80`, verify OK, log `work/xloader/20261115-070306-write.txt`). A/B in
+  20 s windows (`work/console/*-tune-ab.txt`), about 200 events each:
+
+  | `radio tune` | first try missed | events failed |
+  |---|---|---|
+  | on | 103 (52 %), 111 (56 %) | 16, 18 |
+  | off | 156 (78 %), 153 (77 %) | 12, 18 |
+
+  Tuning ahead helps the first try consistently. But in both modes the conditions were much worse than at 06:48
+  (then 40 % first-try misses and 0 failed events in 650, now 77 % with tune off and about 8 % failed events, no link
+  loss); failed events now show 21 unanswered tries over about 7.7 ms, then an answer between events. Hypothesis:
+  more 2.4 GHz traffic in the room this morning. Kept: tune on (default).
+- Open: what changed between 06:48 and 07:05 (listen on the channels with the probe; the user's Wi-Fi); whether the
+  16 ↔ 44 effect is ours (synthesizer) or the dongle's.
+
+## 2026-11-15 (offline) – M3 idle sleep finished: review, fw 1.13's idle, emulator check
+
+- **Review of the WIP `a6f88f80`:** complete and consistent with its docs (`power.rs`, `rt::sleep_until`,
+  `srf::Device::next_deadline`, `wfi` in `emu-vendor.py`). One change (`dd2540c`): after the between-events window
+  closed and tuning ahead was done, `next_deadline` returned a past time, so the loop busy-polled the last 1.3 ms
+  before every event (about 1.3 % of the time); it now wakes 300 µs before the event.
+- **How fw 1.13 idles** (static): its idle hook `0x1301A704` (registered at `0x1301AC24` through `0x1302F32C`)
+  disables interrupts, sums a list at `gp+484` (probably wake locks, inference), and if that is non-zero restores
+  `mstatus` and executes `wfi` (`0x1301A730`), which its 1 kHz OS tick (interrupt 7) ends. Otherwise it takes a
+  deeper path (`0x1301A750`, not followed); `0x1301A9B8` writes a resume address (`0x10002180` | bit 31) to
+  `0xB071002C` (the base `*(gp-1060)`, which `0x130021E0` uses for `0xB07100B8`) before its `wfi` (`0x1301AA08`).
+  The three `wfi` sites are `0x130021E8` (regulator change), `0x1301A730` and `0x1301AA08`. Our sleep is the light
+  one, with `mstatus.MIE` = 0 (as the PMU wait, which woke on interrupt 11 on silicon; a machine-timer wake-up with
+  `MIE` = 0 is not yet tested on silicon). CSR `0x7E1` (the vendor's reset path sets bit 2) reads `0x14` under our
+  firmware (`info` in `work/console/`), so `wfi` runs in the same CPU mode as the vendor's tick-woken idle (inference:
+  bits 3:2 would select T-Head's low-power mode).
+- **`build-firmware.sh m3` passed** and now requires time slept in `wfi`: 2512 sleeps, 43.5 M of 100 M emulated
+  instructions in `wfi` (the run includes start-up, two radio starts and the dongle's deaf period); radio link check
+  and radio comparison as before; first event packets +857 to +1123 µs after the modelled dongle's event time (the WIP
+  build: +878 to +1051). Image `0x2D000` bytes (bank A `0x2000`–`0x2F000`), SHA-256 `3aea5969…c723`.
+
+## 2026-11-15 10:52–10:57 – the idle sleep on the keyboard
+
+- **Before** (M3 0.9 tune ahead, `info`/`radio`): 6690 events ok, 2 failed; loop 31 530 passes/s with USB active.
+- **10:52, flashed with approval** (`3aea5969…c723`, verify OK, log `work/xloader/20261115-105238-write.txt`). After
+  the start `power` showed `auto`, 88 017 passes in the start-up wait, then `USB host active`; no CLIC interrupt
+  enabled; radio timer rate 160 018 `mtime` ticks per ms (measured, nominal 160 000).
+- **`power test 10` (cable in):** 9950 sleeps in 10 s, early wake-ups 0, latest wake-up 0 µs after its time
+  (**confirmed: the machine timer ends `wfi` with `mstatus.MIE` = 0 on silicon**); 65.3 % of the first 504 ms in
+  `wfi`; the console worked throughout; `power: test over, back to auto`; radio 269 events, 0 failed.
+- **Cable out about 64 s (`power auto`), the user typing and using media keys:** the log shows `usb: suspend` at the
+  unplug (**confirmed: pulling the cable looks like a suspend**) and `suspend`, `bus reset` ×2 at the replug. Sleeps
+  went from 9950 to 73 736 (about one per ms), 33.4 % of the 124.6 s since the previous status in `wfi`, i.e. about
+  65 % while unplugged (inference: the rest of the window was awake with USB active). Radio since the flash: 1501
+  events ok, 0 failed, 3 reports at events and 536 between, latency mean 125 µs, max 746 µs. The user: no
+  difference while typing, media keys work.
+- **Where the awake time goes** (inference from the code): `matrix::scan` busy-waits `SETTLE_US` = 15 µs for each of
+  16 columns, about 240 µs per 1 ms scan, plus a pass of about 32 µs (5074 cycles). A sleep during those waits, a
+  shorter settle, or the `kscan` hardware would raise the share in `wfi`.
+- Open: the battery saving itself (needs the battery voltage ADC), and the current at 160 MHz in `wfi`.
+
+## 2026-11-15 (offline) – the battery voltage ADC of fw 1.13 (static)
+
+Nothing was sent to the keyboard or the dongle. Details and a read recipe in
+[hardware.md](hardware.md#battery-voltage-adc-fw-113-static-2026-11-15).
+
+- **The battery is measured by a SAR ADC at `0xB0300000`** with a result FIFO at `0xA8000000` (confirmed by the driver
+  `0x1301AC96` / `0x13010AE2` and the log string "[SAR DRV]sar cal failed, already caled"). Clock ID `0x19` (crystal,
+  ÷2), interrupt 52 registered but unused (the vendor polls). `0xB5000000` `+0x38`–`+0x44` are switched with it
+  (hypothesis: analog enables); this answers the old "possibly ADC/charger" note on `0xB5000000`.
+- **Battery channel:** slot descriptor `0x10F8` = input 8 against `0xF`, single-ended, 3 conversions, the first dropped.
+  No pad or pinmux set-up, so an internal input (inference: `VBAT`).
+- **Conversion (confirmed from the code):** mV = (s1 + s2)·Vref >> 11, i.e. code × Vref × 4 / 4096, Vref = 1800 + a signed
+  6-bit eFuse trim (bytes `0x1D`/`0x1E`). The 1/4 scale is an inference (internal divider). Before the first reading
+  the driver self-calibrates once per power-up on input 6 (expected codes 24/25 and 1/25 of full scale) and writes
+  gain (Q11) and offset to SAR `+0x0C`.
+- **Percent:** a trimmed mean of 10 (after start-up) or 15 samples through a 29-band table, 100 % from 3934 mV, 1 %
+  from 3115 mV. Sampling about every 200 ms, a new percentage about every 3 s; the shown value moves by at most 1 % per
+  about 30 s (down on battery, up while charging); "full" (pin 25 low) at 100 % stops sampling. The percentage
+  is saved in settings record 11 (`0xFB000`), which answers that record's meaning in [flash-map.md](flash-map.md).
+- **Nothing else uses this ADC** in fw 1.13: no NTC, no motor current. The SAR is shut down on "enter sleep" /
+  "enter deepsleep" and re-initialised (and recalibrated) at the next reading.
+- Next: a read-only `battery` console command in our firmware (Phase B), then logging the voltage with the cable out
+  to compare `power off` with `power auto`.
+
+## 2026-11-15 (offline) – M3 0.10: battery voltage and a history in RAM
+
+Nothing was sent to the keyboard or the dongle; built and checked in the emulators only.
+
+- **`src/battery.rs`** (library): fw 1.13's battery reading as decoded
+  ([hardware.md](hardware.md#battery-voltage-adc-fw-113-static-2026-11-15)): clock ID `0x19` through the existing clock
+  helpers (`clock::sar_clock_on`: crystal, ÷2, gate with bit 30), the `0xB5000038`–`0x44` steps and the SAR/FIFO init
+  in the vendor's order, Vref = 1800 mV + the eFuse trim (`soc::efuse_read` of bytes `0x1D`/`0x1E`), the vendor's
+  self-calibration (integer arithmetic, rounded like the vendor's double), and the reading (three conversions of input
+  8, the first dropped, mV = (s1 + s2)·Vref >> 11). Every run is bounded (2 ms on `mtime`; `Timeout`, `Stuck`,
+  `Count`). Deviations: a calibration with the means out of order is not written (`Order`), and the reference switches
+  go back to 0 after a failed run. The vendor's percentage table is in `battery::percent` (its exact bands and slopes).
+  Pins 2 and 25 become GPIO inputs exactly as in fw 1.13's main init (`gpio_mode(2, 2)`, `gpio_mode(25, 3)`, via the
+  new `soc::gpio_mode_input`); its pad bit 15 and wake-up interrupt on pin 2 are left out.
+- **M3 0.10** (`src/bin/m3/battery.rs`): `battery` (one reading with codes, vendor %, time taken, reference, trim,
+  calibration, pins 2/25, history state) and `battery history [clear]`; the history takes an entry every 60 s from the
+  polling loop's first pass (mean of 4 readings; time since start-up, power mode, share of time in `wfi` since the entry
+  before, USB state, key output, pins), 1024 entries (17 h, 12 KiB in `.bss`). Readings wait for the radio: only when
+  `next_deadline` is at least 5 ms away. RMK is unchanged (SRAM is tight there; M3 only).
+- **The keyboard's eFuse** (bytes `0x1D` = `0x09`, `0x1E` = `0x06`, read by our console on 2026-11-13) gives trim −4, so
+  Vref = 1796 mV (computed; confirmed only in the emulator, which uses those bytes).
+- **Emulator:** `tools/emu-firmware.py` now models the SAR ADC and its FIFO; `build-firmware.sh m3` requires the first
+  history entry to read 3919 mV with gain 2085 and offset −39 (calibration codes 3900/200, battery code 2230, a junk
+  first conversion and a tag in bits 15:12 that must be ignored). One reading cost about 384 emulated instructions
+  (16 µs at the emulator's 24 MHz `mtime`, about 2.4 µs of CPU at 160 MHz), the set-up with calibration about 2540; the
+  conversion time itself is unknown until the keyboard runs it (inference: about 100–150 µs for three). In
+  `emu-vendor.py` (SAR not modelled) the readings fail with `Stuck` and the radio link, sleep and SmartRF comparison
+  checks still pass. `build-firmware.sh rmk` passes unchanged.
+- `mcycle` in the emulator follows the host's clock (about 100 000 cycles between two reads three instructions apart),
+  so timeouts on `mcycle` (`soc::wait_until`) end at once there; the battery code times with `mtime`.
+- Image `0x2D000` bytes (bank A `0x2000`–`0x2F000`), SHA-256 `6dff489eaac5d23c7cfa47d6b7f717f491c5c4075af56bf0ab93e454e0446140`.
+- Next: on the keyboard (approval needed), `battery` with the cable in, then the drain with `power off` and `power auto`
+  ([handover.md](handover.md)).
+
+## 2026-11-15 11:32 – M3 0.10 on the keyboard: battery readings with the cable in
+
+Flashed with the user's approval at 11:32 (verify OK, SHA-256 `6dff489e…6140`, log
+`work/xloader/20261115-113159-write.txt`). Cable in, radio on.
+
+- **Start-up log:** `battery: 4659 mV (4 of 4 readings), history started; vref 1796 mV (eFuse trim -4), calibration gain
+  1973/2048 offset 59 (means 4020 and 109, expected 3931 and 162), set-up 196 us; one reading 130 us`.
+- **`battery`:** `4651 mV, 100 % … codes 0x0a57 0x0a5d 0x0a5b (the first is dropped); 130 us`, later `4646 mV … codes
+  0x0a58 0x0a58 0x0a5a; 131 us`; `pins: 2 = 1, 25 = 0`.
+- **History:** entry 0 at 0 s 4659 mV `usb none`, entry 1 at 60 s 4645 mV `usb active`, pins `10`, 4 of 4 readings each;
+  65 deferrals for the radio, 0 failed readings.
+- **Radio unaffected:** 110 events ok, 0 failed, 0 link losses. Polling loop 27 660 passes/s.
+- **Confirmed on silicon:** the recipe works as decoded (FIFO empty bit, done bit, exact sample counts, 12-bit codes
+  with 0 in bits 15:12), Vref 1796 mV, the calibration means (the raw ADC spans about 3.8 % more codes than ideal),
+  130 µs per reading (three conversions, slot time 400), 196 µs set-up. The 2 ms timeout has a wide margin.
+- **Open: 4.65 V is above any Li-ion cell.** Hypotheses ([hardware.md](hardware.md#on-silicon-m3-010-2026-11-15-1132-cable-in)):
+  (a) with USB in, input 8 sees a power-path node (VBUS minus about 0.35 V), not the cell; (b) the 1/4 scale is wrong,
+  which the vendor's table argues against (its bands only look like a Li-ion curve in mV). The decisive test is a
+  reading with the cable out (next, by the user).
+- **The loop rate (static look):** 27 660 passes/s now against 31 530 measured before (M3 0.9 tune ahead, `c4283b6`,
+  before the idle sleep) is about 4.5 µs (about 720 cycles) more per pass. The battery poll on its usual path (no
+  entry due) is about 25 instructions in the inlined loop (`0x300093E4`–`0x30009438` of this image): one `mtime` read
+  (three CLINT loads), a critical section, a `RefCell` check and a 64-bit compare. That is roughly 100 cycles or less,
+  under 2 % of a pass, so it cannot explain 12 % (inference). The comparison also spans the idle-sleep commit
+  (`power::idle` on every pass since `dd2540c`, also cheap on its path with USB active: another `mtime` read, a
+  critical section, an early `UsbActive` return), and different conditions (connection state, console traffic during
+  `info`). No rate was recorded for the 10:52 build with USB active, so the cause is open. To separate them without a
+  rebuild: `info` several times under the same conditions with `power off` and `power auto`, radio on and off.
+
+## 2026-11-15 11:37–11:42 – cable-out test: the battery reading is the cell only without USB
+
+The user pulled the cable at about 11:37 (`[206900 ms] usb: suspend`) and replugged at about 11:42 (`[518075 ms] usb:
+suspend`, `[518255 ms] bus reset`). `battery history` (one entry a minute, mean of 4 readings):
+
+```
+    0      0 s  4659 mV  wfi   0.0 %  auto  usb none       out radio  pins 10  ok 4
+    1     60 s  4645 mV  wfi   0.0 %  auto  usb active     out radio  pins 10  ok 4
+    2    120 s  4649 mV  wfi   0.0 %  auto  usb active     out radio  pins 10  ok 4
+    3    180 s  4651 mV  wfi   0.0 %  auto  usb active     out radio  pins 10  ok 4
+    4    240 s  4124 mV  wfi  36.1 %  auto  usb suspended  out radio  pins 01  ok 4
+    5    300 s  4123 mV  wfi  65.0 %  auto  usb suspended  out radio  pins 01  ok 4
+    6    360 s  4124 mV  wfi  65.1 %  auto  usb suspended  out radio  pins 01  ok 4
+    7    420 s  4125 mV  wfi  65.1 %  auto  usb suspended  out radio  pins 01  ok 4
+    8    480 s  4124 mV  wfi  65.1 %  auto  usb suspended  out radio  pins 01  ok 4
+```
+
+Right after the replug: `battery: 4452 mV, 100 % …; codes 0x09ec 0x09eb 0x09ea; 130 us`, `pins: 2 = 1, 25 = 1`.
+Power: 309 930 sleeps, 0 early wake-ups. Radio since the flash: 5317 events ok, 0 failed, 930 reports, latency mean
+137 µs, max 1410 µs, 0 link losses. History: 320 deferrals for the radio, 0 failed readings.
+
+- **Hypothesis (a) confirmed** ([hardware.md](hardware.md#on-silicon-m3-010-2026-11-15-1132-cable-in)): with USB power
+  in, input 8 sits at about 4.65 V (charge full, pin 25 low) or about 4.45 V (charging, pin 25 high, just after the
+  replug). Only readings with the cable out are the cell voltage.
+- **On battery: 4124 mV**, steady within ±1 mV over 4 minutes (full cells; the vendor's table gives 100 %). The 1/4
+  scale is plausible; it is not checked with a voltmeter.
+- **Charger pins supported by observation:** pin 2 = USB power, pin 25 low = charge full (`10` with USB and full,
+  `01` on battery, `11` charging after the replug).
+- The two 4000 mAh packs (one left, one right, user) are most likely in parallel (8000 mAh), so this is one cell voltage.
+- **For the drain comparison:** only entries with `usb suspended`/`none` and pin 2 low count. Five minutes are flat at
+  full charge, so runs of several hours are needed. On battery the history shows 65 % of the time in `wfi` (`power auto`).
+
+## 2026-11-15 (offline) – M3 0.11: quick matrix scan, more time in `wfi` (built offline, not flashed)
+
+Goal: a larger share of the time in `wfi` on battery without changing key behaviour. On the keyboard (0.10, cable
+out) about 65 % of the time is in `wfi`; most of the rest is `matrix::scan`'s settle busy-wait, 16 columns × 15 µs
+per 1 ms scan. Three options were weighed:
+
+- **Chosen: a quick check while no key is down** (`src/matrix.rs` `rows_closed`). All 16 columns are driven low at
+  once for one settle time (15 µs, as for one column) and the rows read once. With columns driving and rows reading
+  (confirmed 2026-11-13, [hardware.md](hardware.md#key-matrix-from-the-apps-kscan-configuration-fw-113)), a closed
+  key pulls its row low through its diode whatever the other keys do, so all rows high means that the per-column
+  pass would find no key closed; it is skipped, and so is the debounce, since with no key down there is no release
+  countdown to advance. While a key is down (debounced, including the 7 ms release countdown), a scan is the
+  per-column pass alone, exactly as before: same settle, same debounce, same pass timing, so the radio's timing with
+  keys held is unchanged too. The first scan that sees a press costs 15 µs more (the check, then the pass). Lines are
+  still only driven low against pull-ups, so no two outputs can fight (16 at once instead of one). The scan period
+  stays 1 ms; the rows are now read about 15 µs after the scan starts instead of 15–240 µs, so a press is not seen
+  later. `src/matrix.rs` is shared with M4 (RMK): its scan gets the same check; RMK does not sleep, so there it only
+  shortens the idle polling pass.
+- **Not done: sleeping in `wfi` during each settle.** After the quick check an idle scan busy-waits 15 µs per 1 ms,
+  so this would add at most about 1.5 % (less the cost of setting up and leaving the sleep: CLINT and CLIC writes
+  around each `wfi`). It would pay only while keys are held (16 sleeps of 15 µs per scan), and it needs care: an early
+  wake-up would shorten the settle (so a check of the time and a busy-wait for the rest), the shared matrix code would
+  need `power.rs`'s conditions, and the radio must not be delayed (a settle sleep ends at the same `mtime` as the
+  busy-wait, so the worst case is the existing 16 × 15 µs = 240 µs inside the radio's `WAKE_EARLY_US` of 300 µs, plus
+  the wake-up latency, measured below 1 µs on the keyboard). Not worth the risk for now.
+- **Not done: the vendor's `kscan` block** (`0xB0800000`). It would need its register layout (open question 2) from
+  the init function `0x13032176`, the interrupt handler `0x13032020` and the configuration at `0x130490D0`, its clock
+  ID and pinmux functions (`0x26`–`0x2D`, `0x3A`–`0x40`, function 2), its scan timing and debounce settings, a model in
+  the emulators, and tests on silicon. Its interrupt could end a `wfi` on a key press, so the loop could sleep longer
+  than 1 ms while idle (inference). Several sessions.
+
+**Results (offline):**
+
+- `tools/build-firmware.sh m3` and `tools/build-firmware.sh rmk` pass (smoke tests, battery check, radio link against
+  the modelled dongle, radio comparison with fw 1.13, RMK storage). The emulator's GPIO inputs read all high, so every
+  scan there is quick.
+- **Emulator, radio run** (`emu-vendor.py --srf-host`, 100 M instructions; 0.10 from the same build script): steady
+  1 ms passes awake 6215 → 3493 instructions, in `wfi` 74.7 % → 85.8 % of a pass; the whole run 43.3 M → 49.2 M
+  instructions slept (2503 → 2652 `wfi`). Link counters as before (14 events and 12 reports between events before the
+  dongle goes deaf, 26 events ok at the end); connect requests while the dongle is deaf 332 → 378, since a shorter
+  pass reaches each request's time sooner (`REQUEST_GAP_US` counts from the previous request's end).
+- Expected on the keyboard with the cable out: about 85–88 % in `wfi` instead of 65 % (inference: 225 of the about
+  350 µs awake per ms are gone).
+- `scan` now also shows the quick scans; with no key held they should be nearly all scans. `VERSION` = `M3 0.11`.
+  Image `0x2D000` bytes, SHA-256 `3260c441b14200ce7c12d023613c95fb340386a6a2bcf292113811de93769907`
+  (`work/fwbuild/m3-0.11/`). The 0.10 image that runs on the keyboard is kept in `work/fwbuild/m3-0.10/`
+  (`6dff489e…6140`, unchanged).
+- **Not flashed:** the battery runs A and B use 0.10. Test after both runs, with approval: flash 0.11; with the cable
+  in, `scan` (rows idle `0x7f`, quick ≈ scans while nothing is held), `log on`, then type fast (a paragraph), roll
+  over (several keys pressed and released overlapping, e.g. `asdf` as a chord and rolling `jkl;`), hold a key in each
+  of a few columns (0, 7, 15) for a few seconds and check that only that key logs and repeats, Fn layer (Fn+F1–F12
+  media keys, Fn+4/Fn+5), Shift/Ctrl held with letters; `scan` again (`down:` empty when nothing is held). Then cable
+  out for a few minutes (`power auto`), replug, `power` and `battery history`: the share in `wfi` with the cable out,
+  and `radio` for failed events.
+
+## 2026-11-15 (offline, static) – how fw 1.13 drives the `kscan` controller
+
+Details in [hardware.md](hardware.md#the-kscan-controller-fw-113-static-2026-11-15); decompiles in
+`work/out/kscan-dec*.txt` (not committed). Nothing was sent to the keyboard (battery run A was running).
+
+- **Confirmed from the code:** init `0x13032176` (from `main` at `0x1302C938`) with speed 6, filter 10.0, callback
+  `0x30007C6A`; clock ID `0x17` = 24 MHz ÷ 3 = 8 MHz; the register values of `0x1303254A` (line masks `+0x24` =
+  `0x00FFFF7F`, enable `+0x28` bit 0, a DMA part at `+0x1004`–`+0x103C` with 4 buffers of 32 bytes at `0x200136C0`);
+  interrupt 45 → `0x3000B798`, which handles the DMA status `+0x1010` (buffers full, partial) and the status `+0x1C`
+  (bit 16: read the row status words from `+0x3C`).
+- **Events:** one byte each, scan code = (byte >> 5) · 16 + (byte & `0x1F`); a toggle is accepted at most every
+  10 000 ticks of the 1 MHz timer per key, then `0x30007C6A` and the vendor's debounce `0x130223BA`.
+- **Scan rate (inference):** the period table is in ms; speed 6 = **one scan every 20 µs** on chips with low ID byte
+  `0x12`/`0x13` (ours), at most 0.125 ms (8 kHz) on others; 7 lines of about 2 µs per scan.
+- **Power:** a wake lock `kscan` is held while a key is down; the idle hook (`0x1301A704`) sums exactly that lock list
+  (`0x2000E3C4`). So fw 1.13 sleeps lightly while a key is down and may sleep deeper otherwise; the PM device sets pad
+  bit 15 on the 7 rows on suspend (wake-up, inference) and re-initialises the block on resume (`0x13031F5C`).
+- **For us:** with the block running, interrupt 45 could end our `wfi` on a key event and the 1 ms scan timer could go,
+  so the loop would sleep until the radio's next deadline. Needed: the init, DMA buffers, polling the DMA status in
+  the loop, an emulator model. Open: the timing fields `+0x08`–`+0x14`, `+0x38`, `+0x18`; which lines the block drives;
+  toggle vs level events; the block's own current at 20 µs vs a slower period.
+
+## 2026-11-15 15:50– (offline) – `kscan` in the emulator and M3 0.12 with `scan hw` (not flashed)
+
+Nothing was sent to the keyboard (battery run A still running, cable out since 11:48).
+
+- **The WIP of 12:28 builds:** `build-firmware.sh m3` (radio starts still equal fw 1.13's) and `rmk` pass with the
+  moved D-cache helpers and the clock ID `0x17` code.
+- **fw 1.13's set-up traced** (`emu-vendor.py --trace`, keyboard dump with 1.13 in bank A, eFuse of the keyboard): the
+  order is per line pad bit 15 cleared then the pin function (rows, then columns in pin-list order), clock ID `0x17`
+  (source, settle wait, ÷3, gates), the block registers as in hardware.md, `+0x18` bit 16 cleared, interrupt 45
+  enabled, `+0x1004` = 1 and `+0x28` bit 0. Its pad set-up writes 0 to every pad early (`0x13010A50`), and pad 16
+  (column 0) gets pull mode 4 (`0x13028B28(16, 4)`) before `kscan` starts; so under fw 1.13 the matrix lines have no
+  pull except pad 16. The DMA buffer addresses (`+0x1018` + 8 · i) are SRAM offsets (`0x000136C0`), as `0x13032176`
+  computes them (an address in `0x1000_0000`–`0x3FFF_FFFF` keeps only bits 27:0).
+- **A model of the block in `emu-vendor.py` (`--kscan`)**, read from fw 1.13's driver: events as bytes into the DMA
+  buffers, status bits, the position register, the row words on `+0x18` bit 16, interrupt 45; plus the µs timer
+  `0xB0101014`. **Checked against fw 1.13's own driver:** with keys 18, 28, 31 pressed and 18 released, and key 32
+  tapped for 2 ms (inside its 10 ms toggle filter), its key table `0x2001B594` ends with 28 and 31 set and its keys-down
+  count `0x2000E660` = 2; it read the row words after each batch (`0x13032020`) and handled partial buffers.
+- **M3 0.12 (offline):** `src/kscan.rs` (the set-up as fw 1.13's, pads saved and restored, events and row words read
+  from the polling loop), `src/matrix.rs` (modes `gpio`/`hw`, switch once no key is down; the debounce shared and in
+  µs: a release 7 ms after the last closed observation, which equals the old 7 scans for the GPIO scan),
+  `rt::sleep_until(at, wake)` (interrupt 45 enabled in the CLIC during the `wfi`), `power.rs` (no 1 ms wake-up with the
+  block, sleeps of at most 100 ms, a count of sleeps that interrupt 45 ended), console `scan hw [vendor|up|none]` /
+  `scan gpio`. `clock::bus_mhz` for `+0x103C`.
+- **Emulator checks** (now in `build-firmware.sh m3`): M3 switches to the block (`SCAN_SELFTEST`), three scripted keys
+  with a 1 ms bounce come out as `key (1,2)`, `(1,12)`, `(1,15)` down and up once each (kscan columns 2, 11, 8 through
+  the vendor's column table), and 8 idle sleeps were ended by interrupt 45. `tools/compare-kscan.py`: the block's 29
+  register writes and clock ID `0x17`'s 23 writes equal fw 1.13's in order and value (buffer addresses and `+0x103C`
+  aside), and the pads and pin functions are equal at the enable. `build-firmware.sh rmk` passes too (stack margin at
+  the deepest point 18.5 KB, was 23 KB: the shared console and matrix code grew).
+- **Open, for the keyboard:** everything the model assumes (toggle events, the row-word report, the partial-buffer
+  delay, interrupt 45 ending `wfi` without a handler, the pulls), the block's current, and the share in `wfi`.
+
+## 2026-11-15 11:48–16:31 – battery run A (`power off`) on M3 0.10
+
+Started 11:47:55 with `power off`, `battery history clear`, `battery` (cable in, charging, pins `11`); the user pulled
+the cable at about 11:48 (power switch on) and replugged at about 16:31 (`[17984935 ms] usb: bus reset`). Read at
+16:32:00 with `tools/c87-console.py "battery history" battery power radio`; no reset during the run (up 18 000 s, 284
+entries). Copy of the console output: `work/console/run-a-power-off-20261115.txt`.
+
+```
+    0    960 s  4498 mV  wfi   0.0 %  off   usb active     out radio  pins 11  ok 4
+    1   1020 s  4492 mV  wfi   0.0 %  off   usb active     out radio  pins 11  ok 4
+    2   1080 s  4129 mV  wfi   0.0 %  off   usb suspended  out radio  pins 01  ok 4
+    …
+  283  17940 s  4087 mV  wfi   0.0 %  off   usb suspended  out radio  pins 01  ok 4
+```
+
+`tools/battery-report.py`: 282 entries on battery in one segment, t 1080–17940 s (4:41), **4129 → 4087 mV**, vendor
+table 100 → 100 %, wfi 0.0 % throughout; **slope −7.3 ± 0.1 mV/h** (281 entries, first excluded), simple −9.0 mV/h
+(the first 10 minutes fall faster, 4129 → 4122, most likely relaxation after charging, hypothesis); 13.6 h per 100 mV.
+
+- **After the replug:** `battery` 4358 mV, pins `11` (USB power, charging: pin 25 high); 0 failed readings, 1875
+  deferrals for the radio, one reading 130 µs (max 131 µs).
+- **`power`:** off; 1.3 % in `wfi` since start-up (all from before 11:48), 0 early wake-ups.
+- **Radio over the run** (counters since start-up at 11:32): 1 connect, 0 link losses, 0 engine timeouts; events
+  171 738 ok, 4196 failed (2.4 %; ch 16 2409, ch 44 1628, ch 68 159); key reports 78 at events and 5354 between, 0
+  replaced; latency mean 497 µs, max 69.6 ms; first tries: 83 368 `rx-timeout`, 92 442 `ok-previous-pid`, 101 CRC.
+  About 5400 reports means roughly 2700 key presses, so light use (inference from the counters). The user: light
+  office use in the first hour, even less after that.
+- **For run B:** compare over a common voltage range, e.g. `--from-mv 4087 --to-mv 4122` (the Li-ion curve is flat
+  near full, so the slope in mV/h only compares at equal voltages). Run A started from a charge that had not reached
+  pin 25 low; run B should start full (pins `10`) and runs about as long with similar use.
+
+## 2026-11-15 16:35–17:00 – while charging: M3 0.12 rebuild check, the loop rate under `power off`/`auto`, radio on/off
+
+- **Rebuild check of M3 0.12 (offline):** `tools/build-firmware.sh m3` at `6271fbf` passes (radio starts equal the
+  vendor's, the kscan checks and `compare-kscan.py` as before) and gives the same image: SHA-256
+  `82ae95ff9a57b76124fa8ccb90e6d624111682cb0ff1daf815055729df95d197`, 188 416 bytes (`0x2E000`); `abin.py` predicts
+  bank A boots.
+- **Loop rate on the keyboard (M3 0.10, cable in and charging, radio on and connected, no keys down):** `info` measures
+  the passes in 100 ms while the console task waits in the loop. `power off`: 28 240, 28 240, 28 240, then 28 150,
+  28 250 passes/s (about 5665 cycles per pass); `power auto`: 27 680, 27 670, 27 570 (about 5790 cycles). So
+  `power auto` costs about 2 % (about 120 cycles per pass) even when it does not sleep (USB host active). The drop
+  from 0.9's 31 530 (measured before the idle sleep was added) to 0.10's 27 660 is about 10 % under `power off` and
+  the other 2 % under `auto`.
+- **Radio on/off (`power off`, 16:50):** radio on 28 100, 28 050; after `radio off` (the console closes the link, the
+  dongle answers the disconnect, the key output goes to USB) **19 460, 19 430, 19 450 passes/s (about 8225 cycles per
+  pass, +2530)**; after `radio on` (connected after 3 requests, 0 failed) 28 140, 27 980. So the radio's own poll is
+  cheap; the cost is on the USB side. **Cause (code, `bin/m3/main.rs`, `boot_reports`/`shared_reports`):** with USB
+  as the key output (`hid_on()`), both tasks rebuild their reports on every pass to compare them with the last one sent:
+  `nkro_report()` and `boot_report()` walk all 96 `held` entries in `keyboard.rs` (`modifiers()` once more), about 200
+  iterations per pass. With the radio as the output they compare constants. It affects only USB mode (cable in, so no
+  battery cost); a pass of about 51 µs instead of 35 µs does not delay keys noticeably against the 1 ms scan
+  (inference). A fix: rebuild the reports only when a scan changed `keys` (a generation counter). Not done.
+- **The 10 % under `power off` (static, 0.10 image `6dff489e…`):** 0.10 adds a fifth future to the session's `join`
+  (`idle`), polled on every pass: `battery::poll` (inlined at `0x300093E4`–`0x30009438`: one `mtime` read = three
+  CLINT loads, a critical section, a `RefCell` check, a 64-bit compare) and `power::idle` (another `mtime` read and
+  critical section, `Err(Off)`, a counter). Roughly 60–80 instructions and 6 CLINT loads for +590 cycles, so
+  either the CLINT loads are slow (some tens of cycles each) or the instruction cost per pass is higher than counted
+  (hypothesis; `auto` adds about 120 cycles for its few checks, one of them a 32-bit division in `ticks_per_us`).
+  Settling it needs a measurement build (`mcycle` around the `idle` task, or `mtime` read in a loop), so after run B.
+
+## 2026-11-15 17:00 (offline) – M3 0.13: USB reports only on change, `power cost` (built, not flashed)
+
+- **USB report tasks** (`bin/m3/main.rs`, `keyboard.rs`): `Keyboard` counts its events (`changes()`); `boot_reports`
+  and `shared_reports` rebuild their reports only when `(changes, hid_on, nkro_active)` moved since the last pass, and
+  start from scratch after a failed write as before. Follows from the radio on/off measurement above (USB as the
+  output: 19 450 instead of 28 100 passes/s).
+- **`power cost`** (`power.rs`): cycles per call, mean of 1000 calls from the console task with an empty run taken
+  off, of an `mtime` read, a critical section, an atomic load, a 32-bit division, `battery::poll` and the idle sleep's
+  decision (`Power::decide`, split out of `Power::idle` so the loop and the measurement run the same code). For the
+  +590 cycles per pass under `power off` since 0.9.
+- `tools/build-firmware.sh m3` passes (radio starts equal the vendor's, SmartRF and kscan checks, stack 43.9 KB above
+  `.bss`); image `work/fwbuild/m3-0.13/ctrl87-m3-abin.bin`, SHA-256
+  `a020c654addb44209e688f3ee77334fdf068e1dcf6c245c57392dfb22c418dec`, `0x2E000` bytes. The emulator has no USB host, so
+  the report change is unchecked until it runs on the keyboard (test in the handover, item 3).
+
+## 2026-11-15 17:20–17:50 (offline) – RMK 0.9.0 patched: a fixed storage `BUILD_HASH`, the reboot on RISC-V
+
+- **Upstream (checked today):** the latest release is still 0.9.0 (2026-08-27); `main` (`c77d468`, 207 commits since)
+  replaces the time-based hash by one of RMK's commit and features, so every RMK update resets the storage there, and
+  its changelog lists several breaking API changes for the next release. `reboot_keyboard` has no RISC-V branch on
+  `main` either. Decision with the user: stay on 0.9.0 with a patch; move once 0.10 is released.
+- **The keyboard's storage** (`work/xloader/flash-rmk04.bin`, `0x70000`): `StorageConfig` at `0x7000F` holds
+  `BUILD_HASH` `0x308d1ad9` (postcard varint), the value of the `rmk` build of 2026-11-14 00:43. The build of 17:00
+  today still wrote it (incremental), so the storage was safe until a clean rebuild.
+- **`firmware/patches/rmk-0.9.0.patch`:** `build.rs` takes `BUILD_HASH` from `RMK_BUILD_HASH` (set to `0x308d1ad9` in
+  `firmware/.cargo/config.toml` `[env]`, the build fails without it); `boot::reboot_keyboard` calls the application's
+  `ctrl87_rmk_reboot` on RISC-V (`src/bin/rmk/main.rs`: `soc::usb_disconnect`, `soc::system_reset(None)`); the to-do in
+  VIA's `EepromReset` became a note (the storage task's `Reset` erases and then calls `reboot_keyboard`, so the missing
+  RISC-V branch was the only gap; `QK_CLEAR_EEPROM` and a failed storage read at start-up use the same call).
+  `tools/build-firmware.sh` unpacks `rmk-0.9.0.crate` (SHA-256 `b6e673c9…06ec`, as in `Cargo.lock`) into
+  `work/rmk-0.9.0`, applies the patch and redoes it when the patch changes; `Cargo.toml` `[patch.crates-io]` points there.
+- **Checked:** the first build compiled `rmk` from scratch at the new path, which with the published crate would have
+  given a new hash; RMK's new storage in the emulator holds `0x308d1ad9` at `0x7000F` (`emu-flash-migrated.bin`); the
+  storage checks pass (set-up, read back, migration); `reboot_keyboard` calls `ctrl87_rmk_reboot` (`0x3000F372`, SRAM),
+  which calls `usb_disconnect` and `system_reset`; `check-xip` passes; RMK image `04c1bd74…5fe7`. M3 0.13 builds to the
+  same image as before (`a020c654…8dec`). The reboot itself is unchecked: the emulator reaches none of its callers (a
+  read error at start-up makes `Storage::new` set up a new storage without a reboot), so the test is on the keyboard
+  (Vial: `Reboot` and `QK_CLEAR_EEPROM` keys).
+
+## 2026-11-15 17:50–18:40 (offline) – the flash clock: fw 1.13's timing decoded, M3 0.14 and M4 0.5
+
+- **fw 1.13 emulated** (`emu-vendor.py kbd-113-bankA.bin`, trace of `0xB0600080` and the controller): clock ID 6 ends
+  at `0x90C0C001` (PLL, dividers 1, gated on); `0x3000585C` runs its first commands with `BAUDR` 6 (at most 32 MHz),
+  then sets `BAUDR` 2 (SCLK 80 MHz) and `RX_SAMPLE_DLY` 2, and XIP as the bootloader has it (`XIP_CTRL`
+  `0x28C09466`, `EB`); `+0xFC` and `+0x1080` = 0. The delay is ⌊f_MHz · 4 / 170 + 0.5⌋ half periods (floats at
+  `0x3000B8F0`; `0x30002FF2` writes `v >> 1 | (v & 1) << 16`). `0x300034A0` retimes at run time for another clock.
+  Our firmware on the keyboard (logs): `+0x80` `0xA0000000` (crystal), `baudr 2`, `rx_dly 1`, so SCLK 12 MHz, which
+  fits the measured 7.5 µs per XIP line (about 84 SCLK cycles for an `EB` read of 32 bytes; inference).
+- **M3 0.14, M4 0.5:** `flash::set_input_clock(mhz, switch)` (SRAM: controller disabled, `switch`, delay, enabled
+  again); `clock::switch_to_160mhz` calls it last with clock ID 6's divider 1, source PLL and `soc::clock_on`
+  (`CLK_FLASH`), and logs `flash clock 160 MHz, rx delay 0x2`. The first emulated run started from `+0x80` = 0 and
+  ended with the clock gated off (`0x00C0C001`), because `select_source` keeps a gate only if one was on; the explicit
+  `clock_on`, as the vendor's `0x30003430` does, fixes that whatever the start value.
+- **Check in `build-firmware.sh m3`** (`emu-m3-clock.txt`): with the registers as the bootloader leaves them on the
+  keyboard and the clock-ready bit and PLL lock answered (`--read-seq`; the polling heuristics did not answer our
+  `wait_until` loops), clock ID 6 is only written while the controller is disabled, and the end state equals fw
+  1.13's: `0x90C0C001`, `RX_SAMPLE_DLY` 2, `BAUDR` 2, enabled. The other emulated runs do not reach the switch (no
+  eFuse in `emu-firmware.py`; `+0x08` not ready in the others).
+- Images: M3 0.14 `work/fwbuild/m3-0.14/ctrl87-m3-abin.bin` `4116f3c5…38a9` (`0x2E000` bytes); M4 0.5
+  `work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin` `e6eda94f…1102` (`0x37000` bytes, with the RMK patch; storage checks
+  pass; bank A boots). Untested on silicon; the Esc check runs before the clock switch, so a bad flash timing still
+  leaves the ROM loader reachable.
+
 ## Open questions
 
 Highest priority first:
@@ -1549,22 +2204,32 @@ Highest priority first:
    firmware. **M4 0.2 stores the keymap in flash** (2026-11-14 01:18; a Vial change survived a replug), and **M4 0.3 runs
    its event and start-up code from XIP** (01:56); the stack margin went from about 5 KB to 34 KB. **M4 0.4 runs on the
    keyboard** (08:23): RMK's own storage keeps keymap and tap dance across a restart; XIP costs about 3 % of the loop.
-   Open for RMK 0.9: the storage reset whenever its `BUILD_HASH` changes. Open: whether boot mode survives `RST`; what powers the SoC in
+   RMK's `BUILD_HASH` is fixed at `0x308d1ad9` by our patch since 2026-11-15. Open: whether boot mode survives `RST`; what powers the SoC in
    each position of the power switch (a replug restarted it on 2026-11-13 and 2026-11-14 night; with the switch on, it
    did not, 2026-11-14 08:33; with USB out, switching off restarted it, 2026-11-14 13:14, while on 2026-11-12 keys
    still reached the dongle with the switch off).
-2. **Key matrix, the rest:** the `kscan` register layout; whether row 6 and key indices 112–114 are used; the unit of the
-   vendor's time function `0x30006EF4` (the debounce tick). The vendor functions in layer 1 (`0x50` entries) are not decoded.
+2. **Key matrix, the rest:** the `kscan` register layout is decoded statically (2026-11-15, init values, DMA events,
+   interrupt 45) and M3 0.12 drives it in the emulator (`scan hw`); open there (silicon): the timing fields
+   `+0x08`–`+0x14`, `+0x38` and `+0x18`, which lines it drives, toggle vs level events, the row-word report, the delay
+   of a partly filled DMA buffer. Also open: whether row 6 and key indices 112–114 are used; the unit of the
+   vendor's time function `0x30006EF4` (the debounce tick). The vendor functions in layer 1 (`0x50` entries) are not
+   decoded, apart from `0x34`–`0x38` (Fn+1–5: work mode, 2026-11-15) and `0x4F`/`0x50` (tilt motor).
 3. **Flash:** ~~the JEDEC ID~~ `85 60 14`, Puya P25Q80L, 1 MiB (2026-11-14). The original write-protect state is unknown
    (`download` clears the protect bits, non-volatile; SR1 reads `00` now).
 4. **USB:** the meaning of `0xB220000C` = `0x47` and of GCCFG bit 23 on this core; the FIFO RAM size (`GHWCFG3`).
 5. **Peripherals:** the per-key LED data format on the IODMA stream, the display interface (maybe the same LED stream), the
-   UARTs (clock IDs 8/9?) and their pads, the blocks at `0xB0C00000` and `0xB5000000`.
+   UARTs (clock IDs 8/9?) and their pads, the block at `0xB0C00000`, and what the SAR ADC's analog bits at
+   `0xB5000038`–`0x44` and `+0x238`–`+0x270` mean (2026-11-15: `0xB5000000` belongs to the battery ADC).
 6. **Chip identity:** the exact NationalChip part. The family is Sagitta = GX831x (confirmed 2026-11-14, strings in the dongle's
    flash); GX8312B for the keyboard is a hypothesis. Read the package marking.
 7. **Wishlist-driven hardware questions** (see [wishlist.md](wishlist.md)):
-   - Charger IC (is `U5` `LP5314` the charger?). Can the SoC enable or disable charging, and read a charge-status pin?
-   - Battery voltage sensing: which ADC channel, and the divider ratio. Is the NTC (`N` pin) wired to the SoC or only to the charger?
+   - Charger IC (is `U5` `LP5314` the charger?). Can the SoC enable or disable charging? (Status: pin 2 = USB power,
+     pin 25 low = full, supported by observation 2026-11-15.)
+   - Battery voltage sensing: SAR ADC input 8 works on silicon; with the cable out it reads the cell (4124 mV, full),
+     with USB in a power-path node (about 4.45–4.65 V), 2026-11-15
+     ([hardware.md](hardware.md#on-silicon-m3-010-2026-11-15-1132-cable-in)). Open: the 1/4 scale against a voltmeter,
+     and the M3 0.10 loop-rate drop (27 660 against 31 530 passes/s). fw 1.13 reads no NTC; is the `N` pin wired only
+     to the charger?
    - CC pull-down resistors on the USB-C port.
    - Tilt mechanism: end-stop switches, a position sensor, or motor current sensing? The vendor runs the motor only while a
      button is held and has no time limit in that handler.
@@ -1594,4 +2259,13 @@ Highest priority first:
    firmware has the device role** (M3 0.7, offline): in the emulator it connects to the modelled dongle, sends reports
    between events and reconnects after a link loss. Its two radio starts equal the vendor's write for write. **Since
    15:30 it runs on the keyboard and connects to the real dongle** (answer turnaround and cache instructions work), but
-   it drifts out of sync about every 8 s. Found statically since: no re-anchoring of events and PID reuse; open: the fix.
+   it drifts out of sync about every 8 s. Found statically since: no re-anchoring of events and PID reuse. **M3 0.8
+   fixes both, and since 2026-11-15 05:57 holds the link on the keyboard** (205 events answered, 0 failed, no link
+   loss in about 20 s); `0xA0200094` latches the transmit start (confirmed); the engine timer is −17 ppm against USB
+   frames. **Since 05:58 the user types through the dongle** (1318 reports, 0 failed events, latency mean 274 µs,
+   subjectively as good as the factory firmware). **Answered 06:39–06:50 (M3 0.9 on the keyboard):** the radio starts
+   by itself, Fn+4/Fn+5 and media keys work; the never-answered first try was the dongle's PID lag (it answers a new
+   packet with the previous PID; accepted since `2d74ba4`). Open: distance; channel 16's first tries that are not
+   heard (not timing); what the dongle does with held keys on a link loss, what its transport event 9 after a
+   disconnect does, the vendor's long press on Fn+1–4 (pairing?), and whether pin 2 is USB power (a pulled cable
+   already shows as a USB suspend, 2026-11-15; pin 2 would tell it from a suspended host).

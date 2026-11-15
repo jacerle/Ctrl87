@@ -182,6 +182,81 @@ pub fn mtime() -> u64 {
     }
 }
 
+/// The CLINT's `mtimecmp` (docs/hardware.md, memory map). Its only users: `clock::set_regulator_mode` during the clock
+/// switch at start-up, and `sleep_until`; both leave it at its maximum.
+const MTIMECMP_LO: *mut u32 = 0xE000_4000usize as *mut u32;
+const MTIMECMP_HI: *mut u32 = 0xE000_4004usize as *mut u32;
+/// The CLIC's per-interrupt bytes, 4 per interrupt: pending (`+0`), enable (`+1`, bit 0), attributes, control.
+const CLIC_IP: usize = 0xE080_1000;
+const CLIC_IE: usize = 0xE080_1001;
+/// The machine timer's interrupt (`mtime` ≥ `mtimecmp`), as the vendor's OS tick registers it.
+pub const IRQ_MTIMER: usize = 7;
+/// `mie.MTIE`.
+const MIE_MTIE: usize = 1 << 7;
+
+/// The CLIC enable byte of an interrupt below 64.
+pub fn clic_ie(irq: usize) -> *mut u8 {
+    (CLIC_IE + 4 * irq) as *mut u8
+}
+
+/// The CLIC pending byte of an interrupt below 64.
+pub fn clic_ip(irq: usize) -> u8 {
+    // SAFETY: CLIC pending byte of an interrupt below 64.
+    unsafe { ((CLIC_IP + 4 * irq) as *const u8).read_volatile() }
+}
+
+/// Set `mtimecmp`: the high word to all ones first, so the compare never passes through a value below both.
+pub fn set_mtimecmp(at: u64) {
+    // SAFETY: CLINT registers.
+    unsafe {
+        MTIMECMP_HI.write_volatile(u32::MAX);
+        MTIMECMP_LO.write_volatile(at as u32);
+        MTIMECMP_HI.write_volatile((at >> 32) as u32);
+    }
+}
+
+/// Sleep in `wfi` until `mtime` reaches `at`, with interrupts globally off: `mstatus.MIE` stays 0, so no trap is taken.
+/// The machine timer (`mtimecmp`, enabled in the CLIC and in `mie`) ends the `wfi`, which resumes on a pending enabled
+/// interrupt whatever `mstatus.MIE` says (RISC-V privileged spec; `clock::set_regulator_mode` waits for the PMU the same
+/// way, confirmed on the keyboard). `wake` is another interrupt that may end the sleep, enabled in the CLIC only for the
+/// time of the `wfi` (the CLIC enable alone wakes it, as the PMU's interrupt does in `clock::set_regulator_mode`). The
+/// caller clears its pending bit (`clic_clear_pending`) and then checks the device's own status before calling, so an
+/// old request cannot end the sleep at once and a new one cannot be missed. Another enabled interrupt, or a spurious
+/// wake-up, ends it early as well: callers check the time themselves. Leaves `mtimecmp` at its maximum and the timer
+/// interrupt disabled.
+#[inline(never)]
+pub fn sleep_until(at: u64, wake: Option<usize>) {
+    set_mtimecmp(at);
+    // SAFETY: CLIC enable and pending bytes of interrupts below 64 and `mie`; with `mstatus.MIE` = 0 nothing traps.
+    unsafe {
+        clic_ie(IRQ_MTIMER).write_volatile(clic_ie(IRQ_MTIMER).read_volatile() | 1);
+        if let Some(irq) = wake {
+            clic_ie(irq).write_volatile(clic_ie(irq).read_volatile() | 1);
+        }
+        asm!("csrs mie, {}", in(reg) MIE_MTIE);
+        // Past `at` already: the interrupt is pending, and `wfi` would return at once anyway.
+        if mtime() < at {
+            asm!("wfi");
+        }
+        asm!("csrc mie, {}", in(reg) MIE_MTIE);
+        if let Some(irq) = wake {
+            clic_ie(irq).write_volatile(clic_ie(irq).read_volatile() & !1);
+        }
+        clic_ie(IRQ_MTIMER).write_volatile(clic_ie(IRQ_MTIMER).read_volatile() & !1);
+    }
+    set_mtimecmp(u64::MAX);
+    // The timer interrupt is level-triggered (pending while `mtime` ≥ `mtimecmp`), so this is a no-op; should the
+    // CLIC latch it, the next sleep would end at once.
+    // SAFETY: CLIC pending byte of the timer interrupt.
+    unsafe { ((CLIC_IP + 4 * IRQ_MTIMER) as *mut u8).write_volatile(0) };
+}
+
+/// Clear an interrupt's pending bit in the CLIC (it stays set after a `wfi` that it ended, as no trap acknowledged it).
+pub fn clic_clear_pending(irq: usize) {
+    // SAFETY: CLIC pending byte of an interrupt below 64.
+    unsafe { ((CLIC_IP + 4 * irq) as *mut u8).write_volatile(0) };
+}
+
 pub fn mcycle() -> u32 {
     let now: u32;
     // SAFETY: reading a counter CSR.

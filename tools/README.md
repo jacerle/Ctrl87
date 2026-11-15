@@ -175,6 +175,13 @@ flash must only read (no erase, no write) and log the same keymap CRC; a flash w
 keymap, followed by a half-programmed header) must be migrated, the new storage holding the record's keymap (its CRC);
 and a start on the migrated flash must read it back without writing. The logs are `work/fwbuild/emu-rmk*.txt`.
 
+The SAR ADC (`0xB0300000`) and its result FIFO (`0xA8000000`) are modelled too, as far as `firmware/src/battery.rs` uses
+them: a start queues the conversions at once, the battery input (8) reads `--sar-battery CODE` (default 2230) except
+the first conversion of each run (`0x800`, which the driver must drop), the calibration input (6) reads A or B of
+`--sar-cal A,B` (default 3900,200) by the switch `+0x240`, and with `+0x0C` bit 28 set the codes are corrected as
+(raw + offset) · gain / 2048 (our inference of the hardware). For M3, `build-firmware.sh` requires the first battery
+history entry to log 3919 mV with gain 2085 and offset −39 ([firmware/README.md](../firmware/README.md#battery-voltage-and-its-history-m3-010)).
+
 `--ram ADDR` runs a raw RAM image instead (the probe): it is stored at `ADDR` and entered at `ADDR - 0x10000000`, as the
 loader's stage 1 does, with the boot-mode register reading 3. `--allow-writes START-END,...` (hex, end exclusive) fails the
 run on any peripheral write outside the ranges, writes to the SPI flash controller included.
@@ -208,7 +215,8 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
 - **Interrupts:** a small CLIC model (enable and pending bytes at `0xE0801000`, the machine timer from `mtimecmp`)
   delivers interrupts in vectored or common-handler mode, so RT-Thread's scheduler runs. Pending bits other than the
   timer's are cleared on entry. Peripheral interrupts only fire if the code sets their pending bit itself. `wfi`
-  continues at once.
+  continues at once, except with interrupts globally off and the machine timer the only enabled interrupt (M3's idle
+  sleep, `rt::sleep_until`): then `mtime` and the instruction count (and with it the engine timer) jump to `mtimecmp`.
 - The run ends after `--max-insns` (default 50 million, about 2–3 minutes) or after `--idle-blocks` blocks without a
   peripheral access. `--set ADDR=VALUE` presets a register; `--reads` also prints reads in the `--trace` ranges.
 - `--efuse HEX` models the eFuse reader with 32 given bytes. The dongle's flash driver and KV store refuse to start
@@ -226,6 +234,19 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
 - `--ram ADDR --image FILE` runs a raw RAM image of ours (the probe) instead of the dump's bank, entered as the loader's
   stage 1 enters it, with boot mode 3; `--poke ADDR=VALUE@INSNS` writes a byte at an instruction count.
 - `--log` prints the console log ring of our images at the end (SRAM `0x20000000`, as `emu-firmware.py --log`).
+- `--dump ADDR:LEN` (repeatable) prints LEN bytes of memory at the end.
+- `--kscan T:+K,T:-K,...` adds a model of the key-scan block `kscan` (`0xB0800000`, class `Kscan`;
+  [docs/hardware.md](../docs/hardware.md#the-kscan-controller-fw-113-static-2026-11-15)): key index K (row × 16 +
+  column) pressed (`+`) or released (`-`) T µs of engine time after the block's first enable (`''`: the model without
+  key changes). Each change becomes one event byte (row << 5 | kscan column, through the inverse of the vendor's column
+  table) in the current DMA buffer; a full buffer sets its DMA status bit, a partly filled one bit 4 after
+  `--kscan-timeout` µs (default 100, a guess) with the position in `+0x1014`; enabling `+0x18` bit 16 raises `+0x1C`
+  bit 16 with the key levels in the row words; every new status bit sets interrupt 45 pending. The µs timer
+  `0xB0101014` (fw 1.13's 10 ms toggle filter) then runs on the engine timer, and M3's idle sleep may have interrupt 45
+  enabled next to the machine timer: the model runs on through the sleep and ends it when it raises the interrupt. The
+  summary lists each change and counts the events, the changes while the block was off, and the sleeps interrupt 45
+  ended. Checked against fw 1.13's own driver (2026-11-15, `--time-scale 20`, keys 18, 28 and 31 and a 2 ms tap of key
+  32): its key table `0x2001B594` and its count of keys down (`0x2000E660`) end as the script leaves the keys.
 - A polled register only counts as polled while its reads follow each other within 2000 instructions. The CLINT is never
   answered, and an answered register gets its old value back as soon as other code reads it.
 - Loads and stores executed by `thead_exec` are passed to the same hooks, so they are traced and modelled too.
@@ -240,10 +261,60 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
   - every transmission ends with a "done" interrupt after `--srf-delay` instructions (default 200), and the
     host logs the packet;
   - the next reception gets the host's answer: connect, disconnect and pair responses (the pair record uses the host
-    address and generator word `ADDR:GEN`, default the dongle's), or a 1-byte data packet with the received PID;
-    without an answer it ends as "done without a valid packet";
-  - the engine's timer is modelled: `0xA0200090` counts `--time-scale` ticks per instruction, and a compare value in
-    `0xA02000A8` raises status bit 14. Status bits are cleared by writing them to `0xA0200014`.
+    address and generator word `ADDR:GEN`, default the dongle's), or a 1-byte data packet with the PID the host stored
+    last (see the PID rule below); without an answer it ends as "done without a valid packet". The answer starts
+    `--srf-host-turnaround` µs (default 20) after the device's packet, or when the device starts receiving if that is
+    later; `0xA02000A4` latches it;
+  - the engine's timer is modelled: `0xA0200090` counts `--srf-time-scale` µs per instruction (default
+    `--time-scale`; a fraction is allowed), and a compare value in `0xA02000A8` raises status bit 14 and is latched in
+    `0xA0200094`. With `--srf-latch tx` (default) `0xA0200094` also latches every transmit start, which makes fw 1.13
+    re-anchor its events on its own packets (`--srf-latch compare`: only the compare; hypothesis either way). Status
+    bits are cleared by writing them to `0xA0200014`.
+  - **The host's link layer and timing**, as the dongle's code (`0x0102`) does it, read statically. Not connected, it
+    listens only on channel 4 at the pairing address and answers connect, disconnect and pair requests. A connect
+    request gives the interval, the first-event delay, the missed-event limit (16) and the hop parameters (BLE CSA #1,
+    4 Mbit/s channels); the first event is timed from the start of the connect response. Connected, the host runs its
+    own event timer: at each timer event it aborts the running reception, counts its missed-event counter up, hops,
+    listens on the new channel until the next timer event (whether this event was answered or not), and sets the next
+    timer event to the timer + `--srf-host-latency` (default 20 µs, assumed) + the interval. A data packet with header
+    bit 6 (an event-start packet, the keyboard's `52`) on that channel at any time before the next timer event resets
+    the counter and re-times the next event as anchor + interval: `--srf-host-anchor tx` (default; the start of the
+    host's answer, as the dongle reads `0xA0200094` after its answer's transmit start), `rx` (the start of the
+    device's packet) or `grid` (no re-timing and no latency: a strict grid). Every event-start packet does it, retries
+    and packets that come early on the previous event's channel too. Packets without bit 6 (reports between events,
+    also a report sent as an event's packet) are answered but time nothing. The link is lost when the counter exceeds
+    the limit, i.e. after 16 events without an event-start packet. `--srf-host-window EARLY[:LATE]` overrides the
+    window (default `0:next`): the host hops EARLY µs before its event time, and an event-start packet more than LATE
+    µs after it is answered but not counted. `--srf-host-ppm N` makes the host's clock run N ppm fast (negative: slow)
+    against the engine timer. **The PID rule**, as the dongle does it: a data packet is answered with the PID the host
+    stored last, and only after the answer has gone out is the packet's own PID stored (dongle `0x3000A33C`–`0x3000A344`
+    transmit with state bits 17:16, `0x3000A3A8`–`0x3000A3C8` store; confirmed on hardware, docs/hardware.md "The PID
+    rule"). A packet new to the host is therefore answered with the previous PID, a retransmission with its own. A
+    data packet with the PID of the last accepted one is answered but its payload dropped (dongle
+    `0x3000A24E`). The stored PID starts at 0 (inference: zeroed RAM) and is kept across reconnects (no dongle code
+    clears state bits 17:16 other than the store at `0x3000A3B0`; inference from the static read).
+  - Loss injection (default none): `--srf-loss-up P` loses that fraction of the device's packets the host would have
+    heard; `--srf-loss-down P` loses that fraction of the host's answers on the way to the device, after the host has
+    accepted the packet, so the device's retry repeats the PID. The draws are seeded (`--srf-seed`, default 1), so a
+    run is repeatable. A lost connect response leaves the host connected and the device asking again on channel 4,
+    unheard until the host gives the link up (16 events).
+  - The run prints which anchor, window, clock offset and losses are used, and at the end the line `srf host:`
+    (connects and reconnects; events with and without an event-start packet, event-start packets again and too late;
+    packets heard between events; packets not heard: out of window (before the first event), wrong channel, wrong
+    address, deaf, ignored; answers with the previous PID; duplicate-PID drops, the key reports among them, and those
+    whose payload differed from the accepted packet under that PID, i.e. data lost to the PID rule; injected losses;
+    link losses; disconnects),
+    `srf host event timing:` (when each event's first event-start packet came, relative to the host's event time) and
+    `srf host payload types` (accepted data payloads by byte 1, the report type the dongle dispatches on: `0x0b`
+    keyboard, `0x0e` consumer, …).
+    The trace lines `host …` show each counted event, each missed event, every connect and link loss, and every
+    duplicate-PID drop (lost payloads marked `LOST`).
+  - The emulated CPU runs at one instruction per `--srf-time-scale` µs, so the code's own delay between its timer and
+    its transmit start is in that scale: at 1 µs per instruction it is milliseconds, more than the window. Use
+    `--srf-time-scale 0.05` (20 instructions per µs) for timing studies: M3's polling loop takes about 780 emulated
+    instructions per pass and about 36 µs on the keyboard (28 000 passes/s), and fw 1.13's delay from its event timer
+    to its transmit start (about 1200 instructions) then comes out at about 60 µs, as its 100.06 ms events on air
+    suggest. It needs 20 million instructions per simulated second.
   - `--srf-host-off START-END` makes the host deaf from `START` to `END` µs of engine time, as if the dongle were
     unplugged. Add `--no-answer a0200000-a0210000`: otherwise the device's interrupt handler, which reads the status
     register many times while it retries, gets that register "answered" as polled and the link layer derails.
@@ -302,27 +373,43 @@ work/venv/bin/python tools/compare-radio.py dongle work/fwbuild/ctrl87-probe.bin
 work/venv/bin/python tools/compare-radio.py keyboard OURS_TRACE work/emu-vendor/kbd-113-bankA.bin
 ```
 
+`compare-kscan.py OURS_TRACE VENDOR_KBD_DUMP` compares the key-scan block's set-up of our firmware (`src/kscan.rs`)
+with fw 1.13's, both in `emu-vendor.py`: OURS_TRACE is a trace of our firmware switching to the block (made by
+`build-firmware.sh m3`, `work/fwbuild/emu-m3-kscan.txt`); fw 1.13 is run from the keyboard dump with the same trace
+ranges (300 000 instructions, about 2 s). Up to each one's block enable it requires the block's register writes and
+those of clock ID `0x17` (`0xB06000E8`) to be equal in order and value, except the four DMA buffer addresses (ours must
+be 32-byte aligned SRAM offsets) and `+0x103C` (the bus clock in MHz), and the 23 matrix pads, their pinmux registers
+and `0xB0700010` to hold the same values at the enable.
+
 ### M3's 2.4 GHz link in the emulator
 
 `build-firmware.sh m3` (with `work/xloader/flash-1.bin` and the venv) runs M3's SmartRF device role (`src/srf.rs`)
-against the modelled dongle in one `emu-vendor.py` run of 8 million instructions (about 15 s):
+against the modelled dongle in one `emu-vendor.py` run of 100 million instructions (about 3 minutes):
 
 - M3's `ABIN` image goes into bank A of a copy of the keyboard's flash dump (`work/fwbuild/emu-m3-flash-srf.bin`), so the
-  vendor's KV store with the pairing record is there, and boots as the bootloader starts it.
-- `--poke <SRF_SELFTEST>=1@1000000` (the address from `ctrl87-m3.nm`): M3 runs `radio on` from its polling loop and
-  replaces the matrix by test key reports (a press every 230 ms from 30 ms after the first event, each released 45 ms
-  later), so they fall between connection events.
-- `--srf-host --srf-host-off 3800000-6300000 --time-scale 1`: one instruction is 1 µs of engine time (connection
-  events every 100 000 instructions). The modelled dongle answers every transmission and checks neither the channel nor
-  the timing, so this checks the protocol logic, not RF timing. It is deaf from 3.8 s to 6.3 s.
+  vendor's KV store with the pairing record is there, and boots as the bootloader starts it. So M3 starts the radio as
+  its key output at start-up, before USB.
+- `--poke <SRF_SELFTEST>=1@1000000` (the address from `ctrl87-m3.nm`): M3 keeps the radio (it does not start it a
+  second time, so the trace has exactly two SmartRF starts) and replaces the matrix by test reports (a press every
+  230 ms from 30 ms after the first event, each released 45 ms later, every third one the consumer usage `0xE9`), so
+  they fall between connection events. `--poke <SRF_SELFTEST>=3@95000000` switches the output back to USB as Fn+5 does:
+  the releases, then the disconnect request.
+- `--srf-host --srf-host-off 1500000-3500000 --time-scale 1 --srf-time-scale 0.05`: one instruction is 0.05 µs of
+  engine time (connection events every 2 million instructions). M3's polling loop takes about 780 emulated
+  instructions per pass and about 36 µs on the keyboard (28 000 passes/s at 160 MHz), so its own delays around the
+  radio come out about as on silicon. The modelled dongle runs its own event timer and checks channel and timing
+  (defaults: tx anchor, window from its event time to the next), so the run checks M3's event timing as well as the
+  protocol logic. It is deaf from 1.5 s to 3.5 s.
 - Register models: the keyboard's DWC2 configuration and eFuse; GPIO inputs high (without them every key reads pressed
   and M3 enters the ROM loader, Esc held); `--read-seq b2000014:1:0`, so GINTSTS reads 0 (the plain-memory model cannot
   clear its write-1-to-clear bits, so USB events would repeat for ever and starve the polling loop); `--no-answer`
   over the GPIO, radio and SmartRF registers; the calibrations' read sequences of `compare-radio.py`.
-- `--log` prints M3's log ring: `radio: connected`, `radio: link lost …` and every fourth test press
-  `srf selftest: …`, each with M3's counters. The build requires: connected; before the loss at least 8 events and
-  4 test reports answered between events (the counters in the link-lost line); the link lost and connected again
-  (`connects 2`); events answered after that. Output: `work/fwbuild/emu-m3-srf.txt`.
+- `--log` prints M3's log ring: `output: …`, `radio: connected`, `radio: link lost …`, every fourth test press
+  `srf selftest: …`, each with M3's counters, and `radio: closed …`. The build requires: connected; before the loss at
+  least 8 events and 4 test reports answered between events (the counters in the link-lost line); the link lost and
+  connected again (`connects 2`); events answered after that; at least 2 consumer reports (`0x0e`) in
+  `srf host payload types`; `output: USB (self-test)` and then `radio: closed, disconnect answered`. Output:
+  `work/fwbuild/emu-m3-srf.txt`.
 - The same trace up to the first transmission is `work/fwbuild/emu-m3-radio.txt`: M3's two SmartRF starts. With
   `work/emu-vendor/kbd-113-bankA.bin` present, `compare-radio.py keyboard` compares them with the vendor's.
 
@@ -346,6 +433,32 @@ With several `1209:0001` consoles present (our keyboard firmware and the RAM pro
 `reboot` and `loader` change the keyboard's state (as did `hs` in the M2 diag build), and so does `keymap reset` in the
 RMK build (it erases the storage; M4 0.2/0.3 also had `keymap save`); send them only with approval ([docs/safety.md](../docs/safety.md)).
 The ROM dump is NationalChip code: keep it in `work/` (git-ignored).
+
+## Battery drain from `battery history`
+
+`battery-report.py` reads one or more console logs containing our firmware's `battery history` dump
+([firmware/README.md](../firmware/README.md#battery-voltage-and-its-history-m3-010)) and reports the drain of each
+on-battery stretch, so runs with different power modes (A: `power off`, B: `power auto`) can be compared. It only reads
+files, and the text may hold other console and log lines. A file with several dumps uses the last one unless `--all`
+is given. Standard library only.
+
+```sh
+tools/battery-report.py work/console/2026-11-15.txt
+tools/battery-report.py a.txt b.txt --from-mv 3700 --to-mv 4100 --csv work/battery.csv
+tools/battery-report.py - < work/console/2026-11-15.txt
+```
+
+Only entries with pin 2 = 0 (no USB power) and `ok` > 0 are cell voltages: with the cable in, the ADC reads a
+power-path node (4.45–4.65 V). Consecutive cell entries about 60 s apart form a segment; a gap or a reset starts a new
+one. Each segment reports its time span, start/end mV, the vendor percentage there (the `BANDS`/`percent` table from
+`firmware/src/battery.rs`, mirrored in Python), the power modes seen, the mean `wfi` share, the entries used, a
+least-squares slope in mV/h with its standard error, and the simple (end − start)/duration. The first entry of a segment
+may still be partly plugged (its `wfi` share is partial): it is kept and flagged, and left out of the slope unless
+`--keep-first` is given. `--from-mv`/`--to-mv` restrict the slope to a voltage window, so runs are compared on the same
+part of the non-linear Li-ion curve. With several segments the tool ends with a comparison table (mode, mV/h, h per
+100 mV, mean `wfi`); `--csv` writes every parsed entry with its segment and whether it went into the slope.
+
+`python3 tools/test_battery_report.py` runs the offline tests with synthetic histories.
 
 ## Vial queries (Linux)
 

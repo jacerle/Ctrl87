@@ -149,6 +149,30 @@ fn with_controller<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> 
     })
 }
 
+/// Change the controller's input clock (clock ID 6) through `switch`, with the controller disabled, then set its receive
+/// sample delay for the new rate `mhz`, as the vendor's `0x30003430`/`0x3000585C` (and `0x300034A0` at run time) do.
+/// The delay is about 11.8 ns, counted in half periods of the input clock: ⌊mhz · 4 / 170 + 0.5⌋ (the vendor's floats
+/// 4.0, 1e6, 170.0, 0.5), written as whole periods in bits 7:0 and the odd half period in bit 16 (`0x30002FF2`): at
+/// 160 MHz 4 half periods, so 2. (The bootloader leaves 1, one whole period of its 24 MHz.) `BAUDR` stays 2 (the
+/// bootloader's, and the vendor's for this part), so SCLK = `mhz` / 2. Nothing may read the XIP window until this
+/// returns, so it runs from SRAM, as `switch` must.
+#[inline(never)]
+pub fn set_input_clock(mhz: u32, switch: impl FnOnce()) -> Result<u32, Error> {
+    let half = (mhz * 4 + 85) / 170;
+    let delay = (half & 1) << 16 | half >> 1;
+    critical_section::with(|_| {
+        if !wait_until(STEP_TIMEOUT_US, || read(SR) & SR_BUSY == 0) {
+            return Err(Error::Timeout);
+        }
+        let enabled = read(SSIENR);
+        write(SSIENR, 0);
+        switch();
+        write(RX_SAMPLE_DLY, delay);
+        write(SSIENR, enabled);
+        Ok(delay)
+    })
+}
+
 /// Send an opcode and read `rx.len()` bytes (at most 8, so they fit into the receive FIFO), like the bootloader's
 /// `0x10000044`: EEPROM-read mode, chip select driven by the controller.
 #[inline(never)]

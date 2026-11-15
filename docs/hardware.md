@@ -262,16 +262,18 @@ match exactly in shape, and 68 more by similarity.
 | `0xB0101000`–`0xB0108000` | Eight identical blocks, 4 KiB apart, used as **PWM** channels (the motor code sets a period and a 90 % duty). Pinmux code `0x18` + channel. | Supported (app, 2026-11-13) |
 | `0xB0D00000` | **IODMA** (named in its error strings): streams a word buffer from RAM to a pin with a programmable delay. Drives the per-key LEDs (pin 3). Interrupt 47, clock ID `0x16`. | Supported (app, 2026-11-13) |
 | `0xB2200000` | USB PHY/pad configuration (hypothesis): before each USB start, `0x13010E90` enables clock ID `0x10`, sets pins 22/23 to function 1 and writes `0x47` to the low byte of `+0x0C`. | Supported (both USB start-up paths call it) |
-| `0xB5000000` | Unknown, possibly analog (ADC/charger): shut down together with pin 25 and clock ID `0x19` (`0x13028E48`). | Hypothesis |
+| `0xB0300000` | **SAR ADC** (the vendor's own log string calls its driver "SAR DRV"): control `+0x08`, calibration `+0x0C`, status `+0x14`, slot descriptors `+0x30`–`+0x4C`, slot times `+0x50`–`+0x6C`, count `+0xB4`, start `+0xB8`. Measures the battery. Interrupt 52, clock ID `0x19`. See [Battery voltage ADC](#battery-voltage-adc-fw-113-static-2026-11-15). | Supported (app `0x1301AC96`, `0x13010AE2`, 2026-11-15) |
+| `0xA8000000` | Result FIFO of the SAR ADC: mode `+0x04` bits 1:0, `+0x0C` = `0x20`, status `+0x14` (bit 8 = empty), data `+0x18` (12-bit samples). | Supported (app `0x13010AE2`, 2026-11-15) |
+| `0xB5000000` | Analog control (hypothesis): the SAR ADC init sets bits in `+0x38`–`+0x44` and the SAR shutdown (`0x13028E48`) clears them again. Main init logs the low byte of `+0x24`. See [Battery voltage ADC](#battery-voltage-adc-fw-113-static-2026-11-15). | Supported (registers); meaning a hypothesis |
 | `0xA0200000`, `0xA0208000` | **SmartRF packet engine** (the vendor's 2.4 GHz link) and probably its timer. Used by the SmartRF code in both the keyboard and the dongle, not by the BLE controller. See [Radio](#radio-static-analysis-2026-11-14). | Supported (static) |
 | `0xB4000000` | **CEVA RivieraWaves BLE IP**: common registers at `+0x000` (interrupts, deep sleep, AES, timer targets, `SLOTCLK`, `ACTSCHCNTL` at `+0x100`), BLE core at `+0x800`. See [Radio](#radio-static-analysis-2026-11-14). | Strongly supported (register offsets) |
 | `0xB4020000` | Probably the BLE exchange memory (event table, control structures). | Hypothesis |
 | `0xB4030000`, `0xB4040000`, `0xB4060000` | Radio/RF front end, shared by BLE and SmartRF (both images use them). | Supported (static) |
-| `0xB0800000` | **Key-scan controller (`kscan`)**: configuration at `+0x04`–`+0x38`, enable bit 0 of `+0x28`, row status words from `+0x3C`, a second block at `+0x1004`–`+0x103C`. Interrupt 45. | Confirmed (app `kscan` driver) |
+| `0xB0800000` | **Key-scan controller (`kscan`)**: configuration at `+0x04`–`+0x38`, enable bit 0 of `+0x28`, row status words from `+0x3C`, a DMA part at `+0x1004`–`+0x103C` that writes key events into RAM buffers. Interrupt 45, clock ID `0x17` (8 MHz). See [The kscan controller](#the-kscan-controller-fw-113-static-2026-11-15). | Confirmed (app `kscan` driver); register meanings partly inferred |
 | `0xB0900000`, `0xB0910000` | **Pinmux**, one word per pin (`+4·pin`, pins 0–44). `0xB0910000`: function in bits 2:0; value 4 selects an extended function, which is then in bits 7:0 of `0xB0900000`. Driver function codes ≥ 8 mean extended function (code − 8). | Confirmed (app pinmux function `0x1301091C`) |
 | `0xB2000000` | **USB device controller, Synopsys DWC2 (DesignWare HS OTG)**, core 4.30a. The driver uses DCTL `+0x804`, DSTS `+0x808`, PCGCCTL `+0xE00`, and compares GSNPSID `+0x40` with `0x4F54300A`–`0x4F54430A`. **One-way endpoints:** 1–6 IN only, 7–12 OUT only, 13–15 both (GHWCFG1). | Confirmed (app USB driver; registers read 2026-11-13) |
 | `0xB2100000` | USB wrapper/PHY control: `+4` is written `0x102`/`0x103` around suspend and resume | Supported; meaning unknown |
-| `0xB0300000`–`0xB0500000`, `0xB0A00000`–`0xB0B00000`, `0xB4230000`, `0xF0000000` | Peripheral register blocks (frequent `lui` bases). Not yet identified. | Hypothesis |
+| `0xB0400000`–`0xB0500000`, `0xB0A00000`–`0xB0B00000`, `0xB4230000`, `0xF0000000` | Peripheral register blocks (frequent `lui` bases). Not yet identified. | Hypothesis |
 
 So the image is linked for two places at once: the first `hdr[0x1C]` bytes for SRAM at `0x30002000` (and `0x1000`/`0x2000`
 aliases), the rest for flash at `0x13002000`. Calls between the two use `auipc` with a `0x1D000000` distance.
@@ -296,15 +298,112 @@ flash `0x130490D0` (image offset `0x470D0`), passed to the `kscan` init function
 - **7 rows** on pins **38, 37, 34, 32, 31, 30, 29** (row 0 first), pinmux codes `0x3A`–`0x40`.
 - **16 columns** on pins **16, 11, 10, 14, 15, 26, 27, 28, 18, 19, 20, 21, 13, 12, 1, 0** (column 0 first). Columns 0–7 get pinmux
   codes `0x26`–`0x2D`; columns 8–15 get function 2.
-- The interrupt handler (`0x13032020`) reads one status word per row (bit = column), and reports **scan code = row × 16 + column**
-  to a callback (`0x30007C6A`). The callback reorders columns 8–15 into the firmware's 7 × 16 **key index**, which indexes the
-  keymap directly. Key-index column *c* is on the *c*-th pin of the list above (confirmed on the keyboard with our M3
-  firmware, 2026-11-13), so the reordering only undoes the order in which the block reports columns 8–15 (hypothesis). The full key table and the keymap format are in [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)
+- The status-word handler (`0x13032020`) reads one status word per row (bit = column), and reports **scan code = row × 16 +
+  column** to a callback (`0x30007C6A`); the events the vendor normally gets come through DMA instead, with the same
+  scan codes (see [The kscan controller](#the-kscan-controller-fw-113-static-2026-11-15)). The callback reorders
+  columns 8–15 into the firmware's 7 × 16 **key index**, which indexes the keymap directly. Key-index column *c* is on
+  the *c*-th pin of the list above (confirmed on the keyboard with our M3 firmware, 2026-11-13), so the reordering only
+  undoes the order in which the block reports columns 8–15 (hypothesis). The full key table and the keymap format are
+  in [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)
   (confirmed 2026-11-13). Row 6 (pad 29) carries no key.
 - Pin numbers are the SoC's pad numbers as used by the pinmux (0–44). They are not yet matched to the PCB.
 - **Diode direction (confirmed 2026-11-13, our M2 diag firmware):** with pad pull mode 3 on all 23 lines, they idle high.
   When a **column** is driven low, a pressed key pulls its **row** low. Driving a row low is never seen on the columns
   (29 of 29 presses were seen only with the columns driving). So: drive columns, read rows.
+
+### The kscan controller (fw 1.13, static, 2026-11-15)
+
+Decompiled from `work/ghidra` (`work/out/kscan-dec*.txt`, not committed). Nothing was run on the keyboard. Register names
+are ours; the values are what fw 1.13 writes on this keyboard (chip ID `0xD2138312`).
+
+**Driver state.** A struct at RAM `0x2000D66C` (initialised data): `+0x00` base `0xB0800000`, `+0x04` clock 8 000 000,
+timing fields `+0x08`–`+0x22`, the mode (`+0x24`), line counts (`+0x28` = 7, `+0x29` = 16), DMA on (`+0x2A` = 1), 4 DMA
+buffer descriptors (`+0x34` + 8·i: address, length), callbacks `+0x54` (status) and `+0x58` (DMA). The per-key state is a
+heap array of 112 words at `*0x2000E650`: bit 31 = down, bit 29 = "no accepted change yet", bits 27:0 = time of the last
+accepted change (1 MHz timer `0x30006EF4`, which reads `0xB0101014`). `0x2000E660` = keys down.
+
+**Init** (`0x13032176(params, config)`, called from `main` at `0x1302C938`; the same sequence again in `0x13031F5C` and
+`0x13031F92` after a sleep):
+- `params` (stack at `0x1302C90A`): speed 6, filter time 10.0 (float at `0x13045290`), event callback `0x30007C6A`,
+  argument 0. `config` = the 20 bytes at `0x130490D0` (above), copied to `0x20013698`.
+- Chip check: eFuse word 0 byte 1 must be `0x83`. On chips whose low byte is not `0x10`, `0x12` or `0x13`, speeds above 3
+  are lowered to 3; the block is only started if the low byte is `0x12`/`0x13` or the speed is below 4 (ours: `0x12`).
+- **Scan period by speed** (floats `0x13045384`–`0x130453BC`, in ms; inference from the 8 MHz arithmetic): 1 → 0.5,
+  2 → 0.25, 3 → 0.125, 4 → 0.0625, 5 → 0.03125, **6 → 0.02 (fw 1.13: one scan every 20 µs)**, other → 1.0. The idle
+  part of a period in 8 MHz ticks = (period − (7 · 0.00200025 + 0.002)) · 8000 = 31 for speed 6, i.e. about 2 µs per
+  line for the 7 lines of the first pin list plus 2 µs.
+- Pads: pad bit 15 cleared on all 23 lines (`0x13010AB4`), pinmux: rows `0x3A`–`0x40`, columns 0–7 `0x26`–`0x2D`,
+  columns 8–15 function 2 (tables `0x130453C0`, `0x130522F4`); per line bit 15 first, then the function, rows first
+  (`emu-vendor.py` trace). The pull bits are not touched here: fw 1.13's pad set-up (`0x13010A50`) writes 0 to every
+  pad early, and `0x13028B28(16, 4)` gives pad 16 (column 0) pull mode 4 (bits 9:8 = `01`) before `kscan` starts, so
+  under fw 1.13 the matrix lines have no pull except pad 16 (emulator trace; on silicon the reset values could differ).
+- Clock ID `0x17`: `0x30003842(0x17, 0)` (24 MHz crystal), divider 3 (`0x30003A4E`), on (`0x30003CCE`): 8 MHz.
+- Disable (`0x130324DA`: `+0x1004` = 0, `+0x28` bit 0 = 0), configure (`0x1303254A`), clear `+0x18` bit 16
+  (`0x1303250C`), interrupt 45 → `0x3000B4E4`, enable (`0x130324B6`: `+0x1004` = 1, `+0x28` bit 0 = 1).
+- A wake lock named `kscan` (`0x2000E664`, `0x1301B26E`) and a PM device (`0x2000D658`: suspend `0x13031E7A`, resume
+  `0x13031EAE`, re-init `0x13031F5C`; `0x1301B18E`) are registered. `0x1303212A` (from `main`) makes the 7 rows wake-up
+  pins of one kind and the 16 columns of the other (`0x1301AA26`, AON wake masks; meaning a hypothesis).
+
+**Registers written by `0x1303254A`** (base `0xB0800000`; values for fw 1.13):
+
+| Offset | Value | Source / meaning (inference unless noted) |
+|---|---|---|
+| `+0x04` | `0x001F0010` | idle ticks per period (31) << 16 \| ticks per line (16 = 2 µs at 8 MHz) |
+| `+0x08` | `0x00800808` | timing fields 8, 8, 8 (struct `+0x0C`, `+0x0E`, `+0x14`) |
+| `+0x0C` | `0x00080008` | timing fields 8, 8 |
+| `+0x10` | `0x00002808` | `0x28` << 8 \| 8 |
+| `+0x14` | `0x14` | 5-bit field, 20 |
+| `+0x18` | `0x11000`, then bit 16 cleared | interrupt enables (DMA mode; `0x11111` without DMA) |
+| `+0x24` | `0x00FFFF7F` | line masks: bits 6:0 the 7 rows, bits 23:8 the 16 columns (confirmed from the code) |
+| `+0x28` | mode << 4 \| (no DMA) << 8, then bit 0 = enable | mode 0 = matrix (confirmed from the code) |
+| `+0x38` | 80 000 | filter time 10 ms in 8 MHz ticks (a hardware debounce or event timeout, unknown) |
+| `+0x1004` | 1 | DMA on |
+| `+0x1008` | 3 | |
+| `+0x100C` | `0x3F` | (1 << buffers) − 1 \| `0x30` |
+| `+0x1010` | `0x3F` | DMA status, write 1 to clear (below) |
+| `+0x1018` + 8·i, `+0x101C` + 8·i | `0x000136C0` + `0x40`·i, `0x20` | 4 DMA buffers of 32 bytes at SRAM `0x200136C0` + `0x40`·i, written as SRAM offsets (confirmed in `emu-vendor.py`) |
+| `+0x1038` | 3 | buffers − 1 |
+| `+0x103C` | MHz of clock ID `0x29` | (the bus clock) CPU clock / (clock register `+0x10` bits 13:8 + 1), from `0x30003F54(0x29)`; `0x50` (80) in `emu-vendor.py` |
+
+Read: `+0x1C` status (bit 16 handled), `+0x20` status clear (write the value read), `+0x3C`… one status word per row
+(bit = column; the handler reads 12 words), `+0x1010` DMA status, `+0x1014` DMA position (bits 1:0 buffer, bits 31:16
+bytes written).
+
+**Interrupt 45** (`0x3000B4E4` → `0x3000B798`): if `+0x1010` ≠ 0, write it back (clear) and call the DMA callback
+`0x3000B65E` with it: status bit i (0–3) = buffer i full, process it from the read index to 32; bit 4 = a partly filled
+buffer (timeout, inference), process up to the position in `+0x1014`. Then, if `+0x1C` ≠ 0, call `0x13032020` with it
+and write it to `+0x20`. After DMA events the vendor sets `+0x18` bit 16; `0x13032020` (bit 16 in the status) then
+reads the row status words, sets every key's state from them, and clears `+0x18` bit 16 again. Hypothesis: a one-shot
+"matrix state" interrupt that resynchronises the key states after the events.
+
+**Checked in `emu-vendor.py` (2026-11-15, fw 1.13, `--trace b0800000-b0802000`):** the register writes come in the order
+and with the values of the table above, with `+0x38` = `0x13880` (80 000) and `+0x103C` = `0x50`; the DMA buffer
+addresses are written as SRAM offsets (`0x000136C0`, `0x00013700`, …), not as `0x200136C0`; interrupt 45 is enabled in
+the CLIC. The vendor keeps each buffer's read index in the word right after its 32 bytes (buffer + `0x20`).
+
+**DMA events** (`0x3000B4FA`): one byte per event, **scan code = (byte >> 5) · 16 + (byte & `0x1F`)** (row, column). Each
+event toggles the key. A toggle is accepted only if the key has none yet (bit 29) or at least 10 000 µs (10 × 1000,
+`0x2000E66C`) have passed since its last accepted toggle (timer `0xB0101014`; a model must count it up, or every
+release after the first toggle is filtered); an accepted toggle stores the time, calls `0x30007C6A`, which stores 1/0
+at `0x2001B594[table[scan code]]` (the table at `0x2000C204`, equal to the key-index table in [layout.md](layout.md)),
+and counts keys down. The vendor's own debounce `0x130223BA` follows.
+
+**Power management.** After each batch of events: keys down = 0 → the `kscan` wake lock is released (`0x1301B2A4`),
+otherwise it is taken (`0x30007524`). The wake locks are the list at `0x2000E3C4` (`gp`+484) that the idle hook
+`0x1301A704` sums: **while a key is down, fw 1.13 only uses the light sleep (`wfi`, woken by its 1 kHz tick and by
+interrupt 45); with no key down it may take the deeper path**, where the PM device's suspend hook sets pad bit 15 on
+the 7 rows (wake-up enable, inference) so a key press wakes the chip.
+
+**Our firmware (M3 0.12, offline, 2026-11-15):** `firmware/src/kscan.rs` does the init above with the same writes in
+the same order (checked against fw 1.13 in `emu-vendor.py` by `tools/compare-kscan.py`), reads the DMA status and the
+row words from its polling loop (no interrupt handler) and enables interrupt 45 in the CLIC during the idle sleep, so
+a key event ends the `wfi`; the 1 ms scan wake-up goes ([firmware/README.md](../firmware/README.md#hardware-key-scan-kscan-m3-012)).
+`tools/emu-vendor.py --kscan` models the block as fw 1.13's driver reads it; fw 1.13 itself gets its key states through
+the model. Not yet run on the keyboard. Open: the meaning of `+0x08`–`+0x14`, `+0x38` and `+0x18`; whether the block
+drives the rows (the timing counts 7 lines, while our GPIO scan drives the columns; with the diodes this fits if it
+drives the rows high and senses the columns, inference); whether an event is a toggle or carries the level; whether
+the block raises `+0x1C` bit 16 with the row words when `+0x18` bit 16 is enabled; how long a partly filled buffer
+waits before status bit 4; the current at speed 6 vs a slower speed.
 
 ### GPIO and board pins (fw 1.13, 2026-11-13)
 
@@ -333,12 +432,12 @@ handler is registered on interrupt 23 (`0x30003354(0x17, handler, 0)`).
 
 | Pin | Use | Evidence | Status |
 |---|---|---|---|
-| 2 | Input without pull, with a GPIO interrupt that enables wake-up on this pin (`0x13029DCA`) | main init `0x1302C7AE`, which also sets pad bit 15 | Supported; meaning open (USB VBUS detect or the mode switch?) |
+| 2 | Input without pull, with a GPIO interrupt that enables wake-up on this pin (`0x13029DCA`) | main init `0x1302C7AE`, which also sets pad bit 15; the main loop's charge state (`0x1302D4BE`): low = on battery | **USB/charger power present**: supported by observation (M3 0.10, 2026-11-15: 1 with the cable, 0 without; [Battery voltage ADC](#on-silicon-m3-010-2026-11-15-1132-cable-in)) |
 | 3 | **Per-key LED data**, pinmux code `0x2E` (IODMA output) | LED init `0x13028C02`: IODMA at `0xB0D00000`, clock `0x16`, interrupt 47, a buffer of `0x696` words at `0x3001C7E0` | Supported; LED type (probably WS2812-style serial RGB) and data format open |
 | 4 | LED power enable, active high (hypothesis) | set high in LED init; set low after the LEDs are blanked (`0x13029C0E`) and before sleep | Hypothesis |
 | 17 | Second enable, active high, used with the LEDs | set high in LED init; low on "enter sleep" (`0x1301DB16`) | Hypothesis |
 | 22, 23 | Probably **USB D+/D−** (pinmux function 1); wake-up is refused on them | `0x13010E90`, called right before both USB start-ups | Supported |
-| 25 | Input with pull (mode 3) in main init; returned to mode 0 when the block at `0xB5000000` is shut down (`0x13028E48`) | | Hypothesis: related to the analog block (battery or charger?) |
+| 25 | Input with pull (mode 3) in main init; returned to mode 0 when the block at `0xB5000000` is shut down (`0x13028E48`) | read with pin 2 high: low = charge state "full" (`0x1302D4CE`) | **Charger "full" status, low = full**: supported by observation (2026-11-15: 0 with USB and full cells, 1 while charging and on battery) |
 | 36, 41 | **Tilt motor**, PWM: one pin per direction | vendor key functions `0x4F`/`0x50` start PWM on 41 or 36 while held, and stop it on release (`0x13020B40`, cases `0x46`/`0x47`) | Supported |
 | 40, 43 | Tilt motor enables, active high, both set while the motor runs | same code | Supported |
 | 0–1, 10–16, 18–21, 26–32, 34, 37, 38 | Key matrix | `kscan` configuration above | Confirmed |
@@ -459,7 +558,34 @@ clock on the 24 MHz crystal, `BAUDR` 2) and the caches it enabled:
   cache, or never miss (hypothesis: SRAM is not cacheable, or tightly coupled).
 - The remap unit's enable mask (`0xF0200000`) reads 0 at our start-up, after a reset from our own firmware through the
   ROM loader.
-- Retiming the flash clock like the vendor (clock ID 6 on the PLL, `0x30003430`) should make misses cheaper; not tried.
+- Retiming the flash clock like the vendor (clock ID 6 on the PLL, `0x30003430`) should make misses cheaper: decoded
+  below (2026-11-15), in M3 0.14 and M4 0.5, untested on silicon.
+
+### The vendor's flash timing at 160 MHz (fw 1.13, static and emulated 2026-11-15)
+
+fw 1.13 in `tools/emu-vendor.py` (`kbd-113-bankA.bin`, trace of `0xB0600080` and `0xA1000000`–`0xA1002000`), with
+the decompiled `0x30003430` (`work/out/k1.c`) and `0x3000585C` (`work/out/m1b2.c`):
+
+- **Clock ID 6** (`+0x80`) is the controller's input clock. `0x300040F4` sets its dividers to 1 and its source to the
+  PLL with the CPU; `0x30003430` takes the source from the PLL state (`0x3000379C`), gates it on (`0x30003CCE(6, 1)`)
+  and reads its rate (`0x30003F54(6)`, 160 MHz). Final value `0x90C0C001`. Under our firmware so far it stayed on the
+  crystal: `0xA0000000` (24 MHz), so SCLK was 12 MHz.
+- **`0x3000585C`** (re)initialises the controller with that input clock: the first commands at most 32 MHz (`BAUDR`
+  6), JEDEC ID, status 1 and 3 (QE), then `0x30002940` sets SCLK to half the input clock (`BAUDR` = input / target,
+  rounded up to even, at least 2): **`BAUDR` 2, SCLK 80 MHz**, which then also applies to its erase and program
+  commands. XIP as the bootloader's: `XIP_CTRL` `0x28C09466`, `EB`, `XIP_SER` 1, `XIP_CNT_TIME_OUT` `0xFF`; also
+  `+0xFC` = 0 and `+0x1080` = 0 (our firmware leaves the bootloader's 1 there; it works).
+- **`RX_SAMPLE_DLY`** (`+0xF0`, `0x30002FF2`): `v` = ⌊f_MHz · 4 / 170 + 0.5⌋ half periods of the input clock (floats
+  4.0, 1e6, 170.0, 0.5 at `0x3000B8F0`), written as `v >> 1` (whole periods, bits 7:0) | (`v` & 1) << 16 (half a
+  period, DWC_ssi's SE bit): about 11.8 ns. At 160 MHz `v` = 4, so **2**; the bootloader leaves 1 at 24 MHz.
+- **At run time** `0x300034A0(freq, on)` switches clock ID 6's source and sets the sample delay for a new rate
+  (`0x300059EA`), so the vendor can retime the flash when the system clock changes (hypothesis: as the callback that
+  `0x300040F4` calls around a clock change). A lower CPU clock for battery saving would need the same
+  (`flash::set_input_clock`).
+- **Our firmware since M3 0.14 / M4 0.5:** `clock::switch_to_160mhz` ends with clock ID 6 on the PLL (divider 1,
+  `soc::clock_on`) inside `flash::set_input_clock(160, …)`, which disables the controller, lets the clock change, sets
+  `RX_SAMPLE_DLY` 2 and enables it again; `BAUDR` stays 2. `build-firmware.sh m3` checks the end state against the
+  vendor's in `emu-vendor.py`. Expected on silicon [inference]: an XIP line miss of about 1–1.5 µs instead of 7.5 µs.
 
 ## Clock controller (fw 1.13, 2026-11-13)
 
@@ -488,7 +614,7 @@ A 37-entry table at RAM `0x2000D5C4` (image offset `0xB5C4`) gives, per ID, the 
 | `0x10` | USB | Supported |
 | `0x16` | IODMA (per-key LEDs) | Supported |
 | `0x17` | `kscan` | Confirmed |
-| `0x19` | block at `0xB5000000` | Unknown block |
+| `0x19` | SAR ADC at `0xB0300000` (battery voltage), on in `0x1301AC96`, off in `0x13028E48`; register `+0xF4` | Supported (2026-11-15, [Battery voltage ADC](#battery-voltage-adc-fw-113-static-2026-11-15)) |
 | `0x28` | gate bit 20 of `+0x2C`, switched on in the reset path `0x3000269A` | Unknown |
 
 No separate reset API was found: the drivers reset their blocks themselves (e.g. DWC2 `GRSTCTL`).
@@ -626,6 +752,171 @@ the soft reset re-enumerates within 1 s, and boot mode 3 starts the ROM USB load
 - **`0xF0` confirmed from the host (2026-11-13 22:55):** a 64-byte output report `F0 00 …` on interface 1 (hidraw, no report
   ID) made fw 1.13 reset into the ROM USB loader (`a700:0002`) within a second. Before the reset the handler sends a 1-byte
   input report `0x80` and waits 10 ms (disassembly at `0x130273F8`). Tool: `tools/vendor-loader.py`.
+
+## Battery voltage ADC (fw 1.13, static, 2026-11-15)
+
+From the disassembly (`work/out/app113_flash.asm`) and Ghidra (`work/ghidra`). Nothing was run on the keyboard. The
+only user of the ADC is the battery code: fw 1.13 has no other caller of its read routine `0x13010AE2` and no other
+reference to its driver state (`0x2000ED9C`) or to `0xB0300000`/`0xA8000000`. So this ADC measures neither the NTC nor the
+tilt motor current.
+
+### Blocks and state
+
+- **SAR ADC registers at `0xB0300000`, result FIFO at `0xA8000000`.** The driver keeps both bases in a struct at RAM
+  `0x2000ED9C` (`+0` and `+4`, written in `0x1301AC96`). Function names and register meanings below are ours.
+- **Clock ID `0x19`** (register `0xB06000F4`, descriptor flags `0x3F`: source select, dividers 13:8 and 21:16, gates 28/29,
+  bit 30 set when on). The init calls `0x30003842(0x19, 0)` (24 MHz crystal), `0x30003A4E(0x19, 2)` and `0x30003CCE(0x19, 1)`.
+  On the crystal the divider call writes bits 21:16 = 1 and bits 13:8 = 0, so the ADC clock is 12 MHz (inference from
+  `0x30003C34`, which multiplies the two dividers). Gated on, bits 29 and 30 are set.
+- **Interrupt 52** is registered with the handler `0x1300E326` (`0x30003354(0x34, …)`), but the interrupt mask
+  (`+0x10`) stays 0 and the callbacks are null: **the vendor polls**.
+- **No pad or pinmux set-up**: the init touches no pinmux, pad or GPIO register. The battery input is therefore an
+  internal channel (inference: a `VBAT` input of the SoC).
+- Flags (RAM): `0x2000E3C0` (`gp`+480) = initialised, `0x2000E3B8` (`gp`+472) = calibrated, `0x2000E3BC` (`gp`+476) =
+  reference trim, `0x2000E104` (`gp`−220) = 1800.
+
+### Init (first call of `0x1301AC96`, in this order)
+
+1. Clock ID `0x19` as above.
+2. `0xB5000038`: set bits 0, 2, 4 and 6, one read-modify-write each.
+3. `0xB5000040`: bit 28 = 1, bits 26:24 = 1, bits 7:4 = 0, bit 0 = 1.
+4. `0xB5000044`: bit 30 = 0, bit 28 = 1, bits 26:24 = 2, bits 7:4 = 3, bit 0 = 1.
+5. `0xB500003C`: bit 24 = 1, bit 30 = 1.
+6. FIFO `+0x0C` = `0x20`; SAR `+0x08` bit 4 = 0; FIFO `+0x04` bit 16 = 0; FIFO `+0x204` = 0.
+7. SAR `+0x08`: bit 12 = 0, bits 16 and 0 = 1.
+8. `0xB5000044` bits 23:16 = 1.
+9. Register interrupt 52 (not needed for polling).
+10. **Reference trim from eFuse** (`0x3000B1FA`, one byte each at offsets `0x1E` and `0x1D`): a 6-bit sign-magnitude
+    value, magnitude = ((byte `0x1D` & 7) << 2) | (byte `0x1E` >> 6), sign = byte `0x1D` bit 3. The reference is
+    **Vref = 1800 + trim** (mV, inference from the use below). A failed read gives trim 0. Our keyboard's eFuse (read by
+    our console, 2026-11-13) has `0x09`, `0x06` there: trim −4, Vref = 1796 mV (computed).
+11. **Self-calibration** (once per power-up; skipped with the log "sar cal failed, already caled" if the flag is set):
+    two runs of 10 conversions on input 6 (slot `0x10F6`, slot time 40). Run A with SAR `+0x240` = `+0x23C` = 1 and
+    `+0x244` = `+0x238` = 0; run B with the opposite. The expected codes are 24/25 and 1/25 of full scale:
+    hi = round(⌊⌊Vref·24/25⌋·40950/Vref⌋ / 10) ≈ 3931, lo = round(⌊⌊Vref/25⌋·40950/Vref⌋ / 10) ≈ 164 (40950 = 4095·10).
+    With the means A and B (rounded): **gain** = (hi − lo)·2048 / (A − B) (Q11, 2048 = 1.0) and **offset** =
+    round(lo / (gain/2048) − B) (soft-float `__divdf3` `0x1302B27E`, `__subdf3` `0x1302B9C0`, rounding half away from
+    zero). Then **SAR `+0x0C` = `0x10000000` | (gain & `0xFFF`) << 16 | (offset & `0x1FFF`)**, and the four switch
+    registers go back to 0. The shutdown writes `+0x0C` = `0x08000000`, i.e. gain 1.0, offset 0, bit 28 clear, which
+    supports the field layout. Inference: the hardware returns (raw + offset)·gain/2048 when bit 28 is set; this is the
+    only formula for which the vendor's offset maps B to lo and A to hi. Inference: `+0x238`–`+0x244` switch input 6 to
+    two internal reference levels.
+
+### One conversion run (`0x13010AE2(config, buffer)`)
+
+The config struct is `0x50` bytes: 16 slot descriptors (u16) at `+0x00`, mode `+0x20`, conversions per slot `+0x24`, a
+value for SAR `+0x70` at `+0x28`, 16 slot times (u16) at `+0x2C`. The routine:
+
+1. Mode 3 only: FIFO `+0x10` = `0xFE0` (a threshold, hypothesis). With mode ≠ 3 and count 0 it returns −2.
+2. SAR `+0xB4` = conversions per slot; SAR `+0x70` = config `+0x28`; FIFO `+0x04` bits 1:0 = mode.
+3. For each pair of slots i = 0…7: SAR `+0x30`+4i = slot 2i | slot 2i+1 << 16; SAR `+0x50`+4i = time 2i | time 2i+1 << 16,
+   each time at least 4. **Slot descriptor**: bit 12 = enabled, bit 8 = differential (inference; with it set, equal inputs
+   are rejected with −3), bits 3:0 and 7:4 = the two inputs (`0xF` as the second input in single-ended use).
+4. SAR `+0x14` = `0x15` (clear status), SAR `+0xB8` = 1 (start).
+5. Loop until done: while FIFO `+0x14` bit 8 is clear (not empty), store the halfword of FIFO `+0x18`; when the FIFO is
+   empty and SAR `+0x14` bit 0 (done) is set, stop. There is no timeout.
+6. SAR `+0x14` = 5. Returns the number of samples read.
+
+### Battery reading (`0x1301AC96`, every call)
+
+1. SAR `+0x26C` = 1 and `+0x270` = 1 (never cleared again; hypothesis: they connect the battery input).
+2. One run in mode 0: **slot 0 = `0x10F8` (input 8, single-ended), 3 conversions, slot time 400**, all other slots off
+   (time 4). The vendor also invalidates the D-cache lines of the stack buffer first (`0x13010836`), which a CPU read
+   from the FIFO does not need.
+3. **Result in mV = ((s1 & `0xFFF`) + (s2 & `0xFFF`))·Vref >> 11**, with s1 and s2 the second and third sample (the first is
+   dropped). That is mean code × Vref × 4 / 4096, so **the battery input is scaled by 1/4** before a 0–Vref, 12-bit
+   conversion (inference: an internal divider), about 1.76 mV per code at the battery. A failed run returns 0.
+
+Confirmed from the code: this result is what the percentage table below uses, and that table only makes sense in mV of a
+Li-ion cell (3115–3934). Not measured: the actual scale against a voltmeter.
+
+### On silicon (M3 0.10, 2026-11-15 11:32, cable in)
+
+Our firmware's copy of the recipe (`firmware/src/battery.rs`) ran on the keyboard. **Confirmed:**
+
+- The init, the FIFO (`+0x14` bit 8 = empty, data at `+0x18`) and the done bit (SAR `+0x14` bit 0) behave as decoded:
+  every run returned exactly the conversions asked for, with no timeout (0 failed readings).
+- The FIFO words carry the code in bits 11:0 and 0 in bits 15:12 for a single slot 0 (`0x0a57 0x0a5d 0x0a5b`).
+- eFuse trim −4, **Vref 1796 mV**.
+- Self-calibration: means **A = 4020, B = 109** against the expected 3931 and 162, so the raw ADC spans about 3.8 %
+  more codes than ideal (gain 1973/2048, offset +59). The codes read after it are corrected by the hardware
+  (inference: they are close to each other and consistent with that gain, but the raw codes were not read).
+- One reading (three conversions, slot time 400) takes **130 µs**; the set-up with eFuse and calibration 196 µs.
+- Pins 2 = 1 and 25 = 0 with the cable in.
+
+**Open: the result is 4646–4659 mV with the cable in**, above any Li-ion cell (4.2 V, 4.35–4.4 V for high-voltage
+cells; the charger cannot hold the cell there). Codes about `0xA5A` = 2650 of 4096. Hypotheses:
+
+- (a) **Input 8 sees a power-path or system node, not the cell.** With USB in, that node would sit at VBUS minus a
+  diode or switch drop (5.0 V − about 0.35 V ≈ 4.65 V fits; `D7` on the power board is a candidate). On battery it
+  would follow the cell minus a small drop. The vendor's code is consistent with this: while charging it only lets the
+  shown percentage rise by 1 % per about 30 s, and its 100 % threshold (3934 mV) would be passed at once with USB in.
+- (b) **The 1/4 scale is wrong.** Against it: the vendor's table is in the same units as this result, and its bands
+  (1 % at 3115, 50 % near 3690, 100 % from 3934) have the shape of a Li-ion discharge curve in mV; with another
+  scale (for example 1/3, which would make today's reading 3.49 V) the table would put 100 % at 2.95 V. The table
+  only fits if the result is in mV, so the scale is probably right and the node is the question.
+- The decisive test: a reading with the cable out (then the node should drop to the cell's voltage, 3.6–4.2 V).
+
+**Cable-out test (2026-11-15 11:37–11:42): hypothesis (a) confirmed.** History entries (one a minute, mean of 4):
+4659, 4645, 4649, 4651 mV with USB in (pins 2/25 = 1/0), then **4124, 4123, 4124, 4125, 4124 mV** with the cable out
+(`usb suspended`, pins 0/1), and right after the replug 4452 mV (pins 1/1, charging). So:
+
+- **With USB power in, input 8 is not the cell**: about 4.65 V with the charge full (pin 25 low) and about 4.45 V while
+  charging (pin 25 high). Readings are the cell voltage only with the cable out (pin 2 low).
+- **On battery: 4124 mV, steady within ±1 mV over 4 minutes** (full cells; the vendor's table gives 100 %). This is
+  plausible for a full Li-ion cell, so the 1/4 scale is plausible too (not checked with a voltmeter).
+- The keyboard has two 4000 mAh packs (left and right, user), most likely in parallel (8000 mAh), so one cell voltage.
+- **Charger pins, supported by observation:** pin 2 high = USB power (1 with the cable, 0 without); pin 25 low = charge
+  full (0 with USB and full cells, 1 on battery thanks to the pull-up, 1 while charging after the replug).
+
+### Percentage (`0x13024584(n)`)
+
+The ring of results (`0x200103E8`, n = 10 or 15) is averaged without one minimum and one maximum (sum / (n − 2)). The
+table works on that mean v (mV); in the source it was probably v + 65 against thresholds 65 mV higher (the code adds 65
+and compares with 3999). Lower ends of the bands:
+
+| % | 100 | 99 | 98 | 97 | 94–96 | 89–93 | 75–88 | 66–74 | 62–65 | 58–61 | 55–57 | 52–54 | 49–51 | 45–48 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| v ≥ (mV) | 3934 | 3909 | 3887 | 3865 | 3845 | 3826 | 3805 | 3785 | 3766 | 3745 | 3726 | 3706 | 3685 | 3665 |
+
+| % | 36–44 | 30–35 | 26–29 | 23–25 | 19–22 | 17–18 | 15–16 | 13–14 | 10–12 | 8–9 | 6–7 | 4–5 | 3 | 2 | 1 | 0 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| v ≥ (mV) | 3645 | 3625 | 3605 | 3585 | 3565 | 3546 | 3526 | 3505 | 3485 | 3465 | 3446 | 3341 | 3275 | 3195 | 3115 | – |
+
+Within each band from 4 % to 96 % the value rises linearly with a band-specific slope and stays below the next band.
+There is no other calibration: the eFuse trim only enters through Vref.
+
+### When the vendor samples (main loop `0x1302D48C`–`0x1302DCC0`)
+
+Times come from `0x13010C8A` = the 1 MHz timer (`0x30006EF4`) / 1000, i.e. milliseconds. The battery code is skipped while
+`0x1302546A` returns 3 (flags `0x2000E55C`–`0x2000E55E`, set around the settings flash writes; meaning a hypothesis).
+
+- **After start-up** (flag `0x20010406`, set in main init at `0x1302C960`): on battery (pin 2 low) one sample per pass
+  once more than 8 ms have passed, 10 samples, then a percentage (n = 10). A change of 14 points or less keeps the stored
+  percentage. Then normal mode. With USB power (pin 2 high) it goes to normal mode without sampling.
+- **Normal mode**: every ≥ 49 ms it reads pin 2 and pin 25 (charge state `0x200103E7`: 0 battery, 1 charging, 2 full =
+  pin 25 low and the percentage already 100). In state 2 the percentage is set to 100 and nothing is sampled. Otherwise
+  every 4th tick (about 200 ms) one sample, and after 15 samples (about 3 s) a percentage (n = 15), on battery and while
+  charging.
+- **Smoothing**: on battery the shown percentage only falls, by 1 after 10 rounds (about 30 s) below it; while charging it
+  only rises the same way. On battery, a result ≤ 1 % (or a shown value ≤ 1) for 5 rounds sets one low-battery flag, ≤ 3 %
+  (or shown ≤ 4) for 5 rounds another (`0x200103E0`–`0x200103E3`). A changed percentage goes to `0x2000E12C`, to
+  `0x13025484(11, 1)` (sets the save request `0x2001096C` of settings record 11, sector `0xFB000`, see
+  [flash-map.md](flash-map.md)) and to `0x1301DD9C` (display, hypothesis).
+- **Sleep**: both "enter sleep" and "enter deepsleep" (`0x1301DB1A`, `0x1301DC48`) call the shutdown `0x13028E48`: pin 25
+  to mode 0, interrupt 52 off, the `0xB5000038`–`0x44` bits back, SAR `+0x08` = 0, `+0x0C` = `0x08000000`, `+0x28`,
+  `+0xB8`, `+0x10` = 0, `+0x14` = all ones, FIFO `+0x04`/`+0x0C` = 0, SAR `+0x14C` = 0 then 1, clock ID `0x19` off, and
+  all flags cleared. The next call after wake-up initialises and calibrates again.
+
+### Read recipe for our firmware (derived, not yet tried)
+
+1. Once: clock ID `0x19` from the crystal, ÷2, on; steps 2–8 of the init; Vref = 1800 + eFuse trim; then either the
+   self-calibration, or `+0x0C` = `0x08000000` (gain 1.0, correction off, as the shutdown writes) and raw codes.
+2. Per reading: SAR `+0x26C` = `+0x270` = 1; FIFO `+0x04` bits 1:0 = 0; SAR `+0xB4` = 3; `+0x70` = 0; `+0x30` = `0x10F8`,
+   `+0x34`–`+0x4C` = 0; `+0x50` = `0x00040190`, `+0x54`–`+0x6C` = `0x00040004`; `+0x14` = `0x15`; `+0xB8` = 1.
+3. Drain FIFO `+0x18` while `+0x14` bit 8 is clear, until SAR `+0x14` bit 0 is set and the FIFO is empty (with a
+   timeout); SAR `+0x14` = 5.
+4. mV = (s1 + s2)·Vref >> 11 from the 2nd and 3rd 12-bit samples.
 
 ## Radio (static analysis, 2026-11-14)
 
@@ -893,8 +1184,10 @@ Control and pairing packets carry a 32-bit little-endian opcode in bytes 1–4.
   `0x1300E36A`): pin 13 while its radio interrupt runs, pin 8 while transmitting, pin 12 while receiving. They look like
   timing probes for a logic analyser, not an RF switch: receiving works without them (probe 0.3/0.4).
 - **The timer** (confirmed: code): `0xA0200090` counts, `0xA02000A8` is the compare value (`0xFFFFFFFF` = off),
-  `0xA0200094` holds the time of the last compare and `0xA02000A4` the time of the last reception; status and enable
-  bit 14. **It counts microseconds** (confirmed on air, below): the connection interval is 100 ms and the first event
+  `0xA0200094` the start of the last transmission, latched by the engine (confirmed on silicon 2026-11-15: M3 0.8's
+  `radio log` reads it 4–5 µs after its own transmit start) and `0xA02000A4` the time of the last reception (latched after the preamble and address); status
+  and enable bit 14. **It counts microseconds** (confirmed on air, below): the connection interval is 100 ms and the
+  first event
   comes 65 ms after the connect response. The transport (`0x3000AB08`, keyboard; the host's is dongle `0x3000AD4E`)
   schedules the connection events on it. Its 1 ms and 20 ms schedules belong to connecting and pairing, not to data
   (confirmed: code): a connect request every 1 ms plus the 200 µs receive window (1352 µs on air) until 20 000 ticks
@@ -907,10 +1200,15 @@ Control and pairing packets carry a 32-bit little-endian opcode in bytes 1–4.
 - **Data and acknowledgements:** the device sends its queued report (or a 1-byte `0x52`, header only, when idle). The
   host answers every data packet with its own data packet (`0x12`, 1 byte when it has nothing queued). Both sides pass
   any payload after the header to the application (callback `0xF`).
-- **The PID rule (confirmed on air, 2026-11-14 13:47):** the device accepts an answer whose PID equals the PID it sent
-  (`0x30009D28`) and then counts its PID up (0–3). Answering with the received PID worked for 202 packets. The
-  dongle's code (dongle `0x3000A33C`–`0x3000A3C8`) reads as if it answered with the previous packet's PID; either that
-  reading is wrong or the engine replaces the PID. `--srf-host` and `radio host` answer with the received PID.
+- **The PID rule (confirmed on air, 2026-11-14 13:47; corrected 2026-11-15):** the device accepts an answer whose PID
+  equals the PID it sent (`0x30009D28`) and then counts its PID up (0–3). The real dongle answers with the PID it
+  stored last: it transmits its answer (dongle `0x3000A33C`–`0x3000A344`, PID = state bits 17:16) before it stores
+  the received PID (`0x3000A3A8`–`0x3000A3C8`). So the answer to a packet new to it carries the *previous* PID, and a
+  retransmission is answered with its own (confirmed on the keyboard 2026-11-15 with M3 0.9: every first answer had
+  received − sent = +3, and the retransmission after it was always answered with the PID sent). Strict equality, as
+  in fw 1.13's check, therefore costs a second transmission per packet; M3 0.9 since `2d74ba4` accepts the previous
+  PID as well (`ok-previous-pid`). Whether fw 1.13 pays that second transmission on air is not checked. Our probe
+  (`radio host`) and `--srf-host` answer with the received PID, unlike the dongle.
 - **State machines** (handler tables keyboard `0x3000BB7C`, dongle `0x13013A40`, indexed by state): device 1 = paired,
   2 = not paired, 3 = pairing, 6 = connecting, 8 = connected, 9 = waiting for an answer; host 1–2 = idle, 3 = pair
   response sent, 4 = listening, 6 = connect response sent, 7 = reconnect, 8 = connected. The application callback
@@ -987,7 +1285,14 @@ because the console tool stopped reading during the silent session) shows:
   hops only on its transport's timer (`0x3000AD4E`: event `0xC` → link-layer event 8 → hop and receive), set to
   `0xA0200094` + the interval, and set again from the same register when a packet with header bit 6 (an event's first
   packet) arrives (event `0xD`). Which time `0xA0200094` holds after a reception is not known. So the dongle hears
-  reports sent between events at once.
+  reports sent between events at once. **Our first transmission after its event time was never answered** (observed
+  2026-11-15 with M3 0.8, 126 events, times from the dongle's event time ≈ our anchor + the answer's +79..82 µs +
+  100 000): first tries 96–435 µs after it all failed; second tries 216–556 µs after it were answered in 68 events
+  and failed in 58 (mostly on channels 44 and 68); every try later than 556 µs (51 third tries, 591–835 µs) was
+  answered. Not a fixed hop time (hypothesis): first tries failed even at 380–435 µs, when second tries at about
+  220 µs were answered elsewhere. First tries before about 104 µs ended at the end of our 200 µs window, later ones
+  about 118 µs after they started, which fits a reception that we rejected. M3 0.9 counts why each try fails (`radio`,
+  `radio log`); analysis-log.md.
 - **Probe 0.6 listened only 1 ms after an event's packet** and then waited on the next event's channel, so a report
   sent between events was retried in vain until the next event and went out there: 100 ms steps. Since the hop
   sequence often repeats a channel (16, 44, 16, …), some reports got through early by chance. Probe 0.7 stays on the
@@ -1106,6 +1411,123 @@ emulator refuses the 160 MHz switch.
   - there are no media keys over the radio and no pairing (the vendor's KV record is needed);
   - the build's test forces GINTSTS to 0, so USB activity is not exercised together with the radio.
 
+**Event timing, re-anchoring and the PID rule (static, 2026-11-14 evening; M3 0.8).** From `work/out/kbd113_sram.asm`
+and `work/out/dongle0102_sram.asm` (objdump of the SRAM code) and the probe 0.6/0.7 on-air logs.
+
+*Keyboard fw 1.13, transport `0x3000AB08`* (confirmed: code). Accessors: `0x3000A6BC` reads `0xA0200094`, `0x3000A6D0`
+`0xA02000A4`, `0x3000A6E4` the counter `0xA0200090`, `0x3000A6DA` the compare `0xA02000A8`; `0x3000A70C` writes the
+compare. Interval at -80(s0) (100 000), first-event delay at -84(s0) (65 000), failure limit in bits 27:20 of -72(s0) (16).
+- event 7, connect response (`0x3000ABE8`): compare = `0xA02000A4` + 65 000;
+- events 6 (first event, also sets the connection address) and 12 (timer, `0x3000AB56`, `0x3000AB62`): link-layer
+  event 8 (hop and transmit) runs **first**, then compare = `0x94` + interval;
+- event 13, answered (`0x3000ACF6`): failures = 0, compare = `0x94` + interval (`0x3000AD0C`), then link-layer event 5;
+- event 14, failed (`0x3000ABB8`): failures + 1; within the limit compare = `0x94` + interval and event 5, beyond it
+  event 4 (link lost).
+
+So fw 1.13 reads `0x94` only after its own transmit start and after the answer or the final failure.
+
+*Keyboard link layer* (confirmed: code; state table `0x3000BB7C`, state 8 = `0x3000A390`, 9 = `0x30009E6A`). A flags
+word at +8 holds the PID (bits 17:16), "in flight is the queue's head" (18), "packet in flight" (21), "in flight has
+header bit 6" (22), tries (byte 9).
+- state 8 event 8 (`0x3000A40C`): hop (`0x30009A66`, `0x3000A644`, `0x300099DC`), clear the tries, state 9, send with
+  `0x30009DB2(…, 2)`;
+- `0x30009DB2`/`0x3000AF4E`: with bit 21 set the buffer is resent **unchanged** (flag `0x10` skips the header
+  rewrite) under the same PID, the queue's head if bit 18, else the keep-alive buffer `0x2000D5A0`; otherwise fresh
+  content: the queue's head or the keep-alive, with header bit 6 at an event (so a fresh report at an event is `52 0B`);
+- state 9 event 7: PID check `0x30009D28`; accepted → `0x30009D6A` pops the queue if bit 18, PID + 1, clears bits
+  8–15, 18, 21, 22 (mask `0xFF9800FF`), then event 13; else after the 21st transmission (`0x30009F42`, tries > 19) the
+  event fails (`0x3000A006`, mask `0xFF7F00FF`: the in-flight bits stay) → event 14; otherwise resend;
+- between events (state 8, `0x3000A492`/`0x3000A50C`): an accepted packet with bit 22 raises event 13 too
+  (`0x3000A584`), i.e. re-anchors;
+- connect (`0x3000A0A8`) and link loss (`0x3000A5B2`): mask `0xFF1000FF`, i.e. PID 0, nothing in flight; the queue stays;
+- per-channel counters: answered + 1 at `0x3000A562`, failed + 1 at `0x3000A4C4`.
+
+*Dongle `0x0102`, transport `0x3000AD4E`* (confirmed: code). Accessors `0x3000A726` (`0x94`), `0x3000A73A` (`0xA4`),
+`0x3000A74E` (`0x90`), `0x3000A766` (compare).
+- event 12, timer (`0x3000ADF6`): failures + 1, link-layer event 8 first, then compare = **now** (`0x90`) + interval;
+  link lost when failures exceed the limit (`bgeu` at `0x3000AE0E`);
+- event 13 (`0x3000ADAA`): failures = 0, compare = `0x94` + interval;
+- events 7/8: `0x94` + the first-event delay.
+
+*Dongle state 8* (`0x3000A24E`, table `0x13013A40`): event 8 (`0x3000A2B2`) idles the engine (`0x3000A8D8`), hops
+(`0x30009D98`, `0x3000A6A6`, `0x30009D0E`) and starts receiving (`0x3000A88A`). So its receive window opens at its own
+event time, with **no early side**. It keeps receiving on that channel until its **next** event, whether or not it
+heard the event: a timed-out or bad reception (`0x3000A2CC`) and the end of each answer (event 6, `0x3000A2D8`) restart
+reception there (timeout `0xFFFF`). A data packet is answered first (`0x3000AF2A`, called at `0x3000A344`); only then,
+if its header has bit 6, event 13 follows (`0x3000A3DA`–`0x3000A3F2`). So the dongle re-anchors on every event packet
+it answers, reading `0x94` after its own transmit start. The failure counter counts timer events without a bit-6 packet.
+
+*Dongle duplicate check* (`0x3000A35E`–`0x3000A374`, confirmed: code): the payload goes to the application only if
+both the PID and the CRC differ from the stored ones; the packet is answered in any case. PID and CRC are stored for
+every packet (`0x3000A3A8`–`0x3000A3C8`). No reset of the stored PID was found in the SRAM code, so it probably
+survives a reconnect (inference). New content under a PID the dongle already accepted is therefore lost.
+
+*A newer SDK's host transport in the keyboard image* (`0x3000AD30`, unused by the keyboard): event 13 sets
+compare = `0xA4` − `gp[1120]` + interval, where `gp[1120]` (written at `0x13031B5A`) is the air time of the preamble and
+address bytes at the bit rate plus `(0xA0200068 >> 24) + 1 + 4` µs; event 12 = the current compare + interval. So
+`0xA4` latches after the preamble and address, and a host re-times its events from the start of the device's packet.
+
+*On air* (probe 0.6/0.7 logs, the probe's `0xA4` times): fw 1.13's event packets came 100 054–100 064 µs or
+100 308–100 323 µs apart, plus steps of about 258 µs (its retry period), never shorter. A strict grid would need
+intervals below 100 000 to compensate. In three events the event packet was resent and the resend answered (161, 514
+and 1134 µs after the first). The next event came 100 058–100 314 µs after that **answered resend**, not after the
+first try. So fw 1.13 anchors on its answered transmission, and `0x94` latches the start of the last transmission
+(inference from code and timing; M3 0.8's `radio log` shows it on silicon). Unexplained: in probe 0.7 the first event
+packet came at 65 026 µs, about 200 µs earlier than `0xA4` + 65 000 predicts.
+
+**M3 0.8 and 0.9 follow these rules** (`firmware/src/srf.rs`): next event = start of the event's last transmission +
+100 000 + the event delay (0.8: 150 µs; 0.9: `EVENT_DELAY_US` = 850 µs by default, set with `radio delay`; fw 1.13's
+packets left 55–64 µs after its compare, and the dongle hops only after its answer to our packet). It uses its own
+transmit-start time, not `0x94`, which it only logs. The same packet stays in flight under the same PID until answered,
+at events and between events. After each connect the PID is 0 and the first packet is a keep-alive. An event packet
+answered between events re-anchors. 21 transmissions per event.
+
+**Reports over the link and how the dongle forwards them (static, 2026-11-15).** From the machine code of both sides
+(`work/out/kbd113_sram.asm`, `work/out/dongle0102_flash.asm`) and the dongle image's report descriptor.
+- *Keyboard fw 1.13* (confirmed: code). Its report state at `0x2001B3C0` holds the boot report (+0..7), dirty flags
+  (+8: bit 0 boot, 1 NKRO, 2 system, 3 consumer, 4 mouse), the NKRO report (+10 modifiers, +11.. bitmap, byte =
+  usage >> 3), the system usage (+41, little-endian), the consumer usage (+43, little-endian) and the mouse report
+  (+45..49: buttons, X, Y, wheel, pan). Key entries of type `0x20` set the system usage (`0x1301CAB4`, called at
+  `0x3000858C`) and of type `0x30` the consumer usage (`0x1301CAF4`, `0x30008514`), from the entry's bytes +58/+59 (low,
+  high). A key goes into the boot report's six slots; only when they are full and NKRO is on (`0x2000C1EA`) into the
+  bitmap (`0x30007618`). The flush `0x30007EB8`, called only from the key-event paths, sends each dirty part through
+  `0x30007CB6(type, data, length)`. That function switches on the work mode `0x2000E52C`. In USB mode it sends report
+  ID 6 NKRO (31 bytes), 2 mouse (5), 4 consumer (2) and 3 system (2), and the boot report on its own interface. In
+  2.4 GHz mode, when not connected, it starts connecting (`0x13031406`) and keeps the report dirty. Otherwise it
+  passes `srf_send_data` (`0x30009CC4`) the type byte and the payload (`0x30007D74`–`0x30007DEE`).
+- **The payloads after the header `12`:**
+
+  | Byte 1 | Bytes | Content | Dongle (`0x1300BEDC`) forwards to |
+  |---|---|---|---|
+  | `0B` | 9 | boot keyboard report (8 bytes) | interface 0 (`0x30009292`) |
+  | `0C` | 17 | NKRO: modifiers + bitmap bytes for usages `0x00`–`0x77` (16 of the 31 bytes) | interface 2, ID 6, 31 bytes, the rest zero |
+  | `0D` | 6 | mouse: buttons, X, Y, wheel, pan | interface 2, ID 2 |
+  | `0E` | 3 | **consumer usage**, 16-bit little-endian, 0 = released | interface 2, **ID 4** |
+  | `0F` | 3 | system-control usage, 16-bit little-endian | interface 2, ID 3 |
+  | `AA` | 32 | vendor (web-driver replies, from the raw path `0x3000756E`) | interface 1 (`0x1300BDD8`; inference) |
+  | `A7` | 2 | sent about every 900 ms while connected and `0x2001B3A2` is set (`0x1302D2C0`) | dropped |
+
+  The dongle dispatches on byte 1 (jump table `0x13013244` for `0C`–`0F`); `0x300091D2(report ID, data, length)` puts a
+  message for interface 2's IN endpoint together; other types are logged as errors (confirmed: code).
+- **The dongle's interface-2 report descriptor** (image `0x0102` file offset `0x113E0`, 211 bytes; confirmed): ID 2
+  mouse, ID 3 system control (usages `0x01`–`0xB7`), ID 4 consumer control (16-bit array, usages `0x001`–`0x2A0`,
+  logical minimum 1), ID 6 NKRO (modifiers + 240-bit bitmap for usages `0x00`–`0xEF`, LED output), ID `0x3F` vendor
+  (63 bytes). So every consumer usage of the default Fn layer (`0x070`, `0x06F`, `0x223`, `0x18A`, `0x192`, `0x183`,
+  `0x0B6`, `0x0CD`, `0x0B5`, `0x0E2`, `0x0EA`, `0x0E9`) reaches the host through the dongle, and NKRO keys above
+  `0x77` do not.
+- Not checked dynamically: fw 1.13 in the emulator, with its report state poked after the connection, sent nothing,
+  because nothing called the flush (the emulator does not drive the key matrix).
+- **Disconnect** (confirmed: code of both sides). fw 1.13 leaves 2.4 GHz mode through `0x1301B4DE` → `0x13031532`, which
+  queues type `0x10` with the opcode word 2 like a report (`0x3000AEAA`; `0x3000AF4E` adds header bit 6 at an
+  event). So the packet is `10 02 00 00 00`. The dongle, connected, sends a type-`0x10` packet to `0x3000A402`. For
+  opcode 2 it calls `0x13011962`, which answers `10 03 00 00 00` (5 bytes). Then it raises transport event 9
+  (`0x3000A496`), whose effect was not followed. Control packets skip its PID/CRC duplicate check (the type branch at
+  `0x3000A30A` comes first).
+
+**M3 0.9 sends** `12 0B` + the boot report and `12 0E` + the consumer usage (`srf::Report`). When it leaves the radio
+(Fn+5, `radio off`) it sends releases of both, then the disconnect request, and accepts the disconnect response
+without checking its PID ([firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-08-09)).
+
 **Probe 0.3 on the dongle (2026-11-14 12:37, approved; RAM only, no flash write).** Entered through
 `sudo tools/vendor-loader.py --dongle`, run with `tools/xloader.py run work/fwbuild/ctrl87-probe.bin` (SHA-256
 `357b7021…6b85`), then `tools/c87-console.py --serial probe efuse "radio regs" "radio cal" "radio regs" "radio off"`;
@@ -1153,10 +1575,39 @@ The card in the box (Korean text) lists:
 | Fn + (key drawn with a red mark) | 키 입력 맵핑 기능 ON / OFF | "Key input mapping ON/OFF". Exact key and function unclear from the drawing. |
 
 **Work-mode keys of vendor fw 1.13** (not on the card; used 2026-11-14): **Fn+4 = 2.4 GHz mode** (with the dongle),
-**Fn+5 = wired mode "with factory settings"** (the user's description). The mode is stored (`0x2000E52C`, see
+**Fn+5 = wired mode "with factory settings"** (the user's description; the code shows only the mode change). The mode
+is stored (`0x2000E52C`, see
 [SmartRF on the dongle](#smartrf-on-the-dongle-bring-up-phy-and-addressing-fw-0x0102-2026-11-14)). **In 2.4 GHz mode fw 1.13 does
 not enumerate on USB at all** (confirmed 2026-11-14 15:2x: no `36b0:2009` with the cable in, so
 `tools/vendor-loader.py` finds no hidraw node); switch to wired mode first.
+
+**How fw 1.13 selects and switches the work mode** (static, 2026-11-15; confirmed: code unless marked):
+- **At power-up** (`0x1302C642`) it reads the KV record `Switch_Mode`, 3 bytes, into `0x2000E52C`–`E`: the mode (0 USB,
+  1 2.4 GHz, 2 BLE), the BLE channel, and the previous mode. Values above 2 become 0. When the record is missing it
+  writes zeros. Esc held: USB, without storing it ("ESC Switch_Mode USB"). Mode 1 starts SmartRF (`0x1301B3CC`:
+  connect if paired, else "2.4G No pair" and `0x1303148E`, probably pairing). Mode 0 starts USB (`0x1301B504`). The
+  USB stack starts only there and in the wake-up path `0x1301DCBE` for mode 0, hence no enumeration in 2.4 GHz mode.
+- **The keys:** the Fn layer's 1–5 hold vendor functions `0x34`–`0x38`. Their handler `0x13020B40` (switch on
+  function − 9) calls `0x13025484(0x0D…0x11)`, which sets request bytes `0x20010974`–`0x20010978`. Functions
+  `0x34`–`0x37` also keep a held flag (`0x2001B472`–`75`; probably for a long press, e.g. pairing, not followed).
+- **The main loop** (`0x1302D524`–`0x1302D57A`) turns the requests into `User_Switch_Mode_Change` (`0x13029DFC`): Fn+1/2/3
+  = (BLE, channel 1/2/3), **Fn+4 = (2.4 GHz, keep the channel)**, **Fn+5 = (USB, keep the channel)**. These are its
+  only callers. The same mode again only logs "Repet". Otherwise it shuts down the old transport (2.4 GHz:
+  `0x1301B4DE`, the disconnect request above), stores `Switch_Mode` (`0x13011FD8`, the KV set) and calls `0x1301AC4C`.
+  That function disables interrupts, runs shutdown hooks, writes 2 to `*0x2000DDBC` and spins, as after the OTA's KV
+  erase. So a mode change is stored and the chip restarts (the restart is a strong inference).
+- **USB plug and unplug do not change the mode.** The sleep and wake-up paths (`0x1301DB16`, `0x1301DB86`) only stop
+  and restart the current mode's transport. The main loop reads pin 2 and pin 25 (`0x1302D4BE`–`0x1302D4CE`) only for
+  the charge state `0x200103E7`: 0 = on battery (pin 2 low), 1 = charging, 2 = full (pin 25 low); the battery
+  percentage is `0x2000E12C` (from the SAR ADC, see [Battery voltage ADC](#battery-voltage-adc-fw-113-static-2026-11-15)).
+  So pin 2 is very likely "USB/charger power present" (inference; not measured).
+- **The stored value:** `Switch_Mode` = `00 00 01` (USB, previous 2.4 GHz) in the dumps of 2026-11-13 and 2026-11-14
+  13:12. After that the user pressed Fn+4, then Fn+5, under 1.13, so it is most likely still USB (inference; no later
+  dump).
+
+**M3 0.9** does not write the flash, so it stores no mode. It starts with the radio as its key output when the
+pairing record is there, and Fn+4 / Fn+5 switch the output until the next reset, without a restart
+([firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-08-09)).
 
 The power switch (slide type) is under the magnetic cover next to the display. **With the switch on, the battery keeps
 the SoC running when USB is unplugged** (confirmed 2026-11-14 08:33 under M4 0.4: a replug did not restart the chip).

@@ -63,7 +63,7 @@ The driver (`firmware/src/flash.rs`) limits the risk:
 
 ### The radio in our keyboard firmware (M3 0.7, offline so far)
 
-M3 0.7's `radio on` ([firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-07)) transmits with
+M3 0.7's `radio on` ([firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-08-09)) transmits with
 the vendor keyboard's own settings: +9 dBm per its table, with `0xB0700028` written as the vendor writes it (checked
 write for write in the emulator, `tools/compare-radio.py keyboard`). It sends only connect requests and data packets to
 the paired dongle. It only reads the vendor's KV store (the pairing record at `0xEE000`+); there is no flash write in

@@ -16,7 +16,7 @@
 //! again once the reception has finished, before anyone reads the buffer. On the dongle under the ROM loader the cache
 //! is off and these are no-ops.
 
-use crate::soc::{modify, read, write};
+use crate::soc::{self, modify, read, write};
 
 const CLK_RADIO: usize = 0xB060_00C0;
 const CLK_RADIO_EN: usize = 0xB060_0104;
@@ -223,9 +223,6 @@ const KBD_TX_POWER: [(i8, u8, u8); 24] = [
     (4, 5, 15), (5, 7, 15), (6, 9, 15), (7, 11, 15), (8, 15, 15), (9, 19, 15),
 ];
 
-/// The data cache's line size (bytes), as `flash.rs` uses it.
-const CACHE_LINE: usize = 32;
-
 /// A reception buffer for the engine's DMA (at most 255 bytes are written): whole cache lines, so the cache
 /// maintenance around a reception cannot touch anything else.
 #[repr(C, align(32))]
@@ -248,37 +245,6 @@ impl core::ops::Deref for RxBuf {
 impl core::ops::DerefMut for RxBuf {
     fn deref_mut(&mut self) -> &mut [u8; 256] {
         &mut self.0
-    }
-}
-
-#[derive(Clone, Copy)]
-enum CacheOp {
-    /// `th.dcache.cpa`: write a dirty line back, keep it.
-    Clean,
-    /// `th.dcache.ipa`: drop the line without writing it back.
-    Invalidate,
-    /// `th.dcache.cipa`: write a dirty line back and drop it.
-    CleanInvalidate,
-}
-
-/// A T-Head data-cache operation by physical address on every line of `[addr, addr + len)`, between fences (the
-/// encoding `flash.rs` uses for `ipa`; the `rs2` field selects the operation). No MMU: the address the CPU uses is the
-/// physical one.
-fn dcache(op: CacheOp, addr: usize, len: usize) {
-    let start = addr & !(CACHE_LINE - 1);
-    let end = addr + len;
-    // SAFETY: cache maintenance by address has no effect on memory safety: `Clean` only writes back what the CPU
-    // wrote, and `Invalidate` is only used on an `RxBuf`, whose lines hold nothing but the buffer.
-    unsafe {
-        core::arch::asm!("fence");
-        for line in (start..end).step_by(CACHE_LINE) {
-            match op {
-                CacheOp::Clean => core::arch::asm!(".insn r 0x0b, 0, 1, x0, {0}, x9", in(reg) line),
-                CacheOp::Invalidate => core::arch::asm!(".insn r 0x0b, 0, 1, x0, {0}, x10", in(reg) line),
-                CacheOp::CleanInvalidate => core::arch::asm!(".insn r 0x0b, 0, 1, x0, {0}, x11", in(reg) line),
-            }
-        }
-        core::arch::asm!("fence");
     }
 }
 
@@ -333,6 +299,13 @@ impl RxInfo {
 /// The engine's timer (`0xA0200090`), in µs (docs/hardware.md, "SmartRF link layer").
 pub fn timer() -> u32 {
     read(SRF + 0x90)
+}
+
+/// `0xA0200094`, a time the engine latches. Both vendor link layers read it only after their own transmit start
+/// (keyboard `0x3000A6BC`, dongle `0x3000A726`) and schedule the next connection event at it plus the interval; by the
+/// on-air timing (docs/hardware.md, "SmartRF link layer") it holds the start of the last transmission (inference).
+pub fn timer_latch() -> u32 {
+    read(SRF + 0x94)
 }
 
 /// Start the engine's timer as the vendor's link-layer init does (`0x13031988` with `0x13032824(2)`), with the compare
@@ -702,7 +675,7 @@ impl Radio {
         modify(SRF + 0x18C, |v| v & 0xFFFF_8000 | flag as u32 | (pid as u32 & 3) << 1);
         write(CLK_RADIO_EN, 1);
         write(CLK_RADIO, self.saved_clock);
-        dcache(CacheOp::Clean, data.as_ptr() as usize, data.len());
+        soc::dcache_clean(data.as_ptr() as usize, data.len());
         write(SRF_DMA + 0x18, data.as_ptr() as u32 & 0x0FFF_FFFF);
         write(SRF_DMA + 0x1C, data.len() as u32 & 0xFF);
         write(SRF_DMA + 0x08, 0);
@@ -726,7 +699,7 @@ impl Radio {
     /// Start one reception into `buf` (at most 255 bytes), as `0x3000A88A`: the radio clock back to its value after the
     /// set-up, then the engine and its DMA. The buffer's cache lines are cleaned and invalidated first.
     pub fn rx_start(&self, buf: &mut RxBuf) {
-        dcache(CacheOp::CleanInvalidate, buf.0.as_ptr() as usize, buf.0.len());
+        soc::dcache_clean_invalidate(buf.0.as_ptr() as usize, buf.0.len());
         write(CLK_RADIO_EN, 1);
         write(CLK_RADIO, self.saved_clock);
         write(SRF + 0x04, 1);
@@ -754,7 +727,8 @@ impl Radio {
             time: read(SRF + 0xA4),
         };
         write(SRF_DMA + 0x04, 0);
-        dcache(CacheOp::Invalidate, buf.0.as_ptr() as usize, buf.0.len());
+        // SAFETY: the lines of an `RxBuf` hold nothing but the buffer, and the CPU has not written it since `rx_start`.
+        unsafe { soc::dcache_invalidate(buf.0.as_ptr() as usize, buf.0.len()) };
         Some(info)
     }
 

@@ -16,6 +16,9 @@ change the flash image and the XIP window. `th.dcache.ipa`, which Unicorn does n
 --poke ADDR=VALUE writes a byte once the firmware has settled, waits until the firmware changes it (a request it
 has served), and repeats that --pokes times (M4 0.2/0.3 used it for keymap-store requests).
 --log prints the text in the console's log ring at the end.
+The SAR ADC (0xB0300000) and its result FIFO (0xA8000000) are modelled as far as src/battery.rs uses them (class
+Sar): --sar-battery CODE is the battery input's raw code, --sar-cal A,B the calibration input's codes with the first and
+the second reference switched on.
 --ram ADDR runs a raw RAM image (the probe, tools/xloader.py run) instead: it is stored at ADDR (the SRAM data view)
 and entered at ADDR - 0x10000000, like the loader's stage 1 does; the boot-mode register reads 3, as after the
 vendor's 0xF0. --allow-writes START-END,... fails the run if the firmware writes any peripheral register outside
@@ -39,6 +42,7 @@ PERIPH = [(0xA0000000, 0x01000000), (0xB0000000, 0x06000000), (0xE0000000, 0x010
 SSI, SSI_SIZE = 0xA1000000, 0x2000
 XIP, FLASH_SIZE = 0x13000000, 0x100000
 OTG = 0xB2000000
+SAR, SAR_FIFO = 0xB0300000, 0xA8000000
 GRSTCTL, GINTSTS, GHWCFG1, GHWCFG2, GHWCFG3, GHWCFG4 = (OTG + 0x10, OTG + 0x14, OTG + 0x44, OTG + 0x48, OTG + 0x4C,
                                                     OTG + 0x50)
 
@@ -64,6 +68,10 @@ def main():
     ap.add_argument("--ram", type=lambda v: int(v, 0), help="run a raw RAM image stored at this address")
     ap.add_argument("--allow-writes", type=parse_ranges,
                     help="START-END,...: fail on peripheral writes outside these ranges (hex, END exclusive)")
+    ap.add_argument("--sar-battery", type=lambda v: int(v, 0), default=2230,
+                    help="raw code of the SAR ADC's battery input (default 2230)")
+    ap.add_argument("--sar-cal", type=lambda v: [int(x, 0) for x in v.split(",")], default=[3900, 200],
+                    help="A,B: raw codes of the calibration input with reference 1 or 2 switched on (default 3900,200)")
     args = ap.parse_args()
 
     img = open(args.image, "rb").read()
@@ -81,6 +89,7 @@ def main():
     for base, size in PERIPH:
         uc.mem_map(base, size)
     uc.mem_map(SSI, SSI_SIZE)
+    uc.mem_map(SAR_FIFO, 0x1000)
     flash = bytearray(open(args.flash, "rb").read() if args.flash else b"\xff" * FLASH_SIZE)
     assert len(flash) == FLASH_SIZE, "the flash image must be 1 MiB"
     code = bytearray(img)
@@ -98,6 +107,7 @@ def main():
     uc.mem_write(XIP, bytes(flash))
     uc.mem_write(load, bytes(code))
     spi = SpiFlash(uc, flash)
+    sar = Sar(uc, args.sar_battery, *args.sar_cal)
     # GPIO inputs: every line idles high (pulled up), so the matrix sees no key.
     uc.mem_write(0xB0200020, struct.pack("<I", 0xFFFFFFFF))
     uc.mem_write(0xB0201020, struct.pack("<I", 0xFFFFFFFF))
@@ -120,11 +130,15 @@ def main():
         if SSI <= addr < SSI + SSI_SIZE:
             spi.write(addr - SSI, value)
         else:
+            if addr == SAR + 0xB8 and value == 1:
+                sar.start()
             writes.append((pc, addr, value))
 
     def on_read(uc, access, addr, size, value, _):
         if SSI <= addr < SSI + SSI_SIZE:
             spi.read(addr - SSI)
+        elif addr in (SAR + 0x14, SAR_FIFO + 0x14, SAR_FIFO + 0x18):
+            sar.read(addr)
         elif addr == GRSTCTL:  # AHB idle; reset and FIFO flushes complete at once
             v = struct.unpack("<I", uc.mem_read(GRSTCTL, 4))[0]
             uc.mem_write(GRSTCTL, struct.pack("<I", (v & ~0x31) | 0x80000000 | (0x20000000 if v & 1 else 0)))
@@ -191,6 +205,7 @@ def main():
         print(f"pokes {stats['pokes']}, answers {stats['answers']}")
     for line in spi.log:
         print(f"  flash: {line}")
+    print(f"sar: {sar.runs} conversion runs, {sar.conversions} conversions")
     if args.log:
         ring = bytes(uc.mem_read(0x20000000, 0x2000))
         for text in re.findall(rb"[\x20-\x7e]{8,}", ring):
@@ -298,6 +313,51 @@ class SpiFlash:
                     self.log.append(f"program #{self.programs} {addr:#07x} +{len(data)}")
         else:
             self.errors.append(f"unexpected command {bytes(cmd[:8]).hex()}")
+
+
+class Sar:
+    """The SAR ADC and its result FIFO as src/battery.rs uses them (docs/hardware.md, "Battery voltage ADC"). A start
+    (+0xB8 = 1) queues +0xB4 conversions of slot 0 (+0x30 bits 15:0) at once: input 8 (the battery) gives `battery`,
+    except the first conversion of each run, which gives 0x800 (the driver must drop it); input 6 gives `cal_a` while
+    the switch +0x240 is set, else `cal_b`. With +0x0C bit 28 set the codes are corrected as (raw + offset) * gain /
+    2048 (our inference of the hardware), so that a matching calibration leaves the battery code as it is. Each FIFO
+    word carries the input number in bits 15:12 (made up: the driver must use bits 11:0 only). The FIFO status +0x14
+    has bit 8 set while the FIFO is empty; SAR +0x14 bit 0 (done) is set once it is empty."""
+
+    def __init__(self, uc, battery, cal_a, cal_b):
+        self.uc, self.battery, self.cal_a, self.cal_b = uc, battery, cal_a, cal_b
+        self.fifo = []
+        self.runs = self.conversions = 0
+
+    def reg(self, addr):
+        return struct.unpack("<I", self.uc.mem_read(addr, 4))[0]
+
+    def start(self):
+        self.runs += 1
+        slot = self.reg(SAR + 0x30) & 0xFFFF
+        if not slot & 0x1000:
+            return
+        inp = slot & 0xF
+        cal = self.reg(SAR + 0x0C)
+        gain, offset = cal >> 16 & 0xFFF, (cal & 0x1FFF) - (0x2000 if cal & 0x1000 else 0)
+        for i in range(self.reg(SAR + 0xB4)):
+            if inp == 8:
+                raw = 0x800 if i == 0 else self.battery
+            elif inp == 6:
+                raw = self.cal_a if self.reg(SAR + 0x240) else self.cal_b
+            else:
+                raw = 0
+            if cal & 0x10000000:
+                raw = min(max((raw + offset) * gain // 2048, 0), 0xFFF)
+            self.fifo.append(inp << 12 | raw)
+            self.conversions += 1
+
+    def read(self, addr):
+        if addr == SAR_FIFO + 0x18:
+            value = self.fifo.pop(0) if self.fifo else 0
+        else:
+            value = 0 if self.fifo else (0x100 if addr == SAR_FIFO + 0x14 else 1)
+        self.uc.mem_write(addr, struct.pack("<I", value))
 
 
 if __name__ == "__main__":

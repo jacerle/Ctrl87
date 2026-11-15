@@ -14,8 +14,10 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   Esc-at-start-up loader entry and moves the log ring to `.lowram`; 0.6 adds the board-support changes of M4 0.2 (the
   `flash` command, a smaller log ring, the stack watermark) and of M4 0.3 (the XIP start-up check, the `xip` command,
   the loop rate in `info`; only its console commands and the cache probe run from flash, about 9 KB). Neither has run on the keyboard yet.
-  **0.7** (offline, checked in the emulator only) adds the 2.4 GHz link through the unmodified vendor dongle
-  (`radio on`, [below](#24-ghz-through-the-vendor-dongle-m3-07)).
+  **0.7** adds the 2.4 GHz link through the unmodified vendor dongle (on the keyboard since 2026-11-14 15:29; loses
+  sync every ~8 s); **0.8** re-anchors events and keeps one content per PID (in daily use over the dongle since
+  2026-11-15 05:57); **0.9** (offline, emulator only) adds the event delay setting, the radio as the key output at
+  start-up, Fn+4 / Fn+5 and media keys over the radio ([below](#24-ghz-through-the-vendor-dongle-m3-08-09)).
 - **M4** (`src/bin/rmk`), the same board support under [RMK](https://github.com/rmk-rs/rmk) 0.9 with Vial. **0.1 runs on
   the keyboard since 2026-11-14** (bank A): typing, the Fn layer, Vial (read and edit), remote wake-up, the Esc loader
   entry and the BIOS/UEFI set-up (boot protocol) work (see [below](#behaviour-of-m4-rmk)). **0.2 runs on the keyboard since
@@ -24,7 +26,8 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   ([code in XIP](#code-in-xip-m4-03)); typing, Vial saves and the stored keymap work, and 34 KB of stack stay unused.
   **0.4 runs on the keyboard since 2026-11-14 08:23:** it replaces our keymap store by RMK's own storage, so all Vial
   settings survive a restart (tested with a key and a tap dance) ([settings storage](#settings-storage-m4-04)), and migrates a keymap saved by 0.2/0.3.
-- Neither has lighting, display or motor; of the wireless modes only M3 0.7 has the vendor's 2.4 GHz link (no pairing).
+- Neither has lighting, display or motor; of the wireless modes only M3 (0.7–0.9) has the vendor's 2.4 GHz link (no
+  pairing).
 - **RAM probe** (`src/bin/probe`): a USB console that the mask ROM's loader runs from SRAM (`tools/xloader.py run`), so
   nothing is written to flash. It is meant for the 2.4 GHz dongle, which has no verified way back once its flash holds
   code of ours ([docs/safety.md](../docs/safety.md)). **0.1 ran on the dongle on 2026-11-14 10:43** and enumerated at
@@ -55,7 +58,8 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 | `src/flash.rs` | SPI NOR flash through the DWC_ssi controller ([docs/hardware.md](../docs/hardware.md#spi-flash-controller-dwc_ssi-2026-11-14)): reads through the cached XIP window, status/erase/program commands with the XIP set-up saved and restored, writes only inside the boot bank's last 32 KiB, every write read back. The commands run from SRAM and block while the flash is busy |
 | `src/console.rs` | Log ring buffer (3.75 KiB in `.lowram`), the console commands, the CDC-ACM console task; applications add commands through `console::App` |
 | `src/usb.rs` | Wraps `embassy-usb-synopsys-otg` 0.4.0: DWC2 core reset and PHY set-up, endpoint numbers from GHWCFG1/2 (this core has IN-only endpoints 1–6 and OUT-only 7–12), OUT endpoints re-armed with EPENA, high-speed `bInterval` encoding, full speed unless the clock switch succeeded. Back-ports two upstream fixes made after 0.4.0: queued IN transfers are stopped properly on a bus reset (and when an endpoint is disabled or stalled), and control-transfer stages end on a bus reset. Logs bus events to the console |
-| `src/bin/m3/main.rs` | M3: start-up, then the USB session: HID interfaces, console, scan and report tasks, the radio link task (`radio on`, the emulator's `SRF_SELFTEST`), remote wake-up, in a busy-polling loop without interrupts |
+| `src/bin/m3/main.rs` | M3: start-up, then the USB session: HID interfaces, console, scan and report tasks, the radio link task (`radio on`, the emulator's `SRF_SELFTEST`), remote wake-up, in a polling loop without interrupts |
+| `src/bin/m3/power.rs` | M3: the idle sleep in `wfi` between the polling loop's passes, its modes and counters (`power`) |
 | `src/bin/m3/keyboard.rs` | M3: layer choice per key at press time; the boot, NKRO and consumer reports; the NKRO/consumer report descriptor |
 | `src/bin/rmk/main.rs` | M4: the vendor keymap converted to RMK actions, the matrix scan as an RMK input device, RMK's USB transport plus our console, all in the same busy-polling loop |
 | `src/bin/rmk/store.rs` | M4: the flash partition as a `NorFlash` for RMK's storage, and the reader that migrates a keymap record of 0.2/0.3 |
@@ -70,17 +74,27 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
   - the tilt-motor and LED enables are driven low;
   - the 23 matrix lines become GPIO inputs with pull-ups; the firmware checks that the 7 rows idle high;
   - the CPU switches to 160 MHz like the vendor (core voltage first). If the switch is refused (wrong chip ID in eFuse,
-    or a clock already on the PLL), it stays at 24 MHz and USB runs at full speed.
+    or a clock already on the PLL), it stays at 24 MHz and USB runs at full speed;
+  - (0.9) the key output: the radio if the vendor firmware's pairing record is there, else USB
+    ([below](#24-ghz-through-the-vendor-dongle-m3-08-09)); the radio's start (two calibrations) runs before USB connects;
+  - (0.10) at the polling loop's first pass: the battery ADC's set-up and calibration, pins 2 and 25 as GPIO inputs,
+    and the battery history's first entry ([below](#battery-voltage-and-its-history-m3-010)).
 
-  Both results are the first console lines. If Esc is held at that point (0.5 on), the firmware reboots into the ROM USB
-  loader instead, like QMK's "bootmagic lite": a way to flash that does not need the console (tested with M4, 2026-11-14). A replug restarts the chip
-  when it runs from USB power only (see Battery below).
-- **Scan:** every millisecond, each column in turn is driven low for 15 µs and the rows are read. A press counts at the first
+  The results are the first console lines. If Esc is held right after the matrix set-up (0.5 on), before the clock
+  switch and the radio, the firmware reboots into the ROM USB loader instead, like QMK's "bootmagic lite": a way to
+  flash that does not need the console (tested with M4, 2026-11-14). A replug restarts the chip when it runs from USB
+  power only (see Battery below).
+- **Scan:** every millisecond, each column in turn is driven low for 15 µs and the rows are read. Since 0.11 (and in
+  M4 builds from then on: `src/matrix.rs` is shared), while no key is down all 16 columns are first driven low together
+  for 15 µs and the rows read once; if no row follows, no key is closed and the per-column pass is skipped (see the
+  idle sleep below). A press counts at the first
   scan that sees it; a release after 7 ms without contact (the vendor's `0x38` ticks, see
-  [docs/layout.md](../docs/layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)).
+  [docs/layout.md](../docs/layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)). Since 0.12 the console's
+  `scan hw` hands the scan to the vendor's `kscan` block instead (RAM only; [below](#hardware-key-scan-kscan-m3-012)).
 - **Keymap:** the vendor's default layers 0 and 1. Holding Fn selects layer 1; each key keeps the action it got when pressed.
   Fn+F1–F12 send consumer usages (brightness, home, mail, calculator, media player, previous/play/next, mute, volume);
-  Fn+`, . /` send PrtSc, ScrLk and Pause. Vendor functions (lighting, wireless and the like) do nothing.
+  Fn+`, . /` send PrtSc, ScrLk and Pause. Fn+4 and Fn+5 switch the key output to the radio or USB (0.9). The other
+  vendor functions (lighting, BLE and the like) do nothing.
 - **USB (`1209:0001`, "CTRL87 M3 (test)"):**
 
   | Interface | Endpoint | Contents |
@@ -91,53 +105,255 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 
   Keys go to exactly one of the two keyboard reports; the other stays empty. A bus reset returns interface 0 to the report
   protocol. The interrupt endpoints have bInterval 1: the host polls every 125 µs at high speed and every 1 ms at full speed
-  (the matrix is scanned every 1 ms either way).
+  (the matrix is scanned every 1 ms either way). Since 0.13 the report tasks rebuild a report only when the key state,
+  the key output, `hid`, `nkro` or the protocol changed; before, they walked every key on every pass of the polling
+  loop, which with USB as the key output cost about 2500 cycles per pass (19 450 instead of 28 100 passes/s, measured
+  2026-11-15 on 0.10).
 - **Full-speed hosts:** the descriptors are built before the speed is known. If high speed was offered but the host
   enumerates at full speed (a full-speed hub, dock or KVM), the firmware disconnects and reconnects with full-speed
   descriptors. That lasts until the next reset (untested: there was no USB 1.1 hub to try it with).
 - **Remote wake-up:** the configuration descriptor offers it. If the host enabled it and suspends the bus, a key press wakes
   the host (tested from S3 on Linux, 2026-11-13; the root hub's `power/wakeup` must be `enabled` too). The key reports
   written during the suspend are dropped at the host's bus reset.
-- **Battery:** the firmware does nothing about the battery and never sleeps; it busy-polls at 160 MHz. Whether the chip stays
-  powered from the battery with the cable unplugged depends on the power switch (a replug restarted it once), and whether
-  the charger needs the SoC to charge is not known.
+- **Battery:** the firmware does not control charging. Since 0.10 it measures the battery voltage like fw 1.13 and keeps
+  a history in RAM ([below](#battery-voltage-and-its-history-m3-010)). Up to the idle sleep (0.9, 2026-11-15) it busy-polled at
+  160 MHz; now, with the radio as the key output and no USB host active (cable out), the polling loop sleeps in `wfi`
+  between its passes ([idle sleep](#24-ghz-through-the-vendor-dongle-m3-08-09)), but the CPU clock stays at 160 MHz and
+  the radio on, so it still drains the battery faster than the vendor firmware (its current is not measured). Whether
+  the chip stays powered from the battery with the cable unplugged depends on the power switch (a replug restarted it
+  once), and whether the charger needs the SoC to charge is not known.
 - **Console:** output waits until DTR has been up for 100 ms, so the host tty's echo during opening does not come back as
   input. The key event log is off by default, because anyone who can open the console could read what is typed. USB bus
   events (bus reset with speed, suspend, resume, remote wake-up, stopped transfers) are always logged, with the time since
   start in milliseconds.
 
-### 2.4 GHz through the vendor dongle (M3 0.7)
+### 2.4 GHz through the vendor dongle (M3 0.8, 0.9)
 
-Offline so far: checked in the emulator against the modelled dongle (below), not yet on the keyboard. The protocol is in
-[docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14).
+0.7 ran on the keyboard (2026-11-14 15:29) and connected to the real dongle, but lost sync about every 8 s. 0.8 fixed
+both causes; on the keyboard (2026-11-15 05:57–06:03) it held the link with 0 failed events, but the first transmission
+of an event was never answered. 0.9 makes the event delay a console setting (`radio delay`, default 850 µs instead of
+150 µs), counts why transmissions go unanswered, starts the radio as the key output at start-up, switches the output
+with Fn+4 / Fn+5 and sends media keys over the radio; it is checked in the emulator only, not yet on the keyboard. The
+protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14).
 
-- **`radio on`** reads the pairing record `/srf/pair_info` from the vendor firmware's KV store (`0xEE000`–`0xF0000`, only
-  read). Without a valid record (magic, 20 bytes, correct XOR) the radio stays off with a message: pairing is not
-  implemented, so the keyboard must have been paired with the dongle under the vendor firmware. Then the keyboard's
-  radio start as fw 1.13 runs it (the early step once, the PHY start at 2 and at 4 Mbit/s on channel 24, +9 dBm; about
-  two calibrations' time, during which the polling loop stops) and connect requests on channel 4 for 20 s. After that
-  window, a key press starts a new one.
-- **Connected:** a connection event every 100 ms on the hopped channel (a 1-byte keep-alive when nothing is queued). The
-  boot report of the held keys (modifiers and up to six keys, whatever `nkro` says) is queued on every change and sent
+- **One key output at a time (0.9):** the radio or USB, never both, so the dongle and the cable can be on the same PC
+  without doubled keys.
+  - *At start-up* the radio when a valid pairing record is there (as fw 1.13 in 2.4 GHz mode), else USB. Nothing is
+    stored: the firmware never writes the flash, and the vendor's own stored mode (`Switch_Mode`, read only) is USB
+    and could only be changed by the vendor firmware, so it is not used.
+  - *Fn+4* (vendor function `0x37`) or `radio on` switches to the radio, *Fn+5* (`0x38`) or `radio off` to USB, until
+    the next reset; asking for the current output does nothing (as fw 1.13). Unlike fw 1.13, nothing restarts, and USB
+    stays enumerated for the console in both.
+  - *To the radio:* the radio starts (below) and from then on key reports go only there; the USB HID reports become
+    empty (as with `hid off`), so held keys are released on USB first.
+  - *To USB:* at once key reports go only to USB. The radio queues the releases (boot report and consumer usage),
+    sends them and then the vendor's disconnect request (`10 02 00 00 00`, answered with `10 03 00 00 00`), and goes off
+    (`radio: closed, disconnect answered; radio off`). Without an answer within 300 ms, or without a connection, it
+    goes off anyway. Fn+4 during that time restarts the radio.
+  - `radio` and `info` show the output and what set it (`output: radio (since start-up)`); every switch is logged.
+- **The radio's start** reads the pairing record `/srf/pair_info` from the vendor firmware's KV store
+  (`0xEE000`–`0xF0000`, only read). Without a valid record (magic, 20 bytes, correct XOR) the output stays USB with a
+  message: pairing is not implemented, so the keyboard must have been paired with the dongle under the vendor firmware.
+  Then the keyboard's radio start as fw 1.13 runs it (the early step once, the PHY start at 2 and at 4 Mbit/s on
+  channel 24, +9 dBm; about two calibrations' time, during which the polling loop stops) and connect requests on
+  channel 4 for 20 s. After that window, a key press starts a new one.
+- **Connected:** a connection event about every 100 ms on the hopped channel (a 1-byte keep-alive when nothing is
+  queued). As in fw 1.13, each next event is due at the start of the event's last transmission (the answered one, or
+  the last of 21 tries) plus 100 000 µs, plus the event delay (default 850 µs, `radio delay`) so that the dongle has
+  hopped and listens on the new channel; the dongle re-anchors on its answer to our event packet, so the two sides
+  follow each other. A packet stays in flight, unchanged and under the same PID, until it is answered; only then does
+  the PID advance and the next packet carry new content (the dongle drops new content under an old PID). After each
+  connect the first packet is a keep-alive. The boot report of the held keys (modifiers and up to six keys, whatever
+  `nkro` says; `12 0B` + 8 bytes) and, since 0.9, the consumer usage of the held media key (`12 0E` + the usage,
+  little-endian, 0 when released; the dongle sends it as its consumer report ID 4) are queued on every change and sent
   at once, between events, on the last event's channel, where the dongle listens; up to 8 reports wait, and when full
-  the newest is replaced by the latest state. 16 failed events in a row lose the link; the keyboard then connects again.
-- **Not over the radio:** media keys (consumer usages), the host's LED state (an answer's data is only recorded), and any
-  power saving: the CPU busy-polls and the radio stays on.
-- **While the radio is on** the USB HID reports stay empty (as with `hid off`) and a key press does not wake a suspended
-  USB host; the USB console and `loader` stay. `radio off` stops the engine and the radio clock.
+  the newest of the same kind is replaced by the latest state. 16 failed events in a row lose the link; the keyboard
+  then connects again.
+- **Not over the radio:** more than six keys (the boot report then reports `ErrorRollOver`; fw 1.13 sends the rest as
+  an NKRO bitmap, type `0C`), system control, the host's LED state (an answer's data is only recorded), and the
+  vendor's deeper power saving (a lower clock, its sleep timer, stopping the link after an idle time): only the idle
+  sleep below, with the CPU at 160 MHz and the radio on.
+- **While the radio is the output** the USB HID reports stay empty and a key press does not wake a suspended USB host;
+  the USB console and `loader` stay. Plugging or unplugging the cable changes nothing (neither does it in fw 1.13).
+- **Idle sleep (`power`, 0.9, 2026-11-15, `src/bin/m3/power.rs`):** at the end of each pass the polling loop may sleep
+  in `wfi` until the next matrix scan (at most 1 ms ahead) or the radio's next deadline, whichever comes first
+  (`srf::Device::next_deadline`: 300 µs before the next connect request; 300 µs before the between-events window
+  closes, i.e. 1.3 ms before the next event, where tuning ahead sets the synthesizer; after that 300 µs before the event
+  itself, so tuning ahead and the event's first packet stay on time; never during an event, with a packet in flight,
+  with reports queued or while closing). The radio's µs deadline is converted to
+  `mtime` with the rate measured over the first 10 ms after each radio start (until then the radio keeps the loop
+  awake). The machine timer ends the sleep: `mtimecmp` set, its CLIC enable (interrupt 7) and `mie.MTIE` set,
+  `mstatus.MIE` left at 0 (no interrupt handler), `wfi`, then both enables cleared and `mtimecmp` at its maximum
+  (`rt::sleep_until`). An early or spurious wake-up only costs a pass. This is the light sleep of fw 1.13: its idle
+  hook (`0x1301A704`, registered at `0x1301AC24`) executes `wfi` with interrupts on while a list at `gp+484` sums to
+  non-zero (probably wake locks, inference), and its 1 kHz OS tick (interrupt 7) ends it; otherwise it takes a deeper
+  path (`0x1301A750`, not followed; `0x1301A9B8`, called from the context-save code at `0x1302A562`, writes a resume
+  address `0x10002180` to the PMU before its `wfi` at `0x1301AA08`), which we do not use (static, 2026-11-15).
+  - `auto` (default after a reset): sleep when the radio is the key output and no USB host is active (no bus reset
+    since start-up, or the bus suspended, which is what pulling the cable looks like: `usb: suspend`, confirmed
+    2026-11-15; enumerating or configured
+    and not suspended = active), and only from 3 s after start-up, so with the cable in the host has reset the bus
+    first. With USB active the loop keeps busy-polling, as USB needs.
+  - `power off`: never sleep; `power auto`: back to the default (RAM only, not stored).
+  - `power test N` (1–3600 s): sleep for N seconds even with USB active or as the key output, then back to the mode
+    (`power: test over, back to auto` in the log). Meant for a first test with the cable in: the console and USB keep
+    working, at most 1 ms slower per step.
+  - `power` (also in `info`) shows the mode, whether the last pass slept or why not, the sleeps, the share of `mtime`
+    spent in `wfi` since start-up and since the last status, early wake-ups and the latest wake-up after its time,
+    the passes that stayed awake by reason (`off`, `start-up wait`, `USB is the key output`, `USB host active`, `radio
+    busy`, `next wake-up too close`), the USB host state, the measured radio timer rate (nominal 160 000 `mtime` ticks
+    per ms) and the CLIC interrupts enabled (each would end a sleep early).
+  - **On the keyboard (2026-11-15 10:52–10:57):** the machine timer ends the `wfi` with `mstatus.MIE` = 0 (9950 sleeps
+    in `power test 10`, no early wake-up, none later than its time by 1 µs or more). The loop spends about 65 % of
+    the time in `wfi`, with USB active (the test) and with the cable out alike; most of the rest is the matrix scan's
+    settle busy-wait (16 columns × 15 µs per 1 ms scan). The radio link was unaffected (0 failed events in 1501 with
+    the cable out, latency mean 125 µs, max 746 µs).
+  - **Quick scan (0.11, built offline, not flashed; 2026-11-15):** while no key is down, the scan drives all 16
+    columns low at once for one settle time (`matrix::rows_closed`); a closed key pulls its row low through its diode
+    whatever the other keys do, so all rows high means the per-column pass would find nothing, and it is skipped
+    along with the debounce (nothing to release). An idle scan then busy-waits 15 µs instead of 240 µs, and the
+    idle sleep gets the difference. While a key is down the scan is the per-column pass alone, as before (same
+    settle, same debounce, same timing). `scan` counts the quick scans. Emulator (`build-firmware.sh m3`, radio
+    run): the awake part of a 1 ms pass went from 6215 to 3493 instructions (74.7 % → 85.8 % of the pass in `wfi`),
+    49.2 M instead of 43.3 M of the run's 100 M instructions slept. Expected on the keyboard with the cable out:
+    about 85–88 % in `wfi` instead of 65 % (inference: 225 µs of the 350 µs awake per ms are gone).
 - **Console:** `radio` and `info` show the state, the channel, the queue, the pairing record's addresses and counters
   (connect requests, connects, events answered/failed/skipped, reports at events and between events, retries, link
-  losses, latency from queueing to the answer, the last host data). Connects, link losses and the end of a connect window
+  losses, latency from queueing to the answer, the last host data), the events answered/failed per channel, and the
+  results of the data packets' transmissions, all and an event's first only (`tries (all/first of an event): ok 0/0
+  tx-timeout 0/0 rx-timeout 0/0 rx-engine-timeout 0/0 crc 0/0 invalid 0/0 pipe 0/0 type 0/0 pid 0/0 ok-previous-pid
+  0/0; pid received minus sent: +1 0/0 +2 0/0 +3 0/0; last invalid status 0x0`). `ok` = answered with the PID sent;
+  `ok-previous-pid` = answered with the PID before it, also accepted (the dongle's answer to a packet new to it;
+  docs/hardware.md, "The PID rule"); `rx-timeout` = the 200 µs receive window ended with
+  nothing received (status bit 18); `rx-engine-timeout`/`tx-timeout` = the engine did not finish within our bound;
+  `crc` = received with status bit 1 (CRC bad); `invalid` = received without status bits 2, 4 or 6 for another reason
+  (the last such status is shown); `pipe` = valid but not on pipe 0; `type` = empty or not type `0x12`; `pid` = type
+  `0x12` with any other PID, counted by the difference. Connects, link losses and the end of a connect window
   are logged.
+- **`radio log`** lists the last 64 events, oldest first, on the engine's µs timer:
+  `E   1234567 us ch 16 pid 1 tries  1 late    30 anchor +0 latch +5 answer +80 first: ok`. Kind `E` = answered,
+  `F` = failed, `B` = an event's packet answered between events (after a failed event; re-anchors), `S` = skipped (the
+  loop was elsewhere). The time is when the event was due; `tries` = transmissions of the packet; `late` = µs from due
+  to the first transmission (the polling loop's jitter, 26–50 µs on the keyboard); `anchor` = µs from the first
+  transmission to the one the next event is timed from (0 when the first try was answered); `latch` =
+  `0xA0200094` after the exchange minus the anchor (+4/+5 µs on the keyboard: it latches the transmit start; saturated
+  at ±127); `answer` = the answer's `0xA02000A4` minus the anchor; `first` = what became of the event's first
+  transmission, as in `radio` (`ok-previous-pid`, `rx-timeout`, `crc`, `pid(got 2)`, …; for `B` the failed event's).
+  Healthy: all `E`; on the keyboard (2026-11-15) about 60 % `tries 1, first: ok-previous-pid`, the rest `tries 2,
+  first: rx-timeout`, mostly on channel 16 and independent of `radio delay` (400–2000 µs).
+- **`radio delay [US]`** shows or sets the event delay, 0–20 000 µs (default 850; not stored, so a reset restores the
+  default). It applies from the next anchor on. Above about 1000 µs the between-events window reaches past the
+  dongle's hop, so reports sent late in an interval wait for the event.
+- **`radio timer`** (radio on) measures the engine's µs timer and `mtime` against the USB (micro)frame counter over
+  about 1 s and prints both errors in ppm, plus the engine against `mtime`.
 - **Emulator test** (every `tools/build-firmware.sh m3` with the keyboard's flash dump and the venv): M3 in bank A of a
-  copy of the dump runs in `tools/emu-vendor.py --srf-host` with `SRF_SELFTEST` poked: it must connect, have at least 8
-  events and 4 test reports answered between events, lose the link while the modelled dongle is deaf and connect again;
-  its two SmartRF starts must equal the vendor's write for write (`tools/compare-radio.py keyboard`). See
-  [tools/README.md](../tools/README.md#m3s-24-ghz-link-in-the-emulator).
+  copy of the dump runs in `tools/emu-vendor.py --srf-host`. It starts the radio at start-up (the dump has the
+  pairing record), and `SRF_SELFTEST` poked to 1 adds test reports (every third one a consumer press or release). It
+  must connect, have at least 8 events and 4 test reports answered between events, lose the link while the modelled
+  dongle is deaf and connect again, get at least 2 consumer reports (`0E`) accepted, and, poked to 3, switch back to
+  USB with the disconnect request answered. Its two SmartRF starts must equal the vendor's write for write
+  (`tools/compare-radio.py keyboard`). USB is never configured there, so the idle sleep is on from the self-test's start
+  (it skips the start-up wait); `emu-vendor.py` models M3's `wfi` (interrupts off, only the machine timer enabled) by
+  letting time jump to `mtimecmp`, so the radio's deadlines are tested with real sleeps (the `wfi` count and the
+  instructions slept are in `emu-m3-srf.txt`). The smoke test (`tools/emu-firmware.py`, erased flash, so no pairing
+  record) starts on USB. See [tools/README.md](../tools/README.md#m3s-24-ghz-link-in-the-emulator).
 - **Assumptions to check on the keyboard:** that the dongle hears our answers' timing (we start the reception right after
   our packet, in software), that the events' jitter from the polling loop (a report or keep-alive goes out on the first
   pass after the event's time) stays within what the dongle accepts, and the data cache: images the bootloader starts
   probably run with it on, so `src/radio.rs` cleans and invalidates the DMA buffers' lines (untested on silicon).
+
+### Battery voltage and its history (M3 0.10)
+
+For measuring what the idle sleep saves: the battery voltage with the cable out, over hours, recorded by the firmware
+itself (no console without the cable). `src/battery.rs` (library) and `src/bin/m3/battery.rs`.
+
+- **The reading is fw 1.13's** ([docs/hardware.md](../docs/hardware.md#battery-voltage-adc-fw-113-static-2026-11-15)):
+  SAR ADC at `0xB0300000` with its FIFO at `0xA8000000`, clock ID `0x19` (crystal ÷2), the vendor's analog set-up at
+  `0xB5000038`–`0x44`, Vref = 1800 mV + the eFuse trim (bytes `0x1D`/`0x1E`; −4 on our keyboard, so 1796 mV), the
+  vendor's self-calibration (two runs of 10 conversions on input 6, gain and offset to `+0x0C`), then per reading three
+  conversions of input 8 with the first dropped: mV = (code 2 + code 3) · Vref >> 11. Only registers the vendor writes
+  for this are written; every wait ends after 2 ms at most (`Error::Timeout`). The set-up runs at the first reading and
+  the ADC stays on, as in fw 1.13 while it is awake. Deviation: a calibration whose two means are not in order is not
+  written (`Order`), and the switches go back to 0 also after a failed run.
+- **Charger pins**, set up at the first reading exactly as fw 1.13's main init does (`gpio_mode(2, 2)`: GPIO input
+  without pull; `gpio_mode(25, 3)`: GPIO input with pull-up; not its pad bit 15 or the wake-up interrupt on pin 2).
+  Pin 2 high = USB/charger power, pin 25 low = charge full (fw 1.13's use; the meanings are inferences).
+- **`battery`**: one reading now (mV, the vendor's percentage for it, the three FIFO words, the time it took), the
+  reference and trim, the calibration (gain/2048, offset, the two means and the expected 3931/164), the set-up time,
+  the two pins, and the history's state (entries, next entry, deferrals for the radio, last and slowest reading,
+  failed readings). The percentage is the vendor's table (`ctrl87_fw::battery::percent`, its bands and slopes as
+  decoded), applied here to one reading; fw 1.13 applies it to a trimmed mean of 10 or 15.
+- **History** (RAM only, cleared by any reset): one entry every 60 s, the first at the first pass of the polling loop,
+  each the mean of 4 readings, with the time since start-up, the power mode (`off`, `auto`, `test`), the share of the
+  time since the entry before spent in `wfi`, the USB state (`none` = no bus reset, `active`, `suspended`), the key
+  output (`radio`/`usb`), pins 2/25 and how many of the 4 readings worked. 1024 entries (12 bytes each, in `.bss`) =
+  about 17 hours; older ones are overwritten. `battery history` prints one line per entry, oldest first, ending with
+  `battery history: end`:
+  `   42   2520 s  3874 mV  wfi  64.8 %  auto  usb suspended  out radio  pins 01  ok 4`.
+  `battery history clear` empties it. The first entry and a change between working and failing readings are also
+  logged.
+- **The radio comes first:** an entry is only taken when the radio is off or its next deadline
+  (`srf::Device::next_deadline`) is at least 5 ms away; otherwise the next pass tries again (counted as deferrals).
+  `battery` waits up to 1 s for the same, then reads anyway.
+- **Cost:** in the emulator one reading is about 400 instructions (16 µs at its 24 MHz `mtime`; on the keyboard about
+  2.5 µs of CPU at 160 MHz) plus the conversion time, which only the keyboard can show: three conversions with slot time
+  400 at a 12 MHz ADC clock should take roughly 100–150 µs (inference). An entry is four readings, once a minute. The
+  set-up with the calibration is about 2500 emulated instructions plus 20 short conversions. `battery` prints the
+  measured times.
+- **Emulator check** (every `tools/build-firmware.sh m3` with the venv): `tools/emu-firmware.py` models the SAR ADC
+  and the FIFO (battery code 2230, calibration codes 3900/200, the first conversion of each run 0x800, the input
+  number in bits 15:12, correction (raw + offset) · gain / 2048 when `+0x0C` bit 28 is set). The first history entry
+  must log `3919 mV (4 of 4 readings)` with gain 2085, offset −39. In the radio test (`emu-vendor.py`, SAR not
+  modelled) the readings fail with `Stuck` and the radio checks must still pass; that run also shows the keyboard's
+  eFuse trim (−4, Vref 1796 mV).
+- **On the keyboard (2026-11-15 11:32–11:42):** the readings work (0 failed, 130 µs each, set-up 196 µs, Vref 1796 mV,
+  calibration means 4020/109, gain 1973, offset 59) and the radio is unaffected (5317 events, 0 failed). **`battery`
+  is the cell voltage only with the cable out** (pin 2 = 0): on battery 4124 mV (full); with USB in, input 8 reads a
+  power-path node, about 4.65 V when full and 4.45 V while charging
+  ([docs/hardware.md](../docs/hardware.md#on-silicon-m3-010-2026-11-15-1132-cable-in)). For drain measurements use only
+  history entries with `usb suspended`/`none` and pins `0x`. The scale is not yet checked against a meter.
+
+### Hardware key scan, `kscan` (M3 0.12)
+
+Offline only so far: built and checked in the emulator, **not yet run on the keyboard**. The goal is the idle sleep
+without the millisecond scan: the vendor's key-scan block scans by itself and wakes the CPU with interrupt 45 when a key
+changes ([docs/hardware.md](../docs/hardware.md#the-kscan-controller-fw-113-static-2026-11-15)). `src/kscan.rs` (the
+block), `src/matrix.rs` (the modes and the shared debounce), `src/rt.rs` (`sleep_until` with a second interrupt).
+
+- **Modes:** `scan` (GPIO, as before) after every reset; `scan hw [vendor|up|none] [S]` switches to the block, with
+  `S` (1–3600) only for S seconds, then back to GPIO by itself (the way back for a test if the block's keys do not
+  work and no other keyboard is at hand); `scan gpio` goes back at once. RAM only. The switch to the block waits until
+  no key is down (its events are toggles from all keys open; and the Enter of the command is still held when it runs);
+  the way back releases every key down first (a key stuck under the block cannot hold it up; GPIO presses what is
+  really held again). Both are logged (`scan: hw, …`, `scan: gpio`). Esc at start-up is always checked by GPIO. The
+  same commands work under M4 (RMK), which polls the block every millisecond.
+- **Set-up** as fw 1.13 (`0x13032176`): the 23 pad registers are saved; pull bits as fw 1.13 leaves them (`vendor`:
+  none, pad 16 pull mode 4; or all `up`/`none` for experiments); pad bit 15 cleared and the block's pin functions;
+  clock ID `0x17` from the crystal ÷3 = 8 MHz; the block's registers with fw 1.13's values in its order (a scan every
+  20 µs, 4 DMA buffers of 32 bytes in our SRAM, the filter time 80 000 ticks), `+0x103C` = the bus clock in MHz.
+  `scan gpio` disables the block, gates its clock off, restores the 23 pad registers and sets the GPIO scan up again.
+- **Events** are read from the polling loop, without an interrupt handler: the DMA status `+0x1010` (full buffers, and
+  a partly filled one with its position in `+0x1014`; the read position per buffer is ours), one byte per event = row
+  << 5 | kscan column, mapped with the vendor's column table (kscan columns 8–15 → key-index columns 15, 14, 13, 12, 8,
+  9, 10, 11). Each event toggles the key's raw level (fw 1.13's reading). After a batch, `+0x18` bit 16 asks for the
+  row words (`+0x1C` bit 16, `+0x3C` + 4 · row), which set every key's level again: a lost event costs at most one
+  batch. The debounce is the GPIO scan's (press at once, release 7 ms after the key opened), now in µs instead of scans.
+- **Idle sleep:** with the block scanning, M3 polls it on every pass, and `power.rs` sleeps until the radio's deadline,
+  a release that falls due, or 100 ms, with interrupt 45 enabled in the CLIC next to the machine timer (its pending bit
+  cleared and the block's status checked before each `wfi`). `power` counts the sleeps that interrupt 45 ended.
+- **`scan`** shows the mode, the GPIO counters, and for the block: events, bad bytes, DMA reports (full, partial),
+  row-word reports, keys the row words corrected, other status bits, the last row words.
+- **Emulator check** (`tools/build-firmware.sh m3`): `tools/emu-vendor.py --kscan` models the block (DMA buffers, status,
+  row words, interrupt 45, a partial buffer reported 100 µs after its last event; validated against fw 1.13's own driver,
+  which gets its key states from it). M3 with `SCAN_SELFTEST` = 1 switches to the block; three scripted keys (kscan
+  columns 2, 11 and 8, one with a 1 ms bounce) must come out as three presses and three releases at key-index columns
+  2, 12 and 15, and interrupt 45 must end idle sleeps. `tools/compare-kscan.py` then checks the set-up against fw
+  1.13's in the same emulator: the block's register writes and clock ID `0x17`'s in order and value (buffer addresses
+  and the bus clock aside), the pads and pin functions equal at the enable.
+- **Open on silicon** (the test plan is in [docs/handover.md](../docs/handover.md)): whether events arrive at all and are
+  toggles; whether the block raises `+0x1C` bit 16 with the row words; how long a partly filled buffer waits (the
+  filter time `+0x38` may be that: 10 ms would delay every key by 10 ms); whether interrupt 45 ends `wfi` without a
+  handler; the pulls the block needs; the block's current at a 20 µs scan.
 
 ### Console commands
 
@@ -151,10 +367,14 @@ Offline so far: checked in the emulator against the modelled dongle (below), not
 | `xip` | XIP code range, the window check, cache-miss cost of code and data (cycles cold/warm, XIP and SRAM), the remap unit's enable mask | no |
 | `peek ADDR [LEN]`, `rom` | hex dump below `0x40000000`, faults shown as `--------`; `rom` = `peek 0 10000` | no |
 | `reg ADDR` | one 32-bit read at any address (may have side effects on FIFO registers) | maybe |
-| `scan` | idle row levels, scan and press counts, keys down | no |
+| `scan` | idle row levels, scan and press counts, keys down; since M3 0.11 also the quick scans (no key closed with all columns driven, so the per-column pass was skipped); since 0.12 the mode and the `kscan` counters | no |
+| `scan hw [vendor\|up\|none] [S]`, `scan gpio` | (0.12) the scan by the `kscan` block (for S seconds, or until `scan gpio`) or by GPIO ([above](#hardware-key-scan-kscan-m3-012)) | the scan mode, the 23 matrix pads and pin functions, the `kscan` block and its clock (RAM only) |
 | `log on/off` | key event log (default off) | no |
 | `hid on/off`, `nkro on/off` | M3 only: HID reports, NKRO bitmap vs. the 6-key boot report | no |
-| `radio [on\|off]` | M3 only (0.7): the 2.4 GHz link through the vendor dongle ([above](#24-ghz-through-the-vendor-dongle-m3-07)); without an argument its state and counters | radio registers, radio clock, `0xB0700028`; reads the vendor's KV store |
+| `power [auto\|off]`, `power test N`, `power cost` | M3 only (0.9, 2026-11-15): the idle sleep in `wfi` ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); `off` busy-polls as before, `test N` sleeps for N s even with USB active; without an argument the mode and counters. `cost` (0.13): cycles per call (mean of 1000, from the console task, so the loop stands still for a few ms) of an `mtime` read, a critical section, an atomic load, a 32-bit division, `battery::poll` and the idle sleep's decision without the sleep | the sleep mode (RAM only) |
+| `battery` | M3 only (0.10): one battery reading through the SAR ADC with the vendor's percentage, the ADC's reference, trim and calibration, charger pins 2/25, the history's state ([above](#battery-voltage-and-its-history-m3-010)) | no (the ADC and pins 2/25 are set up at start-up by the history's first entry, as fw 1.13 does: clock ID `0x19`, `0xB5000038`–`0x44`, calibration in `0xB030000C`, pins 2/25 GPIO inputs) |
+| `battery history [clear]` | M3 only (0.10): the history, one entry a minute since start-up, oldest first; `clear` empties it | `clear`: the history (RAM) |
+| `radio [on\|off]`, `radio log`, `radio timer`, `radio delay [US]` | M3 only (0.7; `delay` 0.9; since 0.9 `on`/`off` switch the key output like Fn+4/Fn+5): the 2.4 GHz link through the vendor dongle ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); without an argument the output, the radio's state and counters | radio registers, radio clock, `0xB0700028`; reads the vendor's KV store; `delay` changes the event timing |
 | `keymap` | M4 only: the storage partition, a migration, flash operations at start-up and since, errors, the keymap's CRC | no |
 | `keymap reset` | M4 only: erase the storage partition (keymap and all Vial settings), then soft reset: the defaults | **yes** (flash) |
 | `reboot` | soft reset through CSR `0x7E1`; boot-mode register untouched | **yes** |
@@ -247,6 +467,12 @@ Details in [docs/firmware-plan.md](../docs/firmware-plan.md#code-in-xip-stage-1-
   the start-up into XIP.
 - `xip` on the console: the XIP range, whether the window shows our image, and the cycles for 1 KiB of code and 4 KiB of
   data after a cache invalidate and warm, from XIP and from SRAM. `info` shows the polling loop's passes per second.
+- **Flash clock (M3 0.14, M4 0.5, 2026-11-15; untested on silicon):** the switch to 160 MHz now also moves clock ID 6,
+  the flash controller's input clock, from the 24 MHz crystal to the PLL and sets the controller's receive sample
+  delay to 2 (`flash::set_input_clock`), as fw 1.13 does: SCLK 80 MHz instead of 12 MHz with the same `BAUDR` 2. Until
+  then a miss in XIP cost about 7.5 µs per 32-byte line; expected about 1–1.5 µs. Erase and program commands run at
+  80 MHz as well, as the vendor's do. `flash` on the console shows `baudr` and `rx_dly`; `xip` the miss cost
+  ([docs/hardware.md](../docs/hardware.md#the-vendors-flash-timing-at-160-mhz-fw-113-static-and-emulated-2026-11-15)).
 
 ### Settings storage (M4 0.4)
 
@@ -262,11 +488,14 @@ Vial survived a restart.
   defaults, about 6.5 KB). A Vial change appends an item; when a sector is full, the next one is erased and the live
   items of the oldest sector move on.
 - **First start, and whenever RMK's `BUILD_HASH` changes:** RMK erases the partition and writes the default keymap and
-  settings (in the emulator: 8 sector erases, 1161 writes, about 62000 reads). **RMK 0.9 computes `BUILD_HASH` from the
-  time at which its own crate was compiled**, so the storage (all Vial changes) is reset whenever the `rmk` crate is
-  rebuilt from scratch (a clean `target/`, a new toolchain, a change of RMK features), not on our own incremental
-  builds. RMK's main branch replaces it with a hash of its commit and features. Keep a Vial layout backup (Vial: File →
-  Save current layout).
+  settings (in the emulator: 8 sector erases, 1161 writes, about 62000 reads). Published RMK 0.9 computes `BUILD_HASH`
+  from the time at which its own crate was compiled, which reset the storage whenever the `rmk` crate was rebuilt from
+  scratch. **Since 2026-11-15 we build RMK 0.9.0 with `patches/rmk-0.9.0.patch`** (`tools/build-firmware.sh` unpacks
+  the published crate into `work/rmk-0.9.0`, checks its SHA-256 against `Cargo.lock`, applies the patch;
+  `Cargo.toml` `[patch.crates-io]`): `BUILD_HASH` is `RMK_BUILD_HASH` from `.cargo/config.toml`, `0x308d1ad9`, the
+  value the keyboard's storage has held since M4 0.4; the build fails without it. Change it to reset the storage on
+  purpose (a new RMK storage format). RMK's main branch hashes its commit and features instead, so there every RMK
+  update resets the storage.
 - **Every start:** RMK reads all items (about 22000 small reads, because its map is uncached and every lookup scans all
   items). Reads go through the data cache: every write goes through `flash::erase_sector`/`program`, whose read-back
   leaves the written lines fresh (after an error they invalidate the whole range), and the partition's lines are
@@ -277,10 +506,13 @@ Vial survived a restart.
 - **Writes block** (from SRAM): no task runs while the flash erases a sector or programs a page, so a Vial change pauses
   the scan briefly. The storage task, RMK's storage code, sequential-storage and the adapter run from XIP; the task is
   polled through `xip::Cold`.
-- **Known RMK 0.9 limits:** VIA's EEPROM reset (`EepromReset`) erases the storage but does not reboot the chip (RMK's
-  `reboot_keyboard` does nothing on RISC-V, and the handler has a to-do for a reboot), so unplug once afterwards; and the bulk keymap write
-  (`DynamicKeymapSetBuffer`) drops changes when RMK's 4-entry flash queue is full (the Vial app sends single keys, which
-  wait for the queue).
+- **Reboot on RISC-V (patch, 2026-11-15):** RMK's `reboot_keyboard` had no RISC-V branch, so it did nothing. The patch
+  calls `ctrl87_rmk_reboot` (`src/bin/rmk/main.rs`: USB disconnect, soft reset), so VIA's EEPROM reset and the
+  `QK_CLEAR_EEPROM` key (the storage task erases, then reboots), a failed storage read at start-up (erase, reboot),
+  and the `Reboot` and `Bootloader` keys now restart the chip. The `Bootloader` key restarts into our firmware, not the
+  ROM loader (RMK has no bootloader for this chip).
+- **Known RMK 0.9 limit:** the bulk keymap write (`DynamicKeymapSetBuffer`) drops changes when RMK's 4-entry flash queue
+  is full (the Vial app sends single keys, which wait for the queue).
 - **Console:** `keymap` shows the partition, a migration, the flash operations at start-up (erases, writes, reads, time)
   and since then, flash errors, and the CRC-32 of the keymap after start-up (over the postcard encoding of all key
   actions, the old record payload). `keymap reset` erases the partition and reboots: the defaults.

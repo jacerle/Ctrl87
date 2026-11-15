@@ -55,11 +55,18 @@ pub struct Keyboard {
     held: [Action; KEYS],
     /// The consumer usage sent: the most recently pressed consumer key that is still down.
     consumer: u16,
+    /// Events applied so far (wrapping): the USB report tasks rebuild their reports only when it moved.
+    changes: u32,
 }
 
 impl Keyboard {
     pub const fn new() -> Self {
-        Self { held: [Action::None; KEYS], consumer: 0 }
+        Self { held: [Action::None; KEYS], consumer: 0, changes: 0 }
+    }
+
+    /// Moves with every event; equal values mean the reports are unchanged.
+    pub fn changes(&self) -> u32 {
+        self.changes
     }
 
     fn fn_held(&self) -> bool {
@@ -69,6 +76,7 @@ impl Keyboard {
     /// Apply a debounced matrix event; returns the action pressed or released.
     pub fn event(&mut self, e: &Event) -> Action {
         let i = e.index();
+        self.changes = self.changes.wrapping_add(1);
         if e.down {
             let layer = usize::from(self.fn_held());
             let a = LAYERS[layer][i / COLS][i % COLS];
@@ -122,6 +130,11 @@ impl Keyboard {
             r[2 + u / 8] |= 1 << (u % 8);
         }
         r
+    }
+
+    /// The consumer usage held (0 = none).
+    pub fn consumer(&self) -> u16 {
+        self.consumer
     }
 
     pub fn consumer_report(&self) -> [u8; CONSUMER_REPORT_LEN] {

@@ -7,18 +7,14 @@
 use core::fmt::Write;
 
 use crate::console::Line;
-use crate::rt;
+use crate::flash;
+use crate::rt::{self, IRQ_MTIMER, clic_ie, clic_ip};
 use crate::soc::{self, AON_BASE, CLOCK_BASE, SYS_BASE, modify, read, wait_until, write};
 
 const PLL: usize = CLOCK_BASE + 0x14;
 const SYS_DIV: usize = CLOCK_BASE + 0x1C;
-const CLIC_IP: usize = 0xE080_1000;
-const CLIC_IE: usize = 0xE080_1001;
-const MTIMECMP_LO: usize = 0xE000_4000;
-const MTIMECMP_HI: usize = 0xE000_4004;
 /// Interrupt raised by the PMU when a regulator mode change is done (the vendor waits for it with `wfi`).
 const IRQ_PMU: usize = 11;
-const IRQ_MTIMER: usize = 7;
 
 /// One clock ID: register offset and descriptor flags (bits 31:20 of the vendor's table at `0x2000D5C4`).
 #[derive(Clone, Copy)]
@@ -29,7 +25,15 @@ struct Id {
 }
 
 const ID_CPU: Id = Id { id: 0x00, offset: 0x0C, flags: 0x7B };
+/// The SPI flash controller's input clock (`flash::set_input_clock`).
+const ID_6: Id = Id { id: 0x06, offset: 0x80, flags: 0x5F };
 const ID_7: Id = Id { id: 0x07, offset: 0x84, flags: 0x5F };
+
+/// The SAR ADC (docs/hardware.md, "Battery voltage ADC").
+const ID_SAR: Id = Id { id: 0x19, offset: 0xF4, flags: 0x3F };
+/// The key-scan block `kscan` (docs/hardware.md, "The kscan controller"). For this ID bit 0 = 1 is the 24 MHz crystal and
+/// bit 0 = 0 a low-power clock of about 65 kHz; the vendor's `0x30003842(0x17, 0)` sets bit 0.
+const ID_KSCAN: Id = Id { id: 0x17, offset: 0xE8, flags: 0x7F };
 
 const F_SOURCE: u32 = 0x01;
 const F_DIV8: u32 = 0x02;
@@ -91,8 +95,25 @@ fn set_divider_on_crystal(c: Id, div: u32) {
     }
 }
 
-/// `0x30003842(id, pll)`: switch the source glitch-free. Both gates on, switch, then keep only the gate of the new
-/// source (or none, if the clock was gated off).
+/// `0x30003A4E(id, div)`, the branch for a clock whose bit 0 is set (`0x13003B44`), only as far as clock ID 0x17 needs
+/// it: an ID with both divider fields and `div` at most 64. Gate bit 28 on while the fields change (unless it is on),
+/// the divider into bits 13:8 and ÷1 (field 0) into bits 21:16, then bit 28 back off if it was off.
+fn set_divider_bit0_set(c: Id, div: u32) {
+    debug_assert!(c.flags & (F_DIV8 | F_DIV16) == F_DIV8 | F_DIV16 && div <= 64);
+    let r = CLOCK_BASE + c.offset;
+    let gate28 = c.flags & F_BIT28 != 0 && read(r) & 1 << 28 != 0;
+    if !gate28 {
+        modify(r, |v| v | 1 << 28);
+    }
+    divider_field(r, 8, div);
+    divider_field(r, 16, 0);
+    if !gate28 {
+        modify(r, |v| v & !(1 << 28));
+    }
+}
+
+/// `0x30003842(id, src)`: switch the source glitch-free. Both gates on, switch, then keep only the gate of the new
+/// source (or none, if the clock was gated off). `pll` is the new bit 0 (1 = the PLL for most IDs; see `ID_KSCAN`).
 fn select_source(c: Id, pll: bool) {
     let r = CLOCK_BASE + c.offset;
     if c.flags & F_SOURCE == 0 || (read(r) & 1 != 0) == pll {
@@ -111,12 +132,40 @@ fn select_source(c: Id, pll: bool) {
         modify(CLOCK_BASE + 0x08, |v| v | 0x100);
         rt::delay_cycles(64);
     }
+    if c.id == 0x17 {
+        // `0x1300399E`: a settle wait, 500 passes of a 4-instruction loop, times the PLL over 24 MHz while the CPU runs
+        // from the PLL (the vendor divides the PLL by this ID's bits 13:8 + 1, still 0 at this point). The same in
+        // cycles, from the CPU clock (inference: at 160 MHz both give 6).
+        rt::delay_cycles(4 * 500 * (rt::sysclk_hz() / 24_000_000).max(1));
+    }
     if was_on {
         modify(r, |v| v & !(1 << if pll { 29 } else { 28 }));
     } else {
         modify(r, |v| v & !(1 << 28));
         modify(r, |v| v & !(1 << 29));
     }
+}
+
+/// The SAR ADC's clock as the vendor's battery code sets it (`0x1301AC96`): `0x30003842(0x19, 0)` (the crystal),
+/// `0x30003A4E(0x19, 2)` (÷2, so 12 MHz; inference) and `0x30003CCE(0x19, 1)`.
+pub fn sar_clock_on() {
+    select_source(ID_SAR, false);
+    set_divider_on_crystal(ID_SAR, 2);
+    soc::clock_on(soc::CLK_SAR);
+}
+
+/// The `kscan` clock as the vendor's set-up does it (`0x13032176`): `0x30003842(0x17, 0)` (bit 0 set: the 24 MHz
+/// crystal), `0x30003A4E(0x17, 3)` (÷3: 8 MHz, the 8 000 000 in the vendor's driver state) and `0x30003CCE(0x17, 1)`.
+pub fn kscan_clock_on() {
+    select_source(ID_KSCAN, true);
+    set_divider_bit0_set(ID_KSCAN, 3);
+    soc::clock_on(soc::CLK_KSCAN);
+}
+
+/// The bus clock (clock IDs 0x28/0x29) in MHz, as `0x30003F54(0x29)` computes it: the CPU clock divided by the field in
+/// bits 13:8 of `+0x10` plus one (the early init's divider 2, so 80 MHz at 160 MHz).
+pub fn bus_mhz() -> u32 {
+    rt::sysclk_hz() / (((read(CLOCK_BASE + 0x10) >> 8) & 0x3F) + 1) / 1_000_000
 }
 
 // The routine that writes the regulator mode and sleeps until the PMU is done (vendor `0x100021E0`). Like the
@@ -147,15 +196,6 @@ unsafe extern "C" {
     fn c87_pmu_wfi(addr: usize, value: u32);
 }
 
-fn clic_ie(irq: usize) -> *mut u8 {
-    (CLIC_IE + 4 * irq) as *mut u8
-}
-
-fn clic_ip(irq: usize) -> u8 {
-    // SAFETY: CLIC pending byte of an interrupt below 64.
-    unsafe { ((CLIC_IP + 4 * irq) as *const u8).read_volatile() }
-}
-
 /// `0x3000728E`: change the regulator mode in `0xB07100B8` and wait in `wfi` with only the PMU interrupt enabled.
 /// Deviation: if `mtime` runs, the machine timer is enabled as well, 50 ms ahead, so a missing PMU interrupt cannot
 /// hang the firmware. Interrupts stay globally off (`mstatus.MIE` = 0); `wfi` wakes on a pending enabled interrupt.
@@ -179,10 +219,7 @@ fn set_regulator_mode(value: u32, log: &mut Line) {
         rt::mtime() != t
     };
     if use_timer {
-        let at = rt::mtime() + rt::mtime_hz() as u64 / 20;
-        write(MTIMECMP_HI, u32::MAX);
-        write(MTIMECMP_LO, at as u32);
-        write(MTIMECMP_HI, (at >> 32) as u32);
+        rt::set_mtimecmp(rt::mtime() + rt::mtime_hz() as u64 / 20);
     }
     let ip_before = clic_ip(IRQ_PMU);
     let t0 = rt::mcycle();
@@ -200,8 +237,7 @@ fn set_regulator_mode(value: u32, log: &mut Line) {
     let slept = rt::mcycle().wrapping_sub(t0);
     let ip_after = clic_ip(IRQ_PMU);
     if use_timer {
-        write(MTIMECMP_HI, u32::MAX);
-        write(MTIMECMP_LO, u32::MAX);
+        rt::set_mtimecmp(u64::MAX);
     }
     for (irq, s) in saved.iter().enumerate() {
         // SAFETY: as above.
@@ -256,9 +292,10 @@ fn check_chip(log: &mut Line) -> Result<Trims, ()> {
 /// The PLL is found running when our firmware starts (2026-11-13: `0xD0411055`, left by the mask ROM or the
 /// bootloader). The vendor's early init switches it off first thing (`0x30002604`), and so do we.
 ///
-/// Deviations from the vendor: clock ID 6 (flash XIP) stays on the crystal, so the flash controller keeps the
-/// bootloader's timing (the vendor retimes it afterwards, `0x30003430`); clock ID 7 is only switched if it is gated
-/// off, which is the state the vendor's early init leaves it in. Runs from SRAM (not inlined into callers that may
+/// Deviation from the vendor: clock ID 7 is only switched if it is gated off, which is the state the vendor's early init
+/// leaves it in. Clock ID 6 (the flash controller) goes to the PLL as in the vendor's `0x300040F4`, with the
+/// controller disabled and its sample delay set for 160 MHz at once (`flash::set_input_clock`, the vendor's
+/// `0x30003430`), so SCLK goes from 12 to 80 MHz. Runs from SRAM (not inlined into callers that may
 /// be in XIP); `tools/check-xip.py` checks that it does not call into XIP.
 #[inline(never)]
 pub fn switch_to_160mhz(log: &mut Line) -> Result<(), ()> {
@@ -326,6 +363,21 @@ pub fn switch_to_160mhz(log: &mut Line) -> Result<(), ()> {
         select_source(ID_7, true);
     } else {
         let _ = write!(log, " id7 left alone ({id7:#x});");
+    }
+    // Clock ID 6, as `0x300040F4` does it after ID 0 (the vendor switches ID 7 after it; the order of the two does not
+    // matter here, ID 7 was handled above), gated on as `0x30003430` does (it is on already: the bootloader reads the
+    // flash through it), then the controller's timing (`0x30003430`).
+    match flash::set_input_clock(160, || {
+        set_divider_on_crystal(ID_6, 1);
+        select_source(ID_6, true);
+        soc::clock_on(soc::CLK_FLASH);
+    }) {
+        Ok(delay) => {
+            let _ = write!(log, " flash clock 160 MHz, rx delay {delay:#x};");
+        }
+        Err(e) => {
+            let _ = write!(log, " flash clock left on the crystal ({e});");
+        }
     }
     let (dt, dc) = rt::calibrate_mtime();
     let _ = write!(log, " 160 MHz; mtime {dt} per {dc} cycles");

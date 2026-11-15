@@ -40,7 +40,7 @@ use rmk::usb::UsbTransport;
 use rmk::{KeymapData, initialize_keymap_and_storage, run_all};
 use static_cell::StaticCell;
 
-const VERSION: &str = concat!("M4 0.4 (RMK 0.9", env!("CTRL87_VARIANT"), ")");
+const VERSION: &str = concat!("M4 0.5 (RMK 0.9", env!("CTRL87_VARIANT"), ")");
 
 /// Row 6 of the matrix has no keys (docs/layout.md).
 const ROW: usize = 6;
@@ -270,6 +270,14 @@ async fn run(high_speed: bool) -> Request {
 extern "C" fn main() -> ! {
     xip::early_start();
     main_xip()
+}
+
+/// RMK's `reboot_keyboard` on RISC-V (firmware/patches/rmk-0.9.0.patch): after VIA's EEPROM reset and a failed storage
+/// read (RMK has erased the storage by then), and for the `Reboot` and `Bootloader` keys. As at the end of `main_xip`.
+#[unsafe(no_mangle)]
+fn ctrl87_rmk_reboot() -> ! {
+    soc::usb_disconnect();
+    soc::system_reset(None)
 }
 
 /// Everything after the SRAM-only start-up; it runs from XIP (link/rmk/xip-sections.x).

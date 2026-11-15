@@ -37,7 +37,7 @@ ends there, or the first one if the counter is below one record size.
 | `0xF0000` | default | `0x40` | `0x2000C1C4` | General settings (`0x2000C1EB` = media-key mode for F1–F12, `0x2000C1EE` = debounce setting, …) |
 | `0xF1000`–`0xF4000` | 2–5 | `0x180` | `0x200105A0`, `0x200109C0`, `0x20010B40`, `0x20010CC0` | **Keymap layers 0–3**, format in [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13). In the backup they equal the firmware defaults. |
 | `0xF5000`–`0xF9000` | 6–10 | `0x180` | `0x20010260`, `0x20010E40`, `0x20010FC0`, `0x20011140`, `0x200112C0` | 128 × 3 bytes per table, indexed like the keymap. Default = `0x2000A8DC` (mostly zero, `FF FF FF` on 8 entries). Hypothesis: per-key RGB colours of five custom lighting profiles. |
-| `0xFB000` | 11 | 4 | `0x2000E12C` | A 32-bit value, appended many times (`0x32`, `0x33`, … in the backup). Meaning unknown. |
+| `0xFB000` | 11 | 4 | `0x2000E12C` | **Battery percentage** (2026-11-15: the battery code requests this save whenever the percentage changes, `0x13025484(11, 1)`, see [hardware.md](hardware.md#battery-voltage-adc-fw-113-static-2026-11-15)). Appended many times; `0x32`, `0x33`, … in the backup = 50 %, 51 %. |
 | `0xFC000` | 12 | `0x180` | `0x20010420` | Looks like RGB565 pixels (`F8 00` = red). Hypothesis: a custom image for the dot-matrix display. |
 
 ## Boot flow (bootloader `BINH`, confirmed by disassembly 2026-11-13)
