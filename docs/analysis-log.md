@@ -1821,7 +1821,26 @@ Approved by the user (each flash separately).
   instructions in `wfi` (the run includes start-up, two radio starts and the dongle's deaf period); radio link check
   and radio comparison as before; first event packets +857 to +1123 µs after the modelled dongle's event time (the WIP
   build: +878 to +1051). Image `0x2D000` bytes (bank A `0x2000`–`0x2F000`), SHA-256 `3aea5969…c723`.
-- Open: the timer wake-up on silicon (`power test 10`), the time asleep with the cable out, the battery saving.
+
+## 2026-11-15 10:52–10:57 – the idle sleep on the keyboard
+
+- **Before** (M3 0.9 tune ahead, `info`/`radio`): 6690 events ok, 2 failed; loop 31 530 passes/s with USB active.
+- **10:52, flashed with approval** (`3aea5969…c723`, verify OK, log `work/xloader/20261115-105238-write.txt`). After
+  the start `power` showed `auto`, 88 017 passes in the start-up wait, then `USB host active`; no CLIC interrupt
+  enabled; radio timer rate 160 018 `mtime` ticks per ms (measured, nominal 160 000).
+- **`power test 10` (cable in):** 9950 sleeps in 10 s, early wake-ups 0, latest wake-up 0 µs after its time
+  (**confirmed: the machine timer ends `wfi` with `mstatus.MIE` = 0 on silicon**); 65.3 % of the first 504 ms in
+  `wfi`; the console worked throughout; `power: test over, back to auto`; radio 269 events, 0 failed.
+- **Cable out about 64 s (`power auto`), the user typing and using media keys:** the log shows `usb: suspend` at the
+  unplug (**confirmed: pulling the cable looks like a suspend**) and `suspend`, `bus reset` ×2 at the replug. Sleeps
+  went from 9950 to 73 736 (about one per ms), 33.4 % of the 124.6 s since the previous status in `wfi`, i.e. about
+  65 % while unplugged (inference: the rest of the window was awake with USB active). Radio since the flash: 1501
+  events ok, 0 failed, 3 reports at events and 536 between, latency mean 125 µs, max 746 µs. The user: no
+  difference while typing, media keys work.
+- **Where the awake time goes** (inference from the code): `matrix::scan` busy-waits `SETTLE_US` = 15 µs for each of
+  16 columns, about 240 µs per 1 ms scan, plus a pass of about 32 µs (5074 cycles). A sleep during those waits, a
+  shorter settle, or the `kscan` hardware would raise the share in `wfi`.
+- Open: the battery saving itself (needs the battery voltage ADC), and the current at 160 MHz in `wfi`.
 
 ## Open questions
 
@@ -1887,5 +1906,5 @@ Highest priority first:
    by itself, Fn+4/Fn+5 and media keys work; the never-answered first try was the dongle's PID lag (it answers a new
    packet with the previous PID; accepted since `2d74ba4`). Open: distance; channel 16's first tries that are not
    heard (not timing); what the dongle does with held keys on a link loss, what its transport event 9 after a
-   disconnect does, the vendor's long press on Fn+1–4 (pairing?), and whether pin 2 is USB power (would let a future
-   version tell an unplugged cable from a suspended host).
+   disconnect does, the vendor's long press on Fn+1–4 (pairing?), and whether pin 2 is USB power (a pulled cable
+   already shows as a USB suspend, 2026-11-15; pin 2 would tell it from a suspended host).

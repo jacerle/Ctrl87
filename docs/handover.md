@@ -1,8 +1,9 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-15 (**low-power idle sleep finished offline** in `dd2540c` on top of the WIP `a6f88f80`:
-`tools/build-firmware.sh m3` passes and the emulator sleeps in `wfi`; image `work/fwbuild/ctrl87-m3-abin.bin`
-(`3aea5969…c723`, `0x2D000` bytes) is **built, not flashed**; next: `power test 10` on the keyboard, item 6; before that:
+Last updated 2026-11-15 11:00 (**the idle sleep runs on the keyboard** (10:52, `3aea5969…c723`): `power test 10`
+and about 64 s with the cable out (`power auto`) worked; the machine timer wakes `wfi` with `MIE` = 0; about 65 % of
+the time in `wfi`, the rest is mostly the matrix scan's 240 µs of settle delays; 0 failed events, typing and media
+keys unchanged for the user; pulling the cable shows as a USB suspend — item 6; before that:
 **M3 0.9 with tune ahead runs on the keyboard** (07:03, `d5207fa6…dc80`): first-try
 misses followed the hop 16 ↔ 44; setting the synthesizer early helps (A/B 54 % vs 77 % misses), but the room got
 noisier (about 8 % failed events, no link loss); `--srf-host` answers with the dongle's previous PID — item 6; before
@@ -187,21 +188,16 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
    failed events in both modes, no link loss). `3af07d3`: `--srf-host` now answers with the dongle's previous PID.
 
    **Next:**
-   1. **Low-power idle sleep: done offline** (`a6f88f80` + `dd2540c`; [analysis-log.md](analysis-log.md),
+   1. **Low-power idle sleep: done, on the keyboard since 10:52** (`a6f88f80` + `dd2540c`;
+      [analysis-log.md](analysis-log.md),
       [firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-08-09)). When the radio is the
       key output and USB is not active (no bus reset, or suspended), the loop sleeps in `wfi` until the next matrix
       scan (1 ms) or the radio's next deadline, machine timer (CLIC IRQ 7) enabled, `mstatus.MIE` = 0. Console
-      `power`, `power auto|off`, `power test N`. Reviewed; `next_deadline` no longer keeps the loop awake for the last
-      1.3 ms before each event. fw 1.13's idle is the same light sleep (idle hook `0x1301A704`, `wfi` woken by its
-      1 kHz tick). `build-firmware.sh m3` passes and now requires sleeps (43.5 M of 100 M instructions in `wfi`).
-      **Risk:** the timer wake-up from `wfi` with `MIE` = 0 is untested on silicon (the PMU wait woke on IRQ 11). If
-      it does not wake, the keyboard hangs in `wfi` (a replug alone does not restart it on battery): unplug, power
-      switch off for about 5 s, on, plug in; M3 boots with `power auto`, which never sleeps while USB is active (or
-      hold Esc while plugging in → ROM loader, then a way back below).
-      **Hardware test (needs approval, cable secured):** `tools/c87-console.py loader`, `tools/xloader.py write 0x2000
-      work/fwbuild/ctrl87-m3-abin.bin --yes --reboot`, `tools/c87-console.py info`, `"power test 10"`, after 10 s
-      `power` (sleeps, % in `wfi`, latest wake-up after its time) and `radio` (no new failed events, latency);
-      then type for a while; then cable out for a few minutes and back in, `power` and `radio`.
+      `power`, `power auto|off`, `power test N`. On the keyboard: `power test 10` 9950 sleeps, 0 early wake-ups, about
+      65 % in `wfi`; cable out about 64 s: the bus showed `usb: suspend`, the loop slept throughout (about 65 %),
+      1501 events 0 failed, 539 reports, latency mean 125 µs max 746 µs; the user noticed no difference.
+      **Next option:** most of the awake time is `matrix::scan`'s 16 × 15 µs settle busy-wait per 1 ms; sleeping
+      through those waits (or a shorter settle, or the vendor's `kscan` hardware) would raise the time in `wfi`.
    2. **Measuring the saving needs the battery work** (item 7, task 1): once the battery voltage ADC channel is
       known, log the voltage with the cable out for a few hours with `power off` vs `power auto`. A USB-C power
       meter measures only with the cable in (then the battery charges); with a full battery it gives a usable figure.
@@ -210,13 +206,14 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
 7. Unchanged and independent: the RMK checks (battery charging under our firmware), the M4 next steps, the ideas list.
 
 
-**Where the keyboard is now (since 2026-11-15 07:03):** **M3 0.9 from bank A** (`1209:0001`, USB high speed, 160 MHz),
-**radio on, in daily use over the vendor dongle** (USB HID reports stay empty while the radio is the output). At
+**Where the keyboard is now (since 2026-11-15 10:52):** **M3 0.9 with the idle sleep from bank A** (`1209:0001`, USB
+high speed, 160 MHz), **radio on, in daily use over the vendor dongle** (USB HID reports stay empty while the radio is
+the output), `power auto` (sleeps only with the cable out or the host suspended). At
 every start the radio is the output when the vendor's pairing record exists (it does); **Fn+5** switches to USB (for
 the cable without the dongle), **Fn+4** back to the radio; not stored. A link loss reconnects by itself; after 20 s
-without an answer it stops until the next key press. Bank A `0x2000`–`0x2E000` holds M3 0.9 with tune ahead
-(`c4283b6`, SHA-256 `d5207fa6dcc1601bed2133706595abd809698fa6681a8eca1bc53f54409ddc80`, verified by read-back, log
-`work/xloader/20261115-070306-write.txt`); RMK 0.4's image there is
+without an answer it stops until the next key press. Bank A `0x2000`–`0x2F000` holds this image (`dd2540c`, SHA-256
+`3aea59694322c60264bbab53e1a160bc3b7baa6b7679fb5dc564ed7b6009c723`, verified by read-back, log
+`work/xloader/20261115-105238-write.txt`); RMK 0.4's image there is
 overwritten. **Bank B still holds vendor 1.13** (set to wired mode with Fn+5 before the 2026-11-14 write). RMK's storage at
 `0x70000`–`0x78000` with the user's Vial settings (CapsLock = Win, J = `TD0`) is untouched. The whole flash before
 13:14 is in `work/xloader/flash-rmk04.bin` (SHA-256 `4940c020…bf21`, copy in `~/Documents/ctrl87-backup/`).

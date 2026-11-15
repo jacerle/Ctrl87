@@ -180,7 +180,8 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
   path (`0x1301A750`, not followed; `0x1301A9B8`, called from the context-save code at `0x1302A562`, writes a resume
   address `0x10002180` to the PMU before its `wfi` at `0x1301AA08`), which we do not use (static, 2026-11-15).
   - `auto` (default after a reset): sleep when the radio is the key output and no USB host is active (no bus reset
-    since start-up, or the bus suspended, which is what pulling the cable should look like; enumerating or configured
+    since start-up, or the bus suspended, which is what pulling the cable looks like: `usb: suspend`, confirmed
+    2026-11-15; enumerating or configured
     and not suspended = active), and only from 3 s after start-up, so with the cable in the host has reset the bus
     first. With USB active the loop keeps busy-polling, as USB needs.
   - `power off`: never sleep; `power auto`: back to the default (RAM only, not stored).
@@ -192,6 +193,11 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
     the passes that stayed awake by reason (`off`, `start-up wait`, `USB is the key output`, `USB host active`, `radio
     busy`, `next wake-up too close`), the USB host state, the measured radio timer rate (nominal 160 000 `mtime` ticks
     per ms) and the CLIC interrupts enabled (each would end a sleep early).
+  - **On the keyboard (2026-11-15 10:52–10:57):** the machine timer ends the `wfi` with `mstatus.MIE` = 0 (9950 sleeps
+    in `power test 10`, no early wake-up, none later than its time by 1 µs or more). The loop spends about 65 % of
+    the time in `wfi`, with USB active (the test) and with the cable out alike; most of the rest is the matrix scan's
+    settle busy-wait (16 columns × 15 µs per 1 ms scan). The radio link was unaffected (0 failed events in 1501 with
+    the cable out, latency mean 125 µs, max 746 µs).
 - **Console:** `radio` and `info` show the state, the channel, the queue, the pairing record's addresses and counters
   (connect requests, connects, events answered/failed/skipped, reports at events and between events, retries, link
   losses, latency from queueing to the answer, the last host data), the events answered/failed per channel, and the
