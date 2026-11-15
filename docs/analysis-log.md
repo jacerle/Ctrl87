@@ -1801,6 +1801,28 @@ Approved by the user (each flash separately).
 - Open: what changed between 06:48 and 07:05 (listen on the channels with the probe; the user's Wi-Fi); whether the
   16 ↔ 44 effect is ours (synthesizer) or the dongle's.
 
+## 2026-11-15 (offline) – M3 idle sleep finished: review, fw 1.13's idle, emulator check
+
+- **Review of the WIP `a6f88f80`:** complete and consistent with its docs (`power.rs`, `rt::sleep_until`,
+  `srf::Device::next_deadline`, `wfi` in `emu-vendor.py`). One change (`dd2540c`): after the between-events window
+  closed and tuning ahead was done, `next_deadline` returned a past time, so the loop busy-polled the last 1.3 ms
+  before every event (about 1.3 % of the time); it now wakes 300 µs before the event.
+- **How fw 1.13 idles** (static): its idle hook `0x1301A704` (registered at `0x1301AC24` through `0x1302F32C`)
+  disables interrupts, sums a list at `gp+484` (probably wake locks, inference), and if that is non-zero restores
+  `mstatus` and executes `wfi` (`0x1301A730`), which its 1 kHz OS tick (interrupt 7) ends. Otherwise it takes a
+  deeper path (`0x1301A750`, not followed); `0x1301A9B8` writes a resume address (`0x10002180` | bit 31) to
+  `0xB071002C` (the base `*(gp-1060)`, which `0x130021E0` uses for `0xB07100B8`) before its `wfi` (`0x1301AA08`).
+  The three `wfi` sites are `0x130021E8` (regulator change), `0x1301A730` and `0x1301AA08`. Our sleep is the light
+  one, with `mstatus.MIE` = 0 (as the PMU wait, which woke on interrupt 11 on silicon; a machine-timer wake-up with
+  `MIE` = 0 is not yet tested on silicon). CSR `0x7E1` (the vendor's reset path sets bit 2) reads `0x14` under our
+  firmware (`info` in `work/console/`), so `wfi` runs in the same CPU mode as the vendor's tick-woken idle (inference:
+  bits 3:2 would select T-Head's low-power mode).
+- **`build-firmware.sh m3` passed** and now requires time slept in `wfi`: 2512 sleeps, 43.5 M of 100 M emulated
+  instructions in `wfi` (the run includes start-up, two radio starts and the dongle's deaf period); radio link check
+  and radio comparison as before; first event packets +857 to +1123 µs after the modelled dongle's event time (the WIP
+  build: +878 to +1051). Image `0x2D000` bytes (bank A `0x2000`–`0x2F000`), SHA-256 `3aea5969…c723`.
+- Open: the timer wake-up on silicon (`power test 10`), the time asleep with the cable out, the battery saving.
+
 ## Open questions
 
 Highest priority first:
