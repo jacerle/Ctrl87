@@ -12,7 +12,7 @@ use embassy_futures::yield_now;
 use embassy_usb::class::cdc_acm::CdcAcmClass;
 use embassy_usb::driver::Driver;
 
-use crate::{matrix, rt, soc};
+use crate::{kscan, matrix, rt, soc};
 
 /// What a firmware application adds to the console.
 #[allow(async_fn_in_trait)]
@@ -351,15 +351,76 @@ async fn cmd_efuse() {
     }
 }
 
-async fn cmd_scan() {
-    let (idle, scans, quick, presses, state) = critical_section::with(|cs| {
+/// `scan [gpio|hw [vendor|up|none] [SECONDS]]`: the scan mode (RAM only, GPIO after a reset), its counters and the keys
+/// down.
+async fn cmd_scan(args: [Option<&str>; 3]) {
+    const USAGE: &str = "usage: scan [gpio|hw [vendor|up|none] [SECONDS (1-3600): then back to gpio]]";
+    match args[0] {
+        None => {}
+        Some("gpio") if args[1].is_none() => matrix::request_mode(None, None),
+        Some("hw") => {
+            let (mut pads, mut seconds) = (kscan::Pads::Vendor, None);
+            for w in args[1..].iter().flatten() {
+                match *w {
+                    "vendor" => pads = kscan::Pads::Vendor,
+                    "up" => pads = kscan::Pads::Up,
+                    "none" => pads = kscan::Pads::None,
+                    n => match n.parse::<u32>() {
+                        Ok(s @ 1..=3600) => seconds = Some(s),
+                        _ => return outln!("{USAGE}"),
+                    },
+                }
+            }
+            matrix::request_mode(Some(pads), seconds);
+        }
+        _ => return outln!("{USAGE}"),
+    }
+    let (idle, scans, quick, presses, state, hw, fixes, until) = critical_section::with(|cs| {
         let m = matrix::MATRIX.borrow_ref(cs);
-        (m.idle_rows, m.scans, m.quick, m.presses, m.state)
+        (m.idle_rows, m.scans, m.quick, m.presses, m.state, m.hw, m.resync_fixes, m.hw_until)
     });
+    let pads = match kscan::pads() {
+        kscan::Pads::Vendor => "vendor",
+        kscan::Pads::Up => "up",
+        kscan::Pads::None => "none",
+    };
     outln!(
-        "rows idle {idle:#04x}; {scans} scans, {quick} of them quick (no key closed with all columns driven: one \
-         settle instead of 16), {presses} presses"
+        "mode {}{}",
+        if hw { "hw (kscan), pads " } else { "gpio" },
+        if hw { pads } else { "" }
     );
+    if let Some(t) = until {
+        outln!("a test: back to gpio in {} s", (t.wrapping_sub(matrix::now_us()) as i32).max(0) / 1_000_000);
+    }
+    if matrix::mode_pending() {
+        outln!("a mode change is waiting until no key is down");
+    }
+    outln!(
+        "gpio: rows idle {idle:#04x}; {scans} scans, {quick} of them quick (no key closed with all columns driven: one \
+         settle instead of 16); {presses} presses in both modes"
+    );
+    let k = kscan::stats();
+    if k.events != 0 || k.rows != 0 || hw {
+        outln!(
+            "kscan: {} events ({} bad bytes), DMA reports {} full {} partial, row-word reports {} ({} keys corrected), \
+             other status {} (bits {:#x}); rows {:08x} {:08x} {:08x} {:08x} {:08x} {:08x} {:08x}",
+            k.events,
+            k.bad,
+            k.full,
+            k.partial,
+            k.rows,
+            fixes,
+            k.other,
+            k.other_bits,
+            k.last_rows[0],
+            k.last_rows[1],
+            k.last_rows[2],
+            k.last_rows[3],
+            k.last_rows[4],
+            k.last_rows[5],
+            k.last_rows[6]
+        );
+    }
     let mut l = Line::new();
     let _ = write!(l, "down:");
     for (r, bits) in state.iter().enumerate() {
@@ -390,7 +451,9 @@ async fn cmd_help<A: App>(app: &A) {
         .await;
     if A::KEYBOARD_IMAGE {
         out(b"\
-  scan             matrix statistics and keys down\r\n\
+  scan [gpio|hw [vendor|up|none] [S]] the scan mode, RAM only: hw = the kscan block (pad pulls as the vendor's or all\r\n\
+                   up/none; starts once no key is down; with S, back to gpio after S seconds), gpio = back at once;\r\n\
+                   matrix statistics and keys down\r\n\
   log on|off       key event log (default off)\r\n")
             .await;
     }
@@ -416,7 +479,7 @@ pub async fn run_command<A: App>(line: &str, app: &A) {
         "efuse" => cmd_efuse().await,
         "flash" => crate::flash::report().await,
         "xip" => cmd_xip().await,
-        "scan" => cmd_scan().await,
+        "scan" => crate::xip::cold(cmd_scan([a1, a2, words.next()])).await,
         "rom" => hexdump(0, 0x10000).await,
         "peek" => match (a1.and_then(parse_num), a2.map(parse_num).unwrap_or(Some(0x40))) {
             (Some(a), Some(n)) if a < 0x4000_0000 && n <= 0x10_0000 => hexdump(a, n).await,

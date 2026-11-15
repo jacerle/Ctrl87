@@ -89,7 +89,8 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
   for 15 µs and the rows read once; if no row follows, no key is closed and the per-column pass is skipped (see the
   idle sleep below). A press counts at the first
   scan that sees it; a release after 7 ms without contact (the vendor's `0x38` ticks, see
-  [docs/layout.md](../docs/layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)).
+  [docs/layout.md](../docs/layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)). Since 0.12 the console's
+  `scan hw` hands the scan to the vendor's `kscan` block instead (RAM only; [below](#hardware-key-scan-kscan-m3-012)).
 - **Keymap:** the vendor's default layers 0 and 1. Holding Fn selects layer 1; each key keeps the action it got when pressed.
   Fn+F1–F12 send consumer usages (brightness, home, mail, calculator, media player, previous/play/next, mute, volume);
   Fn+`, . /` send PrtSc, ScrLk and Pause. Fn+4 and Fn+5 switch the key output to the radio or USB (0.9). The other
@@ -309,6 +310,48 @@ itself (no console without the cable). `src/battery.rs` (library) and `src/bin/m
   ([docs/hardware.md](../docs/hardware.md#on-silicon-m3-010-2026-11-15-1132-cable-in)). For drain measurements use only
   history entries with `usb suspended`/`none` and pins `0x`. The scale is not yet checked against a meter.
 
+### Hardware key scan, `kscan` (M3 0.12)
+
+Offline only so far: built and checked in the emulator, **not yet run on the keyboard**. The goal is the idle sleep
+without the millisecond scan: the vendor's key-scan block scans by itself and wakes the CPU with interrupt 45 when a key
+changes ([docs/hardware.md](../docs/hardware.md#the-kscan-controller-fw-113-static-2026-11-15)). `src/kscan.rs` (the
+block), `src/matrix.rs` (the modes and the shared debounce), `src/rt.rs` (`sleep_until` with a second interrupt).
+
+- **Modes:** `scan` (GPIO, as before) after every reset; `scan hw [vendor|up|none] [S]` switches to the block, with
+  `S` (1–3600) only for S seconds, then back to GPIO by itself (the way back for a test if the block's keys do not
+  work and no other keyboard is at hand); `scan gpio` goes back at once. RAM only. The switch to the block waits until
+  no key is down (its events are toggles from all keys open; and the Enter of the command is still held when it runs);
+  the way back releases every key down first (a key stuck under the block cannot hold it up; GPIO presses what is
+  really held again). Both are logged (`scan: hw, …`, `scan: gpio`). Esc at start-up is always checked by GPIO. The
+  same commands work under M4 (RMK), which polls the block every millisecond.
+- **Set-up** as fw 1.13 (`0x13032176`): the 23 pad registers are saved; pull bits as fw 1.13 leaves them (`vendor`:
+  none, pad 16 pull mode 4; or all `up`/`none` for experiments); pad bit 15 cleared and the block's pin functions;
+  clock ID `0x17` from the crystal ÷3 = 8 MHz; the block's registers with fw 1.13's values in its order (a scan every
+  20 µs, 4 DMA buffers of 32 bytes in our SRAM, the filter time 80 000 ticks), `+0x103C` = the bus clock in MHz.
+  `scan gpio` disables the block, gates its clock off, restores the 23 pad registers and sets the GPIO scan up again.
+- **Events** are read from the polling loop, without an interrupt handler: the DMA status `+0x1010` (full buffers, and
+  a partly filled one with its position in `+0x1014`; the read position per buffer is ours), one byte per event = row
+  << 5 | kscan column, mapped with the vendor's column table (kscan columns 8–15 → key-index columns 15, 14, 13, 12, 8,
+  9, 10, 11). Each event toggles the key's raw level (fw 1.13's reading). After a batch, `+0x18` bit 16 asks for the
+  row words (`+0x1C` bit 16, `+0x3C` + 4 · row), which set every key's level again: a lost event costs at most one
+  batch. The debounce is the GPIO scan's (press at once, release 7 ms after the key opened), now in µs instead of scans.
+- **Idle sleep:** with the block scanning, M3 polls it on every pass, and `power.rs` sleeps until the radio's deadline,
+  a release that falls due, or 100 ms, with interrupt 45 enabled in the CLIC next to the machine timer (its pending bit
+  cleared and the block's status checked before each `wfi`). `power` counts the sleeps that interrupt 45 ended.
+- **`scan`** shows the mode, the GPIO counters, and for the block: events, bad bytes, DMA reports (full, partial),
+  row-word reports, keys the row words corrected, other status bits, the last row words.
+- **Emulator check** (`tools/build-firmware.sh m3`): `tools/emu-vendor.py --kscan` models the block (DMA buffers, status,
+  row words, interrupt 45, a partial buffer reported 100 µs after its last event; validated against fw 1.13's own driver,
+  which gets its key states from it). M3 with `SCAN_SELFTEST` = 1 switches to the block; three scripted keys (kscan
+  columns 2, 11 and 8, one with a 1 ms bounce) must come out as three presses and three releases at key-index columns
+  2, 12 and 15, and interrupt 45 must end idle sleeps. `tools/compare-kscan.py` then checks the set-up against fw
+  1.13's in the same emulator: the block's register writes and clock ID `0x17`'s in order and value (buffer addresses
+  and the bus clock aside), the pads and pin functions equal at the enable.
+- **Open on silicon** (the test plan is in [docs/handover.md](../docs/handover.md)): whether events arrive at all and are
+  toggles; whether the block raises `+0x1C` bit 16 with the row words; how long a partly filled buffer waits (the
+  filter time `+0x38` may be that: 10 ms would delay every key by 10 ms); whether interrupt 45 ends `wfi` without a
+  handler; the pulls the block needs; the block's current at a 20 µs scan.
+
 ### Console commands
 
 `tools/c87-console.py` finds the `ttyACM` device of `1209:0001`. Any serial terminal also works; the firmware echoes input.
@@ -321,7 +364,8 @@ itself (no console without the cable). `src/battery.rs` (library) and `src/bin/m
 | `xip` | XIP code range, the window check, cache-miss cost of code and data (cycles cold/warm, XIP and SRAM), the remap unit's enable mask | no |
 | `peek ADDR [LEN]`, `rom` | hex dump below `0x40000000`, faults shown as `--------`; `rom` = `peek 0 10000` | no |
 | `reg ADDR` | one 32-bit read at any address (may have side effects on FIFO registers) | maybe |
-| `scan` | idle row levels, scan and press counts, keys down; since M3 0.11 also the quick scans (no key closed with all columns driven, so the per-column pass was skipped) | no |
+| `scan` | idle row levels, scan and press counts, keys down; since M3 0.11 also the quick scans (no key closed with all columns driven, so the per-column pass was skipped); since 0.12 the mode and the `kscan` counters | no |
+| `scan hw [vendor\|up\|none] [S]`, `scan gpio` | (0.12) the scan by the `kscan` block (for S seconds, or until `scan gpio`) or by GPIO ([above](#hardware-key-scan-kscan-m3-012)) | the scan mode, the 23 matrix pads and pin functions, the `kscan` block and its clock (RAM only) |
 | `log on/off` | key event log (default off) | no |
 | `hid on/off`, `nkro on/off` | M3 only: HID reports, NKRO bitmap vs. the 6-key boot report | no |
 | `power [auto\|off]`, `power test N` | M3 only (0.9, 2026-11-15): the idle sleep in `wfi` ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); `off` busy-polls as before, `test N` sleeps for N s even with USB active; without an argument the mode and counters | the sleep mode (RAM only) |

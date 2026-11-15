@@ -30,7 +30,7 @@ use core::task::Poll;
 use critical_section::Mutex;
 use ctrl87_fw::console::{self, App, Line, Request};
 use ctrl87_fw::radio::{self, Board};
-use ctrl87_fw::{USB_ENDPOINTS, clock, matrix, outln, rt, soc, srf, usb, xip};
+use ctrl87_fw::{USB_ENDPOINTS, clock, kscan, matrix, outln, rt, soc, srf, usb, xip};
 use embassy_futures::block_on;
 use embassy_futures::join::{join, join5};
 use embassy_futures::select::{Either, select};
@@ -45,7 +45,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.11";
+const VERSION: &str = "M3 0.12";
 
 /// One driver state per USB session: the first one, and a full-speed one if the host turns out to be full speed only.
 static OTG_STATES: [StateStorage<USB_ENDPOINTS>; 2] = [StateStorage::new(), StateStorage::new()];
@@ -107,6 +107,12 @@ fn with_link<R>(f: impl FnOnce(&mut Link) -> R) -> R {
 /// switches the output back to USB as Fn+5 does (M3 sets 4).
 #[unsafe(no_mangle)]
 static SRF_SELFTEST: AtomicU8 = AtomicU8::new(0);
+
+/// For the emulator (`tools/emu-vendor.py --kscan`, tools/build-firmware.sh): writing 1 here asks for the `kscan` scan
+/// (`scan hw`, the vendor's pad pulls) and turns the key event log on; M3 sets 2. Writing 3 asks for the GPIO scan
+/// again (`scan gpio`); M3 sets 4. Like `SRF_SELFTEST`, it also lifts the idle sleep's start-up wait.
+#[unsafe(no_mangle)]
+static SCAN_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
 /// `radio on`: the keyboard's radio start as the vendor runs it (fw 1.13: the early step once, then the PHY start at
 /// 2 Mbit/s and at 4 Mbit/s, both on channel 24 in the transmit direction), then connect requests with the pairing
@@ -675,9 +681,11 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
     };
 
     let keys = RefCell::new(Keyboard::new());
-    // `mtime` of the next matrix scan, for the idle sleep.
+    // `mtime` of the next matrix scan, for the idle sleep (`u64::MAX`: none due).
     let next_scan = Cell::new(0u64);
 
+    // GPIO mode: a scan every `SCAN_PERIOD_US`. Hardware mode (`kscan`): `matrix::scan` only reads what the block
+    // reported, on every pass; the idle sleep wakes for it on the block's interrupt or when a release falls due.
     let scan = async {
         let period = (rt::mtime_hz() / 1_000_000 * matrix::SCAN_PERIOD_US) as u64;
         let mut last_tick = rt::mtime();
@@ -687,7 +695,20 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
         let mut radio_consumer = 0u16;
         loop {
             console::LOOPS.fetch_add(1, Ordering::Relaxed);
-            if rt::mtime().wrapping_sub(last_tick) < period {
+            match SCAN_SELFTEST.load(Ordering::Relaxed) {
+                1 => {
+                    matrix::request_mode(Some(kscan::Pads::Vendor), None);
+                    console::LOG_KEYS.store(true, Ordering::Relaxed);
+                    SCAN_SELFTEST.store(2, Ordering::Relaxed);
+                }
+                3 => {
+                    matrix::request_mode(None, None);
+                    SCAN_SELFTEST.store(4, Ordering::Relaxed);
+                }
+                _ => {}
+            }
+            let hw = matrix::hw();
+            if !hw && rt::mtime().wrapping_sub(last_tick) < period {
                 yield_now().await;
                 continue;
             }
@@ -711,6 +732,17 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                 pressed |= e.down;
                 log_key_event(&e, a);
             });
+            if matrix::hw() {
+                next_scan.set(match matrix::next_release() {
+                    // The release is due `us` from now (0 if already due: scan again on the next pass).
+                    Some(due) => {
+                        let us = (due.wrapping_sub(matrix::now_us()) as i32).max(0) as u64;
+                        rt::mtime() + us * (rt::mtime_hz() / 1_000_000).max(1) as u64
+                    }
+                    None if matrix::mode_pending() => last_tick + period,
+                    None => u64::MAX,
+                });
+            }
             // Over the radio: the boot report (independent of `nkro`) and the consumer usage on every change, and a
             // key press restarts connecting after the connect window ended. The self-test sends its own reports.
             let (report, consumer) = if radio_output { (kb.boot_report(), kb.consumer()) } else { ([0; 8], 0) };

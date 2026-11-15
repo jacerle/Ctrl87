@@ -2,7 +2,9 @@
 //! output and no USB host is active, the loop sleeps in `wfi` (`rt::sleep_until`) at the end of each pass, until the
 //! next matrix scan (every millisecond) or until the radio needs it (`srf::Device::next_deadline`), whichever comes
 //! first. Interrupts stay off: the machine timer only ends the `wfi`, and the next pass checks everything as before, so
-//! a wake-up that comes early (or at once) costs one pass and nothing else.
+//! a wake-up that comes early (or at once) costs one pass and nothing else. With the `kscan` block scanning (console
+//! `scan hw`), there is no millisecond scan: the block's interrupt 45 ends the `wfi` as well, and the loop sleeps until
+//! the radio's deadline, a key release that falls due, or `MAX_SLEEP_US` at most.
 //!
 //! - Modes (RAM only; `auto` after a reset). `auto` sleeps when the radio is the key output and no USB host is active
 //!   (no bus reset since start-up, or the bus suspended, as it is once the cable is pulled), from `START_WAIT_US` after
@@ -22,9 +24,9 @@ use core::sync::atomic::Ordering;
 
 use critical_section::Mutex;
 use ctrl87_fw::console::{self, Line};
-use ctrl87_fw::{outln, radio, rt};
+use ctrl87_fw::{kscan, outln, radio, rt};
 
-use crate::{RADIO_ON, RADIO_OUTPUT, SRF_SELFTEST, SUSPENDED, USB_CONFIGURED, USB_RESET, with_link};
+use crate::{RADIO_ON, RADIO_OUTPUT, SCAN_SELFTEST, SRF_SELFTEST, SUSPENDED, USB_CONFIGURED, USB_RESET, with_link};
 
 /// `auto` waits this long after start-up before the first sleep (µs).
 const START_WAIT_US: u64 = 3_000_000;
@@ -32,6 +34,8 @@ const START_WAIT_US: u64 = 3_000_000;
 const RATE_BASE_US: u32 = 10_000;
 /// Shorter sleeps are not worth it (µs).
 const MIN_SLEEP_US: u64 = 20;
+/// The longest sleep (µs), so that the loop's other duties (the battery history) still run when nothing else wakes it.
+const MAX_SLEEP_US: u64 = 100_000;
 /// `power test` accepts up to this many seconds.
 const TEST_MAX_S: u32 = 3600;
 
@@ -45,10 +49,18 @@ enum Why {
     UsbActive,
     Radio,
     Short,
+    Keys,
 }
 
-const WHY: [&str; 6] =
-    ["off", "start-up wait", "USB is the key output", "USB host active", "radio busy", "next wake-up too close"];
+const WHY: [&str; 7] = [
+    "off",
+    "start-up wait",
+    "USB is the key output",
+    "USB host active",
+    "radio busy",
+    "next wake-up too close",
+    "kscan reported something",
+];
 
 #[derive(Clone, Copy)]
 struct Power {
@@ -67,8 +79,10 @@ struct Power {
     /// Sleeps that ended before their time (another interrupt, a spurious wake-up), and the latest end after it.
     early: u32,
     late_max: u64,
+    /// Sleeps that `kscan`'s interrupt ended (pending in the CLIC after the `wfi`).
+    key_wakes: u32,
     /// Passes that did not sleep, by `Why`.
-    awake: [u32; 6],
+    awake: [u32; 7],
     /// Why the last pass did not sleep; `None` if it slept.
     last: Option<Why>,
     /// `mtime` and `slept` at the last status output.
@@ -85,7 +99,8 @@ static POWER: Mutex<RefCell<Power>> = Mutex::new(RefCell::new(Power {
     slept: 0,
     early: 0,
     late_max: 0,
-    awake: [0; 6],
+    key_wakes: 0,
+    awake: [0; 7],
     last: None,
     shown: None,
 }));
@@ -111,7 +126,8 @@ pub fn radio_started() {
     });
 }
 
-/// The end of a pass of the polling loop: sleep until `next_scan` (`mtime`) or the radio's deadline, if allowed.
+/// The end of a pass of the polling loop: sleep until `next_scan` (`mtime`; `u64::MAX` for none) or the radio's
+/// deadline, if allowed; with `kscan` scanning, also until its interrupt.
 pub fn idle(next_scan: u64) {
     with_power(|p| p.idle(next_scan));
 }
@@ -130,10 +146,11 @@ impl Power {
         if self.ticks_per_ms == 0 && RADIO_ON.load(Ordering::Relaxed) {
             self.measure(now);
         }
-        match self.wake_time(now, start, next_scan) {
+        let keys = kscan::is_on();
+        match self.wake_time(now, start, next_scan, keys) {
             Ok(at) => {
                 let before = rt::mtime();
-                rt::sleep_until(at);
+                rt::sleep_until(at, keys.then_some(kscan::IRQ));
                 let after = rt::mtime();
                 self.sleeps = self.sleeps.wrapping_add(1);
                 self.slept += after - before;
@@ -141,6 +158,9 @@ impl Power {
                     self.early = self.early.wrapping_add(1);
                 } else {
                     self.late_max = self.late_max.max(after - at);
+                }
+                if keys && rt::clic_ip(kscan::IRQ) & 1 != 0 {
+                    self.key_wakes = self.key_wakes.wrapping_add(1);
                 }
                 self.last = None;
             }
@@ -166,8 +186,8 @@ impl Power {
         }
     }
 
-    /// When to wake up (`mtime`), or why not to sleep.
-    fn wake_time(&mut self, now: u64, start: u64, next_scan: u64) -> Result<u64, Why> {
+    /// When to wake up (`mtime`), or why not to sleep. `keys`: `kscan` scans, so its interrupt may end the sleep.
+    fn wake_time(&mut self, now: u64, start: u64, next_scan: u64, keys: bool) -> Result<u64, Why> {
         let test = match self.test_until {
             Some(end) if now < end => true,
             Some(_) => {
@@ -181,7 +201,10 @@ impl Power {
             if !self.auto {
                 return Err(Why::Off);
             }
-            if now - start < START_WAIT_US * ticks_per_us() && SRF_SELFTEST.load(Ordering::Relaxed) == 0 {
+            if now - start < START_WAIT_US * ticks_per_us()
+                && SRF_SELFTEST.load(Ordering::Relaxed) == 0
+                && SCAN_SELFTEST.load(Ordering::Relaxed) == 0
+            {
                 return Err(Why::StartUp);
             }
             if !RADIO_OUTPUT.load(Ordering::Relaxed) {
@@ -191,7 +214,7 @@ impl Power {
                 return Err(Why::UsbActive);
             }
         }
-        let mut at = next_scan;
+        let mut at = next_scan.min(now + MAX_SLEEP_US * ticks_per_us());
         if RADIO_ON.load(Ordering::Relaxed) {
             // µs until the radio's deadline, if it has one.
             if let Some(us) = with_link(|l| l.device.next_deadline().map(|t| t.wrapping_sub(radio::timer()) as i32)) {
@@ -203,6 +226,14 @@ impl Power {
         }
         if at <= now + MIN_SLEEP_US * ticks_per_us() {
             return Err(Why::Short);
+        }
+        if keys {
+            // An old request must not end the sleep at once; one that came since the last `matrix::scan` must not be
+            // slept through.
+            rt::clic_clear_pending(kscan::IRQ);
+            if kscan::pending() {
+                return Err(Why::Keys);
+            }
         }
         Ok(at)
     }
@@ -241,7 +272,7 @@ pub async fn status() {
     let (a, b) = (permille(p.slept, total), permille(p.slept - shown.1, since));
     outln!(
         "sleeps {}; in wfi {}.{} % of the {} s since start-up, {}.{} % of the {} ms since the last status; early \
-         wake-ups {}, latest wake-up {} us after its time",
+         wake-ups {} (by kscan's interrupt {}), latest wake-up {} us after its time",
         p.sleeps,
         a / 10,
         a % 10,
@@ -250,18 +281,20 @@ pub async fn status() {
         b % 10,
         since / tpu / 1000,
         p.early,
+        p.key_wakes,
         p.late_max / tpu
     );
     let w = &p.awake;
     outln!(
         "passes awake: off {}, start-up wait {}, USB is the key output {}, USB host active {}, radio busy {}, next \
-         wake-up too close {}",
+         wake-up too close {}, kscan reported something {}",
         w[0],
         w[1],
         w[2],
         w[3],
         w[4],
-        w[5]
+        w[5],
+        w[6]
     );
     let host = if !USB_RESET.load(Ordering::Relaxed) {
         "no bus reset (no host)"

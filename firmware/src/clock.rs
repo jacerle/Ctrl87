@@ -159,6 +159,12 @@ pub fn kscan_clock_on() {
     soc::clock_on(soc::CLK_KSCAN);
 }
 
+/// The bus clock (clock IDs 0x28/0x29) in MHz, as `0x30003F54(0x29)` computes it: the CPU clock divided by the field in
+/// bits 13:8 of `+0x10` plus one (the early init's divider 2, so 80 MHz at 160 MHz).
+pub fn bus_mhz() -> u32 {
+    rt::sysclk_hz() / (((read(CLOCK_BASE + 0x10) >> 8) & 0x3F) + 1) / 1_000_000
+}
+
 // The routine that writes the regulator mode and sleeps until the PMU is done (vendor `0x100021E0`). Like the
 // vendor, it runs from the `0x1000` instruction view of SRAM; it is position-independent.
 core::arch::global_asm!(
