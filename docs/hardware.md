@@ -262,7 +262,9 @@ match exactly in shape, and 68 more by similarity.
 | `0xB0101000`–`0xB0108000` | Eight identical blocks, 4 KiB apart, used as **PWM** channels (the motor code sets a period and a 90 % duty). Pinmux code `0x18` + channel. | Supported (app, 2026-11-13) |
 | `0xB0D00000` | **IODMA** (named in its error strings): streams a word buffer from RAM to a pin with a programmable delay. Drives the per-key LEDs (pin 3). Interrupt 47, clock ID `0x16`. | Supported (app, 2026-11-13) |
 | `0xB2200000` | USB PHY/pad configuration (hypothesis): before each USB start, `0x13010E90` enables clock ID `0x10`, sets pins 22/23 to function 1 and writes `0x47` to the low byte of `+0x0C`. | Supported (both USB start-up paths call it) |
-| `0xB5000000` | Unknown, possibly analog (ADC/charger): shut down together with pin 25 and clock ID `0x19` (`0x13028E48`). | Hypothesis |
+| `0xB0300000` | **SAR ADC** (the vendor's own log string calls its driver "SAR DRV"): control `+0x08`, calibration `+0x0C`, status `+0x14`, slot descriptors `+0x30`–`+0x4C`, slot times `+0x50`–`+0x6C`, count `+0xB4`, start `+0xB8`. Measures the battery. Interrupt 52, clock ID `0x19`. See [Battery voltage ADC](#battery-voltage-adc-fw-113-static-2026-11-15). | Supported (app `0x1301AC96`, `0x13010AE2`, 2026-11-15) |
+| `0xA8000000` | Result FIFO of the SAR ADC: mode `+0x04` bits 1:0, `+0x0C` = `0x20`, status `+0x14` (bit 8 = empty), data `+0x18` (12-bit samples). | Supported (app `0x13010AE2`, 2026-11-15) |
+| `0xB5000000` | Analog control (hypothesis): the SAR ADC init sets bits in `+0x38`–`+0x44` and the SAR shutdown (`0x13028E48`) clears them again. Main init logs the low byte of `+0x24`. See [Battery voltage ADC](#battery-voltage-adc-fw-113-static-2026-11-15). | Supported (registers); meaning a hypothesis |
 | `0xA0200000`, `0xA0208000` | **SmartRF packet engine** (the vendor's 2.4 GHz link) and probably its timer. Used by the SmartRF code in both the keyboard and the dongle, not by the BLE controller. See [Radio](#radio-static-analysis-2026-11-14). | Supported (static) |
 | `0xB4000000` | **CEVA RivieraWaves BLE IP**: common registers at `+0x000` (interrupts, deep sleep, AES, timer targets, `SLOTCLK`, `ACTSCHCNTL` at `+0x100`), BLE core at `+0x800`. See [Radio](#radio-static-analysis-2026-11-14). | Strongly supported (register offsets) |
 | `0xB4020000` | Probably the BLE exchange memory (event table, control structures). | Hypothesis |
@@ -271,7 +273,7 @@ match exactly in shape, and 68 more by similarity.
 | `0xB0900000`, `0xB0910000` | **Pinmux**, one word per pin (`+4·pin`, pins 0–44). `0xB0910000`: function in bits 2:0; value 4 selects an extended function, which is then in bits 7:0 of `0xB0900000`. Driver function codes ≥ 8 mean extended function (code − 8). | Confirmed (app pinmux function `0x1301091C`) |
 | `0xB2000000` | **USB device controller, Synopsys DWC2 (DesignWare HS OTG)**, core 4.30a. The driver uses DCTL `+0x804`, DSTS `+0x808`, PCGCCTL `+0xE00`, and compares GSNPSID `+0x40` with `0x4F54300A`–`0x4F54430A`. **One-way endpoints:** 1–6 IN only, 7–12 OUT only, 13–15 both (GHWCFG1). | Confirmed (app USB driver; registers read 2026-11-13) |
 | `0xB2100000` | USB wrapper/PHY control: `+4` is written `0x102`/`0x103` around suspend and resume | Supported; meaning unknown |
-| `0xB0300000`–`0xB0500000`, `0xB0A00000`–`0xB0B00000`, `0xB4230000`, `0xF0000000` | Peripheral register blocks (frequent `lui` bases). Not yet identified. | Hypothesis |
+| `0xB0400000`–`0xB0500000`, `0xB0A00000`–`0xB0B00000`, `0xB4230000`, `0xF0000000` | Peripheral register blocks (frequent `lui` bases). Not yet identified. | Hypothesis |
 
 So the image is linked for two places at once: the first `hdr[0x1C]` bytes for SRAM at `0x30002000` (and `0x1000`/`0x2000`
 aliases), the rest for flash at `0x13002000`. Calls between the two use `auipc` with a `0x1D000000` distance.
@@ -488,7 +490,7 @@ A 37-entry table at RAM `0x2000D5C4` (image offset `0xB5C4`) gives, per ID, the 
 | `0x10` | USB | Supported |
 | `0x16` | IODMA (per-key LEDs) | Supported |
 | `0x17` | `kscan` | Confirmed |
-| `0x19` | block at `0xB5000000` | Unknown block |
+| `0x19` | SAR ADC at `0xB0300000` (battery voltage), on in `0x1301AC96`, off in `0x13028E48`; register `+0xF4` | Supported (2026-11-15, [Battery voltage ADC](#battery-voltage-adc-fw-113-static-2026-11-15)) |
 | `0x28` | gate bit 20 of `+0x2C`, switched on in the reset path `0x3000269A` | Unknown |
 
 No separate reset API was found: the drivers reset their blocks themselves (e.g. DWC2 `GRSTCTL`).
@@ -626,6 +628,131 @@ the soft reset re-enumerates within 1 s, and boot mode 3 starts the ROM USB load
 - **`0xF0` confirmed from the host (2026-11-13 22:55):** a 64-byte output report `F0 00 …` on interface 1 (hidraw, no report
   ID) made fw 1.13 reset into the ROM USB loader (`a700:0002`) within a second. Before the reset the handler sends a 1-byte
   input report `0x80` and waits 10 ms (disassembly at `0x130273F8`). Tool: `tools/vendor-loader.py`.
+
+## Battery voltage ADC (fw 1.13, static, 2026-11-15)
+
+From the disassembly (`work/out/app113_flash.asm`) and Ghidra (`work/ghidra`). Nothing was run on the keyboard. The
+only user of the ADC is the battery code: fw 1.13 has no other caller of its read routine `0x13010AE2` and no other
+reference to its driver state (`0x2000ED9C`) or to `0xB0300000`/`0xA8000000`. So this ADC measures neither the NTC nor the
+tilt motor current.
+
+### Blocks and state
+
+- **SAR ADC registers at `0xB0300000`, result FIFO at `0xA8000000`.** The driver keeps both bases in a struct at RAM
+  `0x2000ED9C` (`+0` and `+4`, written in `0x1301AC96`). Function names and register meanings below are ours.
+- **Clock ID `0x19`** (register `0xB06000F4`, descriptor flags `0x3F`: source select, dividers 13:8 and 21:16, gates 28/29,
+  bit 30 set when on). The init calls `0x30003842(0x19, 0)` (24 MHz crystal), `0x30003A4E(0x19, 2)` and `0x30003CCE(0x19, 1)`.
+  On the crystal the divider call writes bits 21:16 = 1 and bits 13:8 = 0, so the ADC clock is 12 MHz (inference from
+  `0x30003C34`, which multiplies the two dividers). Gated on, bits 29 and 30 are set.
+- **Interrupt 52** is registered with the handler `0x1300E326` (`0x30003354(0x34, …)`), but the interrupt mask
+  (`+0x10`) stays 0 and the callbacks are null: **the vendor polls**.
+- **No pad or pinmux set-up**: the init touches no pinmux, pad or GPIO register. The battery input is therefore an
+  internal channel (inference: a `VBAT` input of the SoC).
+- Flags (RAM): `0x2000E3C0` (`gp`+480) = initialised, `0x2000E3B8` (`gp`+472) = calibrated, `0x2000E3BC` (`gp`+476) =
+  reference trim, `0x2000E104` (`gp`−220) = 1800.
+
+### Init (first call of `0x1301AC96`, in this order)
+
+1. Clock ID `0x19` as above.
+2. `0xB5000038`: set bits 0, 2, 4 and 6, one read-modify-write each.
+3. `0xB5000040`: bit 28 = 1, bits 26:24 = 1, bits 7:4 = 0, bit 0 = 1.
+4. `0xB5000044`: bit 30 = 0, bit 28 = 1, bits 26:24 = 2, bits 7:4 = 3, bit 0 = 1.
+5. `0xB500003C`: bit 24 = 1, bit 30 = 1.
+6. FIFO `+0x0C` = `0x20`; SAR `+0x08` bit 4 = 0; FIFO `+0x04` bit 16 = 0; FIFO `+0x204` = 0.
+7. SAR `+0x08`: bit 12 = 0, bits 16 and 0 = 1.
+8. `0xB5000044` bits 23:16 = 1.
+9. Register interrupt 52 (not needed for polling).
+10. **Reference trim from eFuse** (`0x3000B1FA`, one byte each at offsets `0x1E` and `0x1D`): a 6-bit sign-magnitude
+    value, magnitude = ((byte `0x1D` & 7) << 2) | (byte `0x1E` >> 6), sign = byte `0x1D` bit 3. The reference is
+    **Vref = 1800 + trim** (mV, inference from the use below). A failed read gives trim 0.
+11. **Self-calibration** (once per power-up; skipped with the log "sar cal failed, already caled" if the flag is set):
+    two runs of 10 conversions on input 6 (slot `0x10F6`, slot time 40). Run A with SAR `+0x240` = `+0x23C` = 1 and
+    `+0x244` = `+0x238` = 0; run B with the opposite. The expected codes are 24/25 and 1/25 of full scale:
+    hi = round(⌊⌊Vref·24/25⌋·40950/Vref⌋ / 10) ≈ 3931, lo = round(⌊⌊Vref/25⌋·40950/Vref⌋ / 10) ≈ 164 (40950 = 4095·10).
+    With the means A and B (rounded): **gain** = (hi − lo)·2048 / (A − B) (Q11, 2048 = 1.0) and **offset** =
+    round(lo / (gain/2048) − B) (soft-float `__divdf3` `0x1302B27E`, `__subdf3` `0x1302B9C0`, rounding half away from
+    zero). Then **SAR `+0x0C` = `0x10000000` | (gain & `0xFFF`) << 16 | (offset & `0x1FFF`)**, and the four switch
+    registers go back to 0. The shutdown writes `+0x0C` = `0x08000000`, i.e. gain 1.0, offset 0, bit 28 clear, which
+    supports the field layout. Inference: the hardware returns (raw + offset)·gain/2048 when bit 28 is set; this is the
+    only formula for which the vendor's offset maps B to lo and A to hi. Inference: `+0x238`–`+0x244` switch input 6 to
+    two internal reference levels.
+
+### One conversion run (`0x13010AE2(config, buffer)`)
+
+The config struct is `0x50` bytes: 16 slot descriptors (u16) at `+0x00`, mode `+0x20`, conversions per slot `+0x24`, a
+value for SAR `+0x70` at `+0x28`, 16 slot times (u16) at `+0x2C`. The routine:
+
+1. Mode 3 only: FIFO `+0x10` = `0xFE0` (a threshold, hypothesis). With mode ≠ 3 and count 0 it returns −2.
+2. SAR `+0xB4` = conversions per slot; SAR `+0x70` = config `+0x28`; FIFO `+0x04` bits 1:0 = mode.
+3. For each pair of slots i = 0…7: SAR `+0x30`+4i = slot 2i | slot 2i+1 << 16; SAR `+0x50`+4i = time 2i | time 2i+1 << 16,
+   each time at least 4. **Slot descriptor**: bit 12 = enabled, bit 8 = differential (inference; with it set, equal inputs
+   are rejected with −3), bits 3:0 and 7:4 = the two inputs (`0xF` as the second input in single-ended use).
+4. SAR `+0x14` = `0x15` (clear status), SAR `+0xB8` = 1 (start).
+5. Loop until done: while FIFO `+0x14` bit 8 is clear (not empty), store the halfword of FIFO `+0x18`; when the FIFO is
+   empty and SAR `+0x14` bit 0 (done) is set, stop. There is no timeout.
+6. SAR `+0x14` = 5. Returns the number of samples read.
+
+### Battery reading (`0x1301AC96`, every call)
+
+1. SAR `+0x26C` = 1 and `+0x270` = 1 (never cleared again; hypothesis: they connect the battery input).
+2. One run in mode 0: **slot 0 = `0x10F8` (input 8, single-ended), 3 conversions, slot time 400**, all other slots off
+   (time 4). The vendor also invalidates the D-cache lines of the stack buffer first (`0x13010836`), which a CPU read
+   from the FIFO does not need.
+3. **Result in mV = ((s1 & `0xFFF`) + (s2 & `0xFFF`))·Vref >> 11**, with s1 and s2 the second and third sample (the first is
+   dropped). That is mean code × Vref × 4 / 4096, so **the battery input is scaled by 1/4** before a 0–Vref, 12-bit
+   conversion (inference: an internal divider), about 1.76 mV per code at the battery. A failed run returns 0.
+
+Confirmed from the code: this result is what the percentage table below uses, and that table only makes sense in mV of a
+Li-ion cell (3115–3934). Not measured: the actual scale against a voltmeter.
+
+### Percentage (`0x13024584(n)`)
+
+The ring of results (`0x200103E8`, n = 10 or 15) is averaged without one minimum and one maximum (sum / (n − 2)). The
+table works on that mean v (mV); in the source it was probably v + 65 against thresholds 65 mV higher (the code adds 65
+and compares with 3999). Lower ends of the bands:
+
+| % | 100 | 99 | 98 | 97 | 94–96 | 89–93 | 75–88 | 66–74 | 62–65 | 58–61 | 55–57 | 52–54 | 49–51 | 45–48 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| v ≥ (mV) | 3934 | 3909 | 3887 | 3865 | 3845 | 3826 | 3805 | 3785 | 3766 | 3745 | 3726 | 3706 | 3685 | 3665 |
+
+| % | 36–44 | 30–35 | 26–29 | 23–25 | 19–22 | 17–18 | 15–16 | 13–14 | 10–12 | 8–9 | 6–7 | 4–5 | 3 | 2 | 1 | 0 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| v ≥ (mV) | 3645 | 3625 | 3605 | 3585 | 3565 | 3546 | 3526 | 3505 | 3485 | 3465 | 3446 | 3341 | 3275 | 3195 | 3115 | – |
+
+Within each band from 4 % to 96 % the value rises linearly with a band-specific slope and stays below the next band.
+There is no other calibration: the eFuse trim only enters through Vref.
+
+### When the vendor samples (main loop `0x1302D48C`–`0x1302DCC0`)
+
+Times come from `0x13010C8A` = the 1 MHz timer (`0x30006EF4`) / 1000, i.e. milliseconds. The battery code is skipped while
+`0x1302546A` returns 3 (flags `0x2000E55C`–`0x2000E55E`, set around the settings flash writes; meaning a hypothesis).
+
+- **After start-up** (flag `0x20010406`, set in main init at `0x1302C960`): on battery (pin 2 low) one sample per pass
+  once more than 8 ms have passed, 10 samples, then a percentage (n = 10). A change of 14 points or less keeps the stored
+  percentage. Then normal mode. With USB power (pin 2 high) it goes to normal mode without sampling.
+- **Normal mode**: every ≥ 49 ms it reads pin 2 and pin 25 (charge state `0x200103E7`: 0 battery, 1 charging, 2 full =
+  pin 25 low and the percentage already 100). In state 2 the percentage is set to 100 and nothing is sampled. Otherwise
+  every 4th tick (about 200 ms) one sample, and after 15 samples (about 3 s) a percentage (n = 15), on battery and while
+  charging.
+- **Smoothing**: on battery the shown percentage only falls, by 1 after 10 rounds (about 30 s) below it; while charging it
+  only rises the same way. On battery, a result ≤ 1 % (or a shown value ≤ 1) for 5 rounds sets one low-battery flag, ≤ 3 %
+  (or shown ≤ 4) for 5 rounds another (`0x200103E0`–`0x200103E3`). A changed percentage goes to `0x2000E12C`, to
+  `0x13025484(11, 1)` (sets the save request `0x2001096C` of settings record 11, sector `0xFB000`, see
+  [flash-map.md](flash-map.md)) and to `0x1301DD9C` (display, hypothesis).
+- **Sleep**: both "enter sleep" and "enter deepsleep" (`0x1301DB1A`, `0x1301DC48`) call the shutdown `0x13028E48`: pin 25
+  to mode 0, interrupt 52 off, the `0xB5000038`–`0x44` bits back, SAR `+0x08` = 0, `+0x0C` = `0x08000000`, `+0x28`,
+  `+0xB8`, `+0x10` = 0, `+0x14` = all ones, FIFO `+0x04`/`+0x0C` = 0, SAR `+0x14C` = 0 then 1, clock ID `0x19` off, and
+  all flags cleared. The next call after wake-up initialises and calibrates again.
+
+### Read recipe for our firmware (derived, not yet tried)
+
+1. Once: clock ID `0x19` from the crystal, ÷2, on; steps 2–8 of the init; Vref = 1800 + eFuse trim; then either the
+   self-calibration, or `+0x0C` = `0x08000000` (gain 1.0, correction off, as the shutdown writes) and raw codes.
+2. Per reading: SAR `+0x26C` = `+0x270` = 1; FIFO `+0x04` bits 1:0 = 0; SAR `+0xB4` = 3; `+0x70` = 0; `+0x30` = `0x10F8`,
+   `+0x34`–`+0x4C` = 0; `+0x50` = `0x00040190`, `+0x54`–`+0x6C` = `0x00040004`; `+0x14` = `0x15`; `+0xB8` = 1.
+3. Drain FIFO `+0x18` while `+0x14` bit 8 is clear, until SAR `+0x14` bit 0 is set and the FIFO is empty (with a
+   timeout); SAR `+0x14` = 5.
+4. mV = (s1 + s2)·Vref >> 11 from the 2nd and 3rd 12-bit samples.
 
 ## Radio (static analysis, 2026-11-14)
 
@@ -1308,7 +1435,8 @@ not enumerate on USB at all** (confirmed 2026-11-14 15:2x: no `36b0:2009` with t
 - **USB plug and unplug do not change the mode.** The sleep and wake-up paths (`0x1301DB16`, `0x1301DB86`) only stop
   and restart the current mode's transport. The main loop reads pin 2 and pin 25 (`0x1302D4BE`–`0x1302D4CE`) only for
   the charge state `0x200103E7`: 0 = on battery (pin 2 low), 1 = charging, 2 = full (pin 25 low); the battery
-  percentage is `0x2000E12C`. So pin 2 is very likely "USB/charger power present" (inference; not measured).
+  percentage is `0x2000E12C` (from the SAR ADC, see [Battery voltage ADC](#battery-voltage-adc-fw-113-static-2026-11-15)).
+  So pin 2 is very likely "USB/charger power present" (inference; not measured).
 - **The stored value:** `Switch_Mode` = `00 00 01` (USB, previous 2.4 GHz) in the dumps of 2026-11-13 and 2026-11-14
   13:12. After that the user pressed Fn+4, then Fn+5, under 1.13, so it is most likely still USB (inference; no later
   dump).

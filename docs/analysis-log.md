@@ -1842,6 +1842,30 @@ Approved by the user (each flash separately).
   shorter settle, or the `kscan` hardware would raise the share in `wfi`.
 - Open: the battery saving itself (needs the battery voltage ADC), and the current at 160 MHz in `wfi`.
 
+## 2026-11-15 (offline) – the battery voltage ADC of fw 1.13 (static)
+
+Nothing was sent to the keyboard or the dongle. Details and a read recipe in
+[hardware.md](hardware.md#battery-voltage-adc-fw-113-static-2026-11-15).
+
+- **The battery is measured by a SAR ADC at `0xB0300000`** with a result FIFO at `0xA8000000` (confirmed by the driver
+  `0x1301AC96` / `0x13010AE2` and the log string "[SAR DRV]sar cal failed, already caled"). Clock ID `0x19` (crystal,
+  ÷2), interrupt 52 registered but unused (the vendor polls). `0xB5000000` `+0x38`–`+0x44` are switched with it
+  (hypothesis: analog enables); this answers the old "possibly ADC/charger" note on `0xB5000000`.
+- **Battery channel:** slot descriptor `0x10F8` = input 8 against `0xF`, single-ended, 3 conversions, the first dropped.
+  No pad or pinmux set-up, so an internal input (inference: `VBAT`).
+- **Conversion (confirmed from the code):** mV = (s1 + s2)·Vref >> 11, i.e. code × Vref × 4 / 4096, Vref = 1800 + a signed
+  6-bit eFuse trim (bytes `0x1D`/`0x1E`). The 1/4 scale is an inference (internal divider). Before the first reading
+  the driver self-calibrates once per power-up on input 6 (expected codes 24/25 and 1/25 of full scale) and writes
+  gain (Q11) and offset to SAR `+0x0C`.
+- **Percent:** a trimmed mean of 10 (after start-up) or 15 samples through a 29-band table, 100 % from 3934 mV, 1 %
+  from 3115 mV. Sampling about every 200 ms, a new percentage about every 3 s; the shown value moves by at most 1 % per
+  about 30 s (down on battery, up while charging); "full" (pin 25 low) at 100 % stops sampling. The percentage
+  is saved in settings record 11 (`0xFB000`), which answers that record's meaning in [flash-map.md](flash-map.md).
+- **Nothing else uses this ADC** in fw 1.13: no NTC, no motor current. The SAR is shut down on "enter sleep" /
+  "enter deepsleep" and re-initialised (and recalibrated) at the next reading.
+- Next: a read-only `battery` console command in our firmware (Phase B), then logging the voltage with the cable out
+  to compare `power off` with `power auto`.
+
 ## Open questions
 
 Highest priority first:
@@ -1863,12 +1887,16 @@ Highest priority first:
    (`download` clears the protect bits, non-volatile; SR1 reads `00` now).
 4. **USB:** the meaning of `0xB220000C` = `0x47` and of GCCFG bit 23 on this core; the FIFO RAM size (`GHWCFG3`).
 5. **Peripherals:** the per-key LED data format on the IODMA stream, the display interface (maybe the same LED stream), the
-   UARTs (clock IDs 8/9?) and their pads, the blocks at `0xB0C00000` and `0xB5000000`.
+   UARTs (clock IDs 8/9?) and their pads, the block at `0xB0C00000`, and what the SAR ADC's analog bits at
+   `0xB5000038`–`0x44` and `+0x238`–`+0x270` mean (2026-11-15: `0xB5000000` belongs to the battery ADC).
 6. **Chip identity:** the exact NationalChip part. The family is Sagitta = GX831x (confirmed 2026-11-14, strings in the dongle's
    flash); GX8312B for the keyboard is a hypothesis. Read the package marking.
 7. **Wishlist-driven hardware questions** (see [wishlist.md](wishlist.md)):
    - Charger IC (is `U5` `LP5314` the charger?). Can the SoC enable or disable charging, and read a charge-status pin?
-   - Battery voltage sensing: which ADC channel, and the divider ratio. Is the NTC (`N` pin) wired to the SoC or only to the charger?
+   - Battery voltage sensing: answered statically 2026-11-15 (SAR ADC input 8, 1/4 scale, Vref 1800 mV + eFuse trim,
+     [hardware.md](hardware.md#battery-voltage-adc-fw-113-static-2026-11-15)). Open: whether the 1/4 scale and the
+     1800 mV reference hold against a voltmeter, and whether input 8 is the cell itself or behind the power switch or a
+     protection FET. fw 1.13 reads no NTC; is the `N` pin wired only to the charger?
    - CC pull-down resistors on the USB-C port.
    - Tilt mechanism: end-stop switches, a position sensor, or motor current sensing? The vendor runs the motor only while a
      button is held and has no time limit in that handler.
