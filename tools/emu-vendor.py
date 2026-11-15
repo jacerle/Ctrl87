@@ -182,7 +182,7 @@ def srf_host_answer(pkt, pipe, pid, host_addr, gen):
         dev = int.from_bytes(pkt[5:9], "little")
         info = struct.pack("<5I", 0xF180D485, dev, host_addr, gen, dev ^ host_addr ^ gen)
         return bytes([0x11]) + (1).to_bytes(4, "little") + info, 0, 6
-    if kind == 0x12:  # data -> empty data packet (1 byte); the PID echo is our model choice, see docs/hardware.md
+    if kind == 0x12:  # data -> empty data packet (1 byte); the caller replaces the PID with the stored one
         return bytes([0x12 | (pkt[0] & 0x80)]), pid, 0
     return None
 
@@ -229,7 +229,8 @@ def main():
                          "'done' interrupt, and the next reception gets the host's answer (or a 'done' without a "
                          "valid packet): connect and disconnect responses, a pair response with the host address and "
                          "generator word ADDR:GEN (hex, default the dongle's), and a 1-byte acknowledgement with the "
-                         "transmitted PID for data packets. Once connected, the host keeps its own event schedule "
+                         "PID the host stored last (the previous packet's) for data packets. Once connected, the host "
+                         "keeps its own event schedule "
                          "(see the --srf-host-* options): a packet is only heard on the expected channel, within an "
                          "event's receive window or between events on the last answered event's channel")
     ap.add_argument("--srf-host-off", type=lambda s: tuple(int(v) for v in s.split("-")), metavar="START-END",
@@ -335,7 +336,7 @@ def main():
     if args.srf_host:
         host_addr, gen = (int(x, 16) for x in args.srf_host.split(":"))
         srf = {"role": "host", "mode": None, "due": None, "answer": None, "crc": 0x3A5C11, "host": (host_addr, gen),
-               "timer_events": 0, "link": None, "last_pid": None, "pending": None, "stats": collections.Counter(),
+               "timer_events": 0, "link": None, "last_pid": 0, "pending": None, "stats": collections.Counter(),
                "offsets": [], "logged": 0, "last_payload": None, "rng": random.Random(args.srf_seed),
                "types": collections.Counter()}
         early, _, late = args.srf_host_window.partition(":")
@@ -462,8 +463,11 @@ def main():
     # event-start packet) on that channel, within LATE us of the event time (default: any time before the next event),
     # resets the counter and re-times the next event from the anchor (--srf-host-anchor); every such packet does,
     # retries too. The link is lost when the counter exceeds the request's limit (16). Packets without bit 6 (reports
-    # between events) are answered but time nothing. A data packet with the PID of the last accepted one is answered,
-    # but its payload is dropped (dongle 0x3000A24E).
+    # between events) are answered but time nothing. A data packet is answered with the PID the host stored last, and
+    # only then is its own PID stored (dongle 0x3000A33C-0x3000A344 transmit with state bits 17:16, 0x3000A3A8-
+    # 0x3000A3C8 store; docs/hardware.md "The PID rule"): a new packet gets the previous PID, a retransmission its own.
+    # One with the stored PID is answered, but its payload is dropped (dongle 0x3000A24E). The stored PID starts at 0
+    # (inference: zeroed RAM) and survives reconnects: no code clears state bits 17:16 except the store at 0x3000A3B0.
     def host_clock(t):
         """The host's clock at engine time t."""
         return t + t * args.srf_host_ppm / 1e6
@@ -535,7 +539,7 @@ def main():
                 link["e"] = d + link["first"] + (args.srf_host_turnaround if args.srf_host_anchor != "rx" else 0)
                 if args.srf_host_anchor != "rx":  # timed from the response's start once it is known
                     srf["pending"] = (link, link["first"])
-                srf["link"], srf["last_pid"], srf["last_payload"] = link, None, None
+                srf["link"] = link  # the stored PID and payload survive (see above)
                 stats["connects"] += 1
                 stats["reconnects"] += stats["connects"] > 1
                 host_log(f"connected by the request {what}; first event on ch {link['ech']}", True)
@@ -560,11 +564,15 @@ def main():
         note = ""
         if kind == 0x12:
             report = len(pkt) >= 2 and pkt[1] == 0x0B
+            answer = (answer[0], srf["last_pid"], answer[2])
+            if pid != srf["last_pid"]:
+                stats["answers with the previous PID"] += 1
+                note = f" (answered with the previous PID {srf['last_pid']})"
             if pid == srf["last_pid"]:
                 stats["duplicate-PID drops"] += 1
                 stats["dropped key reports"] += report
-                if pkt == srf["last_payload"]:
-                    note = " (same PID and payload as the last accepted packet: answered, dropped as a retry)"
+                if pkt == srf["last_payload"] or srf["last_payload"] is None:
+                    note = " (same PID as the last accepted packet: answered with it, dropped as a retry)"
                 else:
                     stats["dropped new payloads"] += 1
                     stats["lost key reports"] += report
@@ -967,6 +975,7 @@ def main():
               f"{s['between events']}; not heard: out "
               f"of window {s['out of window']}, wrong channel {s['wrong channel']}, wrong address "
               f"{s['wrong address']}, deaf {s['deaf (--srf-host-off)']}, ignored {s['ignored (not connected)']}; "
+              f"answers with the previous PID {s['answers with the previous PID']}; "
               f"duplicate-PID drops {s['duplicate-PID drops']} (key reports {s['dropped key reports']}; with another "
               f"payload than the accepted packet, i.e. lost: {s['dropped new payloads']}, key reports "
               f"{s['lost key reports']}), key reports accepted {s['key reports']}; injected losses up "

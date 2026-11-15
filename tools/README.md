@@ -240,9 +240,10 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
   - every transmission ends with a "done" interrupt after `--srf-delay` instructions (default 200), and the
     host logs the packet;
   - the next reception gets the host's answer: connect, disconnect and pair responses (the pair record uses the host
-    address and generator word `ADDR:GEN`, default the dongle's), or a 1-byte data packet with the received PID;
-    without an answer it ends as "done without a valid packet". The answer starts `--srf-host-turnaround` µs (default
-    20) after the device's packet, or when the device starts receiving if that is later; `0xA02000A4` latches it;
+    address and generator word `ADDR:GEN`, default the dongle's), or a 1-byte data packet with the PID the host stored
+    last (see the PID rule below); without an answer it ends as "done without a valid packet". The answer starts
+    `--srf-host-turnaround` µs (default 20) after the device's packet, or when the device starts receiving if that is
+    later; `0xA02000A4` latches it;
   - the engine's timer is modelled: `0xA0200090` counts `--srf-time-scale` µs per instruction (default
     `--time-scale`; a fraction is allowed), and a compare value in `0xA02000A8` raises status bit 14 and is latched in
     `0xA0200094`. With `--srf-latch tx` (default) `0xA0200094` also latches every transmit start, which makes fw 1.13
@@ -264,8 +265,13 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
     the limit, i.e. after 16 events without an event-start packet. `--srf-host-window EARLY[:LATE]` overrides the
     window (default `0:next`): the host hops EARLY µs before its event time, and an event-start packet more than LATE
     µs after it is answered but not counted. `--srf-host-ppm N` makes the host's clock run N ppm fast (negative: slow)
-    against the engine timer. A data packet with the PID of the last accepted one is answered but its payload dropped
-    (dongle `0x3000A24E`).
+    against the engine timer. **The PID rule**, as the dongle does it: a data packet is answered with the PID the host
+    stored last, and only after the answer has gone out is the packet's own PID stored (dongle `0x3000A33C`–`0x3000A344`
+    transmit with state bits 17:16, `0x3000A3A8`–`0x3000A3C8` store; confirmed on hardware, docs/hardware.md "The PID
+    rule"). A packet new to the host is therefore answered with the previous PID, a retransmission with its own. A
+    data packet with the PID of the last accepted one is answered but its payload dropped (dongle
+    `0x3000A24E`). The stored PID starts at 0 (inference: zeroed RAM) and is kept across reconnects (no dongle code
+    clears state bits 17:16 other than the store at `0x3000A3B0`; inference from the static read).
   - Loss injection (default none): `--srf-loss-up P` loses that fraction of the device's packets the host would have
     heard; `--srf-loss-down P` loses that fraction of the host's answers on the way to the device, after the host has
     accepted the packet, so the device's retry repeats the PID. The draws are seeded (`--srf-seed`, default 1), so a
@@ -274,8 +280,9 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
   - The run prints which anchor, window, clock offset and losses are used, and at the end the line `srf host:`
     (connects and reconnects; events with and without an event-start packet, event-start packets again and too late;
     packets heard between events; packets not heard: out of window (before the first event), wrong channel, wrong
-    address, deaf, ignored; duplicate-PID drops, the key reports among them, and those whose payload differed from the
-    accepted packet under that PID, i.e. data lost to the PID rule; injected losses; link losses; disconnects),
+    address, deaf, ignored; answers with the previous PID; duplicate-PID drops, the key reports among them, and those
+    whose payload differed from the accepted packet under that PID, i.e. data lost to the PID rule; injected losses;
+    link losses; disconnects),
     `srf host event timing:` (when each event's first event-start packet came, relative to the host's event time) and
     `srf host payload types` (accepted data payloads by byte 1, the report type the dongle dispatches on: `0x0b`
     keyboard, `0x0e` consumer, …).
