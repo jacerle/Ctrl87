@@ -893,8 +893,8 @@ Control and pairing packets carry a 32-bit little-endian opcode in bytes 1–4.
   `0x1300E36A`): pin 13 while its radio interrupt runs, pin 8 while transmitting, pin 12 while receiving. They look like
   timing probes for a logic analyser, not an RF switch: receiving works without them (probe 0.3/0.4).
 - **The timer** (confirmed: code): `0xA0200090` counts, `0xA02000A8` is the compare value (`0xFFFFFFFF` = off),
-  `0xA0200094` a time latched by the engine (by the evidence below the start of the last transmission, not the last
-  compare; inference) and `0xA02000A4` the time of the last reception (latched after the preamble and address); status
+  `0xA0200094` the start of the last transmission, latched by the engine (confirmed on silicon 2026-11-15: M3 0.8's
+  `radio log` reads it 4–5 µs after its own transmit start) and `0xA02000A4` the time of the last reception (latched after the preamble and address); status
   and enable bit 14. **It counts microseconds** (confirmed on air, below): the connection interval is 100 ms and the
   first event
   comes 65 ms after the connect response. The transport (`0x3000AB08`, keyboard; the host's is dongle `0x3000AD4E`)
@@ -989,7 +989,9 @@ because the console tool stopped reading during the silent session) shows:
   hops only on its transport's timer (`0x3000AD4E`: event `0xC` → link-layer event 8 → hop and receive), set to
   `0xA0200094` + the interval, and set again from the same register when a packet with header bit 6 (an event's first
   packet) arrives (event `0xD`). Which time `0xA0200094` holds after a reception is not known. So the dongle hears
-  reports sent between events at once.
+  reports sent between events at once. **It is not listening on the new channel until several hundred µs after its
+  event time** (observed 2026-11-15 with M3 0.8: a packet 150–180 µs after was never answered, the 2nd try at about
+  +434 µs or the 3rd at about +712 µs was; analysis-log.md).
 - **Probe 0.6 listened only 1 ms after an event's packet** and then waited on the next event's channel, so a report
   sent between events was retried in vain until the next event and went out there: 100 ms steps. Since the hop
   sequence often repeats a channel (16, 44, 16, …), some reports got through early by chance. Probe 0.7 stays on the

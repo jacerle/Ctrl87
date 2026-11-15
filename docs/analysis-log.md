@@ -1594,6 +1594,41 @@ re-anchoring and the PID rule").
   - an event packet without bit 6 (a report still in flight from between events) does not re-anchor the dongle.
 - Next, with approval: flash M3 0.8 and check `radio log` and `radio timer` ([handover.md](handover.md)).
 
+## 2026-11-15 05:57 – M3 0.8 on the keyboard with the real dongle: the link holds
+
+Approved by the user for this session: enter the loader, write M3 0.8 to bank A, and the radio commands below. Nothing
+else was sent to the keyboard or the dongle. Console logs in `work/console/20261115-0557*`.
+- **Commands** (2026-11-15, CET): image SHA-256 checked first (`a66627a6…e5f5`); 05:57:15 `tools/c87-console.py
+  loader` (from M3 0.7, radio off); 05:57:18 `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-m3-abin.bin --yes
+  --reboot`; 05:57:29 `info`; 05:57:30 `"radio on" --log 5`; 05:57:35 `"radio timer"`; wait 10 s; 05:57:46 `"radio
+  log"`; 05:57:50 `"radio"`. The radio was left on.
+- **Write:** log `work/xloader/20261115-055719-write.txt`, `0x2000+0x2c000`, CRC-32 `0xDF0BDBB8`, read back: `verify
+  OK: 0x2000..0x2e000 matches (SHA-256 a66627a6eb4158f80efda1d9277bfa95ced7980f821a35adc380c06e592ae5f5)`. The
+  keyboard re-enumerated as `1209:0001`; `info`: `M3 0.8; sysclk 160000000 Hz`.
+- **Polling loop:** 20 370 passes/s (7854 cycles per pass) with the radio on, against about 28 000 at 0.7 with the
+  radio off. Inference: the retries' busy-waits.
+- **Connect:** pairing record read as at 0.7; connected after 3 requests.
+- **`radio timer`** (verbatim):
+  ```
+  radio timer: 1000125 us of USB frames; engine timer 1000107 us (-17 ppm), mtime 160015632 ticks at 160000799 Hz (-32 ppm); engine against mtime +14 ppm
+  ```
+- **`radio`** after about 20 s (verbatim):
+  ```
+  radio on: Connected, channel 16, 0 reports queued; pairing record: device f810e6be, host ed31ac4a, base afa0cfa9, prefix 5d
+    connects 1, requests 3, events 205 ok 0 failed (0 skipped), reports 0 at events 0 between (0 replaced), retries 312, link losses 0, windows over 0, engine timeouts 0, latency mean 0 us max 0 us, host data 1; last host data: 00 01
+    events per channel (ok/failed): ch 16 (index 6) 73/0 ch 44 (index 20) 72/0 ch 68 (index 32) 60/0
+  ```
+- **`radio log`** (167 entries, the last 64 shown): all 64 `E` (no `F`, `B`, `S`); tries 2 in 30, tries 3 in 34,
+  never 1; `latch` +4 or +5 µs throughout; `answer` +79 to +82 µs; `late` mostly 26–39 µs (median 32), outliers
+  84, 123–138 and 312–325 µs; `anchor` +711..714 (28), +433..436 (17), +118..121 (10), +396/397 (4).
+- **Confirmed (silicon):** `0xA0200094` latches the transmit start (`latch` +4/+5 µs); the earlier inference holds.
+- **Finding (observed):** the first try of an event is never answered. The answered try is the 2nd (+433..435 µs,
+  mostly channel 16) or the 3rd (+711..714 µs, channels 44 and 68), a few at +118..121. So `EVENT_DELAY_US = 150` is
+  too short for the dongle's hop. Inference: its hop plus synthesizer settling takes longer than about 180 µs after its
+  event time, and longer on some channels. The link still holds because both sides re-anchor on the answered try.
+  Candidate fix: about 750 µs (not built).
+- **Untested at this point:** key reports over the radio (the user types through the dongle next).
+
 ## Open questions
 
 Highest priority first:
@@ -1650,5 +1685,7 @@ Highest priority first:
    between events and reconnects after a link loss. Its two radio starts equal the vendor's write for write. **Since
    15:30 it runs on the keyboard and connects to the real dongle** (answer turnaround and cache instructions work), but
    it drifts out of sync about every 8 s. Found statically since: no re-anchoring of events and PID reuse. **M3 0.8
-   (offline) fixes both** and holds the link in every emulated variant; open: whether it does on the keyboard, what
-   `0xA0200094` latches (inference: the last transmit start), the engine timer's rate against the dongle's.
+   fixes both, and since 2026-11-15 05:57 holds the link on the keyboard** (205 events answered, 0 failed, no link
+   loss in about 20 s); `0xA0200094` latches the transmit start (confirmed); the engine timer is −17 ppm against USB
+   frames. Open: key reports over the radio (typing test), the dongle's hop latency (the first try is never answered;
+   `EVENT_DELAY_US` about 750 µs is a candidate).

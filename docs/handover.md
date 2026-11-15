@@ -1,7 +1,10 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14 20:30 (**M3 0.8 built and committed, offline**: re-anchors every event as fw 1.13 does, one
-content per PID, `radio log`/`radio timer`; holds the link in the emulator's dongle model; next: flash it with approval — item 6; before that:
+Last updated 2026-11-15 05:59 (**M3 0.8 runs on the keyboard and the link to the real dongle holds**: 205 events
+answered, 0 failed, no link loss; `0xA0200094` = transmit start confirmed; the dongle answers only the 2nd or 3rd try
+of each event, so `EVENT_DELAY_US` is too short; next: the typing test (in progress), then optionally `EVENT_DELAY_US`
+≈ 750 µs — item 6; before that: **M3 0.8 built and committed, offline**: re-anchors every event as fw 1.13 does, one
+content per PID, `radio log`/`radio timer`; holds the link in the emulator's dongle model; before that:
 **M3 0.7 runs on the keyboard (bank A) and connects to the real vendor dongle**, but
 drifts out of sync about every 8 s, so typing through the dongle is laggy and bursty; two causes found statically: no
 re-anchoring of events and PID reuse (item 6); radio is off now, the keyboard types over USB; before that: **M3 0.7
@@ -76,7 +79,7 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
 
 ## Next session: plan
 
-**Plan from here (2026-11-14 20:30), in order** (details and history in the task list below):
+**Plan from here (2026-11-15 05:59), in order** (details and history in the task list below):
 1. **Done offline 14:00–14:25** ([analysis-log.md](analysis-log.md),
    [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14)):
    - **latency:** the keyboard sends a queued report at once, between events, on the channel of its last event, and
@@ -121,7 +124,7 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
      0, latency mean 234 ms, max 2.66 s. Typed text arrives laggy, in bursts, with some characters repeated many
      times (probably the PC's auto-repeat while releases are late, hypothesis).
    - The timer-rate hypothesis is superseded by item 6 (causes found in the code); `radio timer` still measures the rate.
-6. **Done offline: M3 0.8** ([analysis-log.md](analysis-log.md), [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14),
+6. **Done offline, and on the keyboard 2026-11-15 05:57: M3 0.8** ([analysis-log.md](analysis-log.md), [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14),
    [firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-08)). Both causes confirmed in the
    code: fw 1.13 anchors each next event on its last (answered) transmission, the dongle re-anchors on every event
    packet it answers and opens its window only at its own event time; and the dongle drops new content under an old
@@ -134,21 +137,28 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
    every ~3.7 s), and `build-firmware.sh m3` runs it at `--srf-time-scale 0.05`; details in
    [tools/README.md](../tools/README.md).
 
-   **Next, with approval (cable secured):** from M3 0.7 running, `tools/c87-console.py loader`, then `tools/xloader.py
-   write 0x2000 work/fwbuild/ctrl87-m3-abin.bin --yes --reboot`; then `tools/c87-console.py "radio on"`, `"radio
-   timer"`, wait about 10 s, `"radio log"`, `"radio"`, type through the dongle, `"radio off"`. Look for:
-   - `latch` about 0 in `radio log`: confirms that `0xA0200094` latches the transmit start (inference so far);
-   - mostly `E` with `tries 1` (a regular `tries 2` means the 150 µs margin is too short for the dongle's hop);
-   - no link losses in `radio`, and events per channel;
-   - `radio timer`: the engine timer's error in ppm against USB frames;
-   - typing: no repeated characters, low latency.
+   **Done 2026-11-15 05:57, with approval** (log `work/xloader/20261115-055719-write.txt`, read-back verified;
+   [analysis-log.md](analysis-log.md)): `c87-console.py loader`, `xloader.py write`, `info` (M3 0.8, polling loop
+   20 370 passes/s with the radio on), `"radio on"`, `"radio timer"`, `"radio log"`, `"radio"`. Results:
+   - connected after 3 requests; in about 20 s 205 events answered, 0 failed, 0 link losses, 312 retries; per
+     channel ch 16 73/0, ch 44 72/0, ch 68 60/0; host data `00 01`;
+   - `latch` +4/+5 µs: `0xA0200094` latches the transmit start (confirmed);
+   - the first try is never answered: tries 2 (anchor about +434 µs, mostly ch 16) or 3 (about +712 µs, ch 44/68), a
+     few at +118..121 µs. `EVENT_DELAY_US = 150` is too short for the dongle's hop (inference: its hop and settling
+     take more than about 180 µs). It holds because both sides re-anchor on the answered try;
+   - `radio timer`: engine timer −17 ppm, `mtime` −32 ppm against USB frames.
+
+   **Next:** the typing test through the dongle (in progress by the user; key reports over the radio are untested so
+   far): look for no repeated characters and low latency, then `"radio"`/`"radio log"` and `"radio off"`. Then
+   optionally `EVENT_DELAY_US` ≈ 750 µs in `firmware/src/srf.rs` (not built), flash with approval, expect `tries 1`.
 7. Unchanged and independent: the RMK checks (battery charging under our firmware), the M4 next steps, the ideas list.
 
 
-**Where the keyboard is now (since 2026-11-14 15:29):** **M3 0.7 from bank A** (`1209:0001`, USB high speed, 160 MHz,
-polling loop about 28 000 passes/s), **radio off**, typing over USB. Bank A `0x2000`–`0x2D000` holds M3 0.7 (SHA-256
-`da97d826…1923`, verified by read-back, log `work/xloader/20261114-152913-write.txt`); RMK 0.4's image there is
-overwritten. **Bank B still holds vendor 1.13** (set to wired mode with Fn+5 before the write). RMK's storage at
+**Where the keyboard is now (since 2026-11-15 05:57):** **M3 0.8 from bank A** (`1209:0001`, USB high speed, 160 MHz),
+**radio ON** at the moment, connected to the vendor dongle (USB HID reports stay empty while the radio is on; `radio
+off` returns typing to USB). Bank A `0x2000`–`0x2E000` holds M3 0.8 (SHA-256 `a66627a6…e5f5`, verified by read-back,
+log `work/xloader/20261115-055719-write.txt`); RMK 0.4's image there is
+overwritten. **Bank B still holds vendor 1.13** (set to wired mode with Fn+5 before the 2026-11-14 write). RMK's storage at
 `0x70000`–`0x78000` with the user's Vial settings (CapsLock = Win, J = `TD0`) is untouched. The whole flash before
 13:14 is in `work/xloader/flash-rmk04.bin` (SHA-256 `4940c020…bf21`, copy in `~/Documents/ctrl87-backup/`).
 **Ways back** (first `tools/c87-console.py loader`, or hold Esc while plugging in):
