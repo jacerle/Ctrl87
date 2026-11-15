@@ -1900,6 +1900,35 @@ Nothing was sent to the keyboard or the dongle; built and checked in the emulato
 - Next: on the keyboard (approval needed), `battery` with the cable in, then the drain with `power off` and `power auto`
   ([handover.md](handover.md)).
 
+## 2026-11-15 11:32 – M3 0.10 on the keyboard: battery readings with the cable in
+
+Flashed with the user's approval at 11:32 (verify OK, SHA-256 `6dff489e…6140`, log
+`work/xloader/20261115-113159-write.txt`). Cable in, radio on.
+
+- **Start-up log:** `battery: 4659 mV (4 of 4 readings), history started; vref 1796 mV (eFuse trim -4), calibration gain
+  1973/2048 offset 59 (means 4020 and 109, expected 3931 and 162), set-up 196 us; one reading 130 us`.
+- **`battery`:** `4651 mV, 100 % … codes 0x0a57 0x0a5d 0x0a5b (the first is dropped); 130 us`, later `4646 mV … codes
+  0x0a58 0x0a58 0x0a5a; 131 us`; `pins: 2 = 1, 25 = 0`.
+- **History:** entry 0 at 0 s 4659 mV `usb none`, entry 1 at 60 s 4645 mV `usb active`, pins `10`, 4 of 4 readings each;
+  65 deferrals for the radio, 0 failed readings.
+- **Radio unaffected:** 110 events ok, 0 failed, 0 link losses. Polling loop 27 660 passes/s.
+- **Confirmed on silicon:** the recipe works as decoded (FIFO empty bit, done bit, exact sample counts, 12-bit codes
+  with 0 in bits 15:12), Vref 1796 mV, the calibration means (the raw ADC spans about 3.8 % more codes than ideal),
+  130 µs per reading (three conversions, slot time 400), 196 µs set-up. The 2 ms timeout has a wide margin.
+- **Open: 4.65 V is above any Li-ion cell.** Hypotheses ([hardware.md](hardware.md#on-silicon-m3-010-2026-11-15-1132-cable-in)):
+  (a) with USB in, input 8 sees a power-path node (VBUS minus about 0.35 V), not the cell; (b) the 1/4 scale is wrong,
+  which the vendor's table argues against (its bands only look like a Li-ion curve in mV). The decisive test is a
+  reading with the cable out (next, by the user).
+- **The loop rate (static look):** 27 660 passes/s now against 31 530 measured before (M3 0.9 tune ahead, `c4283b6`,
+  before the idle sleep) is about 4.5 µs (about 720 cycles) more per pass. The battery poll on its usual path (no
+  entry due) is about 25 instructions in the inlined loop (`0x300093E4`–`0x30009438` of this image): one `mtime` read
+  (three CLINT loads), a critical section, a `RefCell` check and a 64-bit compare. That is roughly 100 cycles or less,
+  under 2 % of a pass, so it cannot explain 12 % (inference). The comparison also spans the idle-sleep commit
+  (`power::idle` on every pass since `dd2540c`, also cheap on its path with USB active: another `mtime` read, a
+  critical section, an early `UsbActive` return), and different conditions (connection state, console traffic during
+  `info`). No rate was recorded for the 10:52 build with USB active, so the cause is open. To separate them without a
+  rebuild: `info` several times under the same conditions with `power off` and `power auto`, radio on and off.
+
 ## Open questions
 
 Highest priority first:
@@ -1928,9 +1957,10 @@ Highest priority first:
 7. **Wishlist-driven hardware questions** (see [wishlist.md](wishlist.md)):
    - Charger IC (is `U5` `LP5314` the charger?). Can the SoC enable or disable charging, and read a charge-status pin?
    - Battery voltage sensing: answered statically 2026-11-15 (SAR ADC input 8, 1/4 scale, Vref 1800 mV + eFuse trim,
-     [hardware.md](hardware.md#battery-voltage-adc-fw-113-static-2026-11-15)). Open: whether the 1/4 scale and the
-     1800 mV reference hold against a voltmeter, and whether input 8 is the cell itself or behind the power switch or a
-     protection FET. fw 1.13 reads no NTC; is the `N` pin wired only to the charger?
+     [hardware.md](hardware.md#battery-voltage-adc-fw-113-static-2026-11-15)); the reading works on silicon (11:32) but
+     gives about 4650 mV with the cable in. Open: what input 8 measures (a USB power-path node while the cable is in?
+     the cell, behind the power switch or a protection FET?), the scale against a voltmeter, and the M3 0.10 loop-rate
+     drop (27 660 against 31 530 passes/s). fw 1.13 reads no NTC; is the `N` pin wired only to the charger?
    - CC pull-down resistors on the USB-C port.
    - Tilt mechanism: end-stop switches, a position sensor, or motor current sensing? The vendor runs the motor only while a
      button is held and has no time limit in that handler.

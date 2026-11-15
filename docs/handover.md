@@ -1,7 +1,10 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-15, after 11:00 (**M3 0.10 built offline, not flashed: the battery voltage measured like fw 1.13,
-with a history in RAM** (`6dff489e…6140`): `battery`, `battery history` — item 6, Next 2; before that:
+Last updated 2026-11-15, after 11:32 (**M3 0.10 runs on the keyboard** (11:32, `6dff489e…6140`): the battery reading
+works on silicon (130 µs, Vref 1796 mV, calibration means 4020/109, 0 failed, radio unaffected) but reads about
+4650 mV with the cable in, above any Li-ion cell (power-path node? next: a reading with the cable out); loop
+27 660 passes/s (cause of the drop from 31 530 open) — item 6, Next 2; before that: **M3 0.10 built offline: the
+battery voltage measured like fw 1.13, with a history in RAM** (`battery`, `battery history`); before that:
 **the idle sleep runs on the keyboard** (10:52, `3aea5969…c723`): `power test 10`
 and about 64 s with the cable out (`power auto`) worked; the machine timer wakes `wfi` with `MIE` = 0; about 65 % of
 the time in `wfi`, the rest is mostly the matrix scan's 240 µs of settle delays; 0 failed events, typing and media
@@ -200,18 +203,17 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
       1501 events 0 failed, 539 reports, latency mean 125 µs max 746 µs; the user noticed no difference.
       **Next option:** most of the awake time is `matrix::scan`'s 16 × 15 µs settle busy-wait per 1 ms; sleeping
       through those waits (or a shorter settle, or the vendor's `kscan` hardware) would raise the time in `wfi`.
-   2. **Measure the saving: M3 0.10 is ready, offline** (`6dff489e…6140`; [analysis-log.md](analysis-log.md),
+   2. **Measure the saving: M3 0.10 is on the keyboard since 11:32** (`6dff489e…6140`; [analysis-log.md](analysis-log.md),
       [firmware/README.md](../firmware/README.md#battery-voltage-and-its-history-m3-010)). It records the battery
       voltage once a minute (mean of 4 readings, with power mode, time in `wfi`, USB state, key output, pins 2/25) into a
       RAM history of 17 h; a reset clears it, a replug does not (the battery keeps the SoC running). Procedure, each
-      step on the keyboard only with the user's approval; ask the user to secure the cable before the write:
-      1. Flash: `tools/c87-console.py loader`, then
-         `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-m3-abin.bin --yes --reboot` (rebuild first with
-         `tools/build-firmware.sh m3` and check the SHA-256 `6dff489eaac5d23c7cfa47d6b7f717f491c5c4075af56bf0ab93e454e0446140`).
-      2. Cable in: `tools/c87-console.py info battery`. Expect `M3 0.10`, a plausible voltage (3000–4300 mV; with the
-         cable in the charger may raise it), `vref 1796 mV (eFuse trim -4)`, calibration means near 3931 and 164, and
-         the time of one reading. Stop here if the reading fails (`Timeout`/`Stuck`/`Count`) or the calibration is far
-         off, and note the codes. Optional: `battery history` after a few minutes (one entry a minute).
+      step on the keyboard only with the user's approval:
+      1. ~~Flash~~ done 11:32 (verify OK, log `work/xloader/20261115-113159-write.txt`).
+      2. ~~Cable in: `battery`~~ done: the reading works (130 µs, Vref 1796 mV, calibration means 4020/109, 0 failed),
+         but it reads about 4650 mV with the cable in, above any Li-ion cell
+         ([hardware.md](hardware.md#on-silicon-m3-010-2026-11-15-1132-cable-in)). **Next: one `battery` reading with
+         the cable out** (pull it for a few minutes, replug, `tools/c87-console.py "battery history"`): if it drops to
+         3.6–4.2 V, input 8 sees a power-path node with USB in and the history is usable with the cable out only.
       3. Run A: `tools/c87-console.py "power off" "battery history clear" battery`, note the time, pull the cable,
          leave the keyboard idle (radio on, dongle in the PC) for N hours (3–4 is enough to see a trend), replug,
          then at once `tools/c87-console.py "battery history"` (the entries before the replug count; the replug
@@ -227,15 +229,16 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
 7. Unchanged and independent: the RMK checks (battery charging under our firmware), the M4 next steps, the ideas list.
 
 
-**Where the keyboard is now (since 2026-11-15 10:52):** **M3 0.9 with the idle sleep from bank A** (`1209:0001`, USB
-high speed, 160 MHz), **radio on, in daily use over the vendor dongle** (USB HID reports stay empty while the radio is
-the output), `power auto` (sleeps only with the cable out or the host suspended). At
+**Where the keyboard is now (since 2026-11-15 11:32):** **M3 0.10 from bank A** (`1209:0001`, USB high speed, 160 MHz):
+the idle sleep of 0.9 plus the battery reading and its history in RAM; **radio on, in daily use over the vendor
+dongle** (USB HID reports stay empty while the radio is the output), `power auto` (sleeps only with the cable out or
+the host suspended). At
 every start the radio is the output when the vendor's pairing record exists (it does); **Fn+5** switches to USB (for
 the cable without the dongle), **Fn+4** back to the radio; not stored. A link loss reconnects by itself; after 20 s
-without an answer it stops until the next key press. Bank A `0x2000`–`0x2F000` holds this image (`dd2540c`, SHA-256
-`3aea59694322c60264bbab53e1a160bc3b7baa6b7679fb5dc564ed7b6009c723`, verified by read-back, log
-`work/xloader/20261115-105238-write.txt`); RMK 0.4's image there is
-overwritten. **Bank B still holds vendor 1.13** (set to wired mode with Fn+5 before the 2026-11-14 write). RMK's storage at
+without an answer it stops until the next key press. Bank A `0x2000`–`0x2F000` holds this image (SHA-256
+`6dff489eaac5d23c7cfa47d6b7f717f491c5c4075af56bf0ab93e454e0446140`, verified, log
+`work/xloader/20261115-113159-write.txt`; before it M3 0.9 `3aea5969…c723`, and RMK 0.4's image, overwritten).
+**Bank B still holds vendor 1.13** (set to wired mode with Fn+5 before the 2026-11-14 write). RMK's storage at
 `0x70000`–`0x78000` with the user's Vial settings (CapsLock = Win, J = `TD0`) is untouched. The whole flash before
 13:14 is in `work/xloader/flash-rmk04.bin` (SHA-256 `4940c020…bf21`, copy in `~/Documents/ctrl87-backup/`).
 **Ways back** (first `tools/c87-console.py loader`, or hold Esc while plugging in):

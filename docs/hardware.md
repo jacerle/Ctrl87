@@ -706,6 +706,33 @@ value for SAR `+0x70` at `+0x28`, 16 slot times (u16) at `+0x2C`. The routine:
 Confirmed from the code: this result is what the percentage table below uses, and that table only makes sense in mV of a
 Li-ion cell (3115–3934). Not measured: the actual scale against a voltmeter.
 
+### On silicon (M3 0.10, 2026-11-15 11:32, cable in)
+
+Our firmware's copy of the recipe (`firmware/src/battery.rs`) ran on the keyboard. **Confirmed:**
+
+- The init, the FIFO (`+0x14` bit 8 = empty, data at `+0x18`) and the done bit (SAR `+0x14` bit 0) behave as decoded:
+  every run returned exactly the conversions asked for, with no timeout (0 failed readings).
+- The FIFO words carry the code in bits 11:0 and 0 in bits 15:12 for a single slot 0 (`0x0a57 0x0a5d 0x0a5b`).
+- eFuse trim −4, **Vref 1796 mV**.
+- Self-calibration: means **A = 4020, B = 109** against the expected 3931 and 162, so the raw ADC spans about 3.8 %
+  more codes than ideal (gain 1973/2048, offset +59). The codes read after it are corrected by the hardware
+  (inference: they are close to each other and consistent with that gain, but the raw codes were not read).
+- One reading (three conversions, slot time 400) takes **130 µs**; the set-up with eFuse and calibration 196 µs.
+- Pins 2 = 1 and 25 = 0 with the cable in.
+
+**Open: the result is 4646–4659 mV with the cable in**, above any Li-ion cell (4.2 V, 4.35–4.4 V for high-voltage
+cells; the charger cannot hold the cell there). Codes about `0xA5A` = 2650 of 4096. Hypotheses:
+
+- (a) **Input 8 sees a power-path or system node, not the cell.** With USB in, that node would sit at VBUS minus a
+  diode or switch drop (5.0 V − about 0.35 V ≈ 4.65 V fits; `D7` on the power board is a candidate). On battery it
+  would follow the cell minus a small drop. The vendor's code is consistent with this: while charging it only lets the
+  shown percentage rise by 1 % per about 30 s, and its 100 % threshold (3934 mV) would be passed at once with USB in.
+- (b) **The 1/4 scale is wrong.** Against it: the vendor's table is in the same units as this result, and its bands
+  (1 % at 3115, 50 % near 3690, 100 % from 3934) have the shape of a Li-ion discharge curve in mV; with another
+  scale (for example 1/3, which would make today's reading 3.49 V) the table would put 100 % at 2.95 V. The table
+  only fits if the result is in mV, so the scale is probably right and the node is the question.
+- The decisive test: a reading with the cable out (then the node should drop to the cell's voltage, 3.6–4.2 V).
+
 ### Percentage (`0x13024584(n)`)
 
 The ring of results (`0x200103E8`, n = 10 or 15) is averaged without one minimum and one maximum (sum / (n − 2)). The

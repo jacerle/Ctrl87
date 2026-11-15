@@ -290,9 +290,11 @@ itself (no console without the cable). `src/battery.rs` (library) and `src/bin/m
   must log `3919 mV (4 of 4 readings)` with gain 2085, offset −39. In the radio test (`emu-vendor.py`, SAR not
   modelled) the readings fail with `Stuck` and the radio checks must still pass; that run also shows the keyboard's
   eFuse trim (−4, Vref 1796 mV).
-- **To check on the keyboard:** that the ADC answers at all (timeouts or `Stuck` would show at once), that the
-  calibration means come out near 3931 and 164, that the voltage is plausible (3.0–4.2 V; compare with a meter at the
-  battery if possible), and how long a reading takes.
+- **On the keyboard (2026-11-15 11:32, cable in):** the readings work (0 failed, 130 µs each, set-up 196 µs, Vref
+  1796 mV, calibration means 4020/109, gain 1973, offset 59), the radio was unaffected (110 events, 0 failed), but the
+  result was about 4650 mV, above any Li-ion cell: input 8 probably sees a USB power-path node while the cable is in
+  ([docs/hardware.md](../docs/hardware.md#on-silicon-m3-010-2026-11-15-1132-cable-in)). Still to check: a reading with
+  the cable out, and the scale against a meter at the battery.
 
 ### Console commands
 
