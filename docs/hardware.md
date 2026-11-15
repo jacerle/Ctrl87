@@ -475,9 +475,25 @@ Decompiled into `work/out/led-init.c`, `led-update.c`, `iodma-setup.c` (`tools/r
   words: address and length into `+0x1018`/`+0x101C`, `+0x1020`/`+0x1024`, `+0x1028`/`+0x102C`, `+0x1030`/`+0x1034`
   (one block here); `+0x1038` = blocks − 1; `+0x103C` = `0x7FFF`; `+0x1008` = 0; `+0x0C` = 1; `+0x100C` = `0x3F`;
   then `+0x1004` = 1 and `+0x04` = 1. The interrupt-47 callback (`0x130232FE`) clears the busy flag `0x2001AD00`.
-- **Chain size:** 281 = 87 keys + 192 (16 × 12, the display) + 2, so the display is most likely on the same chain
-  (hypothesis; the chain order is the next step). In `emu-vendor.py` fw 1.13 only reaches the block reset, then stops
-  on an XThead instruction the emulator lacks (`0x13010C1E`).
+- **Chain order** (static, 2026-11-15, tables in fw 1.13; `work/out/led-fill.c`, `disp.c`): **0–4** a group of five
+  that the effects always treat together (table `0x1304537C` = 0–4; lit white `0x50` when bit 1 of `0x2001AD02` is
+  set, probably the host's Caps Lock bit; so probably the side or logo lights, hypothesis); **5–88 the 84 keys**;
+  **89–280 the display**. 89 + 192 = 281, the whole chain.
+  - **Keys:** `0x13048720`, 102 bytes = 17 columns × 6 rows of a TKL grid (byte `col · 6 + row`, `0xFF` = no key),
+    left to right in each row, rows top to bottom. Read against [layout.md](layout.md) (inference from the row
+    lengths and the gaps): Esc, F1–F12 = 5–17 (no LED in column 13), Ins/Home/PgUp = 18–20; `` ` `` … Bksp = 21–34,
+    Del/End/PgDn = 35–37 (the nav cluster one row up, as on this board); Tab … `\` = 38–51; Caps … `'` = 52–63, Enter =
+    64; LShift = 65, Z … `/` = 66–75, RShift = 76, Up = 77; LCtrl, LGui, LAlt = 78–80, Space = 81 (an effect gives it
+    a colour of its own), RAlt, Fn, App, RCtrl = 82–85, Left/Down/Right = 86–88.
+  - **Display:** `0x130482A0`, 192 × u16: pixel (row r, column c) of the 16 × 12 display is LED `89 + 16 · r + c`.
+    Images are 24 bytes, 2 per row, bit c of the row's 16-bit word = column c (`0x1301CE68` draws one in a colour,
+    `0x1301CBCE` from the font at `0x13050BA8`). Drawn with row 0 at the top and bit 0 on the left, that font reads
+    correctly ("ESC", "F1" … "F11": the key labels the display shows), so LED 89 is the top left pixel (as far as fw
+    1.13's images appear upright on the keyboard).
+  - Other tables: `0x13045294` = keys 22–31 (`1`–`0`), the battery gauge (green, yellow/red by level, a green wave
+    while charging); `0x13048884`/`0x130489E4`, row sweeps for an effect; `0x13048420`, RGB triples of a colour wheel.
+- In `emu-vendor.py` fw 1.13 only reaches the block reset, then stops on an XThead instruction the emulator lacks
+  (`0x13010C1E`).
 
 ## USB controller: Synopsys DWC2 (confirmed)
 

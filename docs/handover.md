@@ -66,13 +66,13 @@ done** (cable out 11:48–16:31, read 16:32: 4129 → 4087 mV in 4:41, −7.3 mV
    the `Reboot` and `QK_CLEAR_EEPROM` keys from Vial, and the tap dance, a macro and a combo (task 0 follow-ups).
 4. **Then the `kscan` test on the keyboard** (with approval; the block's first run on silicon), as in "Next: silicon
    tests" under [The kscan step](#the-kscan-step-offline-from-2026-11-15).
-4b. **LEDs and the display (offline, started 2026-11-15 18:50):** step 1 done statically: the IODMA set-up and start,
-   and the frame format (WS2812, 281 LEDs, G-R-B, `0x0F`/`0x03` per bit; [hardware.md](hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15)).
-   Next, offline: (2) the chain order in fw 1.13 (which position is which key; the 192 display pixels, probably 16 × 12
-   on the same chain), e.g. from the code that fills the R/G/B planes (`0x130233F8`, `0x13023DFE`, `0x1301E250`) or by
-   teaching `emu-vendor.py` the XThead instruction at `0x13010C1E` and dumping the frame; (3) a driver in M3 (console
-   `led <index> <r> <g> <b>`, `led off`; off by default) with an emulator check against the vendor's register writes;
-   (4) on the keyboard, cable in, low brightness, one LED at a time. Not during battery runs.
+4b. **LEDs and the display (offline, from 2026-11-15 18:50):** steps 1 and 2 done statically
+   ([hardware.md](hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15)): the IODMA set-up and start, the frame
+   (WS2812, G-R-B, `0x0F`/`0x03` per bit) and the chain order: LEDs 0–4 a group of five (side or logo lights,
+   hypothesis), 5–88 the 84 keys (a 17 × 6 grid table), 89–280 the display (`89 + 16 · row + column`, row 0 at the
+   top). Next: (3) a driver in M3 (console `led <index> <r> <g> <b>`, `led key <name>`, `led text`/`led off`; off by
+   default; pins 17 high and 4 high only while lit) with an emulator check of its register writes against these;
+   (4) on the keyboard, cable in, low brightness, one LED at a time, then the display. Not during battery runs.
 5. Smaller open items: the polling-loop rate drop (0.9: 31 530 passes/s, 0.10: 27 660). Measured 16:40–16:50 with the
    cable in: `power off` 28 240, `power auto` about 27 650 (auto costs about 2 % even when it does not sleep); the
    other 10 % is most likely the `idle` future's two `mtime` reads and critical sections per pass; `power cost` in

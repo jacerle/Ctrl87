@@ -2206,6 +2206,12 @@ emulator lacks) after the block reset, before the first transfer. Next: the chai
 or pixel), then a driver in M3 (`led` console command) checked against these register writes, tested with the cable
 in.
 
+**Step 2, the chain order (static):** `0x13048720` (17 × 6 grid, byte `col · 6 + row`) puts the 84 keys on LEDs 5–88,
+row by row, left to right; `0x130482A0` (12 × 16 u16) puts the display on 89–280, `89 + 16 · row + column`; the
+effects treat 0–4 as one group (`0x1304537C`), lit white with bit 1 of `0x2001AD02` (probably Caps Lock). 5 + 84 + 192
+= 281: **the display is on the key LED chain** (supported by the tables; on silicon still open). fw 1.13's font at
+`0x13050BA8` reads correctly with row 0 at the top and bit 0 on the left ("ESC", "F1" … "F11").
+
 ## Open questions
 
 Highest priority first:
