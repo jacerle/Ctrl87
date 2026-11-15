@@ -413,6 +413,32 @@ With several `1209:0001` consoles present (our keyboard firmware and the RAM pro
 RMK build (it erases the storage; M4 0.2/0.3 also had `keymap save`); send them only with approval ([docs/safety.md](../docs/safety.md)).
 The ROM dump is NationalChip code: keep it in `work/` (git-ignored).
 
+## Battery drain from `battery history`
+
+`battery-report.py` reads one or more console logs containing our firmware's `battery history` dump
+([firmware/README.md](../firmware/README.md#battery-voltage-and-its-history-m3-010)) and reports the drain of each
+on-battery stretch, so runs with different power modes (A: `power off`, B: `power auto`) can be compared. It only reads
+files, and the text may hold other console and log lines. A file with several dumps uses the last one unless `--all`
+is given. Standard library only.
+
+```sh
+tools/battery-report.py work/console/2026-11-15.txt
+tools/battery-report.py a.txt b.txt --from-mv 3700 --to-mv 4100 --csv work/battery.csv
+tools/battery-report.py - < work/console/2026-11-15.txt
+```
+
+Only entries with pin 2 = 0 (no USB power) and `ok` > 0 are cell voltages: with the cable in, the ADC reads a
+power-path node (4.45–4.65 V). Consecutive cell entries about 60 s apart form a segment; a gap or a reset starts a new
+one. Each segment reports its time span, start/end mV, the vendor percentage there (the `BANDS`/`percent` table from
+`firmware/src/battery.rs`, mirrored in Python), the power modes seen, the mean `wfi` share, the entries used, a
+least-squares slope in mV/h with its standard error, and the simple (end − start)/duration. The first entry of a segment
+may still be partly plugged (its `wfi` share is partial): it is kept and flagged, and left out of the slope unless
+`--keep-first` is given. `--from-mv`/`--to-mv` restrict the slope to a voltage window, so runs are compared on the same
+part of the non-linear Li-ion curve. With several segments the tool ends with a comparison table (mode, mV/h, h per
+100 mV, mean `wfi`); `--csv` writes every parsed entry with its segment and whether it went into the slope.
+
+`python3 tools/test_battery_report.py` runs the offline tests with synthetic histories.
+
 ## Vial queries (Linux)
 
 `vial-probe.py` sends only read commands to the Vial interface (usage page `0xFF60`) of the RMK build (`1209:0001`): the VIA
