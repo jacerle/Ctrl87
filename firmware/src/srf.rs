@@ -10,7 +10,8 @@
 //!   (`0xA0200074`). The next request goes 1000 µs after the previous attempt (1352 µs apart on air), for 20 s (the
 //!   vendor's 20 000 OS ticks); then the device reports `ConnectFailed` and waits for `wake` (a key press).
 //! - **Connected:** the base address becomes the record's generator word; the first connection event is due 65 000 µs
-//!   after the connect response (`0xA02000A4`, the time the engine latched at its start), plus `EVENT_DELAY_US`.
+//!   after the connect response (`0xA02000A4`, the time the engine latched at its start), plus the event delay
+//!   (`Device::event_delay`, default `EVENT_DELAY_US`).
 //!   Each event hops (BLE channel selection #1, `radio::Hop`, from the index the request carried) and sends one data
 //!   packet, tried up to 21 times. An answer counts if it is valid (status bits 2, 4, 6), on pipe 0, of type `0x12`
 //!   and carries the PID sent (`0x30009D28`); then the PID counts up (0–3). 16 failed events in a row lose the link:
@@ -34,7 +35,8 @@
 //!   fast. An event packet answered there (after a failed event) re-anchors the next event, as in fw 1.13.
 //! - Events that passed while the polling loop was elsewhere are hopped over (and count as failed), so the device stays
 //!   on the dongle's channel sequence.
-//! - Diagnostics: an event log (`LogEntry`, the last `LOG_ENTRIES`) and event counts per channel.
+//! - Diagnostics: an event log (`LogEntry`, the last `LOG_ENTRIES`, with the result of each event's first try), event
+//!   counts per channel, and the result of every data packet's transmission (`TryStats`: answered, or why not).
 //!
 //! Polled: `Device::poll` runs on every pass of the polling loop and does at most one exchange per call (a packet, then
 //! at once the answer's window: about 0.3 ms of busy-waiting). All times are on the engine's µs timer
@@ -62,12 +64,19 @@ const CONNECT_WINDOW_US: u32 = 20_000_000;
 /// Transmissions of an event's packet: the first and up to 20 retransmissions (`0x30009F42`: the event fails when the
 /// answer to the 20th retransmission is missing).
 const EVENT_TRIES: u8 = 21;
-/// The next event is due this long after its anchor plus the interval. On air the vendor's event packets left 55–64 µs
-/// after that (2026-11-14, `work/probe-dongle-0.7-host-1426.txt`). The dongle re-anchors on its answer to our event
-/// packet, which starts after ours ends (a 1-byte packet takes about 22 µs at 4 Mbit/s), so our next event packet must
-/// not go earlier than that or the dongle still listens on the old channel; being later costs nothing, it listens on
-/// the new one until its next event.
-const EVENT_DELAY_US: u32 = 150;
+/// The default event delay (`Device::event_delay`): the next event is due this long after its anchor plus the interval.
+/// The dongle hops at its own event time, about 80 µs after our anchor plus the interval (it re-anchors on its answer
+/// to our event packet; the answer's `0xA02000A4` comes 79–82 µs after our transmit start), and only then starts
+/// receiving on the new channel; being later costs nothing, it listens there until its next event.
+/// With 150 µs (M3 0.8) the first try was never answered (2026-11-15, `radio log`, 126 events on channels 16, 44 and
+/// 68): first tries 96–435 µs after the dongle's event time all failed, second tries 227–556 µs after it failed in most
+/// events on channels 44 and 68; every try later than that (51 third tries there, 591–835 µs) was answered.
+/// 850 µs puts the first try (the polling loop adds 26–50 µs) 796–820 µs after the dongle's event, inside that range
+/// and 240 µs after the last unanswered try seen.
+pub const EVENT_DELAY_US: u32 = 850;
+/// The largest event delay `Device::set_event_delay` accepts. Above about 1000 µs the between-events window
+/// (`BETWEEN_GUARD_US`) reaches past the dongle's hop, so reports sent there wait for the event.
+pub const EVENT_DELAY_MAX_US: u32 = 20_000;
 /// A report goes between events only while the next event is at least this far away, and an event's retries stop that
 /// close to the next one. The vendor uses 171 µs; we keep room for one whole exchange and the polling loop's jitter.
 const BETWEEN_GUARD_US: u32 = 1_000;
@@ -80,6 +89,10 @@ pub const CHANNEL_INDICES: usize = 40;
 /// 100 µs at 4 Mbit/s.
 const TX_LIMIT_US: u32 = 2_000;
 const RX_LIMIT_US: u32 = 1_200;
+/// Status bits of a finished reception (`0xA0200010`, docs/hardware.md): bit 1 CRC bad (bit 2 is CRC good), bit 18 the
+/// receive window ended with nothing received.
+const STATUS_CRC_BAD: u32 = 1 << 1;
+const STATUS_RX_TIMEOUT: u32 = 1 << 18;
 /// Reports waiting to go out. When full, the newest is replaced, so the latest state still goes out.
 const QUEUE: usize = 8;
 
@@ -300,12 +313,15 @@ pub struct LogEntry {
     pub anchor: u32,
     /// µs from `due` to the event's first transmit start (saturated).
     pub late: u16,
-    /// `0xA0200094` after the exchange minus `anchor` (saturated): which moment the engine latched there.
-    pub latch: i16,
+    /// `0xA0200094` after the exchange minus `anchor` (saturated to ±127): which moment the engine latched there.
+    pub latch: i8,
+    /// The event's first transmission (for `B` the failed event's): bits 3:0 its `Try`, bits 5:4 the PID received.
+    pub first: u8,
 }
 
 impl LogEntry {
-    const EMPTY: LogEntry = LogEntry { kind: 0, channel: 0, tries: 0, answer: 0, due: 0, anchor: 0, late: 0, latch: 0 };
+    const EMPTY: LogEntry =
+        LogEntry { kind: 0, channel: 0, tries: 0, answer: 0, due: 0, anchor: 0, late: 0, latch: 0, first: 0 };
 
     pub fn transmissions(&self) -> u8 {
         self.tries & 0x3F
@@ -313,6 +329,97 @@ impl LogEntry {
 
     pub fn pid(&self) -> u8 {
         self.tries >> 6
+    }
+
+    /// The result of the event's first transmission (not for `S`).
+    pub fn first_try(&self) -> Try {
+        Try::ALL.get((self.first & 0xF) as usize).copied().unwrap_or(Try::Ok)
+    }
+
+    /// The PID the first transmission received (for `Try::Pid`).
+    pub fn first_pid(&self) -> u8 {
+        self.first >> 4 & 3
+    }
+}
+
+/// What became of one transmission of a data packet: answered and accepted, or why not.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Try {
+    Ok,
+    /// The engine did not finish the transmission within `TX_LIMIT_US`.
+    TxTimeout,
+    /// The receive window ended with nothing received (status bit 18).
+    RxTimeout,
+    /// The engine did not end the reception within `RX_LIMIT_US`.
+    RxEngineTimeout,
+    /// Received with a bad CRC (status bit 1).
+    Crc,
+    /// Received, not valid otherwise (status bits 2, 4 or 6 missing; `TryStats::invalid_status`).
+    Invalid,
+    /// Valid, on another pipe than 0.
+    Pipe,
+    /// Empty, or not of type `0x12`.
+    Type,
+    /// Of type `0x12` with another PID than the one sent.
+    Pid,
+}
+
+/// The results of `Try`, in its order.
+pub const TRY_RESULTS: usize = 9;
+
+impl Try {
+    pub const ALL: [Try; TRY_RESULTS] = [
+        Try::Ok,
+        Try::TxTimeout,
+        Try::RxTimeout,
+        Try::RxEngineTimeout,
+        Try::Crc,
+        Try::Invalid,
+        Try::Pipe,
+        Try::Type,
+        Try::Pid,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Try::Ok => "ok",
+            Try::TxTimeout => "tx-timeout",
+            Try::RxTimeout => "rx-timeout",
+            Try::RxEngineTimeout => "rx-engine-timeout",
+            Try::Crc => "crc",
+            Try::Invalid => "invalid",
+            Try::Pipe => "pipe",
+            Try::Type => "type",
+            Try::Pid => "pid",
+        }
+    }
+}
+
+/// Transmissions of data packets by result since `start` (index `Try as usize`). Kept apart from `Stats`, which the
+/// polling loop copies on every pass.
+#[derive(Clone, Copy)]
+pub struct TryStats {
+    /// All transmissions, at and between events.
+    pub all: [u32; TRY_RESULTS],
+    /// Only the first transmission of each event.
+    pub first: [u32; TRY_RESULTS],
+    /// `Try::Pid` by the received PID minus the one sent (index 1–3; 0 stays 0), all and first transmissions.
+    pub pid_all: [u32; 4],
+    pub pid_first: [u32; 4],
+    /// The status (`0xA0200010`) of the last reception that was not valid for another reason than a CRC error or the
+    /// end of the window (`Try::Invalid`; connect requests included).
+    pub invalid_status: u32,
+}
+
+impl TryStats {
+    const fn new() -> Self {
+        TryStats {
+            all: [0; TRY_RESULTS],
+            first: [0; TRY_RESULTS],
+            pid_all: [0; 4],
+            pid_first: [0; 4],
+            invalid_status: 0,
+        }
     }
 }
 
@@ -356,9 +463,11 @@ pub struct Device {
     next_try: u32,
     /// Connected: the time of the connect response.
     connected_at: u32,
-    /// When the next event is due: its anchor plus the interval and `EVENT_DELAY_US`. During an event, from the
-    /// event's first transmit start, as fw 1.13 sets its compare after it (transport event 12, `0x3000AB62`).
+    /// When the next event is due: its anchor plus the interval and `event_delay`. During an event, from the event's
+    /// first transmit start, as fw 1.13 sets its compare after it (transport event 12, `0x3000AB62`).
     next_event: u32,
+    /// µs added to each event's due time after its anchor plus the interval (`EVENT_DELAY_US` by default).
+    event_delay: u32,
     in_event: bool,
     /// The current event's due time and first transmit start.
     event_due: u32,
@@ -383,6 +492,9 @@ pub struct Device {
     tx: [u8; 20],
     rx: RxBuf,
     pub stats: Stats,
+    try_stats: TryStats,
+    /// The current or last event's first transmission: bits 3:0 its `Try`, bits 5:4 the PID it received.
+    first_try: u8,
     log: [LogEntry; LOG_ENTRIES],
     /// Log entries written since `start`; the next goes to `logged % LOG_ENTRIES`.
     logged: u32,
@@ -403,6 +515,7 @@ impl Device {
             next_try: 0,
             connected_at: 0,
             next_event: 0,
+            event_delay: EVENT_DELAY_US,
             in_event: false,
             event_due: 0,
             event_first: 0,
@@ -420,6 +533,8 @@ impl Device {
             tx: [0; 20],
             rx: RxBuf::new(),
             stats: Stats::new(),
+            try_stats: TryStats::new(),
+            first_try: 0,
             log: [LogEntry::EMPTY; LOG_ENTRIES],
             logged: 0,
             channels: [ChannelCount { ok: 0, failed: 0 }; CHANNEL_INDICES],
@@ -449,6 +564,20 @@ impl Device {
         self.channel
     }
 
+    /// µs after its anchor plus the interval at which the next event is due.
+    pub fn event_delay(&self) -> u32 {
+        self.event_delay
+    }
+
+    /// Set the event delay (0 to `EVENT_DELAY_MAX_US`, else false and unchanged); it applies from the next anchor on.
+    pub fn set_event_delay(&mut self, us: u32) -> bool {
+        if us > EVENT_DELAY_MAX_US {
+            return false;
+        }
+        self.event_delay = us;
+        true
+    }
+
     /// The event log: the entries written since `start` and the ring (entry n at n % `LOG_ENTRIES`).
     pub fn log(&self) -> (u32, &[LogEntry; LOG_ENTRIES]) {
         (self.logged, &self.log)
@@ -459,6 +588,11 @@ impl Device {
         &self.channels
     }
 
+    /// Data packet transmissions by result since `start`.
+    pub fn try_stats(&self) -> &TryStats {
+        &self.try_stats
+    }
+
     /// Start connecting with `pair`. The radio must have run the keyboard's start (`Radio::start` with
     /// `Board::Keyboard`, which sets the 200 µs receive window). Starts the engine's timer as the vendor's link-layer
     /// init does (`0x13032824`, `0x130319A2`) and clears the counters, the log and the queue.
@@ -466,6 +600,7 @@ impl Device {
         radio::timer_start();
         self.pair = pair;
         self.stats = Stats::new();
+        self.try_stats = TryStats::new();
         self.logged = 0;
         self.channels = [ChannelCount { ok: 0, failed: 0 }; CHANNEL_INDICES];
         self.len = 0;
@@ -543,7 +678,7 @@ impl Device {
         self.tx[14] = self.hop.increment;
         self.tx[15..20].copy_from_slice(&self.hop.map);
         self.stats.requests += 1;
-        let answer = self.exchange(r, 20, 0);
+        let answer = self.exchange(r, 20, 0).ok();
         let accepted = answer.as_ref().is_some_and(|i| {
             i.len() >= 5 && self.rx[0] & TYPE_MASK == TYPE_CONTROL && le32(&self.rx[1..5]) == OP_CONNECT_RESPONSE
         });
@@ -555,7 +690,7 @@ impl Device {
         r.set_device_address(self.pair.generator, self.pair.prefix());
         self.connected_at = t;
         // The first event: the response's reception time plus 65 000 µs (transport event 7, `0x3000ABE8`).
-        self.next_event = t.wrapping_add(FIRST_EVENT_US as u32 + EVENT_DELAY_US);
+        self.next_event = t.wrapping_add(FIRST_EVENT_US as u32 + self.event_delay);
         // fw 1.13 clears the PID and the packet in flight at a connect and keeps the queue (`0x3000A0A8`: flags &=
         // 0xFF1000FF). The dongle only stores the PID of each packet it accepts (dongle `0x3000A3B0`), so it may still
         // hold any PID: the first packet is a keep-alive, which is harmless if it is dropped as a duplicate.
@@ -637,7 +772,7 @@ impl Device {
         if event_packet {
             // The answered event packet re-anchors the next event (fw 1.13 `0x3000A584` → transport event 13), as on
             // the dongle, which re-anchors on every event packet it answers.
-            self.next_event = self.last_tx.wrapping_add(INTERVAL_US + EVENT_DELAY_US);
+            self.next_event = self.last_tx.wrapping_add(INTERVAL_US + self.event_delay);
             self.failed = 0;
             self.log_exchange(b'B', self.last_tx, self.last_tx);
         }
@@ -651,7 +786,7 @@ impl Device {
         let answered = self.send(r);
         if self.tries == 1 {
             self.event_first = self.last_tx;
-            self.next_event = self.last_tx.wrapping_add(INTERVAL_US + EVENT_DELAY_US);
+            self.next_event = self.last_tx.wrapping_add(INTERVAL_US + self.event_delay);
         }
         if !answered {
             self.stats.retries += 1;
@@ -669,7 +804,7 @@ impl Device {
     fn end_event(&mut self, r: &Radio, ok: bool) -> Option<Event> {
         self.in_event = false;
         self.had_event = true;
-        self.next_event = self.last_tx.wrapping_add(INTERVAL_US + EVENT_DELAY_US);
+        self.next_event = self.last_tx.wrapping_add(INTERVAL_US + self.event_delay);
         self.log_exchange(if ok { b'E' } else { b'F' }, self.event_due, self.event_first);
         self.count(self.channel_index, ok);
         if ok {
@@ -710,7 +845,7 @@ impl Device {
     fn log_exchange(&mut self, kind: u8, due: u32, first: u32) {
         let anchor = self.last_tx;
         let answer = if kind == b'F' { 0 } else { self.last_answer.wrapping_sub(anchor).clamp(1, 255) as u8 };
-        let latch = (self.last_latch.wrapping_sub(anchor) as i32).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        let latch = (self.last_latch.wrapping_sub(anchor) as i32).clamp(i8::MIN as i32, i8::MAX as i32) as i8;
         self.push_log(LogEntry {
             kind,
             channel: self.channel,
@@ -720,6 +855,7 @@ impl Device {
             anchor,
             late: (first.wrapping_sub(due) as i32).clamp(0, u16::MAX as i32) as u16,
             latch,
+            first: self.first_try,
         });
     }
 
@@ -741,16 +877,20 @@ impl Device {
 
     /// Send the packet in flight, unchanged, with the current PID; true if the answer is accepted (type `0x12` with
     /// our PID). Then the PID moves on, a report leaves the queue, and the next packet may carry new content. Host data
-    /// in the answer is recorded.
+    /// in the answer is recorded. The result is counted in `try_stats`.
     fn send(&mut self, r: &Radio) -> bool {
         let Some(p) = self.inflight else { return false };
         self.pid_sent = self.pid;
         let answer = self.exchange(r, p.len as usize, self.pid);
         self.last_latch = radio::timer_latch();
-        let Some(info) = answer else { return false };
-        if info.len() < 1 || self.rx[0] & TYPE_MASK != TYPE_DATA || info.pid() != self.pid as u32 {
-            return false;
-        }
+        let (result, got) = match answer {
+            Err(miss) => (Err(miss), 0),
+            Ok(info) if info.len() < 1 || self.rx[0] & TYPE_MASK != TYPE_DATA => (Err(Try::Type), 0),
+            Ok(info) if info.pid() != self.pid as u32 => (Err(Try::Pid), info.pid() as u8),
+            Ok(info) => (Ok(info), self.pid),
+        };
+        self.count_try(result.as_ref().err().copied().unwrap_or(Try::Ok), got);
+        let Ok(info) = result else { return false };
         self.last_answer = if info.time != 0 { info.time } else { radio::timer() };
         self.pid = (self.pid + 1) & 3;
         self.inflight = None;
@@ -767,10 +907,29 @@ impl Device {
         true
     }
 
+    /// Count one transmission's result; `got` is the PID received. An event's first transmission (`tries` is 1 during
+    /// an event) is also counted apart and kept for the event's log entry.
+    fn count_try(&mut self, t: Try, got: u8) {
+        let first = self.in_event && self.tries == 1;
+        let s = &mut self.try_stats;
+        s.all[t as usize] += 1;
+        if first {
+            s.first[t as usize] += 1;
+            self.first_try = t as u8 | (got & 3) << 4;
+        }
+        if t == Try::Pid {
+            let d = (got.wrapping_sub(self.pid_sent) & 3) as usize;
+            s.pid_all[d] += 1;
+            if first {
+                s.pid_first[d] += 1;
+            }
+        }
+    }
+
     /// One exchange as the keyboard does it: transmit the first `len` bytes of `tx` on pipe 0 with `pid` and the flag
-    /// set, then receive at once (the 200 µs window). The reception, if valid and on pipe 0. `last_tx` is the
-    /// transmit start.
-    fn exchange(&mut self, r: &Radio, len: usize, pid: u8) -> Option<RxInfo> {
+    /// set, then receive at once (the 200 µs window). The reception if valid and on pipe 0, else why not. `last_tx` is
+    /// the transmit start.
+    fn exchange(&mut self, r: &Radio, len: usize, pid: u8) -> Result<RxInfo, Try> {
         self.last_tx = radio::timer();
         r.tx_start(&self.tx[..len], 0, pid, true);
         let start = radio::timer();
@@ -778,19 +937,28 @@ impl Device {
             if radio::timer().wrapping_sub(start) > TX_LIMIT_US {
                 r.abort();
                 self.stats.engine_timeouts += 1;
-                return None;
+                return Err(Try::TxTimeout);
             }
         }
         r.rx_start(&mut self.rx);
         let start = radio::timer();
         loop {
             if let Some(info) = r.rx_poll(&mut self.rx) {
-                return (info.valid() && info.pipe() == 0).then_some(info);
+                return match info.status {
+                    _ if info.valid() && info.pipe() == 0 => Ok(info),
+                    _ if info.valid() => Err(Try::Pipe),
+                    s if s & STATUS_RX_TIMEOUT != 0 => Err(Try::RxTimeout),
+                    s if s & STATUS_CRC_BAD != 0 => Err(Try::Crc),
+                    s => {
+                        self.try_stats.invalid_status = s;
+                        Err(Try::Invalid)
+                    }
+                };
             }
             if radio::timer().wrapping_sub(start) > RX_LIMIT_US {
                 r.abort();
                 self.stats.engine_timeouts += 1;
-                return None;
+                return Err(Try::RxEngineTimeout);
             }
         }
     }

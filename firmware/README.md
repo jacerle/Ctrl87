@@ -110,9 +110,11 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 
 ### 2.4 GHz through the vendor dongle (M3 0.8)
 
-0.7 ran on the keyboard (2026-11-14 15:29) and connected to the real dongle, but lost sync about every 8 s. 0.8 fixes
-both causes found statically and is checked in the emulator only, not yet on the keyboard. The protocol is in
-[docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14).
+0.7 ran on the keyboard (2026-11-14 15:29) and connected to the real dongle, but lost sync about every 8 s. 0.8 fixed
+both causes; on the keyboard (2026-11-15 05:57–06:03) it held the link with 0 failed events, but the first transmission
+of an event was never answered. 0.9 makes the event delay a console setting (`radio delay`, default 850 µs instead of
+150 µs) and counts why transmissions go unanswered; it is checked in the emulator only, not yet on the keyboard. The
+protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14).
 
 - **`radio on`** reads the pairing record `/srf/pair_info` from the vendor firmware's KV store (`0xEE000`–`0xF0000`, only
   read). Without a valid record (magic, 20 bytes, correct XOR) the radio stays off with a message: pairing is not
@@ -122,29 +124,42 @@ both causes found statically and is checked in the emulator only, not yet on the
   window, a key press starts a new one.
 - **Connected:** a connection event about every 100 ms on the hopped channel (a 1-byte keep-alive when nothing is
   queued). As in fw 1.13, each next event is due at the start of the event's last transmission (the answered one, or
-  the last of 21 tries) plus 100 000 µs, plus 150 µs so that the dongle has hopped; the dongle re-anchors on its
-  answer to our event packet, so the two sides follow each other. A packet stays in flight, unchanged and under the
-  same PID, until it is answered; only then does the PID advance and the next packet carry new content (the dongle
-  drops new content under an old PID). After each connect the first packet is a keep-alive. The boot report of the
-  held keys (modifiers and up to six keys, whatever `nkro` says) is queued on every change and sent at once, between
-  events, on the last event's channel, where the dongle listens; up to 8 reports wait, and when full the newest is
-  replaced by the latest state. 16 failed events in a row lose the link; the keyboard then connects again.
+  the last of 21 tries) plus 100 000 µs, plus the event delay (default 850 µs, `radio delay`) so that the dongle has
+  hopped and listens on the new channel; the dongle re-anchors on its answer to our event packet, so the two sides
+  follow each other. A packet stays in flight, unchanged and under the same PID, until it is answered; only then does
+  the PID advance and the next packet carry new content (the dongle drops new content under an old PID). After each
+  connect the first packet is a keep-alive. The boot report of the held keys (modifiers and up to six keys, whatever
+  `nkro` says) is queued on every change and sent at once, between events, on the last event's channel, where the
+  dongle listens; up to 8 reports wait, and when full the newest is replaced by the latest state. 16 failed events in
+  a row lose the link; the keyboard then connects again.
 - **Not over the radio:** media keys (consumer usages), the host's LED state (an answer's data is only recorded), and any
   power saving: the CPU busy-polls and the radio stays on.
 - **While the radio is on** the USB HID reports stay empty (as with `hid off`) and a key press does not wake a suspended
   USB host; the USB console and `loader` stay. `radio off` stops the engine and the radio clock.
 - **Console:** `radio` and `info` show the state, the channel, the queue, the pairing record's addresses and counters
   (connect requests, connects, events answered/failed/skipped, reports at events and between events, retries, link
-  losses, latency from queueing to the answer, the last host data) and the events answered/failed per channel.
-  Connects, link losses and the end of a connect window are logged.
+  losses, latency from queueing to the answer, the last host data), the events answered/failed per channel, and the
+  results of the data packets' transmissions, all and an event's first only (`tries (all/first of an event): ok 0/0
+  tx-timeout 0/0 rx-timeout 0/0 rx-engine-timeout 0/0 crc 0/0 invalid 0/0 pipe 0/0 type 0/0 pid 0/0; pid received
+  minus sent: +1 0/0 +2 0/0 +3 0/0; last invalid status 0x0`). `rx-timeout` = the 200 µs receive window ended with
+  nothing received (status bit 18); `rx-engine-timeout`/`tx-timeout` = the engine did not finish within our bound;
+  `crc` = received with status bit 1 (CRC bad); `invalid` = received without status bits 2, 4 or 6 for another reason
+  (the last such status is shown); `pipe` = valid but not on pipe 0; `type` = empty or not type `0x12`; `pid` = type
+  `0x12` with another PID than sent, counted by the difference. Connects, link losses and the end of a connect window
+  are logged.
 - **`radio log`** lists the last 64 events, oldest first, on the engine's µs timer:
-  `E   1234567 us ch 16 pid 1 tries  1 late   152 anchor +0 latch +1 answer +41`. Kind `E` = answered, `F` = failed,
-  `B` = an event's packet answered between events (after a failed event; re-anchors), `S` = skipped (the loop was
-  elsewhere). The time is when the event was due; `tries` = transmissions of the packet; `late` = µs from due to the
-  first transmission (about 150 + loop jitter); `anchor` = µs from the first transmission to the one the next event is
-  timed from (0 when the first try was answered); `latch` = `0xA0200094` after the exchange minus the anchor (about 0
-  if that register latches the transmit start, as inferred); `answer` = the answer's `0xA02000A4` minus the anchor.
-  Healthy: almost all `E`, `tries 1`.
+  `E   1234567 us ch 16 pid 1 tries  1 late    30 anchor +0 latch +5 answer +80 first: ok`. Kind `E` = answered,
+  `F` = failed, `B` = an event's packet answered between events (after a failed event; re-anchors), `S` = skipped (the
+  loop was elsewhere). The time is when the event was due; `tries` = transmissions of the packet; `late` = µs from due
+  to the first transmission (the polling loop's jitter, 26–50 µs on the keyboard); `anchor` = µs from the first
+  transmission to the one the next event is timed from (0 when the first try was answered); `latch` =
+  `0xA0200094` after the exchange minus the anchor (+4/+5 µs on the keyboard: it latches the transmit start; saturated
+  at ±127); `answer` = the answer's `0xA02000A4` minus the anchor; `first` = what became of the event's first
+  transmission, as in `radio` (`ok`, `rx-timeout`, `crc`, `pid(got 2)`, …; for `B` the failed event's). Healthy: almost
+  all `E`, `tries 1`, `first: ok`.
+- **`radio delay [US]`** shows or sets the event delay, 0–20 000 µs (default 850; not stored, so a reset restores the
+  default). It applies from the next anchor on. Above about 1000 µs the between-events window reaches past the
+  dongle's hop, so reports sent late in an interval wait for the event.
 - **`radio timer`** (radio on) measures the engine's µs timer and `mtime` against the USB (micro)frame counter over
   about 1 s and prints both errors in ppm, plus the engine against `mtime`.
 - **Emulator test** (every `tools/build-firmware.sh m3` with the keyboard's flash dump and the venv): M3 in bank A of a
@@ -172,7 +187,7 @@ both causes found statically and is checked in the emulator only, not yet on the
 | `scan` | idle row levels, scan and press counts, keys down | no |
 | `log on/off` | key event log (default off) | no |
 | `hid on/off`, `nkro on/off` | M3 only: HID reports, NKRO bitmap vs. the 6-key boot report | no |
-| `radio [on\|off]` | M3 only (0.7): the 2.4 GHz link through the vendor dongle ([above](#24-ghz-through-the-vendor-dongle-m3-07)); without an argument its state and counters | radio registers, radio clock, `0xB0700028`; reads the vendor's KV store |
+| `radio [on\|off]`, `radio log`, `radio timer`, `radio delay [US]` | M3 only (0.7; `delay` 0.9): the 2.4 GHz link through the vendor dongle ([above](#24-ghz-through-the-vendor-dongle-m3-08)); without an argument its state and counters | radio registers, radio clock, `0xB0700028`; reads the vendor's KV store; `delay` changes the event timing |
 | `keymap` | M4 only: the storage partition, a migration, flash operations at start-up and since, errors, the keymap's CRC | no |
 | `keymap reset` | M4 only: erase the storage partition (keymap and all Vial settings), then soft reset: the defaults | **yes** (flash) |
 | `reboot` | soft reset through CSR `0x7E1`; boot-mode register untouched | **yes** |

@@ -1657,6 +1657,50 @@ radio stays on.
   - Whether unplugging the cable resets the chip (and so turns the radio off) is not known: the keyboard runs from its
     battery (inference: it keeps running).
 
+## 2026-11-15 (offline) – M3 0.9: event delay and try diagnostics
+
+Nothing was sent to the keyboard or the dongle. Inputs: `work/console/20261115-055729-radio-log.txt` and
+`20261115-060343-radio-log.txt` (M3 0.8, 64 `radio log` entries each).
+- **Arithmetic (from the logs):** in every one of the 126 `E` entries that follow an `E` entry, `due` = the previous
+  entry's anchor (`due` + `late` + `anchor`) + 100 000 + 150, as the code says. The dongle's event time is taken as
+  D = previous anchor + previous `answer` (79–82 µs) + 100 000: the dongle re-anchors on `0x94` after its own
+  transmit start, and our `0xA4` latches after its preamble and address, so the true D is a few µs earlier. A try's
+  time after D is r = 150 + `late` (+ the try's offset) − previous `answer`. A timed-out retry takes about 279 µs
+  (`anchor` +433 → +711 and +118 → +397), so the 2nd try of a 3-try event was at the answered time − 279.
+- **Per channel (r in µs after D; observed):**
+  - ch 16 (45 events): try 1 failed at 96–435; try 2 answered in 44 (224–556); one try 2 failed (230), its try 3
+    answered (509);
+  - ch 44 (43 events): try 1 failed at 98–382; try 2 answered in 10, failed in 33 (227–556); tries 3 answered;
+  - ch 68 (38 events): try 1 failed at 97–396; try 2 answered in 14, failed in 24 (228–545); tries 3 answered.
+  Every try later than r = 556 (51 third tries on channels 44 and 68, 591–835) was answered; the earliest answered try
+  was at 216. Answered and unanswered tries overlap between 216 and 556 on every channel.
+- **Not a fixed hop time (inference):** first tries failed at r 380–435 too (when `late` was about 310), while second
+  tries at r about 220–235 were often answered. First tries before r ≈ 104 took 433 µs (our 200 µs window timed out);
+  later first tries took about 118 µs, about the time a received answer ends (`answer` +80 plus the packet), which fits
+  a reception that we rejected (CRC, PID or type; the log could not tell). After a 433 µs first try, the 2nd try at
+  r ≈ 535 failed on channels 44 and 68 in 31 of 33 events, while after a 118 µs first try (with `late` < 60) the 2nd
+  try at r 216–235 succeeded in 26 of 32 (ch 16 17/18, ch 44 7/11, ch 68 2/3). So the event delay may not be the
+  only cause.
+- **M3 0.9** (`firmware/src/srf.rs`, `firmware/src/bin/m3/main.rs`; built, emulator only):
+  - the event delay is a field of `srf::Device` (`event_delay`, `set_event_delay`, 0–`EVENT_DELAY_MAX_US` = 20 000),
+    default `EVENT_DELAY_US` = **850 µs** (was 150): the first try then goes 876–900 µs after anchor + interval
+    (`late` 26–50), r ≈ 796–820, in the range where all 51 later tries were answered and 240 µs after the last
+    unanswered try seen. Console `radio delay [US]` shows or sets it (not stored). Above about 1000 µs the
+    between-events window would reach past the dongle's hop;
+  - each data packet transmission is classified (`srf::Try`): `ok`, `tx-timeout`, `rx-timeout` (status bit 18),
+    `rx-engine-timeout`, `crc` (status bit 1), `invalid` (the last status kept), `pipe`, `type`, `pid` (counted by
+    received minus sent PID). Counts for all transmissions and for an event's first only (`srf::TryStats`, kept out of
+    `Stats`, which the polling loop copies every pass) are a new line of `radio`; each `radio log` entry shows its
+    event's first try (`first: rx-timeout`, `first: pid(got 2)`, …). `LogEntry` stays 16 bytes: `latch` is now an
+    `i8` (saturated at ±127; it read +4/+5 on silicon);
+  - `VERSION` "M3 0.9". `tools/build-firmware.sh m3` passed: image `work/fwbuild/ctrl87-m3-abin.bin`, `0x2C000` bytes
+    (bank A `0x2000`–`0x2E000`, as 0.8), SHA-256 `c6bbcc345b768ea8040314b6b76610c20177d00dfab5cad67c1592b9328c63e8`;
+    `.xip` 14768, `.text` 52784, `.rodata` 8632, `.data` 3584, `.bss` 164 bytes; radio link check passed (0 retries
+    before the modelled dongle went deaf); the radio starts still equal the vendor's write for write. The modelled
+    dongle saw the first event-start packets +839 to +1073 µs after its event time (mean +892).
+- **To check on the keyboard (needs approval):** flash 0.9, `radio on`, then `radio` and `radio log`: whether first
+  tries are now `ok`, and if not, why (`first:`); `radio delay N` to try other delays without flashing.
+
 ## Open questions
 
 Highest priority first:
@@ -1716,5 +1760,6 @@ Highest priority first:
    fixes both, and since 2026-11-15 05:57 holds the link on the keyboard** (205 events answered, 0 failed, no link
    loss in about 20 s); `0xA0200094` latches the transmit start (confirmed); the engine timer is −17 ppm against USB
    frames. **Since 05:58 the user types through the dongle** (1318 reports, 0 failed events, latency mean 274 µs,
-   subjectively as good as the factory firmware). Open: distance, the dongle's hop latency (the first try is never
-   answered; `EVENT_DELAY_US` about 750 µs is a candidate), starting the radio without the console.
+   subjectively as good as the factory firmware). Open: distance, why the first try of an event is never answered
+   (dongle not yet listening, or its answer rejected by us; M3 0.9 counts the reasons and defaults to an 850 µs event
+   delay, not yet on the keyboard), starting the radio without the console.

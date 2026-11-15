@@ -989,9 +989,14 @@ because the console tool stopped reading during the silent session) shows:
   hops only on its transport's timer (`0x3000AD4E`: event `0xC` → link-layer event 8 → hop and receive), set to
   `0xA0200094` + the interval, and set again from the same register when a packet with header bit 6 (an event's first
   packet) arrives (event `0xD`). Which time `0xA0200094` holds after a reception is not known. So the dongle hears
-  reports sent between events at once. **It is not listening on the new channel until several hundred µs after its
-  event time** (observed 2026-11-15 with M3 0.8: a packet 150–180 µs after was never answered, the 2nd try at about
-  +434 µs or the 3rd at about +712 µs was; analysis-log.md).
+  reports sent between events at once. **Our first transmission after its event time was never answered** (observed
+  2026-11-15 with M3 0.8, 126 events, times from the dongle's event time ≈ our anchor + the answer's +79..82 µs +
+  100 000): first tries 96–435 µs after it all failed; second tries 216–556 µs after it were answered in 68 events
+  and failed in 58 (mostly on channels 44 and 68); every try later than 556 µs (51 third tries, 591–835 µs) was
+  answered. Not a fixed hop time (hypothesis): first tries failed even at 380–435 µs, when second tries at about
+  220 µs were answered elsewhere. First tries before about 104 µs ended at the end of our 200 µs window, later ones
+  about 118 µs after they started, which fits a reception that we rejected. M3 0.9 counts why each try fails (`radio`,
+  `radio log`); analysis-log.md.
 - **Probe 0.6 listened only 1 ms after an event's packet** and then waited on the next event's channel, so a report
   sent between events was retried in vain until the next event and went out there: 100 ms steps. Since the hop
   sequence often repeats a channel (16, 44, 16, …), some reports got through early by chance. Probe 0.7 stays on the
@@ -1174,11 +1179,12 @@ first try. So fw 1.13 anchors on its answered transmission, and `0x94` latches t
 (inference from code and timing; M3 0.8's `radio log` shows it on silicon). Unexplained: in probe 0.7 the first event
 packet came at 65 026 µs, about 200 µs earlier than `0xA4` + 65 000 predicts.
 
-**M3 0.8 follows these rules** (`firmware/src/srf.rs`): next event = start of the event's last transmission + 100 000
-+ 150 µs (`EVENT_DELAY_US`; fw 1.13's packets left 55–64 µs after its compare, and the dongle hops only after its
-answer to our packet). It uses its own transmit-start time, not `0x94`, which it only logs. The same packet stays in
-flight under the same PID until answered, at events and between events. After each connect the PID is 0 and the first
-packet is a keep-alive. An event packet answered between events re-anchors. 21 transmissions per event.
+**M3 0.8 and 0.9 follow these rules** (`firmware/src/srf.rs`): next event = start of the event's last transmission +
+100 000 + the event delay (0.8: 150 µs; 0.9: `EVENT_DELAY_US` = 850 µs by default, set with `radio delay`; fw 1.13's
+packets left 55–64 µs after its compare, and the dongle hops only after its answer to our packet). It uses its own
+transmit-start time, not `0x94`, which it only logs. The same packet stays in flight under the same PID until answered,
+at events and between events. After each connect the PID is 0 and the first packet is a keep-alive. An event packet
+answered between events re-anchors. 21 transmissions per event.
 
 **Probe 0.3 on the dongle (2026-11-14 12:37, approved; RAM only, no flash write).** Entered through
 `sudo tools/vendor-loader.py --dongle`, run with `tools/xloader.py run work/fwbuild/ctrl87-probe.bin` (SHA-256

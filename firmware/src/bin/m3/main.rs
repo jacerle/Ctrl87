@@ -40,7 +40,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::Action;
 
-const VERSION: &str = "M3 0.8";
+const VERSION: &str = "M3 0.9";
 
 /// One driver state per USB session: the first one, and a full-speed one if the host turns out to be full speed only.
 static OTG_STATES: [StateStorage<USB_ENDPOINTS>; 2] = [StateStorage::new(), StateStorage::new()];
@@ -162,9 +162,9 @@ async fn radio_status() {
     if !RADIO_ON.load(Ordering::Relaxed) {
         return outln!("radio off");
     }
-    let (state, pair, channel, queued, stats, counts, rate) = with_link(|l| {
+    let (state, pair, channel, queued, stats, counts, tries, rate) = with_link(|l| {
         let d = &l.device;
-        (d.state(), d.pair(), d.channel(), d.queued(), d.stats, *d.channel_counts(), l.radio.rate)
+        (d.state(), d.pair(), d.channel(), d.queued(), d.stats, *d.channel_counts(), *d.try_stats(), l.radio.rate)
     });
     outln!(
         "radio on: {state:?}, channel {channel}, {queued} reports queued; pairing record: device {:08x}, host {:08x}, \
@@ -190,12 +190,23 @@ async fn radio_status() {
         let _ = write!(l, " ch {} (index {i}) {}/{}", radio::rf_channel(i as u8, rate), c.ok, c.failed);
     }
     console::out_line(&l).await;
+    let mut l = Line::new();
+    let _ = write!(l, "  tries (all/first of an event):");
+    for t in srf::Try::ALL {
+        let _ = write!(l, " {} {}/{}", t.name(), tries.all[t as usize], tries.first[t as usize]);
+    }
+    let _ = write!(l, "; pid received minus sent:");
+    for d in 1..4 {
+        let _ = write!(l, " +{d} {}/{}", tries.pid_all[d], tries.pid_first[d]);
+    }
+    let _ = write!(l, "; last invalid status {:#x}", tries.invalid_status);
+    console::out_line(&l).await;
 }
 
 /// `radio log`: the last connection events, oldest first (`srf::LogEntry`). Times on the engine's µs timer; `late` is
 /// the first transmission after the event was due, `anchor` which transmission the next event is anchored on (µs after
 /// the first), `latch` what `0xA0200094` held after it and `answer` the answer's `0xA02000A4`, both relative to the
-/// anchor.
+/// anchor; `first` what became of the event's first transmission (`srf::Try`).
 async fn radio_log() {
     let (n, log) = with_link(|l| {
         let (n, log) = l.device.log();
@@ -222,6 +233,10 @@ async fn radio_log() {
             if e.answer != 0 {
                 let _ = write!(l, " answer +{}", e.answer);
             }
+            let _ = match e.first_try() {
+                srf::Try::Pid => write!(l, " first: pid(got {})", e.first_pid()),
+                t => write!(l, " first: {}", t.name()),
+            };
         }
         console::out_line(&l).await;
     }
@@ -278,20 +293,35 @@ async fn radio_timer() {
     );
 }
 
-async fn radio_command(arg: Option<&str>) {
+/// `radio delay [US]`: show or set the event delay (`srf::Device::set_event_delay`); not stored, back to
+/// `srf::EVENT_DELAY_US` after a reset.
+async fn radio_delay(arg: Option<&str>) {
+    if let Some(a) = arg {
+        let set = a.parse::<u32>().ok().is_some_and(|us| with_link(|l| l.device.set_event_delay(us)));
+        if !set {
+            return outln!("usage: radio delay [US] (0 to {} us)", srf::EVENT_DELAY_MAX_US);
+        }
+    }
+    let us = with_link(|l| l.device.event_delay());
+    outln!("radio delay: {us} us after the anchor plus the interval (default {})", srf::EVENT_DELAY_US);
+}
+
+async fn radio_command(args: &str) {
     let on = RADIO_ON.load(Ordering::Relaxed);
-    match arg {
-        Some("on") if !on => match radio_on() {
+    let mut words = args.split_ascii_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (Some("on"), None, _) if !on => match radio_on() {
             Ok(_) => outln!("radio on: connecting; USB HID reports stay empty until `radio off`"),
             Err(e) => outln!("radio stays off: {}", kv_error(e)),
         },
-        Some("off") if on => radio_off(),
+        (Some("off"), None, _) if on => radio_off(),
         // Their own functions in XIP (as `radio_status`), so the console's command state machine stays small enough to
         // be inlined into its `xip::Cold` poll (in XIP, not SRAM).
-        Some("log") => return xip::cold(radio_log()).await,
-        Some("timer") => return xip::cold(radio_timer()).await,
-        None | Some("on") | Some("off") => {}
-        _ => return outln!("usage: radio [on|off|log|timer]"),
+        (Some("log"), None, _) => return xip::cold(radio_log()).await,
+        (Some("timer"), None, _) => return xip::cold(radio_timer()).await,
+        (Some("delay"), us, None) => return xip::cold(radio_delay(us)).await,
+        (None | Some("on") | Some("off"), None, _) => {}
+        _ => return outln!("usage: radio [on|off|log|timer|delay [US]]"),
     }
     xip::cold(radio_status()).await;
 }
@@ -389,11 +419,15 @@ impl App for M3 {
         xip::cold(radio_status()).await;
     }
 
-    async fn command(&self, cmd: &str, arg: Option<&str>) -> bool {
+    async fn command_args(&self, cmd: &str, args: &str) -> bool {
         if cmd == "radio" {
-            radio_command(arg).await;
+            radio_command(args).await;
             return true;
         }
+        self.command(cmd, args.split_ascii_whitespace().next()).await
+    }
+
+    async fn command(&self, cmd: &str, arg: Option<&str>) -> bool {
         let flag = match cmd {
             "hid" => &HID_ON,
             "nkro" => &NKRO_ON,
@@ -413,8 +447,9 @@ impl App for M3 {
   nkro on|off      NKRO bitmap instead of the 6-key boot report (default on)\r\n\
   radio [on|off]   2.4 GHz through the vendor dongle (pairing record of the vendor firmware); USB HID reports stay\r\n\
                    empty while it is on; without an argument: state and counters\r\n\
-  radio log        the last 64 connection events (time, channel, tries, anchor, PID)\r\n\
-  radio timer      the radio's timer and mtime against the USB frames over 1 s (ppm)\r\n"
+  radio log        the last 64 connection events (time, channel, tries, anchor, PID, first try's result)\r\n\
+  radio timer      the radio's timer and mtime against the USB frames over 1 s (ppm)\r\n\
+  radio delay [US] the connection events' delay after anchor + interval (default 850 us, 0 to 20000; not stored)\r\n"
     }
 }
 
