@@ -1,10 +1,12 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-15, about 17:15. **Start with [Start here](#start-here-2026-11-15-midday)**: **battery run A is
+Last updated 2026-11-15, about 18:40. **Start with [Start here](#start-here-2026-11-15-midday)**: **battery run A is
 done** (cable out 11:48–16:31, read 16:32: 4129 → 4087 mV in 4:41, −7.3 mV/h; [analysis-log.md](analysis-log.md));
-**battery run B (`power auto`) runs since 17:12:40** (do not reset the keyboard until the user replugs). Offline since 15:50: **M3 0.12 with the `kscan` block
-(`scan hw`)**, and since 17:00 **M3 0.13** = 0.12 + HID reports rebuilt only on change + `power cost`; both built and
-checked in the emulator, **not flashed** ([The kscan step](#the-kscan-step-offline-from-2026-11-15)). The underlying evidence is in
+**battery run B (`power auto`) runs since 17:12:40** (do not reset the keyboard until the user replugs). Offline since
+15:50, all built and checked in the emulator, **none flashed**: **M3 0.12** (the `kscan` block, `scan hw`), **M3 0.13**
+(+ HID reports rebuilt only on change, `power cost`), **M3 0.14** (+ the flash clock: SCLK 80 MHz like fw 1.13) and
+**M4 0.5** (RMK with our patch: fixed storage `BUILD_HASH`, reboot on RISC-V; + the flash clock)
+([The kscan step](#the-kscan-step-offline-from-2026-11-15), [analysis-log.md](analysis-log.md)). The underlying evidence is in
 [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in [safety.md](safety.md).
 
 ## Start here (2026-11-15 midday)
@@ -52,6 +54,16 @@ checked in the emulator, **not flashed** ([The kscan step](#the-kscan-step-offli
    power decision: what explains the +590 cycles per pass since 0.9), and `power auto`. Then cable out a few minutes:
    expected about 85–88 % in `wfi` (emulator 85.8 %). (0.11 in `work/fwbuild/m3-0.11/`, `3260c441…9907`, stays the
    fallback without the debounce change.)
+3b. **Then M3 0.14** (0.13 + the flash clock, [hardware.md](hardware.md#the-vendors-flash-timing-at-160-mhz-fw-113-static-and-emulated-2026-11-15);
+   `work/fwbuild/m3-0.14/ctrl87-m3-abin.bin`, `4116f3c5b20fdb2c11165828b6eb7bf656b7cfa0719a3bbc48619ea8226e38a9`,
+   `0x2E000` bytes), with approval, as in 3. The start-up log must show `flash clock 160 MHz, rx delay 0x2`; `flash`:
+   `baudr 0x2`, `rx_dly 0x2`, JEDEC `85 60 14`; `xip`: the cold miss cost (was about 1190 cycles per line, expected
+   about 160–240); `info` (loop rate as 0.13: M3's hot code is in SRAM). If it does not start: unplug, hold Esc, plug
+   in (the Esc check runs before the clock switch), and write 0.13 back.
+   **M4 0.5** (`work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin`, `e6eda94f63672f6f0303f7b902fbd29eb9079c94f6b9c9112f8d2f6732661102`,
+   `0x37000` bytes) whenever RMK is tried next: the storage at `0x70000` must be read without a reset (log `storage: 0
+   sectors erased, 0 writes`), the start faster than 236 ms, `xip` and `info` as above (0.4: 29 670 passes/s); then
+   the `Reboot` and `QK_CLEAR_EEPROM` keys from Vial, and the tap dance, a macro and a combo (task 0 follow-ups).
 4. **Then the `kscan` test on the keyboard** (with approval; the block's first run on silicon), as in "Next: silicon
    tests" under [The kscan step](#the-kscan-step-offline-from-2026-11-15).
 5. Smaller open items: the polling-loop rate drop (0.9: 31 530 passes/s, 0.10: 27 660). Measured 16:40–16:50 with the
@@ -66,7 +78,7 @@ checked in the emulator, **not flashed** ([The kscan step](#the-kscan-step-offli
 ### The kscan step (offline, from 2026-11-15)
 
 Rules: nothing may be flashed before runs A and B are done; builds overwrite `work/fwbuild/ctrl87-m3-abin.bin`, so
-keep the copies in `work/fwbuild/m3-0.10/`, `m3-0.11/`, `m3-0.12/` and `m3-0.13/`.
+keep the copies in `work/fwbuild/m3-0.10/`, `m3-0.11/`, `m3-0.12/`, `m3-0.13/`, `m3-0.14/` and `rmk-0.5/`.
 
 **Done offline (15:50–16:30)** ([analysis-log.md](analysis-log.md), [firmware/README.md](../firmware/README.md#hardware-key-scan-kscan-m3-012),
 [hardware.md](hardware.md#the-kscan-controller-fw-113-static-2026-11-15)):

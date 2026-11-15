@@ -467,6 +467,12 @@ Details in [docs/firmware-plan.md](../docs/firmware-plan.md#code-in-xip-stage-1-
   the start-up into XIP.
 - `xip` on the console: the XIP range, whether the window shows our image, and the cycles for 1 KiB of code and 4 KiB of
   data after a cache invalidate and warm, from XIP and from SRAM. `info` shows the polling loop's passes per second.
+- **Flash clock (M3 0.14, M4 0.5, 2026-11-15; untested on silicon):** the switch to 160 MHz now also moves clock ID 6,
+  the flash controller's input clock, from the 24 MHz crystal to the PLL and sets the controller's receive sample
+  delay to 2 (`flash::set_input_clock`), as fw 1.13 does: SCLK 80 MHz instead of 12 MHz with the same `BAUDR` 2. Until
+  then a miss in XIP cost about 7.5 µs per 32-byte line; expected about 1–1.5 µs. Erase and program commands run at
+  80 MHz as well, as the vendor's do. `flash` on the console shows `baudr` and `rx_dly`; `xip` the miss cost
+  ([docs/hardware.md](../docs/hardware.md#the-vendors-flash-timing-at-160-mhz-fw-113-static-and-emulated-2026-11-15)).
 
 ### Settings storage (M4 0.4)
 

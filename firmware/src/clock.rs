@@ -7,6 +7,7 @@
 use core::fmt::Write;
 
 use crate::console::Line;
+use crate::flash;
 use crate::rt::{self, IRQ_MTIMER, clic_ie, clic_ip};
 use crate::soc::{self, AON_BASE, CLOCK_BASE, SYS_BASE, modify, read, wait_until, write};
 
@@ -24,6 +25,8 @@ struct Id {
 }
 
 const ID_CPU: Id = Id { id: 0x00, offset: 0x0C, flags: 0x7B };
+/// The SPI flash controller's input clock (`flash::set_input_clock`).
+const ID_6: Id = Id { id: 0x06, offset: 0x80, flags: 0x5F };
 const ID_7: Id = Id { id: 0x07, offset: 0x84, flags: 0x5F };
 
 /// The SAR ADC (docs/hardware.md, "Battery voltage ADC").
@@ -289,9 +292,10 @@ fn check_chip(log: &mut Line) -> Result<Trims, ()> {
 /// The PLL is found running when our firmware starts (2026-11-13: `0xD0411055`, left by the mask ROM or the
 /// bootloader). The vendor's early init switches it off first thing (`0x30002604`), and so do we.
 ///
-/// Deviations from the vendor: clock ID 6 (flash XIP) stays on the crystal, so the flash controller keeps the
-/// bootloader's timing (the vendor retimes it afterwards, `0x30003430`); clock ID 7 is only switched if it is gated
-/// off, which is the state the vendor's early init leaves it in. Runs from SRAM (not inlined into callers that may
+/// Deviation from the vendor: clock ID 7 is only switched if it is gated off, which is the state the vendor's early init
+/// leaves it in. Clock ID 6 (the flash controller) goes to the PLL as in the vendor's `0x300040F4`, with the
+/// controller disabled and its sample delay set for 160 MHz at once (`flash::set_input_clock`, the vendor's
+/// `0x30003430`), so SCLK goes from 12 to 80 MHz. Runs from SRAM (not inlined into callers that may
 /// be in XIP); `tools/check-xip.py` checks that it does not call into XIP.
 #[inline(never)]
 pub fn switch_to_160mhz(log: &mut Line) -> Result<(), ()> {
@@ -359,6 +363,21 @@ pub fn switch_to_160mhz(log: &mut Line) -> Result<(), ()> {
         select_source(ID_7, true);
     } else {
         let _ = write!(log, " id7 left alone ({id7:#x});");
+    }
+    // Clock ID 6, as `0x300040F4` does it after ID 0 (the vendor switches ID 7 after it; the order of the two does not
+    // matter here, ID 7 was handled above), gated on as `0x30003430` does (it is on already: the bootloader reads the
+    // flash through it), then the controller's timing (`0x30003430`).
+    match flash::set_input_clock(160, || {
+        set_divider_on_crystal(ID_6, 1);
+        select_source(ID_6, true);
+        soc::clock_on(soc::CLK_FLASH);
+    }) {
+        Ok(delay) => {
+            let _ = write!(log, " flash clock 160 MHz, rx delay {delay:#x};");
+        }
+        Err(e) => {
+            let _ = write!(log, " flash clock left on the crystal ({e});");
+        }
     }
     let (dt, dc) = rt::calibrate_mtime();
     let _ = write!(log, " 160 MHz; mtime {dt} per {dc} cycles");

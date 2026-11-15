@@ -558,7 +558,34 @@ clock on the 24 MHz crystal, `BAUDR` 2) and the caches it enabled:
   cache, or never miss (hypothesis: SRAM is not cacheable, or tightly coupled).
 - The remap unit's enable mask (`0xF0200000`) reads 0 at our start-up, after a reset from our own firmware through the
   ROM loader.
-- Retiming the flash clock like the vendor (clock ID 6 on the PLL, `0x30003430`) should make misses cheaper; not tried.
+- Retiming the flash clock like the vendor (clock ID 6 on the PLL, `0x30003430`) should make misses cheaper: decoded
+  below (2026-11-15), in M3 0.14 and M4 0.5, untested on silicon.
+
+### The vendor's flash timing at 160 MHz (fw 1.13, static and emulated 2026-11-15)
+
+fw 1.13 in `tools/emu-vendor.py` (`kbd-113-bankA.bin`, trace of `0xB0600080` and `0xA1000000`–`0xA1002000`), with
+the decompiled `0x30003430` (`work/out/k1.c`) and `0x3000585C` (`work/out/m1b2.c`):
+
+- **Clock ID 6** (`+0x80`) is the controller's input clock. `0x300040F4` sets its dividers to 1 and its source to the
+  PLL with the CPU; `0x30003430` takes the source from the PLL state (`0x3000379C`), gates it on (`0x30003CCE(6, 1)`)
+  and reads its rate (`0x30003F54(6)`, 160 MHz). Final value `0x90C0C001`. Under our firmware so far it stayed on the
+  crystal: `0xA0000000` (24 MHz), so SCLK was 12 MHz.
+- **`0x3000585C`** (re)initialises the controller with that input clock: the first commands at most 32 MHz (`BAUDR`
+  6), JEDEC ID, status 1 and 3 (QE), then `0x30002940` sets SCLK to half the input clock (`BAUDR` = input / target,
+  rounded up to even, at least 2): **`BAUDR` 2, SCLK 80 MHz**, which then also applies to its erase and program
+  commands. XIP as the bootloader's: `XIP_CTRL` `0x28C09466`, `EB`, `XIP_SER` 1, `XIP_CNT_TIME_OUT` `0xFF`; also
+  `+0xFC` = 0 and `+0x1080` = 0 (our firmware leaves the bootloader's 1 there; it works).
+- **`RX_SAMPLE_DLY`** (`+0xF0`, `0x30002FF2`): `v` = ⌊f_MHz · 4 / 170 + 0.5⌋ half periods of the input clock (floats
+  4.0, 1e6, 170.0, 0.5 at `0x3000B8F0`), written as `v >> 1` (whole periods, bits 7:0) | (`v` & 1) << 16 (half a
+  period, DWC_ssi's SE bit): about 11.8 ns. At 160 MHz `v` = 4, so **2**; the bootloader leaves 1 at 24 MHz.
+- **At run time** `0x300034A0(freq, on)` switches clock ID 6's source and sets the sample delay for a new rate
+  (`0x300059EA`), so the vendor can retime the flash when the system clock changes (hypothesis: as the callback that
+  `0x300040F4` calls around a clock change). A lower CPU clock for battery saving would need the same
+  (`flash::set_input_clock`).
+- **Our firmware since M3 0.14 / M4 0.5:** `clock::switch_to_160mhz` ends with clock ID 6 on the PLL (divider 1,
+  `soc::clock_on`) inside `flash::set_input_clock(160, …)`, which disables the controller, lets the clock change, sets
+  `RX_SAMPLE_DLY` 2 and enables it again; `BAUDR` stays 2. `build-firmware.sh m3` checks the end state against the
+  vendor's in `emu-vendor.py`. Expected on silicon [inference]: an XIP line miss of about 1–1.5 µs instead of 7.5 µs.
 
 ## Clock controller (fw 1.13, 2026-11-13)
 

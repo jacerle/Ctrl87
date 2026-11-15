@@ -101,6 +101,9 @@ pub struct Clock {
     bit31: bool,
 }
 
+/// Clock ID 6, the SPI flash controller (descriptor `0x5F0_8006`; `clock::switch_to_160mhz` also sets its source and
+/// divider).
+pub const CLK_FLASH: Clock = Clock { offset: 0x80, bit30: false, bit31: true };
 /// Clock ID 0x0C, eFuse reader (descriptor `0x340_A80C`).
 pub const CLK_EFUSE: Clock = Clock { offset: 0xA8, bit30: true, bit31: false };
 /// Clock ID 0x0D, GPIO (descriptor `0x1F0_AC0D`).

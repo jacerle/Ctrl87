@@ -261,6 +261,37 @@ PY
       "$root/work/venv/bin/python" "$root/tools/compare-kscan.py" "$out/emu-$app-kscan.txt" \
         "$root/work/emu-vendor/kbd-113-bankA.bin"
     fi
+    # The switch to 160 MHz, now including clock ID 6 (the flash controller) and its timing (src/clock.rs,
+    # src/flash.rs set_input_clock): the clock and controller registers preset as the bootloader leaves them on the
+    # keyboard (+0x80 0xA0000000, SSIENR 1, BAUDR 2, RX_SAMPLE_DLY 1), the clock-ready bit and the PLL lock answered.
+    # The controller must be disabled while clock ID 6 changes, and end as fw 1.13 leaves it after `0x30003430`
+    # (emulated 2026-11-15): clock ID 6 0x90C0C001 (PLL, divider 1, gated on), RX_SAMPLE_DLY 2, BAUDR 2, enabled.
+    "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
+      --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
+      --set 0xB0600080=0xA0000000 --set 0xA1000008=1 --set 0xA1000014=2 --set 0xA10000F0=1 \
+      --read-seq b0600008:0:0x7 --read-seq b0600014:0:0x80113014 \
+      --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
+      --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
+      --trace b0600080-b0600084,a1000008-a100000c,a1000014-a1000018,a10000f0-a10000f4 \
+      --log --max-insns 3000000 > "$out/emu-$app-clock.txt"
+    python3 - "$out/emu-$app-clock.txt" <<'PY' || { echo "flash clock check FAILED (see $out/emu-$app-clock.txt)" >&2; exit 1; }
+import re
+import sys
+
+text = open(sys.argv[1]).read()
+writes = [(int(a, 16), int(v, 16)) for a, v in re.findall(r"^\s*\d+  pc 0x[0-9a-f]+  W (0x[0-9a-f]+) = (0x[0-9a-f]+)", text, re.M)]
+state = {0xB0600080: 0xA0000000, 0xA1000008: 1, 0xA1000014: 2, 0xA10000F0: 1}
+for a, v in writes:
+    if a == 0xB0600080 and state[0xA1000008]:
+        sys.exit(f"flash clock: clock ID 6 written ({v:#x}) while the controller was enabled")
+    state[a] = v
+want = {0xB0600080: 0x90C0C001, 0xA1000008: 1, 0xA1000014: 2, 0xA10000F0: 2}
+log = re.search(r"log: 160 MHz: .*", text)
+if state != want or not log or "flash clock 160 MHz, rx delay 0x2" not in log.group(0):
+    sys.exit(f"flash clock: end state { {hex(a): hex(v) for a, v in state.items()} }, expected "
+             f"{ {hex(a): hex(v) for a, v in want.items()} }; {log.group(0) if log else 'no 160 MHz log line'}")
+print("flash clock: clock ID 6 on the PLL (0x90c0c001) with the controller disabled, RX_SAMPLE_DLY 2, BAUDR 2, as fw 1.13")
+PY
   fi
   if [[ "$app" == rmk ]]; then
     emu=("$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")"

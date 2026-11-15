@@ -2170,6 +2170,30 @@ table 100 → 100 %, wfi 0.0 % throughout; **slope −7.3 ± 0.1 mV/h** (281 ent
   read error at start-up makes `Storage::new` set up a new storage without a reboot), so the test is on the keyboard
   (Vial: `Reboot` and `QK_CLEAR_EEPROM` keys).
 
+## 2026-11-15 17:50–18:40 (offline) – the flash clock: fw 1.13's timing decoded, M3 0.14 and M4 0.5
+
+- **fw 1.13 emulated** (`emu-vendor.py kbd-113-bankA.bin`, trace of `0xB0600080` and the controller): clock ID 6 ends
+  at `0x90C0C001` (PLL, dividers 1, gated on); `0x3000585C` runs its first commands with `BAUDR` 6 (at most 32 MHz),
+  then sets `BAUDR` 2 (SCLK 80 MHz) and `RX_SAMPLE_DLY` 2, and XIP as the bootloader has it (`XIP_CTRL`
+  `0x28C09466`, `EB`); `+0xFC` and `+0x1080` = 0. The delay is ⌊f_MHz · 4 / 170 + 0.5⌋ half periods (floats at
+  `0x3000B8F0`; `0x30002FF2` writes `v >> 1 | (v & 1) << 16`). `0x300034A0` retimes at run time for another clock.
+  Our firmware on the keyboard (logs): `+0x80` `0xA0000000` (crystal), `baudr 2`, `rx_dly 1`, so SCLK 12 MHz, which
+  fits the measured 7.5 µs per XIP line (about 84 SCLK cycles for an `EB` read of 32 bytes; inference).
+- **M3 0.14, M4 0.5:** `flash::set_input_clock(mhz, switch)` (SRAM: controller disabled, `switch`, delay, enabled
+  again); `clock::switch_to_160mhz` calls it last with clock ID 6's divider 1, source PLL and `soc::clock_on`
+  (`CLK_FLASH`), and logs `flash clock 160 MHz, rx delay 0x2`. The first emulated run started from `+0x80` = 0 and
+  ended with the clock gated off (`0x00C0C001`), because `select_source` keeps a gate only if one was on; the explicit
+  `clock_on`, as the vendor's `0x30003430` does, fixes that whatever the start value.
+- **Check in `build-firmware.sh m3`** (`emu-m3-clock.txt`): with the registers as the bootloader leaves them on the
+  keyboard and the clock-ready bit and PLL lock answered (`--read-seq`; the polling heuristics did not answer our
+  `wait_until` loops), clock ID 6 is only written while the controller is disabled, and the end state equals fw
+  1.13's: `0x90C0C001`, `RX_SAMPLE_DLY` 2, `BAUDR` 2, enabled. The other emulated runs do not reach the switch (no
+  eFuse in `emu-firmware.py`; `+0x08` not ready in the others).
+- Images: M3 0.14 `work/fwbuild/m3-0.14/ctrl87-m3-abin.bin` `4116f3c5…38a9` (`0x2E000` bytes); M4 0.5
+  `work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin` `e6eda94f…1102` (`0x37000` bytes, with the RMK patch; storage checks
+  pass; bank A boots). Untested on silicon; the Esc check runs before the clock switch, so a bad flash timing still
+  leaves the ROM loader reachable.
+
 ## Open questions
 
 Highest priority first:
