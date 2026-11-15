@@ -359,10 +359,13 @@ without an answer it stops until the next key press. Bank A `0x2000`–`0x2F000`
 - **RMK 0.4 exactly as it was:** `tools/xloader.py restore work/xloader/flash-rmk04.bin --range 0x2000:0x70000 --yes
   --reboot`.
 
-A build of today's tree gives a different RMK image hash, because the console code changed for the RAM probe. A new
-RMK image keeps the storage as long as RMK's `BUILD_HASH` is unchanged, i.e. as long as the `rmk` crate is not
-recompiled from scratch (then the storage is reset to the defaults; keep a Vial layout backup). `keymap reset` erases
-it. An image of 0.3 or older does not read RMK's storage.
+A build of today's tree gives a different RMK image hash, because the console code changed for the RAM probe. Since
+2026-11-15 RMK is built with `firmware/patches/rmk-0.9.0.patch`: its storage `BUILD_HASH` is fixed at `0x308d1ad9` (the
+keyboard's storage holds that value), so a new RMK image keeps the storage even after a clean rebuild of the `rmk`
+crate; changing `RMK_BUILD_HASH` in `firmware/.cargo/config.toml` resets it on purpose. `keymap reset` erases it. An
+image of 0.3 or older does not read RMK's storage. The patch also makes RMK's reboot work (VIA's EEPROM reset,
+`QK_CLEAR_EEPROM`, the `Reboot` key); untested on silicon: assign `Reboot` and `QK_CLEAR_EEPROM` in Vial and press
+them under the next RMK build ([firmware/README.md](../firmware/README.md#settings-storage-m4-04)).
 
 **Quick start:**
 - Build: `tools/build-firmware.sh rmk` (or `m3`).

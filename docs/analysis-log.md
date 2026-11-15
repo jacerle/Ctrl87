@@ -2146,6 +2146,30 @@ table 100 → 100 %, wfi 0.0 % throughout; **slope −7.3 ± 0.1 mV/h** (281 ent
   `a020c654addb44209e688f3ee77334fdf068e1dcf6c245c57392dfb22c418dec`, `0x2E000` bytes. The emulator has no USB host, so
   the report change is unchecked until it runs on the keyboard (test in the handover, item 3).
 
+## 2026-11-15 17:20–17:50 (offline) – RMK 0.9.0 patched: a fixed storage `BUILD_HASH`, the reboot on RISC-V
+
+- **Upstream (checked today):** the latest release is still 0.9.0 (2026-08-27); `main` (`c77d468`, 207 commits since)
+  replaces the time-based hash by one of RMK's commit and features, so every RMK update resets the storage there, and
+  its changelog lists several breaking API changes for the next release. `reboot_keyboard` has no RISC-V branch on
+  `main` either. Decision with the user: stay on 0.9.0 with a patch; move once 0.10 is released.
+- **The keyboard's storage** (`work/xloader/flash-rmk04.bin`, `0x70000`): `StorageConfig` at `0x7000F` holds
+  `BUILD_HASH` `0x308d1ad9` (postcard varint), the value of the `rmk` build of 2026-11-14 00:43. The build of 17:00
+  today still wrote it (incremental), so the storage was safe until a clean rebuild.
+- **`firmware/patches/rmk-0.9.0.patch`:** `build.rs` takes `BUILD_HASH` from `RMK_BUILD_HASH` (set to `0x308d1ad9` in
+  `firmware/.cargo/config.toml` `[env]`, the build fails without it); `boot::reboot_keyboard` calls the application's
+  `ctrl87_rmk_reboot` on RISC-V (`src/bin/rmk/main.rs`: `soc::usb_disconnect`, `soc::system_reset(None)`); the to-do in
+  VIA's `EepromReset` became a note (the storage task's `Reset` erases and then calls `reboot_keyboard`, so the missing
+  RISC-V branch was the only gap; `QK_CLEAR_EEPROM` and a failed storage read at start-up use the same call).
+  `tools/build-firmware.sh` unpacks `rmk-0.9.0.crate` (SHA-256 `b6e673c9…06ec`, as in `Cargo.lock`) into
+  `work/rmk-0.9.0`, applies the patch and redoes it when the patch changes; `Cargo.toml` `[patch.crates-io]` points there.
+- **Checked:** the first build compiled `rmk` from scratch at the new path, which with the published crate would have
+  given a new hash; RMK's new storage in the emulator holds `0x308d1ad9` at `0x7000F` (`emu-flash-migrated.bin`); the
+  storage checks pass (set-up, read back, migration); `reboot_keyboard` calls `ctrl87_rmk_reboot` (`0x3000F372`, SRAM),
+  which calls `usb_disconnect` and `system_reset`; `check-xip` passes; RMK image `04c1bd74…5fe7`. M3 0.13 builds to the
+  same image as before (`a020c654…8dec`). The reboot itself is unchecked: the emulator reaches none of its callers (a
+  read error at start-up makes `Storage::new` set up a new storage without a reboot), so the test is on the keyboard
+  (Vial: `Reboot` and `QK_CLEAR_EEPROM` keys).
+
 ## Open questions
 
 Highest priority first:
@@ -2156,7 +2180,7 @@ Highest priority first:
    firmware. **M4 0.2 stores the keymap in flash** (2026-11-14 01:18; a Vial change survived a replug), and **M4 0.3 runs
    its event and start-up code from XIP** (01:56); the stack margin went from about 5 KB to 34 KB. **M4 0.4 runs on the
    keyboard** (08:23): RMK's own storage keeps keymap and tap dance across a restart; XIP costs about 3 % of the loop.
-   Open for RMK 0.9: the storage reset whenever its `BUILD_HASH` changes. Open: whether boot mode survives `RST`; what powers the SoC in
+   RMK's `BUILD_HASH` is fixed at `0x308d1ad9` by our patch since 2026-11-15. Open: whether boot mode survives `RST`; what powers the SoC in
    each position of the power switch (a replug restarted it on 2026-11-13 and 2026-11-14 night; with the switch on, it
    did not, 2026-11-14 08:33; with USB out, switching off restarted it, 2026-11-14 13:14, while on 2026-11-12 keys
    still reached the dongle with the switch off).

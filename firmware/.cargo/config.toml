@@ -3,3 +3,8 @@ target = "riscv32imafc-unknown-none-elf"
 
 [target.riscv32imafc-unknown-none-elf]
 rustflags = ["-C", "link-arg=--no-relax"]
+
+[env]
+# RMK's storage keeps its contents only while this value is unchanged (firmware/patches/rmk-0.9.0.patch). 0x308d1ad9 is
+# what the keyboard's storage has held since M4 0.4 (2026-11-14); change it to reset the storage on purpose.
+RMK_BUILD_HASH = "0x308d1ad9"

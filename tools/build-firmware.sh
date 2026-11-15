@@ -31,6 +31,31 @@ esac
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="$root/work/fwbuild"
 mkdir -p "$out"
+
+# RMK 0.9.0 with firmware/patches/rmk-0.9.0.patch (firmware/Cargo.toml [patch.crates-io]): the published crate, checked
+# against Cargo.lock's checksum, unpacked into work/rmk-0.9.0 with the patch applied; redone when the patch changes.
+# Every app needs it, because cargo resolves the patch even when RMK is not built. `tar -m` gives the files the current
+# time, so cargo rebuilds RMK after a new patch.
+rmk_crate_sha=b6e673c9d3f508dfed96a3eba93de67b7b5ad3de8b48068fdeb73334b4de06ec
+rmk_dir="$root/work/rmk-0.9.0"
+rmk_patch="$root/firmware/patches/rmk-0.9.0.patch"
+rmk_stamp="$(sha256sum "$rmk_patch" | cut -d' ' -f1)"
+if [[ "$(cat "$rmk_dir/.ctrl87-patch" 2>/dev/null)" != "$rmk_stamp" ]]; then
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  crate="$(ls "$root"/work/cargo/cache/*/rmk-0.9.0.crate 2>/dev/null | head -1 || true)"
+  if [[ -z "$crate" ]]; then
+    crate="$tmp/rmk-0.9.0.crate"
+    curl -sSfL -o "$crate" https://static.crates.io/crates/rmk/rmk-0.9.0.crate
+  fi
+  echo "$rmk_crate_sha  $crate" | sha256sum -c --quiet
+  tar -m -xzf "$crate" -C "$tmp"
+  (cd "$tmp/rmk-0.9.0" && git apply "$rmk_patch")
+  rm -rf "$rmk_dir"
+  mv "$tmp/rmk-0.9.0" "$rmk_dir"
+  echo "$rmk_stamp" > "$rmk_dir/.ctrl87-patch"
+  echo "work/rmk-0.9.0: RMK 0.9.0 with firmware/patches/rmk-0.9.0.patch"
+fi
 bin="ctrl87-$app"
 name="$bin"
 [[ $all_sram == 1 ]] && name="$bin-sram"

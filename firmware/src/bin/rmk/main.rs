@@ -272,6 +272,14 @@ extern "C" fn main() -> ! {
     main_xip()
 }
 
+/// RMK's `reboot_keyboard` on RISC-V (firmware/patches/rmk-0.9.0.patch): after VIA's EEPROM reset and a failed storage
+/// read (RMK has erased the storage by then), and for the `Reboot` and `Bootloader` keys. As at the end of `main_xip`.
+#[unsafe(no_mangle)]
+fn ctrl87_rmk_reboot() -> ! {
+    soc::usb_disconnect();
+    soc::system_reset(None)
+}
+
 /// Everything after the SRAM-only start-up; it runs from XIP (link/rmk/xip-sections.x).
 #[inline(never)]
 fn main_xip() -> ! {

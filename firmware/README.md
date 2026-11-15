@@ -482,11 +482,14 @@ Vial survived a restart.
   defaults, about 6.5 KB). A Vial change appends an item; when a sector is full, the next one is erased and the live
   items of the oldest sector move on.
 - **First start, and whenever RMK's `BUILD_HASH` changes:** RMK erases the partition and writes the default keymap and
-  settings (in the emulator: 8 sector erases, 1161 writes, about 62000 reads). **RMK 0.9 computes `BUILD_HASH` from the
-  time at which its own crate was compiled**, so the storage (all Vial changes) is reset whenever the `rmk` crate is
-  rebuilt from scratch (a clean `target/`, a new toolchain, a change of RMK features), not on our own incremental
-  builds. RMK's main branch replaces it with a hash of its commit and features. Keep a Vial layout backup (Vial: File →
-  Save current layout).
+  settings (in the emulator: 8 sector erases, 1161 writes, about 62000 reads). Published RMK 0.9 computes `BUILD_HASH`
+  from the time at which its own crate was compiled, which reset the storage whenever the `rmk` crate was rebuilt from
+  scratch. **Since 2026-11-15 we build RMK 0.9.0 with `patches/rmk-0.9.0.patch`** (`tools/build-firmware.sh` unpacks
+  the published crate into `work/rmk-0.9.0`, checks its SHA-256 against `Cargo.lock`, applies the patch;
+  `Cargo.toml` `[patch.crates-io]`): `BUILD_HASH` is `RMK_BUILD_HASH` from `.cargo/config.toml`, `0x308d1ad9`, the
+  value the keyboard's storage has held since M4 0.4; the build fails without it. Change it to reset the storage on
+  purpose (a new RMK storage format). RMK's main branch hashes its commit and features instead, so there every RMK
+  update resets the storage.
 - **Every start:** RMK reads all items (about 22000 small reads, because its map is uncached and every lookup scans all
   items). Reads go through the data cache: every write goes through `flash::erase_sector`/`program`, whose read-back
   leaves the written lines fresh (after an error they invalidate the whole range), and the partition's lines are
@@ -497,10 +500,13 @@ Vial survived a restart.
 - **Writes block** (from SRAM): no task runs while the flash erases a sector or programs a page, so a Vial change pauses
   the scan briefly. The storage task, RMK's storage code, sequential-storage and the adapter run from XIP; the task is
   polled through `xip::Cold`.
-- **Known RMK 0.9 limits:** VIA's EEPROM reset (`EepromReset`) erases the storage but does not reboot the chip (RMK's
-  `reboot_keyboard` does nothing on RISC-V, and the handler has a to-do for a reboot), so unplug once afterwards; and the bulk keymap write
-  (`DynamicKeymapSetBuffer`) drops changes when RMK's 4-entry flash queue is full (the Vial app sends single keys, which
-  wait for the queue).
+- **Reboot on RISC-V (patch, 2026-11-15):** RMK's `reboot_keyboard` had no RISC-V branch, so it did nothing. The patch
+  calls `ctrl87_rmk_reboot` (`src/bin/rmk/main.rs`: USB disconnect, soft reset), so VIA's EEPROM reset and the
+  `QK_CLEAR_EEPROM` key (the storage task erases, then reboots), a failed storage read at start-up (erase, reboot),
+  and the `Reboot` and `Bootloader` keys now restart the chip. The `Bootloader` key restarts into our firmware, not the
+  ROM loader (RMK has no bootloader for this chip).
+- **Known RMK 0.9 limit:** the bulk keymap write (`DynamicKeymapSetBuffer`) drops changes when RMK's 4-entry flash queue
+  is full (the Vial app sends single keys, which wait for the queue).
 - **Console:** `keymap` shows the partition, a migration, the flash operations at start-up (erases, writes, reads, time)
   and since then, flash errors, and the CRC-32 of the keymap after start-up (over the postcard encoding of all key
   actions, the old record payload). `keymap reset` erases the partition and reboots: the defaults.
