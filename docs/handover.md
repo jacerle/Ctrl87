@@ -1,6 +1,9 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-15 07:12 (**M3 0.9 with tune ahead runs on the keyboard** (07:03, `d5207fa6…dc80`): first-try
+Last updated 2026-11-15 07:30 (**session ended at the user's request; low-power mode is WIP** in `a6f88f80`:
+compiles, not verified, not flashed; **`work/fwbuild/ctrl87-m3-abin.bin` (`71f19fd1…`) is that unverified WIP build:
+do not flash it** — rebuild and pass `tools/build-firmware.sh m3` first; see item 6; before that:
+**M3 0.9 with tune ahead runs on the keyboard** (07:03, `d5207fa6…dc80`): first-try
 misses followed the hop 16 ↔ 44; setting the synthesizer early helps (A/B 54 % vs 77 % misses), but the room got
 noisier (about 8 % failed events, no link loss); `--srf-host` answers with the dongle's previous PID — item 6; before
 that: **M3 0.9 runs on the keyboard** (06:48): radio at start-up, Fn+4 / Fn+5, media keys (user-tested); the dongle's
@@ -183,9 +186,24 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
    from about 77 % to 54 % in an A/B (`radio tune on|off`), but the room was much noisier than at 06:48 (about 8 %
    failed events in both modes, no link loss). `3af07d3`: `--srf-host` now answers with the dongle's previous PID.
 
-   **Next (optional):** watch whether failed events stay (`tools/c87-console.py radio`: `failed`, tries line); listen
-   on channels 16/44/68 with the probe on the dongle to see the interference; a distance test with the cable out;
-   a low-power mode (the loop busy-polls at 160 MHz with the radio on, which drains the battery with the cable out).
+   **Next:**
+   1. **Finish the low-power mode (WIP `a6f88f80`, interrupted mid-work).** Goal: when the radio is the key output
+      and USB is not active (cable out, or host suspended), sleep in `wfi` until the next matrix scan (1 ms) or the
+      radio's next deadline, with the machine timer (CLIC IRQ 7) enabled and `mstatus.MIE` = 0, as `clock.rs` already
+      does for the PMU wait (proven on silicon). Code: `firmware/src/bin/m3/power.rs` (new), CLIC helpers moved from
+      `clock.rs` to `rt.rs`, a deadline accessor in `srf.rs`, `wfi` handling in `tools/emu-vendor.py`; console
+      `power` (`auto|off`, `power test N` = forced sleep for N s even with USB active, for a first test with the
+      cable in). Unknown: how far the subagent got and whether the docs in firmware/README.md match the code.
+      First: review the diff (`git show a6f88f80`), research how fw 1.13 idles (its `wfi` sites, PM path
+      `0x1301DB16`/`0x1301DB86`), then `tools/build-firmware.sh m3` must pass (radio link check, radio comparison;
+      the emulator radio run has USB unconfigured, so the sleep path runs there).
+      Hardware test (with approval): flash, `power test 10` with the cable in, check `radio` (no failed events,
+      latency) and `power` (time asleep); then `power auto`.
+   2. **Measuring the saving needs the battery work** (item 7, task 1): once the battery voltage ADC channel is
+      known, log the voltage with the cable out for a few hours with `power off` vs `power auto`. A USB-C power
+      meter measures only with the cable in (then the battery charges); with a full battery it gives a usable figure.
+   3. Optional: watch whether failed events stay (`tools/c87-console.py radio`); listen on channels 16/44/68 with
+      the probe on the dongle to see the interference; a distance test with the cable out.
 7. Unchanged and independent: the RMK checks (battery charging under our firmware), the M4 next steps, the ideas list.
 
 
