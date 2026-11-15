@@ -1,6 +1,7 @@
 //! Board support for the Focus Lab CTRL87 (NationalChip Sagitta SoC), shared by the firmware applications in `src/bin`:
 //! start-up and runtime, clocks, pins, the key-matrix scan (GPIO or the `kscan` block), the SPI flash, the USB driver
-//! wrapper, the CDC console, the 2.4 GHz radio with the SmartRF device link, and the battery voltage ADC.
+//! wrapper, the CDC console, the 2.4 GHz radio with the SmartRF device link, the battery voltage ADC, and the LED chain
+//! (keys and display).
 
 #![no_std]
 
@@ -12,6 +13,7 @@ pub mod clock;
 pub mod flash;
 pub mod keymap;
 pub mod kscan;
+pub mod led;
 pub mod matrix;
 pub mod radio;
 pub mod soc;

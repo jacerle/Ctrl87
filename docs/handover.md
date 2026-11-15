@@ -66,13 +66,17 @@ done** (cable out 11:48–16:31, read 16:32: 4129 → 4087 mV in 4:41, −7.3 mV
    the `Reboot` and `QK_CLEAR_EEPROM` keys from Vial, and the tap dance, a macro and a combo (task 0 follow-ups).
 4. **Then the `kscan` test on the keyboard** (with approval; the block's first run on silicon), as in "Next: silicon
    tests" under [The kscan step](#the-kscan-step-offline-from-2026-11-15).
-4b. **LEDs and the display (offline, from 2026-11-15 18:50):** steps 1 and 2 done statically
+4b. **LEDs and the display (offline, from 2026-11-15 18:50):** steps 1–3 done
    ([hardware.md](hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15)): the IODMA set-up and start, the frame
-   (WS2812, G-R-B, `0x0F`/`0x03` per bit) and the chain order: LEDs 0–4 a group of five (side or logo lights,
-   hypothesis), 5–88 the 84 keys (a 17 × 6 grid table), 89–280 the display (`89 + 16 · row + column`, row 0 at the
-   top). Next: (3) a driver in M3 (console `led <index> <r> <g> <b>`, `led key <name>`, `led text`/`led off`; off by
-   default; pins 17 high and 4 high only while lit) with an emulator check of its register writes against these;
-   (4) on the keyboard, cable in, low brightness, one LED at a time, then the display. Not during battery runs.
+   (WS2812, G-R-B, `0x0F`/`0x03` per bit), the chain order (0–4 a group, 5–88 the 84 keys, 89–280 the display, `89 +
+   16 · row + column`), and **M3 0.15** = 0.14 + the driver (`firmware/src/led.rs`, console `led`; off until asked;
+   channels at most `0x50`; checked in the emulator against the vendor's register writes and byte for byte;
+   `work/fwbuild/m3-0.15/ctrl87-m3-abin.bin`, `45e44da00b041ec93dae1ea99738ad672d537353e92a518244c7d43011ba7d70`,
+   `0x2E000` bytes). **Step 4, on the keyboard** (with approval, after 0.14 passed, cable in, not during a battery
+   run): flash 0.15 as in 3; `led 5 0 0 0x10` (Esc dim blue), `led`, then `led off`; if nothing lights, `led delay 1`
+   … `3` and read `reg b0d01010` (done bits); if the wrong key lights, the chain order is off; then `led keys 0 0x10
+   0`, `led pixel 0 0 0x10 0 0` (top left), `led display 0 0 0x08`, `led group 0x10 0x10 0x10`, and `led off` at the
+   end. Next after that: text and images on the display (the vendor's font at `0x13050BA8`, 24 bytes per image).
 5. Smaller open items: the polling-loop rate drop (0.9: 31 530 passes/s, 0.10: 27 660). Measured 16:40–16:50 with the
    cable in: `power off` 28 240, `power auto` about 27 650 (auto costs about 2 % even when it does not sleep); the
    other 10 % is most likely the `idle` future's two `mtime` reads and critical sections per pass; `power cost` in

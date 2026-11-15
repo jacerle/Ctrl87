@@ -2212,6 +2212,15 @@ effects treat 0–4 as one group (`0x1304537C`), lit white with bit 1 of `0x2001
 = 281: **the display is on the key LED chain** (supported by the tables; on silicon still open). fw 1.13's font at
 `0x13050BA8` reads correctly with row 0 at the top and bit 0 on the left ("ESC", "F1" … "F11").
 
+**Step 3, M3 0.15 (offline):** `firmware/src/led.rs` (clock ID `0x16` on the crystal, the vendor's block reset, pin 3
+to `0x2E`, pins 17 and 4 high on first use; the frame of 281 × 24 bytes in `.bss`; the vendor's start sequence; done
+polled on `+0x1010` bit 0, which the interrupt-47 handler `0x13015546` treats as "block 0 done"; `led off` sends a dark
+frame and drops the enables), console `led` in M3. `build-firmware.sh m3` (`emu-m3-led.txt`, `LED_SELFTEST`): the
+IODMA registers end as the vendor's start leaves them (with our frame's SRAM offset), pins 4 and 17 go high, and all
+6744 frame bytes match the encoding with LED 5 = `0x10 0x20 0x30`, LED 280 = `1 2 3`, the rest dark. The first run
+failed only in the check itself (`--dump` takes a hex length). Image `45e44da0…7d70`; stack 34.2 KB above `.bss` (0.14:
+43.9 KB; the frame is 6.7 KB). Untested on silicon: whether the LEDs light, the sample timing, the chain order.
+
 ## Open questions
 
 Highest priority first:

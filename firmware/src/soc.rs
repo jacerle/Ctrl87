@@ -117,6 +117,9 @@ pub const CLK_SAR: Clock = Clock { offset: 0xF4, bit30: true, bit31: false };
 /// Clock ID 0x17, the key-scan block `kscan` (descriptor `0x7F0_E817`; `clock::kscan_clock_on` also sets its source
 /// and divider).
 pub const CLK_KSCAN: Clock = Clock { offset: 0xE8, bit30: true, bit31: true };
+/// Clock ID 0x16, the IODMA block that streams the LED data (descriptor `0x7F0_E416`; `clock::iodma_clock_on` also
+/// selects the crystal).
+pub const CLK_IODMA: Clock = Clock { offset: 0xE4, bit30: true, bit31: true };
 
 /// Gate a clock on, the way the vendor's `0x30003CCE(id, 1)` does: bit 28 or 29 by the source in bit 0, then bits 30
 /// and 31 from the clock's descriptor, one read-modify-write each.

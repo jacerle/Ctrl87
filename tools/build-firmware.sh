@@ -292,6 +292,50 @@ if state != want or not log or "flash clock 160 MHz, rx delay 0x2" not in log.gr
              f"{ {hex(a): hex(v) for a, v in want.items()} }; {log.group(0) if log else 'no 160 MHz log line'}")
 print("flash clock: clock ID 6 on the PLL (0x90c0c001) with the controller disabled, RX_SAMPLE_DLY 2, BAUDR 2, as fw 1.13")
 PY
+    # The LED chain (src/led.rs, docs/hardware.md "LED chain and IODMA"): LED_SELFTEST = 1 sets LED 5 to 0x10 0x20
+    # 0x30 and LED 280 to 1 2 3 and sends the frame. The IODMA registers must end as fw 1.13's start (`0x13029A98`)
+    # leaves them, with our frame's SRAM offset and 1686 words, after the block reset (`0x13026B30`); pins 4 and 17
+    # driven high; and the frame must hold 24 bytes per LED, G R B, MSB first, 0x0F for 1 and 0x03 for 0.
+    sym=$(awk '$4 == "LED_SELFTEST" { print $1 }' "$out/$name.nm")
+    frame=$(awk '$4 == "LED_FRAME" { print $1 }' "$out/$name.nm")
+    "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
+      --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
+      --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
+      --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
+      --poke "0x$sym=1@2000000" --trace b0d00000-b0d02000,b0200018-b020001c \
+      --dump "$frame:$(printf '%x' $((281 * 24)))" --log --max-insns 4000000 > "$out/emu-$app-led.txt"
+    python3 - "$out/emu-$app-led.txt" "$frame" <<'PY' || { echo "LED check FAILED (see $out/emu-$app-led.txt)" >&2; exit 1; }
+import re
+import sys
+
+text = open(sys.argv[1]).read()
+frame_addr = int(sys.argv[2], 16)
+writes = [(int(a, 16), int(v, 16)) for a, v in re.findall(r"^\s*\d+  pc 0x[0-9a-f]+  W (0x[0-9a-f]+) = (0x[0-9a-f]+)", text, re.M)]
+iodma = {}
+for a, v in writes:
+    if 0xB0D00000 <= a < 0xB0D02000:
+        iodma[a - 0xB0D00000] = v
+want = {0x08: 8, 0x0C: 1, 0x10: 1, 0x14: 1686, 0x18: 2, 0x04: 1, 0x1004: 1, 0x1008: 0, 0x100C: 0x3F,
+        0x1018: frame_addr & 0x0FFFFFFF, 0x101C: 1686, 0x1038: 0, 0x103C: 0x7FFF}
+bad = {hex(k): (hex(iodma.get(k, -1)), hex(v)) for k, v in want.items() if iodma.get(k) != v}
+high = [v for a, v in writes if a == 0xB0200018]
+pins = all(any(v & 1 << p for v in high) for p in (4, 17))
+m = re.search(r"^dump 0x[0-9a-f]+: (.*)$", text, re.M)
+data = bytes.fromhex(m.group(1).replace(" ", "")) if m else b""
+
+def led(rgb):
+    r, g, b = rgb
+    return bytes(0x0F if c & 0x80 >> i else 0x03 for c in (g, r, b) for i in range(8))
+
+frames = {i: data[24 * i:24 * i + 24] for i in range(281)}
+want_frame = {i: led((0, 0, 0)) for i in range(281)} | {5: led((0x10, 0x20, 0x30)), 280: led((1, 2, 3))}
+wrong = [i for i in range(281) if frames.get(i) != want_frame[i]]
+if bad or not pins or len(data) != 281 * 24 or wrong:
+    sys.exit(f"LED: registers off from fw 1.13's start (got, want): {bad}; pins 4 and 17 high: {pins}; frame "
+             f"{len(data)} bytes, LEDs with wrong bytes: {wrong[:10]}")
+print("LED: IODMA start as fw 1.13 (1686 words from the frame, delay 2), pins 4 and 17 high, frame G-R-B MSB first "
+      "with 0x0F/0x03 per bit (LEDs 5 and 280 set, the rest dark)")
+PY
   fi
   if [[ "$app" == rmk ]]; then
     emu=("$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")"

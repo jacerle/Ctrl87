@@ -494,6 +494,13 @@ Decompiled into `work/out/led-init.c`, `led-update.c`, `iodma-setup.c` (`tools/r
     while charging); `0x13048884`/`0x130489E4`, row sweeps for an effect; `0x13048420`, RGB triples of a colour wheel.
 - In `emu-vendor.py` fw 1.13 only reaches the block reset, then stops on an XThead instruction the emulator lacks
   (`0x13010C1E`).
+- **Our driver (M3 0.15, `firmware/src/led.rs`, console `led`; untested on silicon):** the set-up and start above,
+  with our frame (6744 bytes in `.bss`, its SRAM offset in `+0x1018`), `+0x1010` = `0x3F` cleared before each start,
+  completion polled on `+0x1010` bit 0 (the vendor's interrupt-47 handler `0x13015546` reads bits 0–3 as "block
+  done", 4 and 5 as other status, and clears them by writing 1) instead of the interrupt; pins 17 and 4 high from
+  the first frame until `led off`, which sends a dark frame and drives both low (our start-up keeps them low);
+  channels capped at `0x50`. `build-firmware.sh m3` checks the register end state against the vendor's start, the
+  enables, and every byte of the frame (`emu-m3-led.txt`).
 
 ## USB controller: Synopsys DWC2 (confirmed)
 

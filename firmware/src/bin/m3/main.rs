@@ -45,7 +45,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.14";
+const VERSION: &str = "M3 0.15";
 
 /// One driver state per USB session: the first one, and a full-speed one if the host turns out to be full speed only.
 static OTG_STATES: [StateStorage<USB_ENDPOINTS>; 2] = [StateStorage::new(), StateStorage::new()];
@@ -113,6 +113,11 @@ static SRF_SELFTEST: AtomicU8 = AtomicU8::new(0);
 /// again (`scan gpio`); M3 sets 4. Like `SRF_SELFTEST`, it also lifts the idle sleep's start-up wait.
 #[unsafe(no_mangle)]
 static SCAN_SELFTEST: AtomicU8 = AtomicU8::new(0);
+
+/// For the emulator (tools/build-firmware.sh): writing 1 here sets LED 5 (Esc) to `0x10 0x20 0x30` and LED 280 (the
+/// display's last pixel) to `1 2 3` and sends the frame, as `led 5 16 32 48` and `led 280 1 2 3` would; M3 sets 2.
+#[unsafe(no_mangle)]
+static LED_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
 /// `radio on`: the keyboard's radio start as the vendor runs it (fw 1.13: the early step once, then the PHY start at
 /// 2 Mbit/s and at 4 Mbit/s, both on channel 24 in the transmit direction), then connect requests with the pairing
@@ -433,6 +438,85 @@ async fn radio_command(args: &str) {
     xip::cold(radio_status()).await;
 }
 
+/// A number in decimal or with `0x` in hex.
+fn number(s: &str) -> Option<u32> {
+    match s.strip_prefix("0x") {
+        Some(h) => u32::from_str_radix(h, 16).ok(),
+        None => s.parse().ok(),
+    }
+}
+
+const LED_USAGE: &str = "usage: led [INDEX[-INDEX]|all|group|keys|display R G B | pixel ROW COL R G B | off | delay N]";
+
+/// `led`: the LED chain (`ctrl87_fw::led`). Off until asked; `led off` darkens it and drops its enables again.
+async fn led_command(args: &str) {
+    use ctrl87_fw::led;
+    let mut words = [""; 6];
+    let mut n = 0;
+    for word in args.split_ascii_whitespace() {
+        if n == words.len() {
+            return outln!("{LED_USAGE}");
+        }
+        words[n] = word;
+        n += 1;
+    }
+    let w = &words[..n];
+    // The LEDs `first..=last` and where their colour starts in `w`.
+    let range = match w {
+        [] => None,
+        ["off"] => {
+            led::off();
+            None
+        }
+        ["delay", d] => match number(d) {
+            Some(d) if d <= led::MAX_DELAY => {
+                led::set_delay(d);
+                None
+            }
+            _ => return outln!("led delay: 0 to {:#x} (IODMA clocks per sample minus 1)", led::MAX_DELAY),
+        },
+        ["all", ..] => Some((0, led::LEDS - 1, 1)),
+        ["group", ..] => Some((0, led::FIRST_KEY - 1, 1)),
+        ["keys", ..] => Some((led::FIRST_KEY, led::FIRST_PIXEL - 1, 1)),
+        ["display", ..] => Some((led::FIRST_PIXEL, led::LEDS - 1, 1)),
+        ["pixel", r, c, ..] => match (number(r), number(c)) {
+            (Some(r), Some(c)) if (r as usize) < led::DISPLAY_ROWS && (c as usize) < led::DISPLAY_COLS => {
+                let i = led::FIRST_PIXEL + r as usize * led::DISPLAY_COLS + c as usize;
+                Some((i, i, 3))
+            }
+            _ => return outln!("led pixel: row 0-11, column 0-15"),
+        },
+        &[spec, ..] => {
+            let (a, b) = spec.split_once('-').unwrap_or((spec, spec));
+            match (number(a), number(b)) {
+                (Some(a), Some(b)) => Some((a as usize, b as usize, 1)),
+                _ => return outln!("{LED_USAGE}"),
+            }
+        }
+    };
+    if let Some((first, last, at)) = range {
+        let rgb = match w[at..] {
+            [r, g, b] => match (number(r), number(g), number(b)) {
+                (Some(r), Some(g), Some(b)) if r <= 255 && g <= 255 && b <= 255 => [r as u8, g as u8, b as u8],
+                _ => return outln!("{LED_USAGE}"),
+            },
+            _ => return outln!("{LED_USAGE}"),
+        };
+        if let Err(e) = led::set(first, last, rgb) {
+            return outln!("led: {e}");
+        }
+        led::show();
+    }
+    let s = led::status();
+    outln!(
+        "led: {}; delay {} (+1 clocks of 24 MHz per sample); frames {}, done bit not seen {}",
+        if s.on { "on (pins 4 and 17 high)" } else { "off" },
+        s.delay,
+        s.frames,
+        s.timeouts
+    );
+}
+
 /// The emulator's self-test (`SRF_SELFTEST`): test reports on a fixed schedule from each connection.
 struct SelfTest {
     active: bool,
@@ -558,6 +642,7 @@ impl App for M3 {
             "radio" => radio_command(args).await,
             "power" => xip::cold(power::command(args)).await,
             "battery" => xip::cold(battery::command(args)).await,
+            "led" => xip::cold(led_command(args)).await,
             _ => return self.command(cmd, args.split_ascii_whitespace().next()).await,
         }
         true
@@ -594,7 +679,10 @@ impl App for M3 {
   power cost       cycles of the loop's per-pass pieces (mtime read, critical section, battery poll, power decision)\r\n\
   battery          one battery reading now (mV, codes, vendor %), ADC calibration, charger pins 2/25, history state\r\n\
   battery history [clear] the battery history: one entry a minute since start-up (mean of 4 readings, power mode,\r\n\
-                   time in wfi, USB state, key output, pins), the last 1024 kept (17 h); clear empties it\r\n"
+                   time in wfi, USB state, key output, pins), the last 1024 kept (17 h); clear empties it\r\n\
+  led I[-J]|all|group|keys|display R G B   LEDs I..J (0-4 group, 5-88 keys, 89-280 display) to a colour (each\r\n\
+                   0 to 0x50) and send the chain; led pixel ROW COL R G B (display 12 x 16); led off: dark, enables\r\n\
+                   low; led delay N: IODMA clocks per sample - 1 (default 2); led: state. Off until asked, RAM only\r\n"
     }
 }
 
@@ -707,6 +795,13 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                     SCAN_SELFTEST.store(4, Ordering::Relaxed);
                 }
                 _ => {}
+            }
+            if LED_SELFTEST.load(Ordering::Relaxed) == 1 {
+                use ctrl87_fw::led;
+                let _ = led::set(5, 5, [0x10, 0x20, 0x30]);
+                let _ = led::set(280, 280, [1, 2, 3]);
+                led::show();
+                LED_SELFTEST.store(2, Ordering::Relaxed);
             }
             let hw = matrix::hw();
             if !hw && rt::mtime().wrapping_sub(last_tick) < period {
