@@ -45,7 +45,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.12";
+const VERSION: &str = "M3 0.13";
 
 /// One driver state per USB session: the first one, and a full-speed one if the host turns out to be full speed only.
 static OTG_STATES: [StateStorage<USB_ENDPOINTS>; 2] = [StateStorage::new(), StateStorage::new()];
@@ -591,6 +591,7 @@ impl App for M3 {
   power [auto|off] idle sleep in wfi between the polling loop's passes: auto (default) = when the radio is the key\r\n\
                    output and no USB host is active, off = never (not stored); without an argument: counters\r\n\
   power test N     sleep for N seconds even with USB active (the console gets slower), then back to the mode\r\n\
+  power cost       cycles of the loop's per-pass pieces (mtime read, critical section, battery poll, power decision)\r\n\
   battery          one battery reading now (mV, codes, vendor %), ADC calibration, charger pins 2/25, history state\r\n\
   battery history [clear] the battery history: one entry a minute since start-up (mean of 4 readings, power mode,\r\n\
                    time in wfi, USB state, key output, pins), the last 1024 kept (17 h); clear empties it\r\n"
@@ -827,18 +828,27 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
     let hid_on = || HID_ON.load(Ordering::Relaxed) && !RADIO_OUTPUT.load(Ordering::Relaxed);
 
     // Each interface has its own writer, so that a host that never polls one of them (a BIOS ignores interface 1)
-    // does not hold up the other.
+    // does not hold up the other. A report is rebuilt only when its inputs moved (the key state, the key output, HID
+    // on/off, NKRO, the protocol): building one walks every key, which took about 2500 cycles per pass when done on
+    // every pass.
+    let report_inputs = || (keys.borrow().changes(), hid_on(), nkro_active());
     let boot_reports = async {
         loop {
             boot_kbd.ready().await;
             let mut last = [0u8; 8];
+            let mut seen = None;
             loop {
-                let report = if hid_on() && !nkro_active() { keys.borrow().boot_report() } else { [0u8; 8] };
-                if report != last {
-                    if boot_kbd.write(&report).await.is_err() {
-                        break;
+                let inputs = report_inputs();
+                if seen != Some(inputs) {
+                    let (_, hid, nkro) = inputs;
+                    let report = if hid && !nkro { keys.borrow().boot_report() } else { [0u8; 8] };
+                    if report != last {
+                        if boot_kbd.write(&report).await.is_err() {
+                            break;
+                        }
+                        last = report;
                     }
-                    last = report;
+                    seen = Some(inputs);
                 }
                 yield_now().await;
             }
@@ -850,24 +860,30 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
             shared.ready().await;
             let mut last_nkro = keyboard::NKRO_EMPTY;
             let mut last_consumer = [keyboard::CONSUMER_REPORT_ID, 0, 0];
+            let mut seen = None;
             loop {
-                let (nkro, consumer) = {
-                    let kb = keys.borrow();
-                    let nkro = if hid_on() && nkro_active() { kb.nkro_report() } else { keyboard::NKRO_EMPTY };
-                    let consumer = if hid_on() { kb.consumer_report() } else { [keyboard::CONSUMER_REPORT_ID, 0, 0] };
-                    (nkro, consumer)
-                };
-                if nkro != last_nkro {
-                    if shared.write(&nkro).await.is_err() {
-                        break;
+                let inputs = report_inputs();
+                if seen != Some(inputs) {
+                    let (_, hid, nkro_on) = inputs;
+                    let (nkro, consumer) = {
+                        let kb = keys.borrow();
+                        let nkro = if hid && nkro_on { kb.nkro_report() } else { keyboard::NKRO_EMPTY };
+                        let consumer = if hid { kb.consumer_report() } else { [keyboard::CONSUMER_REPORT_ID, 0, 0] };
+                        (nkro, consumer)
+                    };
+                    if nkro != last_nkro {
+                        if shared.write(&nkro).await.is_err() {
+                            break;
+                        }
+                        last_nkro = nkro;
                     }
-                    last_nkro = nkro;
-                }
-                if consumer != last_consumer {
-                    if shared.write(&consumer).await.is_err() {
-                        break;
+                    if consumer != last_consumer {
+                        if shared.write(&consumer).await.is_err() {
+                            break;
+                        }
+                        last_consumer = consumer;
                     }
-                    last_consumer = consumer;
+                    seen = Some(inputs);
                 }
                 yield_now().await;
             }

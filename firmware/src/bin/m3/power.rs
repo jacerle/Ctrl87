@@ -20,6 +20,7 @@
 
 use core::cell::RefCell;
 use core::fmt::Write;
+use core::hint::black_box;
 use core::sync::atomic::Ordering;
 
 use critical_section::Mutex;
@@ -140,14 +141,21 @@ pub fn snapshot() -> (u8, u64) {
 }
 
 impl Power {
-    fn idle(&mut self, next_scan: u64) {
+    /// What `idle` decides on each pass, without sleeping or counting: whether `kscan` scans, and the wake-up time or
+    /// why not to sleep.
+    fn decide(&mut self, next_scan: u64) -> (bool, Result<u64, Why>) {
         let now = rt::mtime();
         let start = *self.start.get_or_insert(now);
         if self.ticks_per_ms == 0 && RADIO_ON.load(Ordering::Relaxed) {
             self.measure(now);
         }
         let keys = kscan::is_on();
-        match self.wake_time(now, start, next_scan, keys) {
+        (keys, self.wake_time(now, start, next_scan, keys))
+    }
+
+    fn idle(&mut self, next_scan: u64) {
+        let (keys, decision) = self.decide(next_scan);
+        match decision {
             Ok(at) => {
                 let before = rt::mtime();
                 rt::sleep_until(at, keys.then_some(kscan::IRQ));
@@ -322,7 +330,47 @@ pub async fn status() {
     console::out_line(&l).await;
 }
 
-/// `power [auto|off|test SECONDS]`.
+/// Calls per piece in `power cost`.
+const COST_RUNS: u32 = 1000;
+
+/// Mean cycles of one call of `f` over `COST_RUNS` calls, the cost of an empty run (`empty`) taken off.
+fn cycles(empty: u32, mut f: impl FnMut()) -> u32 {
+    let t0 = rt::mcycle();
+    for _ in 0..COST_RUNS {
+        f();
+    }
+    (rt::mcycle().wrapping_sub(t0) / COST_RUNS).saturating_sub(empty)
+}
+
+/// `power cost`: the cycles of the pieces the polling loop runs on every pass since the idle sleep and the battery
+/// history came (the loop slowed from about 5074 to 5665 cycles per pass with `power off`). Runs in the console task,
+/// so the loop stands still for a few ms (a radio event may be missed).
+async fn cost() {
+    let empty = cycles(0, || black_box(()));
+    let mtime = cycles(empty, || {
+        black_box(rt::mtime());
+    });
+    let section = cycles(empty, || critical_section::with(|_| black_box(())));
+    let load = cycles(empty, || {
+        black_box(black_box(&RADIO_OUTPUT).load(Ordering::Relaxed));
+    });
+    let division = cycles(empty, || {
+        black_box(black_box(rt::mtime_hz()) / 1_000_000);
+    });
+    let battery = cycles(empty, crate::battery::poll);
+    let mut why = None;
+    let decision = cycles(empty, || {
+        why = with_power(|p| p.decide(0)).1.err();
+    });
+    outln!(
+        "power cost: cycles per call, mean of {COST_RUNS}, the loop's {empty} taken off: mtime read {mtime}, critical \
+         section {section}, atomic load {load}, 32-bit division {division}, battery poll {battery}, power decision \
+         {decision} ({})",
+        why.map_or("would sleep", |w| WHY[w as usize])
+    );
+}
+
+/// `power [auto|off|test SECONDS|cost]`.
 pub async fn command(args: &str) {
     let mut words = args.split_ascii_whitespace();
     match (words.next(), words.next(), words.next()) {
@@ -341,7 +389,8 @@ pub async fn command(args: &str) {
             }
             _ => return outln!("power test: 1 to {TEST_MAX_S} seconds"),
         },
-        _ => return outln!("usage: power [auto|off|test SECONDS]"),
+        (Some("cost"), None, _) => return cost().await,
+        _ => return outln!("usage: power [auto|off|test SECONDS|cost]"),
     }
     status().await;
 }

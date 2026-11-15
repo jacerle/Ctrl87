@@ -2071,6 +2071,81 @@ Nothing was sent to the keyboard (battery run A still running, cable out since 1
 - **Open, for the keyboard:** everything the model assumes (toggle events, the row-word report, the partial-buffer
   delay, interrupt 45 ending `wfi` without a handler, the pulls), the block's current, and the share in `wfi`.
 
+## 2026-11-15 11:48–16:31 – battery run A (`power off`) on M3 0.10
+
+Started 11:47:55 with `power off`, `battery history clear`, `battery` (cable in, charging, pins `11`); the user pulled
+the cable at about 11:48 (power switch on) and replugged at about 16:31 (`[17984935 ms] usb: bus reset`). Read at
+16:32:00 with `tools/c87-console.py "battery history" battery power radio`; no reset during the run (up 18 000 s, 284
+entries). Copy of the console output: `work/console/run-a-power-off-20261115.txt`.
+
+```
+    0    960 s  4498 mV  wfi   0.0 %  off   usb active     out radio  pins 11  ok 4
+    1   1020 s  4492 mV  wfi   0.0 %  off   usb active     out radio  pins 11  ok 4
+    2   1080 s  4129 mV  wfi   0.0 %  off   usb suspended  out radio  pins 01  ok 4
+    …
+  283  17940 s  4087 mV  wfi   0.0 %  off   usb suspended  out radio  pins 01  ok 4
+```
+
+`tools/battery-report.py`: 282 entries on battery in one segment, t 1080–17940 s (4:41), **4129 → 4087 mV**, vendor
+table 100 → 100 %, wfi 0.0 % throughout; **slope −7.3 ± 0.1 mV/h** (281 entries, first excluded), simple −9.0 mV/h
+(the first 10 minutes fall faster, 4129 → 4122, most likely relaxation after charging, hypothesis); 13.6 h per 100 mV.
+
+- **After the replug:** `battery` 4358 mV, pins `11` (USB power, charging: pin 25 high); 0 failed readings, 1875
+  deferrals for the radio, one reading 130 µs (max 131 µs).
+- **`power`:** off; 1.3 % in `wfi` since start-up (all from before 11:48), 0 early wake-ups.
+- **Radio over the run** (counters since start-up at 11:32): 1 connect, 0 link losses, 0 engine timeouts; events
+  171 738 ok, 4196 failed (2.4 %; ch 16 2409, ch 44 1628, ch 68 159); key reports 78 at events and 5354 between, 0
+  replaced; latency mean 497 µs, max 69.6 ms; first tries: 83 368 `rx-timeout`, 92 442 `ok-previous-pid`, 101 CRC.
+  About 5400 reports means roughly 2700 key presses, so light use (inference from the counters). The user: light
+  office use in the first hour, even less after that.
+- **For run B:** compare over a common voltage range, e.g. `--from-mv 4087 --to-mv 4122` (the Li-ion curve is flat
+  near full, so the slope in mV/h only compares at equal voltages). Run A started from a charge that had not reached
+  pin 25 low; run B should start full (pins `10`) and runs about as long with similar use.
+
+## 2026-11-15 16:35–17:00 – while charging: M3 0.12 rebuild check, the loop rate under `power off`/`auto`, radio on/off
+
+- **Rebuild check of M3 0.12 (offline):** `tools/build-firmware.sh m3` at `6271fbf` passes (radio starts equal the
+  vendor's, the kscan checks and `compare-kscan.py` as before) and gives the same image: SHA-256
+  `82ae95ff9a57b76124fa8ccb90e6d624111682cb0ff1daf815055729df95d197`, 188 416 bytes (`0x2E000`); `abin.py` predicts
+  bank A boots.
+- **Loop rate on the keyboard (M3 0.10, cable in and charging, radio on and connected, no keys down):** `info` measures
+  the passes in 100 ms while the console task waits in the loop. `power off`: 28 240, 28 240, 28 240, then 28 150,
+  28 250 passes/s (about 5665 cycles per pass); `power auto`: 27 680, 27 670, 27 570 (about 5790 cycles). So
+  `power auto` costs about 2 % (about 120 cycles per pass) even when it does not sleep (USB host active). The drop
+  from 0.9's 31 530 (measured before the idle sleep was added) to 0.10's 27 660 is about 10 % under `power off` and
+  the other 2 % under `auto`.
+- **Radio on/off (`power off`, 16:50):** radio on 28 100, 28 050; after `radio off` (the console closes the link, the
+  dongle answers the disconnect, the key output goes to USB) **19 460, 19 430, 19 450 passes/s (about 8225 cycles per
+  pass, +2530)**; after `radio on` (connected after 3 requests, 0 failed) 28 140, 27 980. So the radio's own poll is
+  cheap; the cost is on the USB side. **Cause (code, `bin/m3/main.rs`, `boot_reports`/`shared_reports`):** with USB
+  as the key output (`hid_on()`), both tasks rebuild their reports on every pass to compare them with the last one sent:
+  `nkro_report()` and `boot_report()` walk all 96 `held` entries in `keyboard.rs` (`modifiers()` once more), about 200
+  iterations per pass. With the radio as the output they compare constants. It affects only USB mode (cable in, so no
+  battery cost); a pass of about 51 µs instead of 35 µs does not delay keys noticeably against the 1 ms scan
+  (inference). A fix: rebuild the reports only when a scan changed `keys` (a generation counter). Not done.
+- **The 10 % under `power off` (static, 0.10 image `6dff489e…`):** 0.10 adds a fifth future to the session's `join`
+  (`idle`), polled on every pass: `battery::poll` (inlined at `0x300093E4`–`0x30009438`: one `mtime` read = three
+  CLINT loads, a critical section, a `RefCell` check, a 64-bit compare) and `power::idle` (another `mtime` read and
+  critical section, `Err(Off)`, a counter). Roughly 60–80 instructions and 6 CLINT loads for +590 cycles, so
+  either the CLINT loads are slow (some tens of cycles each) or the instruction cost per pass is higher than counted
+  (hypothesis; `auto` adds about 120 cycles for its few checks, one of them a 32-bit division in `ticks_per_us`).
+  Settling it needs a measurement build (`mcycle` around the `idle` task, or `mtime` read in a loop), so after run B.
+
+## 2026-11-15 17:00 (offline) – M3 0.13: USB reports only on change, `power cost` (built, not flashed)
+
+- **USB report tasks** (`bin/m3/main.rs`, `keyboard.rs`): `Keyboard` counts its events (`changes()`); `boot_reports`
+  and `shared_reports` rebuild their reports only when `(changes, hid_on, nkro_active)` moved since the last pass, and
+  start from scratch after a failed write as before. Follows from the radio on/off measurement above (USB as the
+  output: 19 450 instead of 28 100 passes/s).
+- **`power cost`** (`power.rs`): cycles per call, mean of 1000 calls from the console task with an empty run taken
+  off, of an `mtime` read, a critical section, an atomic load, a 32-bit division, `battery::poll` and the idle sleep's
+  decision (`Power::decide`, split out of `Power::idle` so the loop and the measurement run the same code). For the
+  +590 cycles per pass under `power off` since 0.9.
+- `tools/build-firmware.sh m3` passes (radio starts equal the vendor's, SmartRF and kscan checks, stack 43.9 KB above
+  `.bss`); image `work/fwbuild/m3-0.13/ctrl87-m3-abin.bin`, SHA-256
+  `a020c654addb44209e688f3ee77334fdf068e1dcf6c245c57392dfb22c418dec`, `0x2E000` bytes. The emulator has no USB host, so
+  the report change is unchecked until it runs on the keyboard (test in the handover, item 3).
+
 ## Open questions
 
 Highest priority first:

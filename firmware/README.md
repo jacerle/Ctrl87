@@ -105,7 +105,10 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 
   Keys go to exactly one of the two keyboard reports; the other stays empty. A bus reset returns interface 0 to the report
   protocol. The interrupt endpoints have bInterval 1: the host polls every 125 µs at high speed and every 1 ms at full speed
-  (the matrix is scanned every 1 ms either way).
+  (the matrix is scanned every 1 ms either way). Since 0.13 the report tasks rebuild a report only when the key state,
+  the key output, `hid`, `nkro` or the protocol changed; before, they walked every key on every pass of the polling
+  loop, which with USB as the key output cost about 2500 cycles per pass (19 450 instead of 28 100 passes/s, measured
+  2026-11-15 on 0.10).
 - **Full-speed hosts:** the descriptors are built before the speed is known. If high speed was offered but the host
   enumerates at full speed (a full-speed hub, dock or KVM), the firmware disconnects and reconnects with full-speed
   descriptors. That lasts until the next reset (untested: there was no USB 1.1 hub to try it with).
@@ -368,7 +371,7 @@ block), `src/matrix.rs` (the modes and the shared debounce), `src/rt.rs` (`sleep
 | `scan hw [vendor\|up\|none] [S]`, `scan gpio` | (0.12) the scan by the `kscan` block (for S seconds, or until `scan gpio`) or by GPIO ([above](#hardware-key-scan-kscan-m3-012)) | the scan mode, the 23 matrix pads and pin functions, the `kscan` block and its clock (RAM only) |
 | `log on/off` | key event log (default off) | no |
 | `hid on/off`, `nkro on/off` | M3 only: HID reports, NKRO bitmap vs. the 6-key boot report | no |
-| `power [auto\|off]`, `power test N` | M3 only (0.9, 2026-11-15): the idle sleep in `wfi` ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); `off` busy-polls as before, `test N` sleeps for N s even with USB active; without an argument the mode and counters | the sleep mode (RAM only) |
+| `power [auto\|off]`, `power test N`, `power cost` | M3 only (0.9, 2026-11-15): the idle sleep in `wfi` ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); `off` busy-polls as before, `test N` sleeps for N s even with USB active; without an argument the mode and counters. `cost` (0.13): cycles per call (mean of 1000, from the console task, so the loop stands still for a few ms) of an `mtime` read, a critical section, an atomic load, a 32-bit division, `battery::poll` and the idle sleep's decision without the sleep | the sleep mode (RAM only) |
 | `battery` | M3 only (0.10): one battery reading through the SAR ADC with the vendor's percentage, the ADC's reference, trim and calibration, charger pins 2/25, the history's state ([above](#battery-voltage-and-its-history-m3-010)) | no (the ADC and pins 2/25 are set up at start-up by the history's first entry, as fw 1.13 does: clock ID `0x19`, `0xB5000038`–`0x44`, calibration in `0xB030000C`, pins 2/25 GPIO inputs) |
 | `battery history [clear]` | M3 only (0.10): the history, one entry a minute since start-up, oldest first; `clear` empties it | `clear`: the history (RAM) |
 | `radio [on\|off]`, `radio log`, `radio timer`, `radio delay [US]` | M3 only (0.7; `delay` 0.9; since 0.9 `on`/`off` switch the key output like Fn+4/Fn+5): the 2.4 GHz link through the vendor dongle ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); without an argument the output, the radio's state and counters | radio registers, radio clock, `0xB0700028`; reads the vendor's KV store; `delay` changes the event timing |

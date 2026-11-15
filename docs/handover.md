@@ -1,9 +1,10 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-15, about 16:30. **Start with [Start here](#start-here-2026-11-15-midday)**: battery run A was
-still running at 15:50 (cable out since about 11:48; the user had not replugged) and must not be disturbed until the
-user replugs. Since 15:50, offline: **M3 0.12 with the `kscan` block (`scan hw`) is built and checked in the emulator,
-not flashed** ([The kscan step](#the-kscan-step-offline-from-2026-11-15)). The underlying evidence is in
+Last updated 2026-11-15, about 17:10. **Start with [Start here](#start-here-2026-11-15-midday)**: **battery run A is
+done** (cable out 11:48–16:31, read 16:32: 4129 → 4087 mV in 4:41, −7.3 mV/h; [analysis-log.md](analysis-log.md)); the
+keyboard is charging on the cable. Next is run B (`power auto`). Offline since 15:50: **M3 0.12 with the `kscan` block
+(`scan hw`)**, and since 17:00 **M3 0.13** = 0.12 + HID reports rebuilt only on change + `power cost`; both built and
+checked in the emulator, **not flashed** ([The kscan step](#the-kscan-step-offline-from-2026-11-15)). The underlying evidence is in
 [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in [safety.md](safety.md).
 
 ## Start here (2026-11-15 midday)
@@ -15,43 +16,52 @@ not flashed** ([The kscan step](#the-kscan-step-offline-from-2026-11-15)). The u
   `work/xloader/20261115-113159-write.txt`; copy in `work/fwbuild/m3-0.10/`). Radio (vendor dongle) is the key
   output; idle sleep; battery history in RAM. Bank B: vendor 1.13. RMK's storage `0x70000`–`0x78000` untouched. Ways
   back: "Where the keyboard is now" in [Next session: plan](#next-session-plan) (unchanged).
-- **Battery run A (`power off`) is running**: started 11:47:55 with `power off`, `battery history clear`, `battery`
-  (4475 mV with the cable in, charging); the user then pulled the cable (power switch on). `power off` is RAM only:
-  **any reset (power switch off, a flash, `reboot`, `loader`) ends the run and clears the history.**
+- **Battery run A (`power off`) is done:** 11:48–16:31 on battery, no reset; 282 entries, 4129 → 4087 mV, slope
+  −7.3 ± 0.1 mV/h, 0 % in `wfi`; about 5400 key reports over the radio (light use); copy in
+  `work/console/run-a-power-off-20261115.txt`. At 16:32 the keyboard was charging (pins `11`, 4358 mV with the cable
+  in), still `power off` until run B sets `power auto`.
 - **Dongle:** unchanged vendor firmware `0x0102`, in the PC.
 
 ### Plan, in order
 
-1. **End of run A** (when the user replugs after 3–4 h or more; read-only, no approval needed beyond the user's
-   go): at once `tools/c87-console.py "battery history" battery power radio` (the console log lands in
-   `work/console/`), then `tools/battery-report.py work/console/<file>.txt` (only entries with pin 2 = 0 count; see
-   [tools/README.md](../tools/README.md)). Record mV/h, the voltage range, the hours and the user's rough usage in
-   [analysis-log.md](analysis-log.md).
+1. **Done 16:32: end of run A** (results above and in [analysis-log.md](analysis-log.md)).
 2. **Run B (`power auto`)**, with approval: charge until full (the charger shows `pins 10` in `battery`: pin 25 low),
    ideally to about the start of run A (4124 mV on battery after a full charge), then
    `tools/c87-console.py "power auto" "battery history clear" battery`, cable out for about the same time and similar
    use, replug, read and analyse as in 1. Compare both runs with `tools/battery-report.py A.txt B.txt --from-mv X
    --to-mv Y` over a common voltage range (the Li-ion curve is not linear). Expected wfi share in B: about 65 %.
-3. **Then flash M3 0.12** (it contains 0.11's quick scan; the `kscan` block only after `scan hw`; image
-   `work/fwbuild/m3-0.12/ctrl87-m3-abin.bin`, SHA-256 `82ae95ff9a57b76124fa8ccb90e6d624111682cb0ff1daf815055729df95d197`,
-   `0x2E000` bytes, bank A `0x2000`–`0x30000`; rebuild-check first: `tools/build-firmware.sh m3` must give the same
-   hash), with approval and the cable secured: `tools/c87-console.py loader`, `tools/xloader.py write 0x2000
-   work/fwbuild/m3-0.12/ctrl87-m3-abin.bin --yes --reboot`, `tools/c87-console.py info scan`. First the 0.11 key test
-   in GPIO mode as in [analysis-log.md](analysis-log.md) "M3 0.11" (fast typing, rollover, held keys in columns 0/7/15,
-   Fn layer, modifiers; `scan` shows quick ≈ scans when idle; the debounce is now in µs, which should not be
-   noticeable), then cable out a few minutes: expected about 85–88 % in `wfi` (emulator 85.8 %). (0.11 in
-   `work/fwbuild/m3-0.11/`, `3260c441…9907`, stays the fallback without the debounce change.)
+3. **Then flash M3 0.13** (0.12 plus two changes from 2026-11-15 17:00, [analysis-log.md](analysis-log.md): the USB
+   HID tasks rebuild their reports only when the key state, output, `hid`, `nkro` or protocol changed, and the console
+   command `power cost`; it contains 0.11's quick scan; the `kscan` block only after `scan hw`; image
+   `work/fwbuild/m3-0.13/ctrl87-m3-abin.bin`, SHA-256 `a020c654addb44209e688f3ee77334fdf068e1dcf6c245c57392dfb22c418dec`,
+   `0x2E000` bytes, bank A `0x2000`–`0x30000`; all emulator checks pass; 0.12 in `work/fwbuild/m3-0.12/`, `82ae95ff…d197`,
+   is the fallback without the two changes), with approval and the cable secured: `tools/c87-console.py loader`,
+   `tools/xloader.py write 0x2000 work/fwbuild/m3-0.13/ctrl87-m3-abin.bin --yes --reboot`, `tools/c87-console.py info
+   scan`. First the 0.11 key test in GPIO mode as in [analysis-log.md](analysis-log.md) "M3 0.11" (fast typing,
+   rollover, held keys in columns 0/7/15, Fn layer, modifiers; `scan` shows quick ≈ scans when idle; the debounce is
+   now in µs, which should not be noticeable). **Then the USB report test (new in 0.13; the emulator has no USB host,
+   so this is its first check):** Fn+5 (USB), type with rollover, modifiers and a media key; `nkro off`, type,
+   `nkro on`; `hid off` (nothing typed arrives), `hid on`; a key held across Fn+4 → radio and across Fn+5 → USB is
+   released on the old output; `info` with USB as the output: expected about 28 000 passes/s instead of 19 450. Then
+   `power off` and `power cost` a few times (cycles of an `mtime` read, a critical section, `battery::poll` and the
+   power decision: what explains the +590 cycles per pass since 0.9), and `power auto`. Then cable out a few minutes:
+   expected about 85–88 % in `wfi` (emulator 85.8 %). (0.11 in `work/fwbuild/m3-0.11/`, `3260c441…9907`, stays the
+   fallback without the debounce change.)
 4. **Then the `kscan` test on the keyboard** (with approval; the block's first run on silicon), as in "Next: silicon
    tests" under [The kscan step](#the-kscan-step-offline-from-2026-11-15).
-5. Smaller open items: the polling-loop rate drop (0.9: 31 530 passes/s, 0.10: 27 660; check with `info` several
-   times under equal conditions, `power off`/`auto`, radio on/off); whether failed radio events stay low; a distance
+5. Smaller open items: the polling-loop rate drop (0.9: 31 530 passes/s, 0.10: 27 660). Measured 16:40–16:50 with the
+   cable in: `power off` 28 240, `power auto` about 27 650 (auto costs about 2 % even when it does not sleep); the
+   other 10 % is most likely the `idle` future's two `mtime` reads and critical sections per pass; `power cost` in
+   0.13 settles it. With USB as the key output (`radio off`) the loop dropped to 19 450: the HID tasks rebuilt their
+   reports on every pass (fixed in 0.13, untested on silicon; USB mode only, no battery cost). Also:
+   whether failed radio events stay low; a distance
    test with the cable out; the battery scale against a voltmeter (optional); the RMK checks and M4 next steps
    (item 7 below).
 
 ### The kscan step (offline, from 2026-11-15)
 
 Rules: nothing may be flashed before runs A and B are done; builds overwrite `work/fwbuild/ctrl87-m3-abin.bin`, so
-keep the copies in `work/fwbuild/m3-0.10/`, `m3-0.11/` and `m3-0.12/`.
+keep the copies in `work/fwbuild/m3-0.10/`, `m3-0.11/`, `m3-0.12/` and `m3-0.13/`.
 
 **Done offline (15:50–16:30)** ([analysis-log.md](analysis-log.md), [firmware/README.md](../firmware/README.md#hardware-key-scan-kscan-m3-012),
 [hardware.md](hardware.md#the-kscan-controller-fw-113-static-2026-11-15)):
