@@ -1,0 +1,85 @@
+diff --git a/build.rs b/build.rs
+index f887a3f..4c9717e 100644
+--- a/build.rs
++++ b/build.rs
+@@ -2,7 +2,6 @@
+ mod common;
+ 
+ use std::path::Path;
+-use std::process::Command;
+ use std::{env, fs};
+ 
+ fn main() {
+@@ -22,30 +21,13 @@ fn main() {
+     let dest_path = Path::new(&out_dir).join("constants.rs");
+     fs::write(&dest_path, constants).expect("Failed to write constants.rs file");
+ }
++/// ctrl87: the storage keeps its contents only while this value stays the same, so it comes from the environment
++/// (`RMK_BUILD_HASH`, set in firmware/.cargo/config.toml) instead of the commit and the build time, which reset the
++/// storage whenever this crate was compiled from scratch. Change the value to reset the storage on purpose (a change
++/// of RMK's storage format).
+ fn compute_build_hash() -> u32 {
+-    // Get the short hash of the latest Git commit. Use "unknown" if it fails
+-    let commit_id = Command::new("git")
+-        .args(["rev-parse", "--short", "HEAD"])
+-        .output()
+-        .ok()
+-        .and_then(|output| {
+-            if output.status.success() {
+-                Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+-            } else {
+-                None
+-            }
+-        })
+-        .unwrap_or_else(|| "unknown".to_string());
+-
+-    // Get and format current local time
+-    let now = std::time::SystemTime::now()
+-        .duration_since(std::time::UNIX_EPOCH)
+-        .unwrap_or_default()
+-        .as_nanos();
+-
+-    // Combine data and compute CRC32
+-    let combined = format!("{commit_id}_{now}");
+-    let mut hasher = crc32fast::Hasher::new();
+-    hasher.update(combined.as_bytes());
+-    hasher.finalize()
++    println!("cargo:rerun-if-env-changed=RMK_BUILD_HASH");
++    let value = env::var("RMK_BUILD_HASH").expect("RMK_BUILD_HASH is not set (firmware/.cargo/config.toml)");
++    let hex = value.trim().trim_start_matches("0x");
++    u32::from_str_radix(hex, 16).unwrap_or_else(|_| panic!("RMK_BUILD_HASH is not a 32-bit hex number: {value}"))
+ }
+diff --git a/src/boot.rs b/src/boot.rs
+index 717f86e..416e5a3 100644
+--- a/src/boot.rs
++++ b/src/boot.rs
+@@ -48,4 +48,16 @@ pub(crate) fn reboot_keyboard() {
+ 
+     #[cfg(feature = "_esp_ble")]
+     esp_hal::system::software_reset();
++
++    // ctrl87: on the Sagitta the application resets the chip (USB disconnect, then the soft reset); it defines
++    // `ctrl87_rmk_reboot` (firmware/src/bin/rmk/main.rs). Called after VIA's EEPROM reset and a failed storage read
++    // (both erase the storage first), and by the `Reboot` and `Bootloader` keys.
++    #[cfg(target_arch = "riscv32")]
++    {
++        unsafe extern "Rust" {
++            fn ctrl87_rmk_reboot() -> !;
++        }
++        // SAFETY: defined by the application with this signature.
++        unsafe { ctrl87_rmk_reboot() }
++    }
+ }
+diff --git a/src/host/via/mod.rs b/src/host/via/mod.rs
+index 74d283c..89cf648 100644
+--- a/src/host/via/mod.rs
++++ b/src/host/via/mod.rs
+@@ -140,7 +140,7 @@ impl<'a> VialService<'a> {
+             ViaCommand::EepromReset => {
+                 warn!("Resetting storage..");
+                 self.ctx.reset_storage().await;
+-                // TODO: Reboot after a eeprom reset?
++                // ctrl87: the storage task erases the storage and then reboots (`boot::reboot_keyboard`).
+             }
+             ViaCommand::BootloaderJump => {
+                 warn!("Bootloader jumping");
