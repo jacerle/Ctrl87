@@ -1,7 +1,22 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-14, 08:50 (**M4 0.4 runs on the keyboard**: RMK's own storage keeps Vial settings across a restart;
-XIP costs about 3 % of the polling loop; the radio analysed statically; the 2.4 GHz dongle's descriptors). This is a snapshot for picking the work up
+Last updated 2026-11-14 15:45 (**M3 0.7 runs on the keyboard (bank A) and connects to the real vendor dongle**, but
+drifts out of sync about every 8 s, so typing through the dongle is laggy and bursty; two causes found statically: no
+re-anchoring of events and PID reuse (item 6); radio is off now, the keyboard types over USB; before that: **M3 0.7
+got the SmartRF device role, offline:** in the emulator it connects to a modelled dongle, sends reports between events
+and reconnects after a link loss, and its two radio starts equal vendor 1.13's write for write; before that: **why the
+real dongle is fast is
+explained** — the keyboard sends reports between events on the last event's channel, where the dongle keeps
+listening; **probe 0.7** does the same and **answered every report between events on the dongle at 14:26**; before
+that: **M4 0.4 ran on the keyboard** until 13:14: RMK's own storage keeps Vial settings across a restart;
+XIP costs about 3 % of the polling loop; the radio analysed statically; **the 2.4 GHz dongle's flash read through the ROM
+loader** after its vendor `0xF0` command, 256 KiB, backed up; a replug leaves the loader; **our RAM probe ran on the
+dongle from SRAM** through the loader, without a flash write; **probe 0.3 reproduces the vendor's whole SmartRF start**,
+equal write for write in the emulator, **and ran it on the dongle's silicon without a timeout**; **the SmartRF link
+layer decoded** and the keyboard's fw 1.13 kept a connection with a modelled dongle in the emulator; **the keyboard
+ran vendor 1.13 (bank B) from 13:14 to 15:29, its connect requests were received on air, and it connected to probe 0.6
+acting as the dongle**). This is a
+snapshot for picking the work up
 again. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in
 [safety.md](safety.md).
 
@@ -59,12 +74,98 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
 
 ## Next session: plan
 
-**Where the keyboard is now:** M4 0.4 (RMK, commit `c4f0077`, image SHA-256 `d1fa42e1…e8fe`) in bank A (boots, because
-`bin_boot_ver` 2 beats bank B's 1), with RMK's storage in the partition `0x70000`–`0x78000` holding the user's Vial
-settings (CapsLock = Win, J = `TD0`); vendor 1.13 is untouched in bank B. Whether it stays there between sessions is the
-user's decision. A new RMK image keeps the storage as long as RMK's `BUILD_HASH` is unchanged, i.e. as long as the `rmk`
-crate is not recompiled from scratch (then the storage is reset to the defaults; keep a Vial layout backup).
-`keymap reset` erases it. An image of 0.3 or older does not read RMK's storage.
+**Plan from here (2026-11-14 15:45), in order** (details and history in the task list below):
+1. **Done offline 14:00–14:25** ([analysis-log.md](analysis-log.md),
+   [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14)):
+   - **latency:** the keyboard sends a queued report at once, between events, on the channel of its last event, and
+     retries until answered; the dongle keeps listening there until its own next event. Probe 0.6 hopped 1 ms after
+     each event, so reports waited for the next event. Not the answers' content: those carry host → keyboard data
+     from the dongle's USB task (type 0 probably the LED state) and do not change the timing;
+   - **recovery:** in the emulator fw 1.13 gives the link up and reconnects as soon as the host is back
+     (`--srf-host-off`). But its connect requests are limited to 20 000 OS ticks (20 s with a 1 ms tick,
+     hypothesis), then `CONNECTE_FAILED` and silence: a candidate for the non-recovery after the 13:47 session;
+   - `--srf-device` now models reports between events and prints the key latency: probe 0.6 mean 58 ms, max 166 ms.
+2. **Done 14:26–14:27 on the dongle, with approval: probe 0.7** (`work/probe-dongle-0.7-host-1426.txt`): all 29 key
+   reports after the first event came between events, 11–97 ms after the event's packet, on its channel, and were
+   answered at once (log kind `r`); none waited for an event. Afterwards the dongle was replugged after about 7 s and
+   the keyboard power-cycled; it worked. Whether it recovers **without** the power cycle is still untested. Note:
+   nothing typed during a `radio host` session reaches the PC (the probe does not forward reports to USB), so the
+   user sees no output then.
+3. **Radio errors:** this time channel 16 had as many CRC errors as 68 (16 bad receptions each, 44 had 4), and 4
+   misses on 16, 3 on 68; corrupted reports were retried and answered within about 2 ms. So it is not one bad
+   channel (Wi-Fi or the environment, hypothesis). Optional: listen with nothing connected.
+4. **Done offline (15:30): SmartRF in our keyboard firmware, M3 0.7** ([analysis-log.md](analysis-log.md),
+   [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14),
+   [firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-07)). `firmware/src/srf.rs` and the
+   console command `radio on|off`:
+   - it reads the pairing record from the vendor's KV store (read only), sends connect requests and keeps events on
+     the µs timer with CSA #1 hops and the PID rule;
+   - key reports (`12 0B` + 8-byte boot report) go between events.
+   - In `tools/emu-vendor.py --srf-host` it connected, answered 16 events and 14 reports between events, lost the link
+     while the model was deaf and reconnected. Its two radio starts equal vendor 1.13's write for write
+     (`compare-radio.py keyboard`; `build-firmware.sh m3` checks both).
+   - Untested then: the answer turnaround on silicon, the cache instructions `cpa`/`cipa` (both work, item 5), the
+     loop's jitter under USB load. USB HID reports are empty while the radio is on.
+5. **Done 15:29–15:40, with approval: M3 0.7 on the keyboard with the vendor dongle** ([analysis-log.md](analysis-log.md)).
+   `sudo tools/vendor-loader.py` (after Fn+5 = wired mode; in 2.4 GHz mode fw 1.13 is not on USB), `tools/xloader.py
+   write 0x2000 work/fwbuild/ctrl87-m3-abin.bin --yes --reboot`, `tools/c87-console.py "radio on" --log 8`, typing,
+   `radio off`.
+   - **Works:** pairing record read from the KV store (device `f810e6be`, host `ed31ac4a`, base `afa0cfa9`, prefix
+     `5d`); connected after 4 requests; the dongle accepts our answers, so the answer turnaround and the cache
+     instructions work on silicon. Host data `00 01` once per connect (probably the LED state, hypothesis).
+   - **Unstable:** a cycle of about 8 s: about 37–41 events answered (interleaved with failures), then 16 failures in
+     a row → link lost → 100–180 connect requests → connected. At `radio off`: connects 42, events 1313 ok 1390
+     failed, reports 86 at events 558 between (195 replaced), retries about 107 600, link losses 41, engine timeouts
+     0, latency mean 234 ms, max 2.66 s. Typed text arrives laggy, in bursts, with some characters repeated many
+     times (probably the PC's auto-repeat while releases are late, hypothesis).
+   - **Leading hypothesis (unconfirmed): timebase rate mismatch.** The dongle schedules its events from
+     `0xA0200094` + interval (host transport `0x3000AD4E`) and in practice does not re-anchor on our packets; our
+     engine µs timer under our 160 MHz set-up may run about 100–150 ppm off, so we leave the dongle's window after a
+     few seconds. On the dongle in the ROM loader, probe 0.4 measured the engine timer correct to about 6 ppm.
+6. **Next: fix the link.** No code written yet; the tree is clean at the committed M3 0.7. Found afterwards by a static
+   re-read ([analysis-log.md](analysis-log.md)):
+   - **No re-anchoring.** Vendor fw 1.13 sets each next event as read(`0xA0200094`) + 100 000 (`0x3000A6BC` →
+     `0x3000A70C`), read after every transmit start and again after the answer. On air its events came every
+     100.06–100.32 ms, never exactly 100.00, so `0xA0200094` probably latches a transmit or receive moment and both
+     sides re-anchor on every exchange (inference). M3 0.7 keeps a strict grid from the connect response, which falls
+     out of step with a dongle that anchors on received packets; that fits the regular 8 s cycle. The timer-rate
+     theory is not ruled out: measure against `mtime` **and** USB frames (a PLL error would fool `mtime`).
+   - **PID reuse** (confirmed: `srf.rs`). `event_try` chooses the packet content on every try, so a keep-alive and a
+     report can go out under the same PID (also between events after an unanswered event). The dongle (`0x3000A24E`)
+     drops a packet whose PID equals the last accepted one, but still answers it; M3 then removes the report from its
+     queue. A lost release makes the PC auto-repeat the key: this explains the repeated characters.
+
+   Steps, in order:
+   1. re-anchor every event on the vendor's rule: next event = time of this event's exchange + 100 000 (from the
+      answer time `0xA02000A4`, or our transmit start plus an offset);
+   2. one packet per PID: once a content has gone out under a PID, resend that same content until it is answered;
+   3. after each connect, send a keep-alive first; do not reset the PID blindly;
+   4. diagnostics: `radio timer` (engine timer against `mtime` and USB SOF), a 64-event ring printed by `radio log`,
+      per-channel counts;
+   5. rebuild (`tools/build-firmware.sh m3`), flash with approval as in item 5 (`tools/c87-console.py loader`, then
+      `xloader.py write 0x2000 …`);
+   6. `radio on`: check `radio log` and that events stop failing (no more link losses); then type through the dongle
+      and judge the latency.
+7. Unchanged and independent: the RMK checks (battery charging under our firmware), the M4 next steps, the ideas list.
+
+
+**Where the keyboard is now (since 2026-11-14 15:29):** **M3 0.7 from bank A** (`1209:0001`, USB high speed, 160 MHz,
+polling loop about 28 000 passes/s), **radio off**, typing over USB. Bank A `0x2000`–`0x2D000` holds M3 0.7 (SHA-256
+`da97d826…1923`, verified by read-back, log `work/xloader/20261114-152913-write.txt`); RMK 0.4's image there is
+overwritten. **Bank B still holds vendor 1.13** (set to wired mode with Fn+5 before the write). RMK's storage at
+`0x70000`–`0x78000` with the user's Vial settings (CapsLock = Win, J = `TD0`) is untouched. The whole flash before
+13:14 is in `work/xloader/flash-rmk04.bin` (SHA-256 `4940c020…bf21`, copy in `~/Documents/ctrl87-backup/`).
+**Ways back** (first `tools/c87-console.py loader`, or hold Esc while plugging in):
+- **vendor 1.13:** `tools/xloader.py write 0x2000 work/xloader/ff-4k.bin --yes --reboot` (erases bank A's first
+  sector as at 13:14, so bank B boots; RMK's storage stays), or `tools/xloader.py restore work/xloader/flash-1.bin
+  --range 0x2000:0x78000 --yes --reboot` (also erases RMK's storage);
+- **RMK 0.4 exactly as it was:** `tools/xloader.py restore work/xloader/flash-rmk04.bin --range 0x2000:0x70000 --yes
+  --reboot`.
+
+A build of today's tree gives a different RMK image hash, because the console code changed for the RAM probe. A new
+RMK image keeps the storage as long as RMK's `BUILD_HASH` is unchanged, i.e. as long as the `rmk` crate is not
+recompiled from scratch (then the storage is reset to the defaults; keep a Vial layout backup). `keymap reset` erases
+it. An image of 0.3 or older does not read RMK's storage.
 
 **Quick start:**
 - Build: `tools/build-firmware.sh rmk` (or `m3`).
@@ -72,9 +173,13 @@ crate is not recompiled from scratch (then the storage is reset to the defaults;
   - while our firmware runs: `tools/c87-console.py loader`, or unplug, hold Esc and plug in (tested 2026-11-14; then
     write an image to clear boot mode 3);
   - while vendor 1.13 runs: `sudo tools/vendor-loader.py` (its HID command `0xF0`, tested 2026-11-13).
-- Write our image: `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-rmk-abin.bin --yes --reboot`.
-- Way back to vendor 1.13: enter the loader, then
-  `tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000 --yes --reboot`.
+- Write our image: `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-rmk-abin.bin --yes --reboot` (M3:
+  `ctrl87-m3-abin.bin`).
+- Way back to vendor 1.13: enter the loader, then erase the first sector of bank A
+  (`tools/xloader.py write 0x2000 work/xloader/ff-4k.bin --yes --reboot`, keeps RMK's storage), or
+  `tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000 --yes --reboot` (also erases RMK's storage).
+- Vendor 1.13's work mode: Fn+4 = 2.4 GHz, Fn+5 = wired (factory settings). In 2.4 GHz mode it does not enumerate on
+  USB, so `vendor-loader.py` needs wired mode.
 - `JP1` (`BOOT` + `RST`) is only needed if neither firmware runs.
 
 **Tasks:**
@@ -85,8 +190,91 @@ crate is not recompiled from scratch (then the storage is reset to the defaults;
    `0x3130382A`, probably because the block is not clocked). Follow-ups:
    - check that the tap dance (`TD0` on J) behaves as configured, and try a macro and a combo;
    - **radio** ([hardware.md](hardware.md#radio-static-analysis-2026-11-14)): find the BLE block's clock ID in the
-     vendor's BLE start-up, then read the version registers again; decode the RF set-up; find out whether the dongle can
-     be flashed like the keyboard;
+     vendor's BLE start-up, then read the version registers again; decode the RF set-up;
+   - **dongle: read 09:18–09:24, write and restore 09:51–10:11 on 2026-11-14, with approval** ([analysis-log.md](analysis-log.md),
+     [hardware.md](hardware.md#dongle-flash-and-installed-firmware-dump-2026-11-14),
+     [safety.md](safety.md#24-ghz-dongle-read-path-and-sector-write-and-restore-verified-2026-11-14)):
+     - `sudo tools/vendor-loader.py --dongle` works on the installed firmware (`bcdDevice 0x0102`): reply `80 …` (a full
+       32-byte report), then `a700:0002` with `ID` `Sagitta`, `INFO` `01 00 ff ff`.
+     - The ROM answers one `HELLO` session per entry; a replug clears boot mode 3 (the dongle comes back as `36b0:2002`),
+       so no write is needed to leave.
+     - Flash 256 KiB, dumped (`work/xloader/dongle-flash-1.bin`, SHA-256 `8d46244e…b6cf`; copy in
+       `~/Documents/ctrl87-backup/`). Bank A holds the installed firmware (`Dongle Ver: 1.0.0`, built 2026-06-16), bank B
+       is invalid (a factory test firmware remnant, which also showed that Sagitta = GX831x), the pairing is in the KV store
+       at `0x3E000`.
+     - **Write and restore verified:**
+       - a 4 KiB pattern was written to `0x30000` and read back;
+       - the dongle booted after the replug;
+       - `restore` from the backup rewrote only that sector, and the full flash equals the backup again;
+       - the dongle booted afterwards.
+     - Flash part: P25Q21U or GT25Q20D (stage 2's table; Puya likely from the 42 ms sector time).
+     - The installed firmware `0x0102` is diffed against 1.05 ([hardware.md](hardware.md#installed-firmware-0x0102-compared-with-105-static-2026-11-14)).
+     - Next options, each with approval:
+       - **Done 10:43–10:45: the RAM probe ran on the dongle** ([firmware/README.md](../firmware/README.md#ram-probe),
+         [hardware.md](hardware.md#dongle-state-at-the-rom-loaders-hand-over-ram-probe-2026-11-14)):
+         `sudo tools/vendor-loader.py --dongle`, `tools/xloader.py run work/fwbuild/ctrl87-probe.bin`,
+         `tools/c87-console.py --serial probe info`, then a replug brought the vendor firmware back.
+         - Stage 1 ran it from SRAM in place of stage 2; nothing touched the flash.
+         - Same mask ROM and USB core as the keyboard; our USB stack enumerates there at full speed.
+         - **Next:** bring up the radio on the dongle (as a lab, not the daily-driver keyboard), still from RAM only.
+           The goal is a receiver that learns the vendor link from traffic, so that our keyboard firmware can talk to
+           the unmodified dongle ([firmware-plan.md](firmware-plan.md#wireless-strategy-decided-2026-11-14)).
+           Done offline in the late morning (details in [analysis-log.md](analysis-log.md) and
+           [hardware.md](hardware.md#smartrf-on-the-dongle-bring-up-phy-and-addressing-fw-0x0102-2026-11-14)):
+           - the RF init, the radio clock and the addressing decoded; the pairing base address is `0xF5D7F4F2` on
+             every device; the paired idle dongle listens at 4 Mbit/s on channel 4 (pipes `0x5D` and `0xF4`); the
+             keyboard's address `0xF810E6BE` is in `pair_info`;
+           - probe 0.3 (`firmware/src/radio.rs`): the whole SmartRF start, equal to the vendor's 92 040 writes in
+             the emulator at 2 and 4 Mbit/s (`tools/compare-radio.py`), and a receiver (`radio rx`);
+           - the keyboard's fw 1.13 in `tools/emu-vendor.py` in 2.4 GHz mode sends a 20-byte first packet to the
+             dongle's pipe 0 (channel 4, `0xF5D7F4F2`/`0x5D`).
+
+           **Next steps, in order:**
+           1. **Done 12:37 on the dongle, with approval** ([analysis-log.md](analysis-log.md),
+              [hardware.md](hardware.md#smartrf-on-the-dongle-bring-up-phy-and-addressing-fw-0x0102-2026-11-14)):
+              probe 0.3 ran the whole SmartRF start on real silicon in 209 ms without a timeout; the synthesizer
+              values fall smoothly from 67 (channel 0) to 49 (channel 80); AON `0xB07100CC` = 2; **`pair_info`'s second
+              word `0xED31AC4A` is the dongle's own address** (FNV-1a over its eFuse); `0x3130382A` is what an
+              unclocked block reads. A replug brought the vendor firmware back.
+           2. **Done offline in the afternoon** ([analysis-log.md](analysis-log.md),
+              [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14)): the link
+              layer of both sides decoded. The 20-byte first packet is the **connect request** (interval 100 000
+              ticks, first event after 65 000, hop increment 5, channel map indices 6/20/32); the dongle answers with a
+              20-byte connect response (opcode 1). Connections then use base **`0xAFA0CFA9`**, pipe 0 prefix `0x5D`,
+              and hop with BLE CSA #1 (RF channels 16, 68, 44, …). `tools/emu-vendor.py --srf-host` models the dongle:
+              the keyboard's fw 1.13 connects and keeps a connection in the emulator. Open: the PID rule (the dongle's
+              code seems to answer with the previous PID), the timer's unit, whitening.
+           3. **Done 13:07–13:25, with approval** ([analysis-log.md](analysis-log.md),
+              [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14)): the
+              keyboard now runs vendor 1.13 from bank B (above). Probe 0.4 on the dongle received **11 066 connect
+              requests** in 15 s, one every 1352 µs, as emulated. **The engine's timer counts µs** (interval 100 ms);
+              status bit 2 = CRC good; `0xA020005C` = received CRC; `0xA0200190` bit 0 = the sender's flag. The probe's
+              own clock was 4× off on the dongle (96 MHz in the loader); probe 0.5 measures it against USB frames
+              (offline, not run yet). The keyboard's ROM also answers one session per loader entry, and the power
+              switch (USB out) cuts the SoC's power, which clears boot mode 3.
+           4. **Done 13:46–13:52, with approval: the keyboard connected to probe 0.6 acting as the dongle**
+              ([analysis-log.md](analysis-log.md),
+              [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14)):
+              `radio cal`, `radio host 20` (read the log with `--log 40`; the session is silent for its whole length).
+              20 s connected, 202 data packets answered, hopping as decoded, **PID rule: answer with the received
+              PID**, key reports `12 0B` + 8-byte boot report on air. With our empty answers each press and release
+              came at its own 100 ms event; channel 68 had all the misses (CRC errors).
+              Afterwards the keyboard did not work through the real dongle until its power switch was turned off and
+              on; then typing was fast and stable (so the real dongle does more than our empty answers).
+              **Next:** see "Plan from here" above.
+           5. **Done offline 15:30:** SmartRF in our keyboard firmware (M3 0.7), speaking the vendor protocol to the
+              unmodified dongle; see "Plan from here" above.
+       - Update the dongle to vendor 1.05 (OTA, or bank B via the loader). Either way the KV store, and so the pairing, is
+         erased.
+       - **Own firmware on the dongle:** the sector write and restore are verified, but there is no fallback once our
+         image boots. Only firmware in flash enters the loader, since the dongle has no known `BOOT` pad. `BINH` boots the
+         valid bank with the higher `bin_boot_ver` and has no runtime fallback, so an image of ours that passes the CRCs
+         but hangs before its loader entry bricks the dongle, whichever bank it is in.
+         - Keeping the vendor app in bank A only means it stays in flash for a restore once we are in the loader.
+         - Precondition: our image must reach its loader entry under all conditions. For example, write boot mode 3 and
+           reset at the very start of the reset handler, like the keyboard's Esc check. Test it in `tools/emu-firmware.py`
+           first.
+         - Open: whether the dongle PCB has a `BOOT` test pad (needs opening).
    - Optional: retime the flash clock like the vendor (clock ID 6 on the PLL), which should make misses cheaper.
 1. **Checks under RMK (M4)** (typing, the Fn layer, Vial, remote wake-up, the Esc loader entry and the BIOS/UEFI
    set-up are done):

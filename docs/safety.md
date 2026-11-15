@@ -15,7 +15,9 @@ now only needed if neither firmware runs (for example a hung image).
 held when our firmware starts, it writes boot mode 3 and resets into the ROM loader, before USB starts. This does not need
 the console. A replug restarted the chip once (2026-11-13), so with the power switch in that position, "hold Esc, replug"
 reaches the loader even from an image whose USB or console hangs, as long as its start-up code runs. Boot mode 3 stays set
-until a `download` clears it, so write something afterwards (the same image will do).
+until a `download` clears it, so write something afterwards (the same image will do), or cut the power: USB out, power
+switch off for a few seconds (tested 2026-11-14 13:14). The ROM answers one session per loader entry on the keyboard too:
+after a `dump`, a `write` needs a new entry (power-cycle as above, then enter the loader again).
 
 **2026-11-13:** the whole 1 MiB flash, including the bootloader, was read twice through the mask-ROM USB loader
 (`JP1` `BOOT` + `RST`, [xloader-protocol.md](xloader-protocol.md)). The two dumps are identical (SHA-256
@@ -59,6 +61,16 @@ The driver (`firmware/src/flash.rs`) limits the risk:
   parts of its old storage), so run `keymap reset` on 0.4 after such a round trip. Nothing outside the partition is
   affected either way.
 
+### The radio in our keyboard firmware (M3 0.7, offline so far)
+
+M3 0.7's `radio on` ([firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-07)) transmits with
+the vendor keyboard's own settings: +9 dBm per its table, with `0xB0700028` written as the vendor writes it (checked
+write for write in the emulator, `tools/compare-radio.py keyboard`). It sends only connect requests and data packets to
+the paired dongle. It only reads the vendor's KV store (the pairing record at `0xEE000`+); there is no flash write in
+the radio code. USB stays the way back: the console and `loader` keep working while the radio is on, and `radio off`
+stops the engine and the radio clock. It has not run on the keyboard yet; the first test needs the user's approval
+([handover.md](handover.md#next-session-plan)).
+
 ### What we know
 
 - Official firmware 1.13 is downloadable from the vendor and hash-checked (see [firmware-image.md](firmware-image.md)).
@@ -99,7 +111,8 @@ Option 1 does not help then. Only option 3 does.
 
 Our firmware's `loader` command writes 3 to `0xB0700008` and resets the chip, as the vendor's HID command `0xF0` does
 ([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night); both confirmed). The mask ROM then starts its USB loader. The register
-survives a soft reset, and per the `bootx` changelog probably also the `RST` button, until something clears it. **Stage 2
+survives a soft reset, and per the `bootx` changelog probably also the `RST` button, until something clears it. A power loss
+clears it (confirmed on the bus-powered dongle, 2026-11-14; untested on the keyboard, whose battery can keep the SoC running). **Stage 2
 clears it after every successful `download`.** If the loader was entered this way and nothing is written:
 
 - run a `tools/xloader.py write` or `restore` that actually writes. `restore` skips identical sectors, so when nothing
@@ -111,6 +124,74 @@ clears it after every successful `download`.** If the loader was entered this wa
 Use only the values the vendor uses: 3 (app) and 0 (stage 2). The ROM also knows 1, 2 and 10
 ([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)); 2 (UART only) would need the `JP1` UART pins to get out.
 
+## 2.4 GHz dongle: read path, and sector write and restore, verified (2026-11-14)
+
+- **Entry:** `sudo tools/vendor-loader.py --dongle` sends the vendor's `0xF0` on interface 1 of `36b0:2002`; the installed
+  firmware (`bcdDevice 0x0102`) answers and the ROM loader `a700:0002` (`ID` `Sagitta`) enumerates within a second. Tested
+  three times on 2026-11-14 ([analysis-log.md](analysis-log.md)). This needs the vendor app to run: no `JP1`-style header
+  or `BOOT` pad is known on the dongle.
+- **Read:** `tools/xloader.py probe` and `dump` work as on the keyboard. The ROM answers only one `HELLO` session per entry:
+  after a `probe`, the next run gets no `HI` until the dongle is replugged and `0xF0` is sent again.
+- **Exit: unplug and replug.** The dongle is bus-powered, and the power loss clears boot mode 3: three times it came back as
+  `36b0:2002` `0x0102` with its three HID interfaces. No write is needed to leave, unlike on the keyboard. Do not use
+  `--reboot` for this (a soft reset keeps boot mode 3 on the keyboard; untested on the dongle).
+- **Backup:** the whole 256 KiB flash, `work/xloader/dongle-flash-1.bin` (SHA-256
+  `8d46244ebed4b58ae8141a61711eca58363d5cd4cb0dbcbb998eef20dbebb6cf`), and a 512 KiB read
+  `work/xloader/dongle-flash-2-512k.bin` whose first 256 KiB are identical. Copies with `SHA256SUMS` are in
+  `~/Documents/ctrl87-backup/`. Vendor code: never commit them. The backup includes the pairing (`/srf/pair_info` in the KV
+  store at `0x3E000`).
+- **Write and restore of one sector: tested 2026-11-14, with approval** ([analysis-log.md](analysis-log.md)):
+  - 09:51: `tools/xloader.py write 0x30000 work/xloader/dongle-test-4k.bin --flash-size 0x40000` erased and programmed the
+    erased sector `0x30000` in 42 ms and verified it by reading it back.
+  - After a replug the dongle **booted normally** (`36b0:2002` `0x0102`, three interfaces on `usbhid`). So the stage-2
+    `download`, including its status-register write ([xloader-protocol.md](xloader-protocol.md#flash-write-stage-2-download)),
+    leaves the dongle bootable.
+  - 10:09: `tools/xloader.py restore work/xloader/dongle-flash-1.bin --flash-size 0x40000` found only `0x30000`–`0x31000`
+    different, rewrote it, and read the **whole flash back equal to the backup** (SHA-256 `8d46244e…b6cf`). The dongle booted
+    normally again afterwards.
+
+  Before a restore, check the list of differing ranges before confirming. If the KV store (`0x3E000`+) differs, the app
+  wrote it since the backup; restoring it would roll back the pairing. Use `--range` to leave it alone.
+- **Still unrecoverable without opening it:** only firmware in flash leads into the loader (`0xF0`). So any write that
+  leaves the dongle booting an image without a working loader entry bricks it. That includes `BINH`, `BENV`, bank A, and
+  also **an image of ours in bank B**. `BINH` boots the valid bank with the higher `bin_boot_ver` and has no runtime
+  fallback ([flash-map.md](flash-map.md#boot-flow-bootloader-binh-confirmed-by-disassembly-2026-11-13)), so an image that
+  passes the CRCs but hangs before its loader entry bricks the dongle just the same.
+
+  Keeping the vendor app in bank A only means it is still in flash for a restore, *once we are in the loader*. The real
+  precondition for our own firmware is that it reaches its loader entry under all conditions: for example, write boot mode
+  3 and reset at the very start of the reset handler, before anything else, as the keyboard's Esc check does. Test that in
+  `tools/emu-firmware.py` first.
+
+  Open: whether the dongle PCB has a `BOOT` test pad (needs opening), and whether its flash could be reprogrammed
+  externally.
+- **Own code without writing flash (verified on the dongle 2026-11-14 10:43–10:45):** the loader's stage 1 jumps to
+  `0x10002980` after `DOWNLOAD_STAGE2`, whatever it was sent ([xloader-protocol.md](xloader-protocol.md#stage-1)).
+  `tools/xloader.py run` uses that to run our RAM probe (`tools/build-firmware.sh probe`) from SRAM. Nothing is written
+  to flash, so unplugging the dongle ends it and the vendor firmware boots again: the probe enumerated, answered its
+  console, and after a replug the dongle came back as `36b0:2002` `0x0102`. This is the recommended way to bring up code
+  of ours on the dongle (USB, then the radio) until a flashed image has a proven loader entry.
+  - The probe changes only the USB start-up registers; its emulator run in the build fails on any other peripheral
+    write ([firmware/README.md](../firmware/README.md#ram-probe)). Since 0.2/0.3 its `radio` commands also write the radio
+    blocks (`0xB4020000`–`0xB4070000`), the SmartRF engine (`0xA0200000`, `0xA0208000`), the radio clock
+    (`0xB06000C0`, `0xB0600104`) and `0xB070002C`, in the same sequence the vendor firmware runs at every start
+    (checked in the emulator), with the vendor's output power (+8 dBm). `radio rx` only receives (since 0.4 it also
+    starts the engine's timer, as the vendor's link-layer init does); the vendor's link layers answer in software, so
+    the engine probably sends no acknowledgements by itself (hypothesis). `efuse` only reads. Since 0.6, `radio host`
+    **transmits**: a connect response and 1-byte data packets on the pairing and connection addresses, at the vendor's +8 dBm, only in answer to the keyboard
+    and only for the given seconds; that is what the dongle sends anyway. The session does not serve USB until it ends. Afterwards (2026-11-14 13:52) the keyboard did not
+    reconnect to the real dongle until its power switch was turned off and on: after a `radio host` session, power-cycle
+    the keyboard (switch) and replug the dongle. Replug the dongle promptly: fw 1.13 sends connect requests for only
+    20 000 OS ticks after a link loss (20 s if the tick is 1 ms, hypothesis) and then stops
+    ([hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14)). Since 0.7 the
+    session also listens and answers between events (the same 1-byte packets).
+  - Any code run this way must not write the SPI flash, the eFuse or the PMU. A RAM program that erased flash would
+    leave the dongle without a loader entry.
+  - Sequence (each step needs approval): `sudo tools/vendor-loader.py --dongle`, then
+    `tools/xloader.py run work/fwbuild/ctrl87-probe.bin`, then `tools/c87-console.py --serial probe info`, then unplug
+    and replug. While the keyboard runs our firmware it is `1209:0001` too; `--serial probe` keeps console commands
+    away from it.
+
 ## Rules
 
 - Never send vendor commands or firmware to the keyboard without the user's explicit approval for that action.
@@ -121,7 +202,10 @@ Use only the values the vendor uses: 3 (app) and 0 (stage 2). The ROM also knows
   - do not touch the keyboard during the transfer.
 - Keep `bcdDevice`/version reporting honest in our own images, so the web driver behaves predictably.
 - **The power switch may not cut the battery** (observed 2026-11-12: key presses still arrived through the
-  2.4 GHz dongle with the switch off and the case open). With the case open, treat the board as live. The
+  2.4 GHz dongle with the switch off and the case open). With the case open, treat the board as live. On 2026-11-14
+  13:14, assembled, USB out and the switch off for about 5 s did restart the chip (it left the ROM loader and booted
+  bank A), so in that state the switch does cut the SoC's supply; this also clears boot mode 3 without a write. The
+  two observations are not reconciled yet. The
   battery plugs `PH1`/`PH2` are very tight, so do not force them. To reboot the chip, short `JP1` `RST` (pin 3) to
   `GND` (pin 2) briefly instead (confirmed 2026-11-13). Make the contact between loose lead ends away from the board,
   so nothing can slip onto `3V3` (pin 1). A ~1 kΩ series resistor is preferable.

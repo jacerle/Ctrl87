@@ -135,15 +135,22 @@ tools/rust-env.sh cargo build --release      # any command, run in firmware/
 tools/build-firmware.sh m3                   # M3 -> work/fwbuild/ctrl87-m3-abin.bin, check the bank choice, smoke test
 tools/build-firmware.sh rmk                  # M4 (RMK) -> work/fwbuild/ctrl87-rmk-abin.bin
 tools/build-firmware.sh rmk --all-sram       # the same without the XIP patterns -> work/fwbuild/ctrl87-rmk-sram-abin.bin
+tools/build-firmware.sh probe                # RAM probe -> work/fwbuild/ctrl87-probe.bin (raw, for xloader.py run)
 python3 -m venv work/venv && work/venv/bin/pip install unicorn   # once, for the smoke test
 ```
 
 `build-firmware.sh` runs `cargo build` (profile `release` for M3, `release-rmk` with `opt-level = "z"` for RMK),
 `llvm-objcopy` (SRAM part and XIP part), `check-xip.py`, `abin.py wrap` (entry = `_entry` in the `0x1000` view; copy
 length = the SRAM part, `--copy-end`), `abin.py select` against the flash backup, and `emu-firmware.py`. It prints the section sizes. The build is reproducible (the header has no time stamp).
+For `m3` it also runs the 2.4 GHz link in `emu-vendor.py` ([below](#m3s-24-ghz-link-in-the-emulator)).
 `--all-sram` sets `CTRL87_ALL_SRAM=1`, so `build.rs` links with `firmware/link/sram/xip-sections.x` (no patterns) instead of
 the app's, and the version string ends in ", all SRAM": only the `.xip.*` sections stay in flash. It is meant for
 comparing the polling loop rate (`info`) with the XIP build of the same version, and only fits while the code does.
+`probe` builds the RAM probe ([firmware/README.md](../firmware/README.md#ram-probe)) with `firmware/link-ram.x`: a raw
+image for `0x20002980` without an `ABIN` header, no XIP check and no bank check. Its emulator run uses `--ram` and
+`--allow-writes` (below), so the build fails if the probe writes a register outside the USB start-up. A second run pokes
+the radio self-test and allows the radio registers too, and `compare-radio.py` (below) checks the radio sequence
+against the vendor's.
 
 `check-xip.py` reads the disassembly and the symbol table (`work/fwbuild/<name>.asm`, `.nm`) and checks that the code
 which must not depend on the XIP window (the flash commands, `xip::early_start`, the trap handler, the clock switch, the
@@ -168,12 +175,156 @@ flash must only read (no erase, no write) and log the same keymap CRC; a flash w
 keymap, followed by a half-programmed header) must be migrated, the new storage holding the record's keymap (its CRC);
 and a start on the migrated flash must read it back without writing. The logs are `work/fwbuild/emu-rmk*.txt`.
 
+`--ram ADDR` runs a raw RAM image instead (the probe): it is stored at `ADDR` and entered at `ADDR - 0x10000000`, as the
+loader's stage 1 does, with the boot-mode register reading 3. `--allow-writes START-END,...` (hex, end exclusive) fails the
+run on any peripheral write outside the ranges, writes to the SPI flash controller included.
+
 ```sh
 B=work/fwbuild; T=0x$(cat $B/ctrl87-rmk.trap)
 work/venv/bin/python tools/emu-firmware.py $B/ctrl87-rmk-abin.bin --trap $T --log --max-insns 400000000 \
   --flash-out /tmp/flash.bin                                                               # sets up the storage, ~1 min
 work/venv/bin/python tools/emu-firmware.py $B/ctrl87-rmk-abin.bin --trap $T --log --flash /tmp/flash.bin  # reads it
 ```
+
+## Vendor firmware in the emulator (Linux)
+
+`emu-vendor.py` runs a vendor image from a flash dump the way the bootloader starts it, and prints its peripheral
+writes in order with the PC. It is an analysis tool for register sequences that are hard to follow statically (clock
+set-up, the RF init); it never talks to a device. Vendor code and traces stay in `work/`.
+
+```sh
+work/venv/bin/python tools/emu-vendor.py work/xloader/dongle-flash-1.bin > work/emu-vendor/dongle.txt
+work/venv/bin/python tools/emu-vendor.py work/xloader/dongle-flash-1.bin --trace a0200000-a0210000,b4000000-b4070000
+work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helper below (needs podman)
+```
+
+- Memory: SRAM at its three views, the dump in the XIP window, the mask-ROM dump at 0 (`--rom`, default
+  `work/rom/rom-0-10000.bin`), the peripheral areas as plain memory. The SPI flash is the model from `emu-firmware.py`,
+  answering the dongle's JEDEC ID (`--jedec`).
+- **Polled registers are answered:** after `--poll-limit` reads (default 200) of one register from one instruction, the
+  register takes the next value of a fixed list (its inverse, all ones, zero, each single bit, a few small numbers).
+  Values the code computes from register reads (calibration results) are therefore meaningless; the order and the
+  constant values of the writes are real.
+- **Interrupts:** a small CLIC model (enable and pending bytes at `0xE0801000`, the machine timer from `mtimecmp`)
+  delivers interrupts in vectored or common-handler mode, so RT-Thread's scheduler runs. Pending bits other than the
+  timer's are cleared on entry. Peripheral interrupts only fire if the code sets their pending bit itself. `wfi`
+  continues at once.
+- The run ends after `--max-insns` (default 50 million, about 2–3 minutes) or after `--idle-blocks` blocks without a
+  peripheral access. `--set ADDR=VALUE` presets a register; `--reads` also prints reads in the `--trace` ranges.
+- `--efuse HEX` models the eFuse reader with 32 given bytes. The dongle's flash driver and KV store refuse to start
+  without a valid chip ID there (byte 1 = `0x83`), so pass the keyboard's bytes as a stand-in until the dongle's own are
+  known.
+- `--watch ADDR,...` logs calls to those functions (a0–a3, ra) and their return value, plus 16 bytes at the first
+  argument at return.
+- `--irq N:PERIOD[:ADDR=VALUE,...]` presets registers and sets interrupt N pending every PERIOD instructions, for example
+  `60:20000:a0200010=20,a0200190=1`, a SmartRF "done" without a valid packet.
+- `--time-scale K` advances `mtime` and `mcycle` by K per instruction, so RTOS timeouts and busy-wait delays expire
+  sooner.
+- `--read-seq ADDR:N:VALUE` makes a register read 0 N times, then VALUE, over and over, the same for every reading
+  instruction (used to give two implementations the same status register). `--no-answer START-END,...` never treats
+  reads there as polling (code that reads registers through one shared helper looks like a polling loop).
+- `--ram ADDR --image FILE` runs a raw RAM image of ours (the probe) instead of the dump's bank, entered as the loader's
+  stage 1 enters it, with boot mode 3; `--poke ADDR=VALUE@INSNS` writes a byte at an instruction count.
+- `--log` prints the console log ring of our images at the end (SRAM `0x20000000`, as `emu-firmware.py --log`).
+- A polled register only counts as polled while its reads follow each other within 2000 instructions. The CLINT is never
+  answered, and an answered register gets its old value back as soon as other code reads it.
+- Loads and stores executed by `thead_exec` are passed to the same hooks, so they are traced and modelled too.
+- Unknown peripheral pages (above `0x40000000`) are mapped as plain memory on first access and listed at the end.
+- The flash model also handles the vendor driver's receive-only quad reads (`0x6B`, TMOD 2, the address as one word),
+  the data-register window `0x60`–`0xEC` and chip select through SER/SSIENR. The vendor's quad page program (`0x32`) is
+  logged and dropped, not applied.
+- `--dump-tx` prints the DMA buffer, channel and address registers at every SmartRF transmit start
+  (`0xA0200008` = 2). The end of the output lists all registers, which helps to find where a run stalls.
+- `--srf-host [ADDR:GEN]` models a paired SmartRF host (the dongle) for a device image
+  ([docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14)):
+  - every transmission ends with a "done" interrupt after `--srf-delay` instructions (default 200), and the
+    host logs the packet;
+  - the next reception gets the host's answer: connect, disconnect and pair responses (the pair record uses the host
+    address and generator word `ADDR:GEN`, default the dongle's), or a 1-byte data packet with the received PID;
+    without an answer it ends as "done without a valid packet";
+  - the engine's timer is modelled: `0xA0200090` counts `--time-scale` ticks per instruction, and a compare value in
+    `0xA02000A8` raises status bit 14. Status bits are cleared by writing them to `0xA0200014`.
+  - `--srf-host-off START-END` makes the host deaf from `START` to `END` µs of engine time, as if the dongle were
+    unplugged. Add `--no-answer a0200000-a0210000`: otherwise the device's interrupt handler, which reads the status
+    register many times while it retries, gets that register "answered" as polled and the link layer derails.
+- `--srf-device` is the mirror image, for a host image (the probe's `radio host`, self-test value `0x48`): a modelled
+  keyboard sends its connect request every 1352 µs on channel 4 until an answer starts within `--srf-window` µs
+  (default 200), then one data packet per connection event (every 100 ms, BLE CSA #1 hops from index 10, increment 5,
+  the keyboard's map), retried until answered with its PID. Key reports (`12 0B` + a boot report; a press every
+  230 ms, released 45 ms later) are sent like fw 1.13 sends them: at once, between events, on the last event's
+  channel, retried until answered, unless the next event is less than 171 µs away; otherwise with the next event. A
+  reception of the image gets the first packet that falls into its timeout (`0xA0200074` bits 23:8) on its channel and
+  address. Times are engine timer µs, so use `--time-scale 1`; the summary line `srf device:` counts connects, events,
+  reports between events and at events, rejected and late answers, and `srf device key latency:` gives the time from a
+  report to its answer. `tools/build-firmware.sh probe` runs it and requires a connection with at least 8 events, at
+  least 4 answered reports and a maximum key latency under 10 ms.
+
+```sh
+# The keyboard's fw 1.13 in 2.4 GHz mode: kbd-113-bankA.bin = the keyboard's dump with 1.13 in bank A (no remap unit).
+#   ... kbd-113-bankA.bin --jedec 856014 --efuse $EF --set 0xA8000014=0x101 --poke 2000e52c=1@231120 --dump-tx \
+#       --time-scale 20 --irq 60:20000:a0200010=20,a0200190=1
+# The same, connected to the modelled dongle (connect request, response, then one connection event per interval):
+#   ... kbd-113-bankA.bin --jedec 856014 --efuse $EF --set 0xA8000014=0x101 --poke 2000e52c=1@231120 \
+#       --time-scale 20 --srf-host --trace a0200024-a0200028 --watch 0x30008e46 --max-insns 30000000
+# Link loss and reconnection: the host deaf from 115 s to 125 s of engine time (the link is up from about 106 s).
+#   ... the same with --srf-host-off 115000000-125000000 --no-answer a0200000-a0210000 --max-insns 8000000
+EF=128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613   # the keyboard's eFuse (console `efuse`)
+work/venv/bin/python tools/emu-vendor.py work/xloader/dongle-flash-1.bin --efuse $EF --max-insns 40000000 \
+  --time-scale 20 --trace a0200000-a0210000 --irq 60:20000:a0200010=20,a0200190=1
+```
+
+`thead_exec.py` executes what Unicorn's RV32 lacks, from its invalid-instruction hook:
+- XThead Ba/Bb/Bs/CondMov/Mac/MemIdx/MemPair, with the cache and sync instructions as no-ops;
+- `th.ipush`/`th.ipop` with the XTheadInt frame (mcause, mepc and 16 caller-saved registers);
+- the P-extension subset;
+- CSRs Unicorn rejects (T-Head's, the CLIC's `mtvt`), kept in a dictionary.
+
+`test_thead_exec.py` runs the instruction vectors of `ghidra-thead/test_lang.py` through it (the XThead cases encoded by
+GNU as) plus an `th.ipush`/`th.ipop` round trip.
+
+`compare-radio.py` compares the SmartRF PHY starts of our firmware and the vendor firmware, both in `emu-vendor.py`.
+Both runs get the same fixed read sequences for the status registers the calibrations wait on, and no radio register is
+answered as polled (`--no-answer`). It compares the writes to the radio blocks, the SmartRF engine, the radio clock,
+`0xB0700028` (the keyboard's power stage) and `0xB070002C` in each start window, from the radio clock on to the next
+engine idle, and fails at the first difference or a missing window.
+
+- `dongle` runs our RAM probe (its radio self-test) and the dongle's vendor firmware (its own first SmartRF start,
+  2 Mbit/s) and compares the one window. `build-firmware.sh probe` runs it when `work/xloader/dongle-flash-1.bin`
+  exists (about 12 s). It found two real porting mistakes, and a deliberately wrong constant (write 39) as well.
+- `keyboard` takes an existing `emu-vendor.py` trace of our keyboard firmware (made with the same trace ranges and
+  read sequences) and runs the keyboard's vendor firmware 1.13 (`work/emu-vendor/kbd-113-bankA.bin`, poked into
+  2.4 GHz mode). The vendor runs the start twice, at 2 Mbit/s at boot and at 4 Mbit/s when it enters 2.4 GHz mode
+  (about 1.42 M instructions); both traces must have exactly these two windows, compared window by window (about 5 s).
+
+```sh
+work/venv/bin/python tools/compare-radio.py dongle work/fwbuild/ctrl87-probe.bin work/fwbuild/ctrl87-probe.nm \
+  work/xloader/dongle-flash-1.bin
+work/venv/bin/python tools/compare-radio.py keyboard OURS_TRACE work/emu-vendor/kbd-113-bankA.bin
+```
+
+### M3's 2.4 GHz link in the emulator
+
+`build-firmware.sh m3` (with `work/xloader/flash-1.bin` and the venv) runs M3's SmartRF device role (`src/srf.rs`)
+against the modelled dongle in one `emu-vendor.py` run of 8 million instructions (about 15 s):
+
+- M3's `ABIN` image goes into bank A of a copy of the keyboard's flash dump (`work/fwbuild/emu-m3-flash-srf.bin`), so the
+  vendor's KV store with the pairing record is there, and boots as the bootloader starts it.
+- `--poke <SRF_SELFTEST>=1@1000000` (the address from `ctrl87-m3.nm`): M3 runs `radio on` from its polling loop and
+  replaces the matrix by test key reports (a press every 230 ms from 30 ms after the first event, each released 45 ms
+  later), so they fall between connection events.
+- `--srf-host --srf-host-off 3800000-6300000 --time-scale 1`: one instruction is 1 µs of engine time (connection
+  events every 100 000 instructions). The modelled dongle answers every transmission and checks neither the channel nor
+  the timing, so this checks the protocol logic, not RF timing. It is deaf from 3.8 s to 6.3 s.
+- Register models: the keyboard's DWC2 configuration and eFuse; GPIO inputs high (without them every key reads pressed
+  and M3 enters the ROM loader, Esc held); `--read-seq b2000014:1:0`, so GINTSTS reads 0 (the plain-memory model cannot
+  clear its write-1-to-clear bits, so USB events would repeat for ever and starve the polling loop); `--no-answer`
+  over the GPIO, radio and SmartRF registers; the calibrations' read sequences of `compare-radio.py`.
+- `--log` prints M3's log ring: `radio: connected`, `radio: link lost …` and every fourth test press
+  `srf selftest: …`, each with M3's counters. The build requires: connected; before the loss at least 8 events and
+  4 test reports answered between events (the counters in the link-lost line); the link lost and connected again
+  (`connects 2`); events answered after that. Output: `work/fwbuild/emu-m3-srf.txt`.
+- The same trace up to the first transmission is `work/fwbuild/emu-m3-radio.txt`: M3's two SmartRF starts. With
+  `work/emu-vendor/kbd-113-bankA.bin` present, `compare-radio.py keyboard` compares them with the vendor's.
 
 ## Console of our own firmware (Linux)
 
@@ -186,7 +337,11 @@ tools/c87-console.py                                   # interactive
 tools/c87-console.py info efuse scan                   # run commands, print the answers
 tools/c87-console.py --dump work/rom/rom.bin rom       # mask-ROM dump as a binary file (stops at the first fault)
 tools/c87-console.py "log on" --log 30                 # key event log (off by default) for 30 s
+tools/c87-console.py --serial probe info               # the RAM probe on the dongle, while the keyboard is 1209:0001 too
 ```
+
+With several `1209:0001` consoles present (our keyboard firmware and the RAM probe), it refuses to guess; pick one with
+`--serial` (the probe's is `probe`) or `--port`.
 
 `reboot` and `loader` change the keyboard's state (as did `hs` in the M2 diag build), and so does `keymap reset` in the
 RMK build (it erases the storage; M4 0.2/0.3 also had `keymap save`); send them only with approval ([docs/safety.md](../docs/safety.md)).
@@ -240,7 +395,16 @@ tools/xloader.py dump 0 0x100000 work/xloader/flash.bin
 tools/xloader.py write 0xD0000 data.bin           # WRITES: erase + program, then read back and compare
 tools/xloader.py restore work/xloader/flash-1.bin # WRITES: only the 4 KiB sectors that differ, then verify
 tools/xloader.py restore work/xloader/flash-1.bin --range 0xD0000:0xD1000
+tools/xloader.py dump 0 0x40000 work/xloader/dongle-flash-1.bin    # dongle (256 KiB, dumped 2026-11-14)
+tools/xloader.py run work/fwbuild/ctrl87-probe.bin                # our RAM probe in place of stage 2; no flash access
 ```
+
+`run` uploads stage 1 unchanged, then sends a raw RAM image of ours through `DOWNLOAD_STAGE2` to `0x20002980`; stage 1
+always jumps to `0x10002980` afterwards ([docs/xloader-protocol.md](../docs/xloader-protocol.md#stage-1)). It refuses an
+`ABIN` flash image and any image that reaches past `0x20011DB0` (the end of NationalChip's own stage 2; the ROM keeps data
+higher up while stage 1 receives). It then waits up to 10 s for `1209:0001` with serial `probe` to enumerate. No stage-2
+command is sent and the flash is never accessed, so a power loss restores the device's own firmware. **Tested on the
+dongle 2026-11-14 10:43:** the probe enumerated within a second; a replug brought back `36b0:2002`.
 
 `--reboot` (with `write` or `restore`) sends stage 2's `reboot` at the end, so the chip resets without an `RST` tap. Together
 with our firmware's `loader` command this is a flash cycle without `JP1` ([docs/safety.md](../docs/safety.md)):
@@ -258,14 +422,32 @@ lite"; this does not need the console.
 is exactly fw 1.13's, asks for confirmation unless `--yes` is given, sends the 64-byte report `F0 00 …` and waits up to 5 s for
 `a700:0002`. It needs root because the hidraw nodes are root-only. Tested 2026-11-13.
 
+With `--dongle` it targets the 2.4 GHz dongle (`36b0:2002`) instead. It requires its interface 1 descriptor (vendor page `0xFF60`
+with 32-byte reports, as read from sysfs on 2026-11-14), sends the 32-byte report `F0 00 …` (written as `00 F0 00×31`), prints
+the first input report within 0.5 s, and waits for `a700:0002` the same way. In the dongle image 1.05 this is handler
+`0x1300E8B4`, the same reset into boot mode 3 as the keyboard's. **Tested 2026-11-14 on the installed firmware
+(`bcdDevice 0x0102`):** the reply is a full 32-byte input report starting `80` (the rest is stale buffer content), and
+`a700:0002` appears within a second. Both targets refuse unless exactly one hidraw node matches, and refuse if `a700:0002` is
+already present. The bus-powered dongle leaves boot mode 3 when it is unplugged and replugged (tested 2026-11-14), so no
+`download` is needed to get out. The ROM answers one session per entry: replug and send `0xF0` again before each
+`xloader.py` run.
+
 `write` and `restore` erase whole 4 KiB sectors, so they accept only 4 KiB-aligned ranges. They refuse the boot area
 `0x0`–`0x2000` (`BINH`, `BENV`) unless `--allow-boot-area` is given, and they ask for confirmation unless `--yes` is given.
-`restore` lists the differing ranges before it writes. `python3 tools/test_xloader.py` runs the offline tests against a
-simulated stage 2.
+`restore` lists the differing ranges before it writes. Both assume the keyboard's 1 MiB flash unless `--flash-size` says
+otherwise. `restore` refuses an image whose size is not the flash size. For the dongle, pass `--flash-size 0x40000` (256 KiB,
+confirmed by the dump). Stage 2 also refuses a `download` past the size in its own part table.
+`dump` takes any length up to 16 MiB. Reading past the end is harmless but returns stale data: stage 2 ignores the failed
+read and resends the last good 8 KiB block. If the loader
+was entered through boot mode 3 (not `BOOT`), the mode stays set after `probe` or `dump` alone. Then a reset returns to the
+loader, including `--reboot` after a `restore` that found nothing to write. The closing log line says which case applies:
+after a successful `download` in the session, stage 2 has cleared the boot mode, and the next reset or replug boots the
+firmware.
+`python3 tools/test_xloader.py` runs the offline tests against a simulated stage 2.
 
 `fetch-sagitta-boot.py` pins both the zip and the extracted loader by SHA-256. Every step is logged to
 `work/xloader/<time>-<mode>.txt`. When done, or if a step fails, release `BOOT` and tap `RST` to return to the keyboard
-firmware. For access without sudo, install the udev rule once:
+firmware (dongle: unplug and replug it). For access without sudo, install the udev rule once:
 
 ```sh
 sudo cp tools/udev/70-ctrl87-xloader.rules /etc/udev/rules.d/

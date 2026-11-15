@@ -78,6 +78,34 @@ class FakeStage2:
                     self._fail(b"check crc failed")
 
 
+class FakeStage1:
+    """Stage 1's DOWNLOAD_STAGE2 handler (0x10000798): load address, length, byte sum and chunk size, then GOON and
+    one chunk at a time into SRAM, then SUCC if the byte sum matches."""
+
+    def __init__(self):
+        self.sram = {}
+        self.rx = bytearray()
+        self.out = bytearray()
+        self.gen = self._run()
+        self.need = next(self.gen)
+
+    feed = FakeStage2.feed
+
+    def _run(self):
+        name = (yield (yield 1)[0]).decode()
+        assert name == "DOWNLOAD_STAGE2", name
+        self.out += b"ACK"
+        load, length, byte_sum, chunk = struct.unpack("<IIII", (yield 16))
+        data = bytearray()
+        while len(data) < length:
+            self.out += b"GOON"
+            data += yield min(chunk, length - len(data))
+        self.sram[load] = bytes(data)
+        self.out += b"SUCC" if sum(data) & 0xFFFFFFFF == byte_sum else b"FAIL\x04csum"
+        while True:
+            yield 1
+
+
 class FakeUsb(xloader.Usb):
     def __init__(self, dev):
         self.dev = dev
@@ -116,6 +144,8 @@ class XloaderTest(unittest.TestCase):
         pattern = bytes(range(256)) * 16
         xloader.write_session(u, self.log, 0xD0000, pattern, lambda: True)
         self.assertEqual(bytes(dev.flash), image_with(self.base, [(0xD0000, pattern)]))
+        self.assertIn("cleared boot mode 3", xloader.leave_hint(u))
+        self.assertIn("No download", xloader.leave_hint(FakeUsb(dev)))
 
     def test_restore_rewrites_only_differing_sectors(self):
         current = image_with(self.base, [(0xD0010, b"\x00" * 4), (0xD1FF0, b"\x00" * 32), (0xEF000, b"\x12" * 3)])
@@ -143,6 +173,39 @@ class XloaderTest(unittest.TestCase):
         with self.assertRaisesRegex(xloader.ProtocolError, "unlock write protect error"):
             xloader.write_session(u, self.log, 0xD0000, b"\0" * 0x1000, lambda: True)
         self.assertEqual(bytes(dev.flash), self.base)
+
+    def test_small_flash_bounds_writes(self):
+        small = 0x40000
+        xloader.check_write_range(0x3F000, 0x1000, flash_size=small)
+        with self.assertRaises(ValueError):
+            xloader.check_write_range(0x40000, 0x1000, flash_size=small)
+        with self.assertRaises(ValueError):  # the keyboard default still allows 1 MiB, no more
+            xloader.check_write_range(0x100000, 0x1000)
+        xloader.check_write_range(0xFF000, 0x1000)
+
+    def test_restore_small_flash_and_size_mismatch(self):
+        small = 0x40000
+        base = self.base[:small]
+        dev, u = self.session(image_with(base, [(0x3E010, b"\x00" * 4)]))
+        runs = xloader.restore_session(u, self.log, base, 0, small, lambda: True, flash_size=small)
+        self.assertEqual(runs, [(0x3E000, 0x1000)])
+        self.assertEqual(bytes(dev.flash), base)
+        dev, u = self.session(base)
+        with self.assertRaises(ValueError):  # a 256 KiB image against the default 1 MiB flash
+            xloader.restore_session(u, self.log, base, 0, small, lambda: True)
+        self.assertEqual(dev.commands, [])
+
+    def test_ram_image_goes_to_the_stage1_jump_target(self):
+        dev = FakeStage1()
+        image = os.urandom(0x12345)  # more than one 64 KiB chunk
+        xloader.download_stage2(FakeUsb(dev), self.log, xloader.RAM_LOAD, image)
+        self.assertEqual(dev.sram, {0x20002980: image})
+
+    def test_ram_image_limits(self):
+        xloader.check_ram_image(b"\x0b\x00\x00\x01" * ((0x20011DB0 - 0x20002980) // 4))
+        for bad in (b"", b"\0" * (0x20011DB0 - 0x20002980 + 4), b"ABIN" + bytes(0x100)):
+            with self.assertRaises(ValueError):
+                xloader.check_ram_image(bad)
 
 
 if __name__ == "__main__":

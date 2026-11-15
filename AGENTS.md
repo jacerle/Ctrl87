@@ -27,14 +27,44 @@ The keyboard is the user's daily driver, and recovery paths are not yet proven.
 - **Do not commit vendor binaries, the vendor web-driver JavaScript, or large excerpts of
   decompiled vendor code.** Commit our own findings in our own words, addresses, register
   offsets, and protocol descriptions, plus our own scripts.
-- Vendor files are downloaded into `work/` (git-ignored) by `tools/fetch-vendor-firmware.ps1`,
-  which also checks the SHA-256 sums.
+- Vendor files are downloaded into `work/` (git-ignored) by `tools/fetch-vendor-firmware.sh` (Linux) or
+  `tools/fetch-vendor-firmware.ps1` (Windows), which also check the SHA-256 sums.
 
 ## Repo layout
 
 - `docs/` – everything we have learned. Start with [docs/README.md](docs/README.md).
 - `tools/` – our scripts (fetch vendor files, Ghidra headless scripts). See [tools/README.md](tools/README.md).
 - `work/` – git-ignored scratch: vendor firmware, Ghidra project, script output.
+
+## Local vendor files and dumps (git-ignored)
+
+Vendor code or device dumps: never commit. SHA-256 prefixes as in the docs; details in [docs/handover.md](docs/handover.md),
+[docs/safety.md](docs/safety.md), [tools/README.md](tools/README.md).
+
+| Path | What | Origin | Used for |
+|---|---|---|---|
+| `work/fw/c87_keyboard_0113.bin` (+ `c87_app_0113_payload_at_0x10002000.bin`) | Keyboard fw 1.13 update file (`edc81143…`) and its payload | `tools/fetch-vendor-firmware.sh`/`.ps1` (SHA-256 checked) | `work/ghidra`, `abin.py`, `c87-keymap.py` |
+| `work/fw/c87_dongle_0105.bin` (+ `c87_dongle_0105_payload_at_0x10004000.bin`) | Dongle fw 1.05 update file (`9284b623…`) and its payload | same fetch scripts | `work/ghidra-dongle` |
+| `work/fw/c87_dongle_installed_0102.bin` | Dongle's installed fw `0x0102` (73,036 bytes, `70a2897c…`) | Bank A image at `0x2000` of `dongle-flash-1.bin` (not fetched) | `work/ghidra-dongle-0102` |
+| `work/xloader/flash-1.bin`, `flash-2.bin` | Keyboard full 1 MiB dumps, 2026-11-13 18:48/18:50, original state, identical (`a569e3d7…`) | `xloader.py dump` | **The way back**: `xloader.py restore work/xloader/flash-1.bin` |
+| `work/xloader/flash-rmk04.bin` | Keyboard flash 2026-11-14 13:12: RMK 0.4 + Vial settings in bank A, 1.13 in bank B (`4940c020…`) | `xloader.py dump` | Way back to RMK 0.4 (handover.md) |
+| `work/xloader/flash-3-after-h4.bin` | Keyboard dump after write test H4 (`6cff51c0…`) | `xloader.py dump` | History only |
+| `work/xloader/dongle-flash-1.bin` | Dongle full 256 KiB flash (`8d46244e…`); `dongle-flash-2-512k.bin` (`b5bf29a8…`, first 256 KiB equal) and `dongle-flash-3-prewrite.bin` (= 1) | `xloader.py dump` | Dongle way back; `emu-vendor.py` |
+| `work/xloader/ff-4k.bin` | 4 KiB of `0xFF` | Python one-liner (safety.md) | `write 0x2000`: erases bank A's first sector, so bank B (1.13) boots |
+| `work/xloader/c87-0113-dev-bankA.bin` | 1.13 as `C87-dev`, `bin_boot_ver` 2 | `abin.py build` | Bank A write test (2026-11-13) |
+| `work/xloader/test-4k.bin`, `dongle-test-4k.bin`, `binh.bin` | Write-test patterns; first 4 KiB of `flash-1.bin` (`BINH`) | handover.md, safety.md, tools/README.md | Write tests H3 / dongle; disassembly |
+| `work/xloader/*.txt` | Per-run logs `<date>-<time>-<command>.txt` | `xloader.py` | What was sent to the device, when |
+| `work/rom/rom-0-10000.bin`, `dongle-rom-0-10000.bin` | Mask ROM 64 KiB, keyboard / dongle, identical (`c2b759bb…`) | Our firmware's console / RAM probe | `emu-vendor.py --rom` default |
+| `work/emu-vendor/kbd-113-bankA.bin` | Keyboard 1 MiB dump with 1.13 in bank A | Keyboard dump | `emu-vendor.py`, `compare-radio.py keyboard`, `build-firmware.sh` |
+| `work/nationalchip/` | bootx v1.13.9 (`bootx`, `v1139/`), NCDownloader 1.5.4 (`x/`), `sagitta_boot.bin` (`f3ba1845…`) | NationalChip downloads; `tools/fetch-sagitta-boot.py` | `xloader.py` RAM loader (default) |
+| `work/webdriver/` | The vendor web-driver JavaScript | Vendor web driver site | Protocol analysis |
+| `work/ghidra` / `work/ghidra-v1-payload` | `c87`: `c87_keyboard_0113.bin` at `0x13002000` / old import of the payload (addresses `0x40` off) | `tools/run-ghidra.sh --import` | Keyboard decompilation |
+| `work/ghidra-dongle` / `work/ghidra-dongle-0102` | `dongle`: 1.05 / installed `0x0102` | `work/ghidra_scratch/dongle-ghidra.sh` / `dongle0102-ghidra.sh` | Dongle decompilation |
+| `work/ghidra-bootx` | `bootx` (bootx.exe) and `sagitta_s2` (Sagitta stage 2) | Scratch scripts in `work/ghidra_scratch/` | Loader protocol |
+| `work/fwbuild/`, `work/console/`, `work/probe-dongle-*.txt` | Our build outputs + emulator logs `emu-*.txt`; console logs; on-air probe logs (0.3–0.7) | `build-firmware.sh`; `c87-console.py`; probe runs | Checks, history |
+
+Backups outside the repo, `~/Documents/ctrl87-backup/` (with `SHA256SUMS`): `ctrl87-flash-20261113.bin` (= `flash-1.bin`),
+`flash-rmk04.bin`, `dongle-flash-1.bin`, `dongle-flash-2-512k.bin`.
 
 ## Documentation rules
 

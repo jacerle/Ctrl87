@@ -27,8 +27,11 @@ Read without opening the device (`/sys/bus/usb/devices/<port>/descriptors` and e
 the keyboard running our firmware, so the radio link was idle.
 
 - VID `0x36B0`, PID `0x2002`, `bcdDevice` `0x0102`, manufacturer `RDMCTMZT`, product `wireless 2.4G Dongle`, serial
-  `199712170414` (the same serial string as the keyboard's vendor firmware). Device firmware 1.05 is the latest on the vendor
-  server, so `bcdDevice` is probably not the firmware version here (unlike the keyboard).
+  `199712170414` (the same serial string as the keyboard's vendor firmware). The image 1.05 has a static device descriptor
+  with `bcdDevice` `0x0105` (file offset `0x7F68`) and the product string `Ctrl 87 2.4G` (confirmed). So `bcdDevice` *is*
+  the firmware version, as on the keyboard, and this dongle runs an older firmware than 1.05 (confirmed by the flash dump:
+  the installed image's descriptor has `bcdDevice` `0x0102`, see
+  [Dongle flash and installed firmware](#dongle-flash-and-installed-firmware-dump-2026-11-14)).
 - **High speed** (480 Mbit/s), `bDeviceClass` `0xEF/0x02/0x01` (IAD class codes, although there is no IAD), bus powered,
   remote wake-up, 100 mA, one configuration.
 - Three HID interfaces, each with one interrupt IN and one interrupt OUT endpoint, all at `bInterval` 1 (125 µs, 8 kHz):
@@ -39,25 +42,189 @@ the keyboard running our firmware, so the radio link was idle.
   | 1 | HID (`03/00/00`) | IN `0x82`, OUT `0x08`, 32 bytes | 34 bytes | Usage page `0xFF60`, usage `0x61`; 32-byte input (usage `0x62`) and output (usage `0x63`). These are the usage page and usages of QMK's raw HID (used by VIA). |
   | 2 | HID boot mouse (`03/01/02`) | IN `0x83`, OUT `0x09`, 64 bytes | 211 bytes | Report IDs: `2` mouse (8 buttons, X/Y, wheel, AC Pan, 8 bits each); `3` system control (16-bit usage); `4` consumer control (16-bit usage up to `0x2A0`); `6` NKRO keyboard (modifiers + a 240-bit bitmap for usages `0x00`–`0xEF`, LED output); `0x3F` vendor page `0xFF00` usage 1, 63-byte input and output. |
 
-- The endpoint numbers follow the same one-way pattern as the keyboard's DWC2 core (IN 1–3, OUT 7–9), which suggests the same
-  USB IP, and so probably a Sagitta-family chip in the dongle as well (hypothesis; its firmware image also loads at
-  `0x10004000`, see [firmware-image.md](firmware-image.md)).
+- The endpoint numbers follow the same one-way pattern as the keyboard's DWC2 core (IN 1–3, OUT 7–9), which suggested the same
+  USB IP. Confirmed since: the dongle's mask ROM answers `ID` with `Sagitta`
+  ([Dongle flash and installed firmware](#dongle-flash-and-installed-firmware-dump-2026-11-14)).
 - Linux binds `usbhid` to all three interfaces. The hidraw nodes are root-only on this host (no udev rule).
-- The keyboard's vendor interface 1 (the OTA channel below) uses 64-byte reports, so the dongle's 32-byte `0xFF60` interface
-  is a different channel. The vendor web driver selects devices by a collection with usage page `0xFF00` usage 1 for its own
-  protocol (here: report `0x3F` on interface 2), and has a separate "QMK" code path for collections with `0xFF60`/`0x61`. So
-  report `0x3F` is probably the web driver's channel to the dongle, and interface 1 a VIA-style raw HID port (hypothesis;
-  nothing was sent).
-- Both vendor report descriptors occur in the dongle image 1.05 (the `0xFF60` one at file offset `0x11AC0`, the `0x3F` one
-  at `0x11A76`), consistent with the dongle running 1.05.
+- **The web driver's channel to the dongle is interface 1** (`0xFF60`/`0x61`), with report ID `0` and 32-byte reports
+  (confirmed, driver: its device list keeps `0xFF60`/`0x61` collections, and dongle PIDs use 33-byte writes including the
+  report ID). The driver uses the `0xFF00`/1 filter only for the keyboard-iap boot device `0x36B0:0x33FF`. Dongle 1.05
+  ignores OUT data on interface 2: it re-arms the endpoint and drops the data, and SET_REPORT is only acknowledged
+  (confirmed, static). An earlier note here guessed report `0x3F` on interface 2; that was wrong.
+- All three report descriptors are byte-identical to the ones in the image 1.05 (file offsets `0x11940`, `0x11AC0`,
+  `0x119C0`); the device descriptor and product string are not (see above).
+
+### Dongle firmware (static analysis of image 1.05, 2026-11-14)
+
+Ghidra project `work/ghidra-dongle`. All addresses are for 1.05. The installed firmware (`0x0102`) is compared with 1.05
+[below](#installed-firmware-0x0102-compared-with-105-static-2026-11-14).
+
+**Image layout (confirmed):**
+- The whole file sits in flash bank A, at flash offset `0x2000` (XIP `0x13002000`), as on the keyboard.
+- The first `0x8B80` bytes are copied to SRAM at `0x10004000`, with the aliases `0x20004000` (data) and `0x30004000` (code).
+- `gp` = `0x2000CB80`; the initial `sp` = `0x20027F00`, the same SRAM top as the keyboard.
+
+**Flash layout implied by the code:**
+
+| Flash offset | Content | Status |
+|---|---|---|
+| `0x00000`–`0x02000` | Boot area (`BINH`/`BENV` as on the keyboard); the app never reads it | Confirmed by the dump |
+| `0x02000`–`0x20000` | Bank A, `0x1E000` bytes | Confirmed (backup-bank logic, the remap code at `0x300046A8`) |
+| `0x20000`–`0x3E000` | Bank B, `0x1E000` bytes | Confirmed |
+| `0x3E000`–`0x40000` | Key-value store, 8 KiB (pairing, probably) | Confirmed (the KV functions refuse other addresses) |
+
+- **Flash size:** the app assumes 256 KiB (it clamps lengths to `0x40000`). The flash driver's part table is the SDK's
+  generic one (27 parts in 1.05 and `0x0102`), so the part is not derivable from the image. For what the dump and stage 2
+  reveal about the part, see [below](#dongle-flash-and-installed-firmware-dump-2026-11-14).
+- The installed firmware runs from bank A (dump).
+- The vendor OTA into the other bank is described in [update-protocol.md](update-protocol.md#dongle-iap-the-24-ghz-dongle-0x36b00x2002).
+
+**Interface-1 OUT dispatch** (`0x1300E8B4`, confirmed), by the first byte of the 32-byte report:
+
+| First byte(s) | Action |
+|---|---|
+| `F0` | **Reboot into the ROM USB loader** (handler `0x1300E8B4`, reset sequence at `0x1300E934`), see below |
+| `FF`, `F1` | Posted to the OTA queue. Only `FF 64` (START) and `FF 68` (DATA) are handled; `F1` is ignored. |
+| `AA D0` | Reply: dongle and link info (the link state, mapped; `4` = connected) |
+| `AA D1` | Reply: 24 bytes from a RAM structure (the driver reads the dongle version from it) |
+| `CC`, `DD` | Reply `CC CC` + 30 bytes of constant data (probably pairing info; hypothesis) |
+| Other `AA xx` | Forwarded **to the keyboard over 2.4 GHz** unconditionally (`0x13010060`–`0x13010126`) |
+| Anything else | Forwarded only when the mapped link state is 0 (raw state 3, "failed"); otherwise echoed (`01…` → `01 01 00 0C`). What the states mean is a hypothesis. (Corrected 2026-11-14: an earlier note said "forwarded while the link is up".) |
+
+The `F0` handler does the following:
+1. Sends an input report starting `0x80` (the code sets one byte; on the wire it is a full 32-byte report whose other bytes
+   are stale buffer content, observed 2026-11-14).
+2. Waits about 10 ms and disables interrupts.
+3. Runs the shutdown hooks and cleans the D-cache.
+4. **Writes 3 to `0xB0700008` and sets CSR `0x7E1` bits 1:0 to `10`**, then spins.
+
+This is the same sequence as the keyboard's `0xF0` handler (`0x130273F8`, see [Reset and boot mode](#reset-and-boot-mode-fw-113-2026-11-13-night)).
+It is the dongle's only store to `0xB0700008`. **Tested on the installed firmware (`0x0102`) on 2026-11-14:** it has the
+handler too, and the ROM enumerates as `a700:0002` ([below](#dongle-flash-and-installed-firmware-dump-2026-11-14)).
+
+The other interfaces:
+- Interface 0: the OUT LED byte is sent to the keyboard over RF.
+- Interface 2: OUT data is dropped.
+- Messages from the keyboard over RF trigger no reset.
+- `F0`, `FF` and `F1` are consumed by the dongle and never reach the keyboard.
+
+**Chip identity:**
+- Strings in 1.05 (confirmed): `GX831x KBD-MS-USB-Dongle`, `platform/soc/gx831x/…`, `/SmartRF/GX83xx`, `apps/RDM8312G4_C87`.
+- The image has no "Sagitta" string, no eFuse access and no chip-ID check (confirmed).
+- **The dongle's mask ROM answers `ID` with `Sagitta` and `INFO` with `01 00 FF FF`, as the keyboard's does** (confirmed
+  2026-11-14), so it is the keyboard's chip family. The static evidence pointed the same way:
+  - "8312" appears in both project names;
+  - the same single mask-ROM call (CRC-32 at `0x4AC0`);
+  - the same SRAM top;
+  - the same peripheral map (DWC2, SPI flash, remap unit, PMU, pinmux, CLIC);
+  - the same `ABIN`/`BINH` boot contract;
+  - the same boot-mode register and reset sequence;
+  - the same endpoint numbering.
+- **Sagitta = GX831x** (confirmed by strings): the remnant of NationalChip's factory test firmware in the dongle's flash prints
+  `@@@Sagitta:` messages and lists the parts `GX8310B3`, `GX8312A3`/`B3`/`G`, `GX8313A3`/`B3`/`BA`, `GX8315A2`/`B2`/`G`.
+  That the keyboard's `RDM8312B4` is a GX8312B and the dongle's `RDM8312G4` a GX8312G is a hypothesis (from the names only).
+
+### Dongle flash and installed firmware (dump, 2026-11-14)
+
+Read through the ROM loader with the user's approval (procedure and logs in [analysis-log.md](analysis-log.md)). Two dumps:
+`0 0x40000` (SHA-256 `8d46244e…b6cf`) and `0 0x80000` (`b5bf29a8…9a8c`, its first 256 KiB identical to the first dump).
+
+- **Flash size: 256 KiB.** Above `0x40000`, every 8 KiB block of the second dump equals the KV block `0x3E000`–`0x40000`.
+  Stage 2 causes this: it refuses reads past the size in its part table and resends the last good block
+  ([xloader-protocol.md](xloader-protocol.md#flash-dump-stage-2)). So the table size is exactly `0x40000`.
+- **Flash part: Puya P25Q21U (`85 40 12`) or Giantec GT25Q20D (`C4 40 12`)** (confirmed 2026-11-14, by elimination):
+  - stage 2's probe fails on IDs missing from its table, and the dump worked, so the part is in the table;
+  - these two are the only 256 KiB rows.
+
+  Which one is a hypothesis. A 4 KiB `download` took 42 ms, as on the keyboard's Puya P25Q80L (44 ms), so Puya is
+  likely.
+- **`BINH` is byte-identical to the keyboard's.** At every boot it sets the flash's QE bit if it is clear (`01` for
+  `85 40 12`, `31` for `C4 40 12`), as the app does at start-up. Neither writes protect bits.
+- **Content** (`tools/abin.py select`, and a scan for erased 4 KiB sectors):
+
+  | Flash offset | Content |
+  |---|---|
+  | `0x00000`–`0x01000` | `BINH` (bootloader) |
+  | `0x01000`–`0x02000` | `BENV`, CRC valid; bank A `0x2000`, bank B `0x20000` |
+  | `0x02000`–`0x13D4C` | Bank A: the installed firmware, valid `ABIN` (boots) |
+  | `0x13D4C`–`0x14000` | Erased |
+  | `0x14000`–`0x26288` | Remnant of NationalChip's factory test firmware (overlaps bank B, whose header is not `ABIN`, so bank B is invalid) |
+  | `0x27000`–`0x3E000` | Erased |
+  | `0x3E000`–`0x40000` | KV store: records `boot_times` and four `/srf/pair_info` |
+
+- **Installed firmware (bank A header):** build time `0x6A31015E` (2026-06-16 07:55:10 UTC), payload `0x11D0C` bytes,
+  `bin_boot_ver` `0x0A31015E` (not the `1` the OTA writes, so probably never updated by OTA; hypothesis), copy length
+  `0x86C0` (1.05: `0x8B80`), field `0x34` = `0x00100005` (as in 1.05). Strings: `apps/RDM8312G4/…` (1.05:
+  `apps/RDM8312G4_C87`), `Dongle Ver: 1.0.0`, built `Jun 16 2026`, product `wireless 2.4G Dongle`; its device descriptor
+  (flash `0x9AC8`) has `bcdDevice` `0x0102`.
+- **Factory test remnant:** strings such as `bbt_boot_tool`, `GOLDEN_RF_SUPERLINK_TX`, `GOLDEN_USBOTG_TEST`, `PMU_*_TEST`,
+  `FLASH_TEST`, the chip list above and `@@@Sagitta:` messages. That the factory tool erased only the sectors the app
+  needed, leaving the rest, is a hypothesis.
+- **The pairing lives in the KV store** (confirmed: `/srf/pair_info` records at `0x3E000`+), the area the vendor OTA erases.
+- **Written and restored once** (sector `0x30000`, 2026-11-14 09:51 and 10:09). The dongle booted after each step, and the
+  full flash equals the backup again ([safety.md](safety.md#24-ghz-dongle-read-path-and-sector-write-and-restore-verified-2026-11-14)).
+
+### Dongle state at the ROM loader's hand-over (RAM probe, 2026-11-14)
+
+Read by our RAM probe, which the loader's stage 1 ran from SRAM (no flash write; log in
+[analysis-log.md](analysis-log.md)). Confirmed:
+
+- **Its mask ROM is byte-identical to the keyboard's** (64 KiB from address 0, SHA-256 `c2b759bb…625f`).
+- **USB core:** GSNPSID `0x4F54430A` and GHWCFG1–4 `0x02AA9554 0x228F7152 0x09C806E8 0xDA10BA20`, identical to the
+  keyboard's. The same one-way endpoints and FIFO size.
+- The ROM leaves:
+  - sysclk 24 MHz;
+  - DCFG `0x08120190` (high speed), GUSBCFG `0x50002C08`, GAHBCFG `0x1`, GCCFG `0`;
+  - the USB clock register `0xA0000000`;
+  - pinmux of pins 22 and 23 at `0`;
+  - `0xB220000C` = `0x88`, `0xB2100004` = `0x103`, `0xB0700010` = `0x000BA110`;
+  - `0xB0700004` = 3 and the boot mode 3.
+- Our USB start-up (pinmux function 1 on pins 22/23, `0x47` into `0xB220000C`) enumerates at full speed at the ROM's
+  24 MHz.
+
+Why the ROM's USB works with pinmux 0 and PHY `0x88` is a hypothesis: either the USB pads bypass the pinmux, or
+function 0 is USB too.
+
+### Installed firmware 0x0102 compared with 1.05 (static, 2026-11-14)
+
+Function-level diff of bank A (`0x0102`, Ghidra project `work/ghidra-dongle-0102`) against 1.05. 467 of 585 functions
+match exactly in shape, and 68 more by similarity.
+
+- **The same in both (confirmed):**
+  - the image layout (copy length `0x86C0`, `gp` `0x2000C6C0`);
+  - the flash layout (banks `0x2000`/`0x20000`, `0x1E000` each; KV store `0x3E000`–`0x40000`);
+  - the OTA receiver and DFU task, including erasing the KV store after an update;
+  - the flash part table (27 parts) and the start-up QE routine, the only status-register write in the app;
+  - the report descriptors;
+  - the store of 3 to `0xB0700008` and the CSR `0x7E1` write in the `F0` handler (`0x1300E4E8` in `0x0102`).
+- **`F0` in `0x0102` adds PMU writes** (confirmed) before the reset: `0xB071002C` = 0, and `0x1300B88A` writes 0, then
+  `0xFFFFFFFF`, to `0xB0710010`, `+0x1C`, `+0x20` and `+0x80`. Probably this clears AON wake/status registers (hypothesis).
+  The OTA's reset path has the same additions.
+- **The `F0` acknowledgement's tail is explained** (confirmed):
+  - Vendor IN reports always go out as 32 bytes from a static TX buffer (`0x2000D680`).
+  - `F0` overwrites only byte 0 with `0x80`, so the rest is whatever the previous report left there.
+  - The previous report was the dongle's unsolicited periodic `AA D0` status report. The main loop sends it about every
+    10 s while the link state differs from the last one sent.
+  - In that report, bytes 9–12 `b0 36 20 02` are the default VID/PID, and `ef be ad de` is RT-Thread's stack fill
+    (`0xDEADBEEF`) left in the uninitialised part of the message (hypothesis for the exact path).
+- **`0x0102` answers only `AA D0` locally** (confirmed). It has no `AA D1`, `CC` or `DD` replies and no local echo:
+  everything else goes to the RF forward path, or is dropped without a link.
+  - Its `AA D0` reply carries the **raw** link state: 0 means connected, failed or never started. 1.05 maps it (connected
+    → `4`).
+  - So the web driver probably never sees `0x0102` as linked, and it gets no version from `D1` (hypothesis).
+- **SmartRF:** the same files and PHY defaults. 1.05 adds a `txen_sync_offset_us` computed in the PHY init and used by the
+  link-layer host to shift a timer; `0x0102` lacks it. This is probably the 1.05 note "improve receiver connection / driver
+  lag" (hypothesis). 1.05 also logs the CPU and XIP clocks at start.
 
 ## SoC
 
 - **Main SoC: `RDM8312B4` (confirmed by package marking, 2026-11-01).** QFN/LQFP with about 48 pins, reference
   `U2`, vendor logo "R" in a circle (the RDM solution house, rdmctmzt.com). Second line `N26MAY26`
   (lot/date code). This matches the firmware project path `apps/RDM8312B4_C87/...`.
-  - The part is branded by the vendor. The die underneath is **unknown**. The firmware strings `Apus NimBLE`,
-    `gx_nor_sync()` and `gxbb_transport_pool` point to a NationalChip (国芯) BLE SoC (hypothesis).
+  - The part is branded by the vendor. The die is NationalChip **Sagitta** (confirmed 2026-11-13: the boot ROM's `ID`
+    command), which NationalChip's own test firmware calls the **GX831x** family (confirmed 2026-11-14, strings in the
+    dongle's flash; see [Chip identity](#dongle-firmware-static-analysis-of-image-105-2026-11-14)). The exact part (GX8312B?)
+    is a hypothesis.
   - No public datasheet or SDK has been found for `RDM8312B4`.
 - **CPU core: T-Head XuanTie RV32, most likely E906/E907 (hypothesis, strong).** Evidence:
   - The reset code executes `0x0100000B`, the T-Head `th.icache.iall` encoding.
@@ -454,7 +621,8 @@ the soft reset re-enumerates within 1 s, and boot mode 3 starts the ROM USB load
 - **Vendor OTA channel:** the HID OUT handler `0x13010F92` (EP 8 OUT, interface 1, 64-byte reports, no report ID) passes each
   report to `0x1302739A`: first byte `0xF0` = the reset above; `0xFF`/`0xF1` = OTA messages for the OTA task; anything else is
   copied to a buffer for the settings code. The web driver has a command 240 = `0xF0` named `OTA_UPGRADE_PRE_CMD` ("upgrade
-  preparation command"), sent only in its screen-OTA flow; how its `sendHidCommand` frames it was not checked.
+  preparation command"). It is sent only in its screen-OTA flow, framed as `AA F0` and addressed to the screen's own OTA
+  device (VID/PID `0x1919:0x1919`), not to the keyboard (`KeyboardSettings-*.js`, `sendOtaUpgradeCommand0xf0`).
 - **`0xF0` confirmed from the host (2026-11-13 22:55):** a 64-byte output report `F0 00 …` on interface 1 (hidraw, no report
   ID) made fw 1.13 reset into the ROM USB loader (`a700:0002`) within a second. Before the reset the handler sends a 1-byte
   input report `0x80` and waits 10 ms (disassembly at `0x130273F8`). Tool: `tools/vendor-loader.py`.
@@ -516,8 +684,9 @@ and in the BLE core block at `+0x800`: `RWBLECNTL`, `INTCNTL0`/`INTSTAT0`/`INTAC
   5–16. Those are the parameters of BLE's channel selection algorithm #1, so SmartRF looks like a BLE-style link layer
   with its own pairing (key-value item `/srf/pair_info`) and events (`SRF_EVENT_PAIR_START`, `…_CONNECTED`, …).
 - The dongle's strings name its chip "GX831x" ("GX831x KBD-MS-USB-Dongle") and its project `apps/RDM8312G4_C87`; it uses
-  the same peripheral bases as the keyboard (USB `0xB2000000`, pinmux, SPI flash `0xA1000000`, clocks), so it is
-  probably the same chip family. It has `srf_link_layer_host.c` where the keyboard has `srf_link_layer_device.c`.
+  the same peripheral bases as the keyboard (USB `0xB2000000`, pinmux, SPI flash `0xA1000000`, clocks). Its ROM identifies
+  as `Sagitta` (confirmed 2026-11-14), the keyboard's family. It has `srf_link_layer_host.c` where the keyboard has
+  `srf_link_layer_device.c`.
 
 **What this means for open firmware (assessment):**
 
@@ -526,9 +695,453 @@ and in the BLE core block at `+0x800`: `RWBLECNTL`, `INTCNTL0`/`INTSTAT0`/`INTAC
   its internal HCI transport (not redistributable, and its interface is undocumented). Neither exists today.
 - **2.4 GHz:** the protocol is NationalChip's own, BLE-like. Talking to the stock dongle means reimplementing SmartRF's
   link layer and pairing. The alternative is our own firmware on both sides: the dongle is probably a Sagitta-family chip
-  with the same USB loader path (to be verified; its update path in the web driver is `dongle-iap`).
+  with the same USB loader path. Dongle 1.05 has the keyboard's `0xF0` reboot-into-ROM-loader command on interface 1
+  (static, not yet tried; see [Dongle firmware](#dongle-firmware-static-analysis-of-image-105-2026-11-14)).
 - **Either way** the RF set-up (the `0xB4030000`/`0xB4040000` register sequences, partly in the SRAM function
   `0x30004AA4`, about 2.5 KB of code) has to be reproduced as register values.
+
+### SmartRF on the dongle: bring-up, PHY and addressing (fw `0x0102`, 2026-11-14)
+
+From the decompiled dongle firmware `0x0102` (Ghidra project `work/ghidra-dongle-0102`) and a run of it in
+`tools/emu-vendor.py`, which logged every register write from reset into the RTOS idle loop. The emulator answers polled
+registers with made-up values, so the order and constant values of the writes are real, while anything computed from a
+register read (calibration results) is not. Addresses are `0x0102`'s.
+
+**Radio clocks and interrupt (confirmed: code and trace):**
+- PHY start (`0x130125F4`): `0xB06000C0` = `0xFB6000A3`, `0xB0600104` = 1, then `0xB4030008` |= 1. Stop
+(`0x130125C0`): `0xA020000C` &= `0xFF800000`, `0xB0600104` = 0, `0xB06000C0` = `0xFF`. A helper (`0x3000B56A`) switches
+between the saved value and the saved value & `0x521FFFFF`.
+- So `0xB06000C0` is the radio's clock register (clock ID `0x0F` by the table's spacing; hypothesis). The keyboard's
+  BLE block read a constant `0x3130382A` probably because this clock was off.
+- Early start-up (`0x300045A4`, before the RTOS) writes `0xB4030050` (low nibble 1, bits 13:8 = 2), with `0xB06000C0`
+|= `0xF00000FF` around the access.
+- The SmartRF engine is **interrupt 60**, handler `0x3000B498`:
+- status `0xA0200010`;
+- acknowledge by OR-ing the status into `0xA0200014`;
+- enables in `0xA020000C`: bit 5 (`0x20`) = transfer done (TX or RX), bit 8 (`0x100`) and bit 14 (`0x4000`) other events.
+
+**RF init (`0x3000674C(mode, rate, calibrate)`, confirmed: code and trace).** SmartRF calls it with mode 0, its data rate
+(2 or 4 Mbit/s) and calibrate = 1. In order:
+1. A block of constants into `0xB402xxxx` (two sets: one for 4 Mbit/s on chips whose AON word `0xB07100CC` bit 0 is
+ clear, one for everything else).
+2. Synthesizer set-up in `0xB4040004`…`0xB4040278`, three registers = `0x7AA`.
+3. **Synthesizer calibration per channel** (`0x30006158`):
+ - 81 steps, channel 0–80;
+ - each step writes the channel to `0xB4040098` bits 10:4 and starts with `0xB404028C` bit 10;
+ - it waits up to 201 reads for `0xB40400A0` & `0x808` = `0x808`, then stores `0xB40400A0` bits 10:4 in a table;
+ - a step whose flags were set within fewer than five reads, or never, is repeated on the same channel (a stale
+   flag, hypothesis). The emulator's made-up flags trigger this, hence its many writes.
+4. An I/Q or DC calibration over three (or five) settings, which reads 16 word pairs from `0xB40403C0`.
+5. Fixed values into `0xB403012C`, `0xB4060004`…`0xB4060050`, `0xB4040260` = `0x283`.
+
+The output power is a table of 24 rows (−25 to +9 dBm) whose code goes to `0xB403004C` bits 21:12.
+
+**SmartRF engine set-up (`0x130125F4`, `0x130121DA` "srf_phy.c"; values from the trace):**
+
+| Register | Value | Meaning |
+|---|---|---|
+| `0xA0200020` | `0x01000018` (2 Mbit/s; bit 25 for 4 Mbit/s) | data rate, mode |
+| `0xA0200064`, `0x68`, `0x6C`, `0x78`, `0x12C`, `0x18C` | `0x17`, `0x13031301` then `0x05030501`, `9`, `0x10001`, `0xFF`, `0x30000` | timing (hypothesis) |
+| `0xA0200054` | 4 | packet format bits 2:1 (hypothesis) |
+| `0xA0200058` | `0x555555` | CRC initial value (as BLE advertising; hypothesis) |
+| `0xA0200074` bits 23:8 | `0xFFFF` (dongle), `0xC8` (keyboard 1.13 default) | unknown |
+| `0xA0200134` bits 7:0 | 0–80 (start: 24) | **channel**; setting it also loads the channel's calibration value into `0xB4040290` bits 6:0 |
+| `0xA0200008`, `0x1C`, `0x14` | `0xC`, 2, `0x7FFFFF` | idle state, interrupt mask (hypothesis) |
+| `0xA020000C` | `0x120` | start (bit 5 = done interrupt, bit 8 set by the RX/TX selector `0x130120CE`) |
+
+The RX-done path (`0x3000A9A4`) reads `0xA0200114` (signal strength, hypothesis), `0xA020005C` and `0xA0200190` for the
+packet's metadata.
+
+**Reception (from the emulated run with `--efuse` and injected interrupts; confirmed: trace and code).**
+- RX start (`0x3000A88A`):
+  - the radio clock on;
+  - `0xA0200004` = 1, `0xA0200008` = 1;
+  - DMA: `0xA0208018` = buffer address & `0x0FFFFFFF` (`0x20013C80` → `0x00013C80`), `0xA020801C` = `0xFF` (maximum
+    length), `0xA0208008` = 1, `0xA0208004` = 1.
+- After the interrupt the handler acknowledges with `0xA0200014` = `0xFFFFFFFF` and stops the DMA (`0xA0208004` = 0).
+- The callback packs the result into two words, which the link layer consumes as event 7:
+  - the first word: `0xA0200114` bits 23:16 and 3:1;
+  - flags in bits 27:24: bit 24 = NOT `0xA0200190` bit 0 (CRC good, hypothesis), bits 25–27 from status bits 2, 4
+    and NOT 6;
+  - the second word: `0xA0200190` bits 2:1 and `0xA020005C` (24 bits).
+- **The paired dongle at rest** (pairing record present, eFuse model with a valid chip ID):
+  - re-initialises the PHY at **4 Mbit/s** (`0xA0200020` = `0x02000018`);
+  - enables pipe 0 with prefix `0x5D` (from `pair_info`) and pipe 6 with prefix `0xF4` (the low byte of the generator's
+    second output, `0x81D7D4F4`) on base `0xF5D7F4F2` (`0xA020004C` = `0x41`);
+  - sets **channel 4** and starts reception.
+  - With "done without a valid packet" injected every 20 000 instructions for about 5 simulated seconds, it re-armed
+    reception on channel 4 each time and never hopped. So the idle dongle waits on one channel, and the keyboard has to
+    find it (hypothesis for the real timing).
+- The keyboard's address under the vendor's formula is `0xF810E6BE`: the second word of the dongle's `pair_info`
+  (confirmed: emulated with the keyboard's eFuse). The vendor's FNV-1a sign-extends each byte before the XOR (`char`),
+  which only matters for bytes ≥ `0x80`. The pairing hash has none.
+
+**Addressing (confirmed: code, the trace, and a computation).** The engine has a 32-bit base address and eight one-byte
+pipe prefixes, as Nordic's Enhanced ShockBurst does:
+- `0xA0200024` is the base address (`0x13012190`).
+- `0xA0200028` + 4·n are the prefixes of pipes 0–7, only bits 7:0 used. Bit n of `0xA020004C` enables pipe n
+(`0x1301219A`).
+- **The pairing base address is the same for every device:** FNV-1a (32-bit) of the string `/SmartRF/GX83xx`, which is
+`0xF5D7F4F2`. The trace shows exactly this value written to `0xA0200024`.
+- A device's own address is FNV-1a over eFuse bytes 5–12, after a check that byte 1 is `0x83` (`0x13011DBC`, `0x1301258A`).
+- A random generator is seeded with the pairing hash: x ← x · `0x19660D` + `0x3C6EF35F` (`0x13012566`, `0x1301256C`). Its
+first output, `0xAFA0CFA9`, is stored as a context field.
+- **`/srf/pair_info`** (20 bytes, KV store):
+- the magic `0xF180D485`, then four words;
+- the init accepts a record only with this magic;
+- it enables pipe 0 with the low byte of the last word.
+- The dongle's current record: `85 D4 80 F1` `BE E6 10 F8` `4A AC 31 ED` `A9 CF A0 AF` `5D 85 81 BA`.
+- The first word is **the keyboard's address** (`0xF810E6BE`, FNV-1a over the keyboard's eFuse bytes 5–12 with
+  sign-extended bytes, below; confirmed by emulation with the keyboard's eFuse).
+- The second word is **the dongle's own address** (`0xED31AC4A`, from the dongle's eFuse; confirmed 2026-11-14 12:37 by
+  probe 0.3, see below).
+- The third word is the generator's first output (`0xAFA0CFA9`, confirmed by computation).
+- The first and fourth words differ between the older and newer records, so they are set by the pairing exchange
+  (the keyboard was re-paired; hypothesis).
+- The keyboard's fw 1.13 contains the same strings (`/SmartRF/GX83xx`, `/srf/pair_info`, "read mac address failed",
+`srf_link_layer_device.c`), so it presumably uses the same scheme from the device side.
+
+Still open: whether the engine whitens on air, how the host adapts the channel map, and the PID rule (see the link
+layer below).
+
+**The keyboard's side (fw 1.13, emulated 2026-11-14).** `tools/emu-vendor.py` ran fw 1.13 from a flash image with the
+keyboard's own settings sector (1.13 placed in bank A, because the emulator has no remap unit) and the keyboard's eFuse:
+- **The work mode is a stored setting**, not a hardware switch: the byte `0x2000E52C` (0 = USB, 1 = 2.4 GHz, 2 = BLE)
+  comes from the settings (log line "kvs_init : %s Mode"); Esc held at power-up forces USB. With it set to 1, the
+  keyboard starts SmartRF.
+- Same PHY as the dongle (2 Mbit/s first, then 4 Mbit/s; `0xA0200074` field `0xC8` instead of `0xFFFF`), channel 4, base
+  `0xF5D7F4F2`, pipe 0 with prefix `0x5D`: the keyboard's own `pair_info` holds the same prefix as the dongle's.
+- **Transmission** (`0x3000A742`–`0x3000A7AA`, confirmed by trace):
+  - `0xA0200048` = 1 (bit n = transmit on pipe n; confirmed by the code `0x3000A73C`);
+  - `0xA0200020` bits 23:16 = 20 (payload length), `0xA020018C` = `0x30001` (bits 2:1 = PID, bit 0 a flag; below);
+  - DMA from SRAM: `0xA0208018` = buffer & `0x0FFFFFFF`, `0xA020801C` = 20 bytes, `0xA0208008` = 0 (memory to radio;
+    1 for reception), `0xA0208004` = 1;
+  - then `0xA0200004` = 0, `0xA0200008` = 2 (transmit; reception is 1 and 1).
+- **The first packet** (20 bytes, emulated): `10 00 00 00 00 A0 86 01 00 E8 FD 0F 10 00 05 40 00 10 00 01`, the
+  connect request (decoded below).
+- With "done without a valid packet" injected, it sent nothing more for several simulated seconds. With an emulated
+  connect response it connects and keeps a connection running (below).
+
+### SmartRF link layer (fw 1.13 device, dongle `0x0102` host, 2026-11-14)
+
+From the decompiled code of both sides (`srf_link_layer_device.c` in the keyboard, `srf_link_layer_host.c` in the
+dongle) and from `tools/emu-vendor.py --srf-host`, which answers the keyboard's fw 1.13 the way the dongle's code does.
+Addresses: keyboard fw 1.13 unless marked "dongle".
+
+**The engine is ESB-like** (Nordic's Enhanced ShockBurst; confirmed: register use on both sides). The link layer hands
+the engine a payload; the engine adds the address, a length and a 2-bit PID, and a CRC:
+- transmit: `0xA0200020` bits 23:16 = payload length, `0xA020018C` bits 2:1 = PID and bit 0 a flag (the device sets it
+  on its requests and data, the host clears it on its answers; meaning unknown), `0xA0200048` bit n = pipe n;
+- receive: `0xA0200114` bits 23:16 = length, bits 3:1 = the pipe that matched; `0xA0200190` bits 2:1 = the received PID,
+  bit 0 = the sender's flag from `0xA020018C` bit 0 (confirmed on air, below); `0xA020005C` = the received 24-bit CRC
+  (the CRC initial value is `0x555555`; the host uses PID and CRC to drop duplicates).
+- The interrupt handler (`0x3000B7E2`) reads the enables `0xA020000C` and the status `0xA0200010`, acknowledges by
+  writing the status bits to `0xA0200014`, and calls: bit 5 = transmit or receive done, bit 14 = the timer (below),
+  bit 8 = a call to `0x300049A2` (unknown). A reception counts as valid only if status bits 2, 4 and 6 are all set
+  (both sides check this). On air, bit 2 turned out to be "CRC good" (bit 1 "CRC bad"); bits 4 and 6 were set on every
+  received packet.
+
+**Payload byte 0, the link-layer header** (confirmed: code of both sides):
+- bits 4:0 = type: `0x10` control, `0x11` pairing, `0x12` data;
+- bit 5: set by the data path when the queue had a packet (hypothesis: "more data");
+- bit 6: set by the timer-driven send at the start of an event (`0x30009DB2(…, 2)`); the host raises its event `0xD`
+  on it. On air (2026-11-14 13:47) the keyboard's empty keep-alive packets were `52` (bit 6 set) and its packets with a
+  key report `12` (bit 6 clear), so the queued report path does not set it;
+- bit 7: a radio mode flag (`0x2000D550` bit 9). The host copies the device's value into its own state, and both use
+  it to choose the order of the transmit start (engine first, then DMA, or the other way round).
+
+Control and pairing packets carry a 32-bit little-endian opcode in bytes 1–4.
+
+| Packet | Bytes | Pipe, address | Content |
+|---|---|---|---|
+| Connect request (device) | 20 | pipe 0, base `0xF5D7F4F2` | `10`, opcode 0, then 15 bytes of link parameters (below) |
+| Connect response (host) | 20 | pipe 0 | `10`, opcode 1, 15 zero bytes (dongle `0x130118B4`) |
+| Disconnect request (device) | – | pipe 0 | `10`, opcode 2 |
+| Disconnect response (host) | 5 | pipe 0 | `10`, opcode 3 (dongle `0x13011962`) |
+| Pair request (device) | 25 | pipe 6, prefix `0xF4`, base `0xF5D7F4F2` | `11`, opcode 0, the device's address (`0x130316BC`), zeros |
+| Pair response (host) | 25 | pipe 6 | `11`, opcode 1, then the 20-byte `pair_info` record (dongle `0x13011EB2`) |
+| Data (both) | 1–35 | pipe 0, base `0xAFA0CFA9` | `12` with the flags above, then the payload |
+
+- **Pairing:** the host builds the record from the request: magic `0xF180D485`, the device's address, its own
+  address, the generator's first output, and **the XOR of those three words**; the low byte of that last word is the
+  prefix of pipe 0 from then on. Confirmed for the dongle's record: `0xF810E6BE ^ 0xED31AC4A ^ 0xAFA0CFA9 = 0xBA81855D`,
+  prefix `0x5D`. The device accepts the response only with opcode 1, the magic and its own address (`0x1303174C`), then
+  stores the record.
+- **The connect request's parameters** come from the keyboard's SmartRF configuration in `.data` (`0x2000BEA4`):
+  - bytes 5–8: 100 000, the connection interval in timer ticks (below);
+  - bytes 9–10: 65 000, the delay from the connect response to the first connection event, in ticks;
+  - bytes 11–12: a 4-bit field (15) and an 8-bit field (16); the latter is the number of failed connection events that
+    end the connection (`0x3000AB08`, event `0xE`; hypothesis for the 4-bit field);
+  - byte 13: the current unmapped channel index (0), byte 14: the hop increment (5);
+  - bytes 15–19: the channel map, 40 bits: `40 00 10 00 01` = channel indices 6, 20 and 32.
+  The host stores all of them (dongle `0x3000A512`) and answers.
+- **Connection events:** the device's engine timer starts the first event 65 000 ticks after the connect response and
+  then one every 100 000 ticks. At the first event the device switches the base address to `0xAFA0CFA9` (the
+  generator's first output, `0x3000AB08` event 6); at every event it hops, sends one data packet and waits for the
+  host's answer, retransmitting up to 20 times (`0x30009E6A`).
+- **Channel hopping is BLE's channel selection algorithm #1** over 37 indices (confirmed: code `0x300099DC`,
+  `0x3000993A` and the emulated sequence): next = (current + hop) mod 37; an index outside the map is replaced by the
+  (index mod used-count)-th used index. The index becomes an RF channel number (`0xA0200134` bits 7:0) as
+  ((index >> 1) + 1) · 4 at 4 Mbit/s, index · 2 + 2 at 2 Mbit/s (`0x3000A644`). The emulated sequence with the
+  keyboard's map: 16, 68, 44, 16, 44, 44, 16, … The keyboard's configured map uses only three indices; whether the
+  dongle changes it is not known.
+- **Receive timeout:** `0xA0200074` bits 23:8 are the time a reception waits for a packet, in µs (strong
+  hypothesis: the dongle's `0xFFFF` matches the 65.5 ms after which its empty receptions ended on air; the keyboard's
+  `0xC8` gives it 200 µs to hear an answer, which fits its request every 1352 µs). So a host has to start its answer
+  within roughly 200 µs of the device's packet; the dongle does it in software (interrupt, link layer, `0x3000A7CE`).
+- The dongle firmware sets three GPIOs around the radio (`0xB0200000` +`0x18` set, +`0x1C` clear; hooks registered at
+  `0x1300E36A`): pin 13 while its radio interrupt runs, pin 8 while transmitting, pin 12 while receiving. They look like
+  timing probes for a logic analyser, not an RF switch: receiving works without them (probe 0.3/0.4).
+- **The timer** (confirmed: code): `0xA0200090` counts, `0xA02000A8` is the compare value (`0xFFFFFFFF` = off),
+  `0xA0200094` holds the time of the last compare and `0xA02000A4` the time of the last reception; status and enable
+  bit 14. **It counts microseconds** (confirmed on air, below): the connection interval is 100 ms and the first event
+  comes 65 ms after the connect response. The transport (`0x3000AB08`, keyboard; the host's is dongle `0x3000AD4E`)
+  schedules the connection events on it. Its 1 ms and 20 ms schedules belong to connecting and pairing, not to data
+  (confirmed: code): a connect request every 1 ms plus the 200 µs receive window (1352 µs on air) until 20 000 ticks
+  of the OS tick (`0x1302F196`, the word at `0x2000E594`) have passed, a pair request every 20 ms for 60 000 ticks
+  (the configuration at `0x2000BEA4`: `u16` 65 000 first-event delay, `u32` 100 000 interval, `u16` 60 000, `u16`
+  20 000, then the word `0x010F0000` whose bits 27:20 are the 16 failed events). After that window the application
+  gets event 5 (`SRF_EVENT_CONNECTE_FAILED`) and the requests stop. With a 1 ms tick the windows are 20 s and 60 s
+  (hypothesis; on air the requests ran for at least 15 s and had stopped in later windows). Data does not use the
+  transport at all (below).
+- **Data and acknowledgements:** the device sends its queued report (or a 1-byte `0x52`, header only, when idle). The
+  host answers every data packet with its own data packet (`0x12`, 1 byte when it has nothing queued). Both sides pass
+  any payload after the header to the application (callback `0xF`).
+- **The PID rule (confirmed on air, 2026-11-14 13:47):** the device accepts an answer whose PID equals the PID it sent
+  (`0x30009D28`) and then counts its PID up (0–3). Answering with the received PID worked for 202 packets. The
+  dongle's code (dongle `0x3000A33C`–`0x3000A3C8`) reads as if it answered with the previous packet's PID; either that
+  reading is wrong or the engine replaces the PID. `--srf-host` and `radio host` answer with the received PID.
+- **State machines** (handler tables keyboard `0x3000BB7C`, dongle `0x13013A40`, indexed by state): device 1 = paired,
+  2 = not paired, 3 = pairing, 6 = connecting, 8 = connected, 9 = waiting for an answer; host 1–2 = idle, 3 = pair
+  response sent, 4 = listening, 6 = connect response sent, 7 = reconnect, 8 = connected. The application callback
+  (keyboard `0x30008E46`) prints `SRF_EVENT_PAIR_START` (0), `…_CONNECTE_START` (3), `…_CONNECTED` (7) and so on.
+
+**Emulated (2026-11-14):** with `--srf-host` the keyboard's fw 1.13 sent the connect request, took the modelled answer,
+reported `SRF_EVENT_CONNECTED`, and kept the connection: 4924 connection events in 25 million instructions, each an
+empty data packet `52` with PIDs 0–3 in turn, on the hop sequence above, with every answer accepted.
+
+**On air (2026-11-14 13:17, approved): the keyboard's connect requests, received by probe 0.4 on the dongle.** The
+keyboard ran vendor 1.13 (bank B) in 2.4 GHz mode (Fn+4) on its battery; the dongle ran the probe from SRAM, so nothing
+answered. `radio cal`, then `radio rx 4 f5d7f4f2 0:5d 6:f4` (receive only). Times below are real time: the probe
+assumed a 24 MHz `mtime`, but the dongle runs at about 96 MHz in the loader (the host clock measured 5.0 s for a
+"20 s" receive), so the probe's microseconds were divided by 4; probe 0.5 measures `mtime` against USB frames.
+- About 7.5 s after the start (probably when the user began pressing keys) the keyboard started sending, and it was
+  still sending the connect request at the end of the window, 15 s later: every 1352 µs (median; 1315–1388 µs),
+  11 066 times, all on pipe 0 with PID 0. In two later short windows (2.5 s and 5 s) it sent once and not at all.
+- The payload: `10 00 00 00 00 A0 86 01 00 E8 FD 0F 10 0A 05 40 00 10 00 01`, as emulated except byte 13 (the
+  current unmapped channel index: 10 here, 0 in the emulator).
+- **The engine's timer counts microseconds** (confirmed): 5 000 030 ticks in the host's 5.0 s, and 1351 ticks between
+  two requests 1352 µs apart.
+- **Status bits** (confirmed): a good packet gave `0x2175` (bits 0, 2, 4, 5, 6, 8, 13); a packet with bit errors in its
+  payload gave `0x2173` (bit 2 clear, bit 1 set), so bit 2 = CRC good and bit 1 = CRC bad. With nothing received, the
+  engine ends a reception after 65.5 ms (2^16 µs) with `0x40120` (bit 18 = timeout).
+- **`0xA0200190` bit 0 was 1** on every good packet: the flag the keyboard sets in `0xA020018C` bit 0, not a CRC flag.
+- **`0xA020005C` is the received CRC** (confirmed): it was `0x0073C1` for every copy of the request, kept that value
+  when the payload had bit errors, and showed a single bit error itself once (`0x007381`).
+- The payload arrives in the clear (identical to the emulated buffer); whether the engine whitens on air is unknown.
+- Not seen: the pair request on pipe 6 (the keyboard is paired), any data packet (no connection without an answer).
+
+**On air as the host (2026-11-14 13:47, approved): the keyboard connected to probe 0.6 on the dongle.** The keyboard ran
+vendor 1.13 in 2.4 GHz mode on its battery; the dongle ran probe 0.6 from SRAM: `radio cal`, then `radio host 20`
+(answer delay 20 µs, PID as received). The log (`work/probe-dongle-0.6-host-1347.txt`; its first two lines were lost
+because the console tool stopped reading during the silent session) shows:
+- **The connection works with our answers:** the connect response (20 bytes, opcode 1) was accepted; the first event
+  came 65 ms later on the channel CSA #1 gives for the request's index, and then one event every 100.06–100.32 ms for
+  the rest of the 20 s: 202 data packets answered, 6 events missed, the link never lost.
+- **Hopping as decoded:** channels 44, 16, 68, 16, 68, 44, … from the request's index 10, increment 5 and map
+  (indices 6, 20, 32).
+- **Key reports** are data packets of 10 bytes: header `12`, then `0B` and an 8-byte boot-keyboard report (modifiers,
+  reserved, six key codes), e.g. `12 0B 00 00 07 00 00 00 00 00` (key `D`), then `12 0B 00 00 00 …` (released). Idle
+  events carry the 1-byte keep-alive `52`. Reports queued before the connection came 120 µs apart in the first event
+  (packet, answer, next packet); afterwards each press and each release came at its own 100 ms event, so key latency was
+  up to 100 ms. The cause is the probe, not its empty answers: the keyboard sends its reports between events, on the
+  last event's channel, where 0.6 no longer listened (below).
+- **Timing:** `0xA02000A4` latches at the start of a received packet: our answer started 20 µs after it for 1-byte
+  packets (the configured delay) and 37 µs for 10-byte packets (the end of the packet; the software adds well under
+  1 µs). A 1-byte answer took 44 µs from the transmit start to "done". The keyboard accepted answers that started right
+  at the end of its packet.
+- **Afterwards the keyboard did not reconnect to the real dongle by itself** (reported by the user, 13:56): after the
+  dongle was replugged with its vendor firmware, typing did not work until the keyboard's power switch was turned off
+  and on (and the dongle replugged once more); then it worked, fast and stable. Why is open: the keyboard should give
+  the link up after 16 failed events and send connect requests again, which the real dongle answers. In the emulator
+  it does exactly that (below). A plausible cause is the 20 s connect window above: if the real dongle was not back
+  within 20 s of the link loss, the keyboard reported `CONNECTE_FAILED` and stopped asking (hypothesis; what restarts
+  the requests after that is not decoded).
+- **Typing through the real dongle is fast** (the user, 13:56), unlike the 100 ms steps through probe 0.6. Explained
+  below: the dongle listens on the event's channel until its next event; probe 0.6 did not.
+- **Channel 68 was poor:** all 6 missed events and all 15 bad receptions (status `0x2173`, CRC bad, visible bit errors)
+  were on channel 68, while 16 and 44 had none. Wi-Fi near 2468 MHz or a weak calibration there (hypothesis); the real
+  dongle may avoid it by changing the channel map.
+
+**Between events, and what the dongle's answers carry (static and emulated, 2026-11-14 afternoon).**
+- **The keyboard sends a report at once, between events, on its current channel** (confirmed: code). Its
+  `srf_send_data` (`0x30009CC4`) queues the payload as type `0x12` (queue `0x2001367C`, `0x3000AEAA`) and calls the
+  link layer with event 5. In the connected state (`0x3000A390`) event 5 goes to `0x3000A4D6`: if the next timer
+  compare is at least 171 µs away (`0x3000AE6E`: `0xA02000A8 - 0xA0200090 >= 171`), it transmits the queued packet
+  at once (`0x30009DB2`), without hopping. A missing or wrong answer (event 7) takes the same path, so the keyboard
+  retries until it is answered or the next event is within 171 µs; an accepted answer also sends the next queued
+  packet at once. Only what is still queued at the event goes with the event's packet. The `0x13031532` path (control
+  opcode 2, the disconnect request) uses the same queue and event.
+- **The dongle listens on the event's channel until its own next event** (confirmed: code). After every answer it
+  restarts reception on the same channel (`0x3000A88A`, the vendor's 65.5 ms receive timeout restarts it again). It
+  hops only on its transport's timer (`0x3000AD4E`: event `0xC` → link-layer event 8 → hop and receive), set to
+  `0xA0200094` + the interval, and set again from the same register when a packet with header bit 6 (an event's first
+  packet) arrives (event `0xD`). Which time `0xA0200094` holds after a reception is not known. So the dongle hears
+  reports sent between events at once.
+- **Probe 0.6 listened only 1 ms after an event's packet** and then waited on the next event's channel, so a report
+  sent between events was retried in vain until the next event and went out there: 100 ms steps. Since the hop
+  sequence often repeats a channel (16, 44, 16, …), some reports got through early by chance. Probe 0.7 stays on the
+  event's channel until 1 ms before the expected next event. Against the `--srf-device` model, which now sends
+  reports the way the keyboard's code does, the key latency (report to answer) was mean 58 ms, max 166 ms with 0.6,
+  and mean 181 µs, max 187 µs with 0.7 (one emulated second, 8–10 reports).
+- **What the dongle's answers carry** (confirmed: code, dongle `0x0102`): its answer queue `0x200112A4` (enqueue
+  `0x3000AEB0`) is filled by its `srf_send_data` (`0x30009FAA`, type `0x12`), called from the USB task's loop
+  (`app_usb.c`, `0x1300F938`) for messages of type 0, 1 and 2 (the payload starts at the message's byte 2; which USB
+  transfers become these messages is not decoded), and by `0x13011D5C`, a control packet with opcode 2 (disconnect
+  request). The answer to a data packet (`0x3000AF2A`) takes the queue's head, or the 1-byte header `12` if it is
+  empty; header bit 5 is set when it came from the queue. A queued answer stays queued until the keyboard's next
+  packet shows a new PID (`0x3000AF20`). The keyboard's callback `0x30008E46` event `0xF` handles the payloads by byte
+  0: 0 stores byte 1 at `0x2001AD02` when it changed (hypothesis: the host's keyboard LED state); 1 with a non-zero
+  byte 1 calls `0x1301B57C(0x0808)` and sends a disconnect request; 2 copies the rest to `0x2001B322` once and sets
+  `0x2000E518`. None of this changes the keyboard's timing.
+- **Link loss and return, emulated** (`--srf-host-off`, fw 1.13 connected at about 106 s of engine time): with the
+  host deaf from 115 s, the keyboard retried each event 20 times, gave the link up (application event `0xB`,
+  "Disconnect CONNECT", then `0x13031406`, event 3 `CONNECTE_START`) and sent connect requests on channel 4; when the
+  host came back (at 125 s, and in a second run at 300 s) it connected again at once (event 7) and kept the link. In
+  the emulator the OS tick runs about 160 times slower than the engine's µs timer, so the 20 s connect window above
+  was never reached there. The emulator's link-loss timing is not the real one either: each modelled transmission
+  lasts `--srf-delay` instructions (4 ms of engine time at `--time-scale 20`).
+
+**On air as the host, probe 0.7 (2026-11-14 14:26, approved).** Same set-up as at 13:47 (keyboard on vendor 1.13 in
+2.4 GHz mode, `radio cal`, `radio host 20`, SHA-256 `bc07aef0…842a`; log `work/probe-dongle-0.7-host-1426.txt`):
+- **Confirmed on air: the keyboard sends its reports between events.** After the queued burst in the first event, all
+  29 key reports came as `r` entries 11–97 ms after the event's packet, on that event's channel, and were answered
+  at once; no event packet carried a report. A press and its release were typically 100–130 ms apart, i.e. the
+  user's own timing, not the event grid.
+- 192 events answered, 7 missed (4 on channel 16, 3 on 68), 36 bad receptions (16 each on 16 and 68, 4 on 44). A
+  report received with a CRC error was retried by the keyboard and answered 0.5–2 ms later.
+- Three `r` entries were a 1-byte `52` 0.16–1.1 ms after the event's packet: the keyboard resending its event
+  packet, probably because our answer was lost.
+
+**Our port (2026-11-14, offline):** `firmware/src/radio.rs` reproduces the whole SmartRF PHY start: the radio clock, the
+vendor's early `0xB4030050` step, the mode-0 RF set-up, the synthesizer and I/Q calibrations, the packet engine, the output
+power and the channel, plus the address, pipe and reception steps. It follows the machine code access by access; the
+decompiler merges repeated writes to one register, so it was not used for the order.
+- Run in `tools/emu-vendor.py` with the same models of the status registers, the start writes the same 92 040 registers
+  and values in the same order as the vendor firmware (`tools/compare-radio.py`, part of every probe build).
+- This holds for both of the dongle's starts: the first at 2 Mbit/s (transmit direction) and the paired one at 4 Mbit/s
+  (receive direction, compared by hand with the eFuse model).
+- The comparison found two porting mistakes: a register the vendor writes twice (`0xB4040290`, clear then set), and the
+  direction bits.
+- Deliberate differences: bounded waits where the vendor waits for ever (synthesizer repeats, the I/Q measurement), and
+  `set_address` writes the base address and the pipe mask outright instead of the vendor's separate steps.
+
+**The keyboard's radio start (emulated, 2026-11-14 afternoon).** fw 1.13 runs the same SmartRF start as the dongle
+(the same register sequence), twice: at boot at 2 Mbit/s, and at 4 Mbit/s when it enters 2.4 GHz mode, both on
+channel 24 in the transmit direction (`0xB4060004` bit 10 clear, `0xA020000C` = `0x20`). The differences from the dongle:
+- the early step writes `0xB4030050` with (8, 8) (the call at `0x30002654`) instead of (1, 2);
+- the receive timeout is `0xA0200074` = `0xC800` (200 µs, `0x13031ABC`);
+- the output power comes from its own table at `0x13046A8C` (function `0x1301B1DE`): 24 rows of 6 bytes, each with the
+  dBm, a word for `0xB0700028` bits 16:12 and the code for `0xB403004C` bits 21:12. At +9 dBm (field 19, code 15) it
+  writes `0xB0700028` = `((old & 0xFFFE0FFF) | 19 << 12) & 0xF0FFFFFF | 0x04100000` (`0x04113000` from 0 in the
+  emulator). What the register controls is unknown (hypothesis: the PA supply). There is no `0xB070002C` write;
+- at boot, when AON `0xB071002C` bit 29 is set, the keyboard also sets `0xB06000C0` = `0xF12000A1`. This is not ported:
+  the PHY start rewrites the register.
+
+Confirmed by `tools/compare-radio.py keyboard`: both of M3 0.7's starts equal the vendor's write for write (92 040
+writes each, `0xB0700028` included).
+
+**The keyboard's pairing record** (confirmed: the 2026-11-13 dump `work/xloader/flash-1.bin`): `/srf/pair_info` is in
+the vendor's KV store (EasyFlash `KV40`, `0xEE000`–`0xF0000`, two 4 KiB sectors; the record is at `0xEE07F`). It holds
+the same 20 bytes as the dongle's: magic `0xF180D485`, keyboard `0xF810E6BE`, dongle `0xED31AC4A`, generator
+`0xAFA0CFA9`, check `0xBA81855D`. The KV format:
+- a sector header of 16 bytes (`EF40` at +4);
+- the records follow it unaligned, each with a 24-byte header: the status byte at +0 (`0xBF` written, `0xEF` deleted,
+  `0xFF` unused, i.e. the end of the sector), `KV40` at +4, the `u32` total length at +8, a `u32` CRC at +12, the `u8`
+  name length at +16 (plus 3 pad bytes), the `u32` value length at +20; then the name and the value.
+- In the dump, sector 0 holds `boot_times` (`0xBF`), `/srf/pair_info` (`0xBF`) and three `Switch_Mode` records: two
+  deleted (`0xEF`) and the newest written (`0xBF`).
+
+**Our device role, emulated (M3 0.7, 2026-11-14).** `firmware/src/srf.rs` (`srf::Device`, polled from M3's loop) with
+the keyboard's values in `firmware/src/radio.rs` (`Board::Keyboard`). How it was tested: `tools/emu-vendor.py
+--srf-host`, with M3 0.7 in bank A of the keyboard dump and time scale 1 (1 µs per instruction). The model answers every
+transmission whatever the channel or timing, so this checks the protocol logic only. M3 ran at 24 MHz there, because the
+emulator refuses the 160 MHz switch.
+- **Design:**
+  - at most one exchange (about 0.3 ms of busy-waiting) per pass of the loop;
+  - connect requests 1 ms apart for 20 s, then it waits for a key press;
+  - connection events on a strict 100 ms grid of the engine's µs timer, starting 65 ms after the response time;
+  - reports go at once between events while the next event is at least 1 ms away (the vendor's bound: 171 µs);
+  - events that passed while the loop was elsewhere are hopped over and count as failed;
+  - an 8-entry report queue (when full, the newest entry is replaced);
+  - the receive buffer is 32-byte aligned. The data cache is cleaned before a transmission (`th.dcache.cpa`), cleaned
+    and invalidated before a reception (`cipa`), and invalidated after it (`ipa`).
+- **Start-up:** the self-test was poked at 1.0 M instructions, and the two starts took about 1.2 M instructions. M3 read
+  the pairing record from the KV store (prefix `0x5D`, base `0xAFA0CFA9`). The model answered the first connect
+  request at instruction 2 228 315.
+- **Connected:** the first event came 65 ms after the response. Hopping from index 0 went 16, 68, 44, 16, 44, 44, 16,
+  68, …, the same as the vendor's emulated sequence. Keep-alives were `52` with PIDs 0–3.
+- **Before the dongle went deaf at 3.8 s:**
+  - 16 events were answered and none failed;
+  - 14 test reports were answered between events (on the last event's channel), none at events;
+  - from queueing to the answer took 663 µs on average, 400 µs of which are the model's fixed delays;
+  - event packets went out 0.7–2.2 ms after their grid time (one emulated loop pass at 24 MHz). This is not
+    representative of the keyboard.
+- **Dongle deaf from 3.8 s to 6.3 s:** each event was retried 20 times. After 16 failed events the link was lost, and
+  M3 sent connect requests on channel 4, about 1.94 ms apart in emulation. The first request after the dongle came back
+  connected, and 12 more events followed by 8 M instructions.
+- The probe's `compare-radio.py dongle` comparison is still equal. The probe's emulated host-role latency rose to a
+  mean of 231 µs and a maximum of 239 µs (was 181/187; hypothesis: the added cache instructions run in the emulator's
+  instruction helper).
+- **Sizes and hashes:** M3 0.7 is 60 938 bytes in SRAM plus 10 104 bytes of `.xip`, ABIN image SHA-256
+  `da97d826…1923`; the probe is 62 264 of 62 512 bytes, SHA-256 `4c81e34e…16cf`.
+- **Untested on silicon:**
+  - the answer turnaround (we start the reception in software, right after our packet);
+  - the `cpa`/`cipa` encodings (only `ipa` is proven, by `flash.rs`);
+  - the polling loop's jitter under USB load at 160 MHz.
+- **Known limits:**
+  - `radio on` blocks the loop for both calibrations (about 50 ms each on the dongle);
+  - the channel map is fixed;
+  - host data (LED state, a disconnect request) is only recorded;
+  - there are no media keys over the radio and no pairing (the vendor's KV record is needed);
+  - the build's test forces GINTSTS to 0, so USB activity is not exercised together with the radio.
+
+**Probe 0.3 on the dongle (2026-11-14 12:37, approved; RAM only, no flash write).** Entered through
+`sudo tools/vendor-loader.py --dongle`, run with `tools/xloader.py run work/fwbuild/ctrl87-probe.bin` (SHA-256
+`357b7021…6b85`), then `tools/c87-console.py --serial probe efuse "radio regs" "radio cal" "radio regs" "radio off"`;
+a replug brought the vendor firmware back. Results (confirmed on silicon):
+- **The dongle's eFuse:** `12 83 60 D1 0D 6A C2 76 8F 2C AE 33 8B 28 B2 77 2D 8C 8E BA 84 6A 70 60 8E 80 80 B0 00 01 8B
+  7F` (byte 1 = `0x83`, a valid chip ID). FNV-1a over bytes 5–12 with sign-extended bytes gives `0xED31AC4A`, **the second
+  word of `pair_info`**. So `pair_info` holds the keyboard's address (`0xF810E6BE`), then the dongle's own
+  (`0xED31AC4A`), the generator's first output, and the word whose low byte is pipe 0's prefix. (Without sign extension
+  it would be `0x126DD84A`.)
+- **AON `0xB07100CC` = 2:** bit 0 is clear, so the dongle takes the I/Q search for settings 3 and 4 and the
+  "bit 0 clear" constant set at 4 Mbit/s, the path the port follows.
+- **The whole start ran without a timeout:** `radio cal` (4 Mbit/s, receive direction, channel 24) took 209 ms by the
+  probe's clock, which is about 52 ms of real time (the probe assumed a 24 MHz `mtime`; the dongle runs at about 96 MHz
+  in the loader, measured at 13:17, below); synthesizer 0 timeouts, 0 repeats, 0 given up; I/Q 0 timeouts. The
+  bounded waits that the emulator needed are therefore not hit on real silicon.
+- **Synthesizer calibration values** (`0xB40400A0` bits 10:4) fall smoothly from 67 at channel 0 to 49 at channel 80,
+  by one step every two to four channels:
+  `67 67 67 66 66 66 66 66 65 65 65 65 64 64 64 64 | 62 62 62 62 62 61 61 61 60 60 60 60 60 60 59 59 | 59 58 58 58 58
+  58 58 57 57 57 56 56 56 56 56 56 | 55 55 55 54 54 54 54 54 54 53 53 53 53 53 52 52 | 52 52 52 51 51 51 51 50 50 50
+  50 50 49 49 49 49 | 49` (channels 0–15, 16–31, …, 80).
+- **The channel register loads the calibration value:** with channel 24 set (`0xA0200134` = `0x9F18`), `0xB4040290`
+  reads `0x4BC`; bits 6:0 = 60, the value calibrated for channel 24.
+- After the start the engine reads `0xA0200020` = `0x02000018` (4 Mbit/s), `0xA020000C` = `0x120`, `0xA0200058` =
+  `0x555555`, `0xA0200068` = `0x05030501`, `0xA020018C` = `0x30000`, and `0xB4060004` = `0x420` (bit 10, the receive
+  direction), as written.
+- The I/Q results: settings 0–2 each give 16 word pairs between `0x61` and `0x89`; settings 3 and 4 settle at about
+  `0x73`/`0x6B`. The final words are in `0xB40400DC`–`0xB404010C`.
+- **`0x3130382A` is the value of an unclocked block** (confirmed): with the radio clock off (`0xB06000C0` = `0xFF`,
+  `0xB0600104` = 0), every word of `0xB4030000`, `0xB4040000` and `0xB4060000` reads `0x3130382A`; with it on
+  (`0xFB6000A3`, 1) they read real values. The SmartRF engine `0xA0200000` and its DMA `0xA0208000` read 0 when the clock
+  is off, so they are not behind this clock. The keyboard's `0xB4000000` (BLE) reading is therefore an unclocked block,
+  and `0xB06000C0` is a candidate for its clock too (hypothesis).
+- With the clock on, `0xB4030000` and `0xB4030004`, which the start does not write, read `0x65D26579` and `0x826E0264`
+  (an ID or version, hypothesis); `0xB4030008` reads `0xC3FF0201` (the start only sets bit 0). `0xB403012C` reads
+  `0x42132211`, the value written for AON bit 0 clear (`0x42102211 | 3 << 16`, low nibble = the last I/Q setting).
+- `radio off` set `0xB06000C0` = `0xFF` and `0xB0600104` = 0 again.
 
 ## Key combinations (printed quick-start card)
 
@@ -539,9 +1152,17 @@ The card in the box (Korean text) lists:
 | Fn + Shift + I | 원클릭 웹 드라이버 실행 | "One-click web driver launch". Opens the vendor web driver. |
 | Fn + (key drawn with a red mark) | 키 입력 맵핑 기능 ON / OFF | "Key input mapping ON/OFF". Exact key and function unclear from the drawing. |
 
+**Work-mode keys of vendor fw 1.13** (not on the card; used 2026-11-14): **Fn+4 = 2.4 GHz mode** (with the dongle),
+**Fn+5 = wired mode "with factory settings"** (the user's description). The mode is stored (`0x2000E52C`, see
+[SmartRF on the dongle](#smartrf-on-the-dongle-bring-up-phy-and-addressing-fw-0x0102-2026-11-14)). **In 2.4 GHz mode fw 1.13 does
+not enumerate on USB at all** (confirmed 2026-11-14 15:2x: no `36b0:2009` with the cable in, so
+`tools/vendor-loader.py` finds no hidraw node); switch to wired mode first.
+
 The power switch (slide type) is under the magnetic cover next to the display. **With the switch on, the battery keeps
 the SoC running when USB is unplugged** (confirmed 2026-11-14 08:33 under M4 0.4: a replug did not restart the chip).
-What the off position does is not confirmed.
+**With USB unplugged, switching it off cuts the SoC's power** (confirmed 2026-11-14 13:14: the keyboard sat in the ROM
+loader with boot mode 3; after USB out, switch off for about 5 s, switch on and USB in, it booted our RMK image, so the
+power loss had cleared boot mode 3).
 
 Firmware cross-check: the web-driver URL `https://focuslab.rdmctmzt.com/` is referenced from the
 main key-event handler `FUN_10007fca` (`0x10008178`). That fits a shortcut that opens or types the

@@ -52,7 +52,8 @@ SECTIONS
     *(.rodata .rodata.*)
   } :rodata
 
-  .data ALIGN(16) : AT(ADDR(.data) - ALIAS_DATA_TO_LOAD)
+  /* 32: whole data-cache lines for statics that need them (radio::RxBuf, a DMA buffer). */
+  .data ALIGN(32) : AT(ADDR(.data) - ALIAS_DATA_TO_LOAD)
   {
     *(.sdata .sdata.*)
     *(.data .data.*)

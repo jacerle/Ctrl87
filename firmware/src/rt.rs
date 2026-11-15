@@ -163,6 +163,12 @@ pub fn mtime_hz() -> u32 {
     MTIME_HZ.load(Ordering::Relaxed)
 }
 
+/// Set the measured `mtime` rate; `mtime` counts the system clock, so this is the system clock too.
+pub fn set_mtime_hz(hz: u32) {
+    MTIME_HZ.store(hz, Ordering::Relaxed);
+    SYSCLK_HZ.store(hz, Ordering::Relaxed);
+}
+
 /// `mtime` of the CLINT.
 pub fn mtime() -> u64 {
     const LO: *const u32 = 0xE000_BFF8usize as *const u32;

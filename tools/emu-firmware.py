@@ -16,6 +16,10 @@ change the flash image and the XIP window. `th.dcache.ipa`, which Unicorn does n
 --poke ADDR=VALUE writes a byte once the firmware has settled, waits until the firmware changes it (a request it
 has served), and repeats that --pokes times (M4 0.2/0.3 used it for keymap-store requests).
 --log prints the text in the console's log ring at the end.
+--ram ADDR runs a raw RAM image (the probe, tools/xloader.py run) instead: it is stored at ADDR (the SRAM data view)
+and entered at ADDR - 0x10000000, like the loader's stage 1 does; the boot-mode register reads 3, as after the
+vendor's 0xF0. --allow-writes START-END,... fails the run if the firmware writes any peripheral register outside
+these ranges (END exclusive), the SPI flash controller included.
 
   work/venv/bin/python tools/emu-firmware.py work/fwbuild/ctrl87-m3-abin.bin --trap 0x300020a4
 Needs `pip install unicorn` (use a venv, e.g. work/venv).
@@ -57,11 +61,18 @@ def main():
     ap.add_argument("--poke", help="ADDR=VALUE: byte to write after settling, until the firmware answers")
     ap.add_argument("--pokes", type=int, default=1, help="how many times to poke (default 1)")
     ap.add_argument("--log", action="store_true", help="print the console log ring's text at the end")
+    ap.add_argument("--ram", type=lambda v: int(v, 0), help="run a raw RAM image stored at this address")
+    ap.add_argument("--allow-writes", type=parse_ranges,
+                    help="START-END,...: fail on peripheral writes outside these ranges (hex, END exclusive)")
     args = ap.parse_args()
 
     img = open(args.image, "rb").read()
-    entry, copy, load = struct.unpack_from("<I", img, 0x14)[0], struct.unpack_from("<I", img, 0x1C)[0], \
-        struct.unpack_from("<I", img, 0x20)[0]
+    if args.ram is None:
+        entry, copy, load = struct.unpack_from("<I", img, 0x14)[0], struct.unpack_from("<I", img, 0x1C)[0], \
+            struct.unpack_from("<I", img, 0x20)[0]
+        patch_from = 0x40
+    else:
+        entry, copy, load, patch_from = args.ram - 0x10000000, len(img), args.ram, 0
 
     uc = Uc(UC_ARCH_RISCV, UC_MODE_RISCV32)
     sram = ctypes.create_string_buffer(SRAM_SIZE)
@@ -74,14 +85,17 @@ def main():
     assert len(flash) == FLASH_SIZE, "the flash image must be 1 MiB"
     code = bytearray(img)
     # th.dcache.ipa rs1 (0x02A0000B | rs1 << 15) -> nop; code is 2-byte aligned (compressed instructions).
-    for i in range(0x40, len(code) - 3, 2):
+    for i in range(patch_from, len(code) - 3, 2):
         if struct.unpack_from("<I", code, i)[0] & 0xFFF07FFF == 0x02A0000B:
             struct.pack_into("<I", code, i, 0x00000013)
-    flash[args.bank:args.bank + len(code)] = code
     uc.mem_map(XIP, FLASH_SIZE)
+    if args.ram is None:
+        flash[args.bank:args.bank + len(code)] = code
+        code = code[:copy]
+        struct.pack_into("<I", code, 0x38, args.bank)
+    else:
+        uc.mem_write(0xB0700008, struct.pack("<I", 3))
     uc.mem_write(XIP, bytes(flash))
-    code = code[:copy]
-    struct.pack_into("<I", code, 0x38, args.bank)
     uc.mem_write(load, bytes(code))
     spi = SpiFlash(uc, flash)
     # GPIO inputs: every line idles high (pulled up), so the matrix sees no key.
@@ -94,13 +108,18 @@ def main():
     uc.mem_write(GHWCFG4, struct.pack("<I", 0xDA10BA20))
 
     writes, stats = [], {"gintsts_reads": 0, "insns": 0, "min_sp": 0xFFFFFFFF, "pokes": 0, "answers": []}
+    forbidden = []
     poke = tuple(int(v, 0) for v in args.poke.split("=")) if args.poke else None
 
     def on_write(uc, access, addr, size, value, _):
         pc = uc.reg_read(UC_RISCV_REG_PC)
+        if 0x20000000 <= addr < 0x20000000 + SRAM_SIZE:
+            return
+        if args.allow_writes is not None and not any(lo <= addr < hi for lo, hi in args.allow_writes):
+            forbidden.append((pc, addr, value))
         if SSI <= addr < SSI + SSI_SIZE:
             spi.write(addr - SSI, value)
-        elif not (0x20000000 <= addr < 0x20000000 + SRAM_SIZE):
+        else:
             writes.append((pc, addr, value))
 
     def on_read(uc, access, addr, size, value, _):
@@ -180,10 +199,22 @@ def main():
         print(f"flash model errors: {spi.errors}")
     if args.flash_out:
         open(args.flash_out, "wb").write(bytes(flash))
+    for pc, addr, value in forbidden:
+        print(f"FORBIDDEN write {addr:#010x} = {value:#010x} at pc {pc:#010x}")
     settled = stats["gintsts_reads"] > 2000 and not spi.errors and len(stats["answers"]) == (args.pokes if poke else 0)
     print(f"{stats['insns']} instructions, {len(writes)} peripheral writes, "
           f"{'settled in the USB polling loop' if settled else 'did NOT settle'}")
-    sys.exit(0 if settled else 1)
+    sys.exit(0 if settled and not forbidden else 1)
+
+
+def parse_ranges(s):
+    ranges = []
+    for part in s.split(","):
+        lo, hi = (int(v, 16) for v in part.split("-"))
+        if hi <= lo:
+            raise ValueError(f"empty range {part}")
+        ranges.append((lo, hi))
+    return ranges
 
 
 class SpiFlash:
