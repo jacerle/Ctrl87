@@ -84,7 +84,10 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
   switch and the radio, the firmware reboots into the ROM USB loader instead, like QMK's "bootmagic lite": a way to
   flash that does not need the console (tested with M4, 2026-11-14). A replug restarts the chip when it runs from USB
   power only (see Battery below).
-- **Scan:** every millisecond, each column in turn is driven low for 15 µs and the rows are read. A press counts at the first
+- **Scan:** every millisecond, each column in turn is driven low for 15 µs and the rows are read. Since 0.11 (and in
+  M4 builds from then on: `src/matrix.rs` is shared), while no key is down all 16 columns are first driven low together
+  for 15 µs and the rows read once; if no row follows, no key is closed and the per-column pass is skipped (see the
+  idle sleep below). A press counts at the first
   scan that sees it; a release after 7 ms without contact (the vendor's `0x38` ticks, see
   [docs/layout.md](../docs/layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)).
 - **Keymap:** the vendor's default layers 0 and 1. Holding Fn selects layer 1; each key keeps the action it got when pressed.
@@ -201,6 +204,15 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
     the time in `wfi`, with USB active (the test) and with the cable out alike; most of the rest is the matrix scan's
     settle busy-wait (16 columns × 15 µs per 1 ms scan). The radio link was unaffected (0 failed events in 1501 with
     the cable out, latency mean 125 µs, max 746 µs).
+  - **Quick scan (0.11, built offline, not flashed; 2026-11-15):** while no key is down, the scan drives all 16
+    columns low at once for one settle time (`matrix::rows_closed`); a closed key pulls its row low through its diode
+    whatever the other keys do, so all rows high means the per-column pass would find nothing, and it is skipped
+    along with the debounce (nothing to release). An idle scan then busy-waits 15 µs instead of 240 µs, and the
+    idle sleep gets the difference. While a key is down the scan is the per-column pass alone, as before (same
+    settle, same debounce, same timing). `scan` counts the quick scans. Emulator (`build-firmware.sh m3`, radio
+    run): the awake part of a 1 ms pass went from 6215 to 3493 instructions (74.7 % → 85.8 % of the pass in `wfi`),
+    49.2 M instead of 43.3 M of the run's 100 M instructions slept. Expected on the keyboard with the cable out:
+    about 85–88 % in `wfi` instead of 65 % (inference: 225 µs of the 350 µs awake per ms are gone).
 - **Console:** `radio` and `info` show the state, the channel, the queue, the pairing record's addresses and counters
   (connect requests, connects, events answered/failed/skipped, reports at events and between events, retries, link
   losses, latency from queueing to the answer, the last host data), the events answered/failed per channel, and the
@@ -309,7 +321,7 @@ itself (no console without the cable). `src/battery.rs` (library) and `src/bin/m
 | `xip` | XIP code range, the window check, cache-miss cost of code and data (cycles cold/warm, XIP and SRAM), the remap unit's enable mask | no |
 | `peek ADDR [LEN]`, `rom` | hex dump below `0x40000000`, faults shown as `--------`; `rom` = `peek 0 10000` | no |
 | `reg ADDR` | one 32-bit read at any address (may have side effects on FIFO registers) | maybe |
-| `scan` | idle row levels, scan and press counts, keys down | no |
+| `scan` | idle row levels, scan and press counts, keys down; since M3 0.11 also the quick scans (no key closed with all columns driven, so the per-column pass was skipped) | no |
 | `log on/off` | key event log (default off) | no |
 | `hid on/off`, `nkro on/off` | M3 only: HID reports, NKRO bitmap vs. the 6-key boot report | no |
 | `power [auto\|off]`, `power test N` | M3 only (0.9, 2026-11-15): the idle sleep in `wfi` ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); `off` busy-polls as before, `test N` sleeps for N s even with USB active; without an argument the mode and counters | the sleep mode (RAM only) |

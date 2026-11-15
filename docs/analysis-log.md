@@ -1961,6 +1961,61 @@ Power: 309 930 sleeps, 0 early wake-ups. Radio since the flash: 5317 events ok, 
 - **For the drain comparison:** only entries with `usb suspended`/`none` and pin 2 low count. Five minutes are flat at
   full charge, so runs of several hours are needed. On battery the history shows 65 % of the time in `wfi` (`power auto`).
 
+## 2026-11-15 (offline) – M3 0.11: quick matrix scan, more time in `wfi` (built offline, not flashed)
+
+Goal: a larger share of the time in `wfi` on battery without changing key behaviour. On the keyboard (0.10, cable
+out) about 65 % of the time is in `wfi`; most of the rest is `matrix::scan`'s settle busy-wait, 16 columns × 15 µs
+per 1 ms scan. Three options were weighed:
+
+- **Chosen: a quick check while no key is down** (`src/matrix.rs` `rows_closed`). All 16 columns are driven low at
+  once for one settle time (15 µs, as for one column) and the rows read once. With columns driving and rows reading
+  (confirmed 2026-11-13, [hardware.md](hardware.md#key-matrix-from-the-apps-kscan-configuration-fw-113)), a closed
+  key pulls its row low through its diode whatever the other keys do, so all rows high means that the per-column
+  pass would find no key closed; it is skipped, and so is the debounce, since with no key down there is no release
+  countdown to advance. While a key is down (debounced, including the 7 ms release countdown), a scan is the
+  per-column pass alone, exactly as before: same settle, same debounce, same pass timing, so the radio's timing with
+  keys held is unchanged too. The first scan that sees a press costs 15 µs more (the check, then the pass). Lines are
+  still only driven low against pull-ups, so no two outputs can fight (16 at once instead of one). The scan period
+  stays 1 ms; the rows are now read about 15 µs after the scan starts instead of 15–240 µs, so a press is not seen
+  later. `src/matrix.rs` is shared with M4 (RMK): its scan gets the same check; RMK does not sleep, so there it only
+  shortens the idle polling pass.
+- **Not done: sleeping in `wfi` during each settle.** After the quick check an idle scan busy-waits 15 µs per 1 ms,
+  so this would add at most about 1.5 % (less the cost of setting up and leaving the sleep: CLINT and CLIC writes
+  around each `wfi`). It would pay only while keys are held (16 sleeps of 15 µs per scan), and it needs care: an early
+  wake-up would shorten the settle (so a check of the time and a busy-wait for the rest), the shared matrix code would
+  need `power.rs`'s conditions, and the radio must not be delayed (a settle sleep ends at the same `mtime` as the
+  busy-wait, so the worst case is the existing 16 × 15 µs = 240 µs inside the radio's `WAKE_EARLY_US` of 300 µs, plus
+  the wake-up latency, measured below 1 µs on the keyboard). Not worth the risk for now.
+- **Not done: the vendor's `kscan` block** (`0xB0800000`). It would need its register layout (open question 2) from
+  the init function `0x13032176`, the interrupt handler `0x13032020` and the configuration at `0x130490D0`, its clock
+  ID and pinmux functions (`0x26`–`0x2D`, `0x3A`–`0x40`, function 2), its scan timing and debounce settings, a model in
+  the emulators, and tests on silicon. Its interrupt could end a `wfi` on a key press, so the loop could sleep longer
+  than 1 ms while idle (inference). Several sessions.
+
+**Results (offline):**
+
+- `tools/build-firmware.sh m3` and `tools/build-firmware.sh rmk` pass (smoke tests, battery check, radio link against
+  the modelled dongle, radio comparison with fw 1.13, RMK storage). The emulator's GPIO inputs read all high, so every
+  scan there is quick.
+- **Emulator, radio run** (`emu-vendor.py --srf-host`, 100 M instructions; 0.10 from the same build script): steady
+  1 ms passes awake 6215 → 3493 instructions, in `wfi` 74.7 % → 85.8 % of a pass; the whole run 43.3 M → 49.2 M
+  instructions slept (2503 → 2652 `wfi`). Link counters as before (14 events and 12 reports between events before the
+  dongle goes deaf, 26 events ok at the end); connect requests while the dongle is deaf 332 → 378, since a shorter
+  pass reaches each request's time sooner (`REQUEST_GAP_US` counts from the previous request's end).
+- Expected on the keyboard with the cable out: about 85–88 % in `wfi` instead of 65 % (inference: 225 of the about
+  350 µs awake per ms are gone).
+- `scan` now also shows the quick scans; with no key held they should be nearly all scans. `VERSION` = `M3 0.11`.
+  Image `0x2D000` bytes, SHA-256 `3260c441b14200ce7c12d023613c95fb340386a6a2bcf292113811de93769907`
+  (`work/fwbuild/m3-0.11/`). The 0.10 image that runs on the keyboard is kept in `work/fwbuild/m3-0.10/`
+  (`6dff489e…6140`, unchanged).
+- **Not flashed:** the battery runs A and B use 0.10. Test after both runs, with approval: flash 0.11; with the cable
+  in, `scan` (rows idle `0x7f`, quick ≈ scans while nothing is held), `log on`, then type fast (a paragraph), roll
+  over (several keys pressed and released overlapping, e.g. `asdf` as a chord and rolling `jkl;`), hold a key in each
+  of a few columns (0, 7, 15) for a few seconds and check that only that key logs and repeats, Fn layer (Fn+F1–F12
+  media keys, Fn+4/Fn+5), Shift/Ctrl held with letters; `scan` again (`down:` empty when nothing is held). Then cable
+  out for a few minutes (`power auto`), replug, `power` and `battery history`: the share in `wfi` with the cable out,
+  and `radio` for failed events.
+
 ## Open questions
 
 Highest priority first:

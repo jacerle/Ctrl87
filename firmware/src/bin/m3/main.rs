@@ -45,7 +45,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.10";
+const VERSION: &str = "M3 0.11";
 
 /// One driver state per USB session: the first one, and a full-speed one if the host turns out to be full speed only.
 static OTG_STATES: [StateStorage<USB_ENDPOINTS>; 2] = [StateStorage::new(), StateStorage::new()];

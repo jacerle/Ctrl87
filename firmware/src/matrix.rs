@@ -1,8 +1,12 @@
 //! Key-matrix scan by GPIO polling (docs/firmware-plan.md, M3).
 //!
 //! Confirmed on the keyboard with the M2 diag build (2026-11-13): every line is pulled up (pad pull mode 3), a column
-//! driven low pulls the rows of its pressed keys low through the diodes. So each scan drives one column low at a
-//! time and reads the rows. Only one line is ever an output, and it drives against pulled-up inputs.
+//! driven low pulls the rows of its pressed keys low through the diodes. So a scan drives one column low at a time
+//! and reads the rows. Lines are only ever driven low, against pulled-up inputs, so no two outputs can fight.
+//!
+//! While no key is down, a scan first drives all columns low at once and reads the rows once (`rows_closed`): if no
+//! row follows, no key is closed, so the per-column pass is skipped. That is the common case, and it busy-waits one
+//! settle time instead of 16, so the idle sleep (`power.rs` in M3) gets most of that time.
 //!
 //! Debounce like the vendor (`0x130223BA`, docs/layout.md): a press is reported at the first scan that sees it; a
 //! release only after the key has been seen open for `RELEASE_US`.
@@ -24,6 +28,8 @@ pub const ROW_PINS: [usize; ROWS] = [38, 37, 34, 32, 31, 30, 29];
 /// Column pads in key-index column order, so that key index = row × 16 + column. This is the order of the vendor's
 /// `kscan` pin list (confirmed with the M3 key test, 2026-11-13; docs/layout.md).
 pub const COL_PINS: [usize; COLS] = [16, 11, 10, 14, 15, 26, 27, 28, 18, 19, 20, 21, 13, 12, 1, 0];
+/// All row bits of a row mask.
+const ROW_BITS: u8 = (1 << ROWS) - 1;
 
 /// Time a driven column gets before the rows are read; it also lets the rows recover through their pull-ups
 /// before the next column. The M2 diag build used the same value.
@@ -41,6 +47,8 @@ pub struct Matrix {
     pub state: [u16; ROWS],
     release: [[u8; COLS]; ROWS],
     pub scans: u32,
+    /// Scans that found no key closed with all columns driven and skipped the per-column pass (`rows_closed`).
+    pub quick: u32,
     pub presses: u32,
 }
 
@@ -49,6 +57,7 @@ pub static MATRIX: Mutex<RefCell<Matrix>> = Mutex::new(RefCell::new(Matrix {
     state: [0; ROWS],
     release: [[0; COLS]; ROWS],
     scans: 0,
+    quick: 0,
     presses: 0,
 }));
 
@@ -76,8 +85,7 @@ pub fn init() {
 /// Append the idle row levels found by `init` to `log`.
 pub fn describe(log: &mut Line) {
     let idle = critical_section::with(|cs| MATRIX.borrow_ref(cs).idle_rows);
-    let all = (1u8 << ROWS) - 1;
-    let _ = write!(log, "matrix: rows idle {idle:#04x}{}", if idle == all { "" } else { " (expected 0x7f: a row is held low)" });
+    let _ = write!(log, "matrix: rows idle {idle:#04x}{}", if idle == ROW_BITS { "" } else { " (expected 0x7f: a row is held low)" });
 }
 
 /// Drive each column low in turn and return, per column, the rows that followed it (bit set = key closed).
@@ -88,9 +96,24 @@ fn scan_raw() -> [u8; COLS] {
         rt::delay_us(SETTLE_US);
         let inputs = soc::gpio_inputs();
         soc::gpio_make_input(pin);
-        hits[c] = !row_mask(inputs) & ((1 << ROWS) - 1);
+        hits[c] = !row_mask(inputs) & ROW_BITS;
     }
     hits
+}
+
+/// Drive all columns low at once, for the same settle time as one column, and return the rows that followed (bit set
+/// = a key closed somewhere in that row). Any closed key pulls its row low through its diode, whichever other keys
+/// are closed, so 0 means that no key is closed: the per-column pass would return all zeros.
+fn rows_closed() -> u8 {
+    for pin in COL_PINS {
+        soc::gpio_make_output(pin);
+    }
+    rt::delay_us(SETTLE_US);
+    let inputs = soc::gpio_inputs();
+    for pin in COL_PINS {
+        soc::gpio_make_input(pin);
+    }
+    !row_mask(inputs) & ROW_BITS
 }
 
 pub struct Event {
@@ -119,7 +142,20 @@ impl Event {
 }
 
 /// One scan with debouncing. Calls `on_event` for every debounced change and returns the number of keys down.
+///
+/// While no key is down (debounced), `rows_closed` comes first: if it finds no key closed, the per-column pass would
+/// find none either and the debounce would change nothing (a release countdown runs only for a key that is down), so
+/// both are skipped. While a key is down, the scan is the per-column pass alone, so its timing is unchanged then.
 pub fn scan(mut on_event: impl FnMut(Event)) -> u32 {
+    let none_down = critical_section::with(|cs| MATRIX.borrow_ref(cs).state == [0; ROWS]);
+    if none_down && rows_closed() == 0 {
+        critical_section::with(|cs| {
+            let mut m = MATRIX.borrow_ref_mut(cs);
+            m.scans = m.scans.wrapping_add(1);
+            m.quick = m.quick.wrapping_add(1);
+        });
+        return 0;
+    }
     let raw = scan_raw();
     critical_section::with(|cs| {
         let mut m = MATRIX.borrow_ref_mut(cs);

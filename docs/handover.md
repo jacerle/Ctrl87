@@ -204,6 +204,10 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
       1501 events 0 failed, 539 reports, latency mean 125 µs max 746 µs; the user noticed no difference.
       **Next option:** most of the awake time is `matrix::scan`'s 16 × 15 µs settle busy-wait per 1 ms; sleeping
       through those waits (or a shorter settle, or the vendor's `kscan` hardware) would raise the time in `wfi`.
+      **M3 0.11 is built offline (quick scan), not flashed; it waits until runs A and B (item 2) are done:** while no
+      key is down, one 15 µs check with all columns driven replaces the 16 settles (key behaviour unchanged; emulator
+      74.7 % → 85.8 % of a pass in `wfi`; image `3260c441…9907` in `work/fwbuild/m3-0.11/`; the test to run then is in
+      [analysis-log.md](analysis-log.md), "M3 0.11").
    2. **Measure the saving: M3 0.10 is on the keyboard since 11:32** (`6dff489e…6140`; [analysis-log.md](analysis-log.md),
       [firmware/README.md](../firmware/README.md#battery-voltage-and-its-history-m3-010)). It records the battery
       voltage once a minute (mean of 4 readings, with power mode, time in `wfi`, USB state, key output, pins 2/25) into a

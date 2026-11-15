@@ -352,11 +352,14 @@ async fn cmd_efuse() {
 }
 
 async fn cmd_scan() {
-    let (idle, scans, presses, state) = critical_section::with(|cs| {
+    let (idle, scans, quick, presses, state) = critical_section::with(|cs| {
         let m = matrix::MATRIX.borrow_ref(cs);
-        (m.idle_rows, m.scans, m.presses, m.state)
+        (m.idle_rows, m.scans, m.quick, m.presses, m.state)
     });
-    outln!("rows idle {idle:#04x}; {scans} scans, {presses} presses");
+    outln!(
+        "rows idle {idle:#04x}; {scans} scans, {quick} of them quick (no key closed with all columns driven: one \
+         settle instead of 16), {presses} presses"
+    );
     let mut l = Line::new();
     let _ = write!(l, "down:");
     for (r, bits) in state.iter().enumerate() {
