@@ -1,6 +1,9 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-15, after 11:42 (**M3 0.10 runs on the keyboard** (11:32, `6dff489e…6140`): the battery reading
+Last updated 2026-11-15, after 12:00 (**battery run A (`power off`) is running since 11:47:55 with the cable out —
+do not reset or flash the keyboard; when the user replugs, read `battery history` at once** (item 6, Next 2); offline
+meanwhile: `tools/battery-report.py`, M3 0.11 (quick scan, built, not flashed), the vendor's `kscan` controller
+decoded statically; before that, after 11:42: **M3 0.10 runs on the keyboard** (11:32, `6dff489e…6140`): the battery reading
 works on silicon (130 µs, Vref 1796 mV, 0 failed, radio unaffected); **cable-out test 11:37–11:42: on battery 4124 mV
 (full cells, steady ±1 mV), with USB in input 8 reads a power-path node** (about 4.65 V full, 4.45 V charging); pins
 2 = USB power, 25 low = full, observed; 65 % in `wfi` on battery; loop 27 660 passes/s (cause of the drop from 31 530
@@ -208,6 +211,11 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
       key is down, one 15 µs check with all columns driven replaces the 16 settles (key behaviour unchanged; emulator
       74.7 % → 85.8 % of a pass in `wfi`; image `3260c441…9907` in `work/fwbuild/m3-0.11/`; the test to run then is in
       [analysis-log.md](analysis-log.md), "M3 0.11").
+      **Further option, decoded statically (2026-11-15):** the vendor's `kscan` block
+      ([hardware.md](hardware.md#the-kscan-controller-fw-113-static-2026-11-15)) scans in hardware and writes key
+      events to RAM by DMA, with interrupt 45; with it, a key event could end our `wfi` and the 1 ms scan timer could
+      go. Not started: needs the init, the DMA handling, an emulator model, and silicon tests of the open register
+      fields.
    2. **Measure the saving: M3 0.10 is on the keyboard since 11:32** (`6dff489e…6140`; [analysis-log.md](analysis-log.md),
       [firmware/README.md](../firmware/README.md#battery-voltage-and-its-history-m3-010)). It records the battery
       voltage once a minute (mean of 4 readings, with power mode, time in `wfi`, USB state, key output, pins 2/25) into a
@@ -218,11 +226,11 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
          ~~Cable out~~ done 11:37–11:42: on battery 4124 mV, steady within ±1 mV over 4 min; with USB in, input 8 is a
          power-path node (about 4.65 V full, 4.45 V charging), so **only entries with `usb suspended`/`none` and pins
          `0x` count** ([hardware.md](hardware.md#on-silicon-m3-010-2026-11-15-1132-cable-in)). Five minutes are flat at
-         full charge: runs of several hours are needed. **Next: run A (`power off`).**
-      3. Run A: `tools/c87-console.py "power off" "battery history clear" battery`, note the time, pull the cable,
-         leave the keyboard idle (radio on, dongle in the PC) for N hours (3–4 is enough to see a trend), replug,
-         then at once `tools/c87-console.py "battery history"` (the entries before the replug count; the replug
-         starts charging) and save the output (`work/console/` has it too).
+         full charge: runs of several hours are needed.
+      3. **Run A (`power off`) started 2026-11-15 11:47:55**: `tools/c87-console.py "power off" "battery history clear"
+         battery` (4475 mV with the cable in, charging), then the user pulled the cable. When the user replugs (after
+         3–4 h or more), at once `tools/c87-console.py "battery history"` and save the output (`work/console/` has it
+         too); analyse with `tools/battery-report.py`. Do not reset or flash the keyboard before runs A and B are done.
       4. Charge back to about the same voltage as the start of run A (or note the difference), then run B the same
          way with `power auto`.
       5. Compare the mV per hour of both runs over the same voltage range (the Li-ion curve is not linear; the

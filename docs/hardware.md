@@ -269,7 +269,7 @@ match exactly in shape, and 68 more by similarity.
 | `0xB4000000` | **CEVA RivieraWaves BLE IP**: common registers at `+0x000` (interrupts, deep sleep, AES, timer targets, `SLOTCLK`, `ACTSCHCNTL` at `+0x100`), BLE core at `+0x800`. See [Radio](#radio-static-analysis-2026-11-14). | Strongly supported (register offsets) |
 | `0xB4020000` | Probably the BLE exchange memory (event table, control structures). | Hypothesis |
 | `0xB4030000`, `0xB4040000`, `0xB4060000` | Radio/RF front end, shared by BLE and SmartRF (both images use them). | Supported (static) |
-| `0xB0800000` | **Key-scan controller (`kscan`)**: configuration at `+0x04`–`+0x38`, enable bit 0 of `+0x28`, row status words from `+0x3C`, a second block at `+0x1004`–`+0x103C`. Interrupt 45. | Confirmed (app `kscan` driver) |
+| `0xB0800000` | **Key-scan controller (`kscan`)**: configuration at `+0x04`–`+0x38`, enable bit 0 of `+0x28`, row status words from `+0x3C`, a DMA part at `+0x1004`–`+0x103C` that writes key events into RAM buffers. Interrupt 45, clock ID `0x17` (8 MHz). See [The kscan controller](#the-kscan-controller-fw-113-static-2026-11-15). | Confirmed (app `kscan` driver); register meanings partly inferred |
 | `0xB0900000`, `0xB0910000` | **Pinmux**, one word per pin (`+4·pin`, pins 0–44). `0xB0910000`: function in bits 2:0; value 4 selects an extended function, which is then in bits 7:0 of `0xB0900000`. Driver function codes ≥ 8 mean extended function (code − 8). | Confirmed (app pinmux function `0x1301091C`) |
 | `0xB2000000` | **USB device controller, Synopsys DWC2 (DesignWare HS OTG)**, core 4.30a. The driver uses DCTL `+0x804`, DSTS `+0x808`, PCGCCTL `+0xE00`, and compares GSNPSID `+0x40` with `0x4F54300A`–`0x4F54430A`. **One-way endpoints:** 1–6 IN only, 7–12 OUT only, 13–15 both (GHWCFG1). | Confirmed (app USB driver; registers read 2026-11-13) |
 | `0xB2100000` | USB wrapper/PHY control: `+4` is written `0x102`/`0x103` around suspend and resume | Supported; meaning unknown |
@@ -298,15 +298,99 @@ flash `0x130490D0` (image offset `0x470D0`), passed to the `kscan` init function
 - **7 rows** on pins **38, 37, 34, 32, 31, 30, 29** (row 0 first), pinmux codes `0x3A`–`0x40`.
 - **16 columns** on pins **16, 11, 10, 14, 15, 26, 27, 28, 18, 19, 20, 21, 13, 12, 1, 0** (column 0 first). Columns 0–7 get pinmux
   codes `0x26`–`0x2D`; columns 8–15 get function 2.
-- The interrupt handler (`0x13032020`) reads one status word per row (bit = column), and reports **scan code = row × 16 + column**
-  to a callback (`0x30007C6A`). The callback reorders columns 8–15 into the firmware's 7 × 16 **key index**, which indexes the
-  keymap directly. Key-index column *c* is on the *c*-th pin of the list above (confirmed on the keyboard with our M3
-  firmware, 2026-11-13), so the reordering only undoes the order in which the block reports columns 8–15 (hypothesis). The full key table and the keymap format are in [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)
+- The status-word handler (`0x13032020`) reads one status word per row (bit = column), and reports **scan code = row × 16 +
+  column** to a callback (`0x30007C6A`); the events the vendor normally gets come through DMA instead, with the same
+  scan codes (see [The kscan controller](#the-kscan-controller-fw-113-static-2026-11-15)). The callback reorders
+  columns 8–15 into the firmware's 7 × 16 **key index**, which indexes the keymap directly. Key-index column *c* is on
+  the *c*-th pin of the list above (confirmed on the keyboard with our M3 firmware, 2026-11-13), so the reordering only
+  undoes the order in which the block reports columns 8–15 (hypothesis). The full key table and the keymap format are
+  in [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)
   (confirmed 2026-11-13). Row 6 (pad 29) carries no key.
 - Pin numbers are the SoC's pad numbers as used by the pinmux (0–44). They are not yet matched to the PCB.
 - **Diode direction (confirmed 2026-11-13, our M2 diag firmware):** with pad pull mode 3 on all 23 lines, they idle high.
   When a **column** is driven low, a pressed key pulls its **row** low. Driving a row low is never seen on the columns
   (29 of 29 presses were seen only with the columns driving). So: drive columns, read rows.
+
+### The kscan controller (fw 1.13, static, 2026-11-15)
+
+Decompiled from `work/ghidra` (`work/out/kscan-dec*.txt`, not committed). Nothing was run on the keyboard. Register names
+are ours; the values are what fw 1.13 writes on this keyboard (chip ID `0xD2138312`).
+
+**Driver state.** A struct at RAM `0x2000D66C` (initialised data): `+0x00` base `0xB0800000`, `+0x04` clock 8 000 000,
+timing fields `+0x08`–`+0x22`, the mode (`+0x24`), line counts (`+0x28` = 7, `+0x29` = 16), DMA on (`+0x2A` = 1), 4 DMA
+buffer descriptors (`+0x34` + 8·i: address, length), callbacks `+0x54` (status) and `+0x58` (DMA). The per-key state is a
+heap array of 112 words at `*0x2000E650`: bit 31 = down, bit 29 = "no accepted change yet", bits 27:0 = time of the last
+accepted change (1 MHz timer `0x30006EF4`). `0x2000E660` = keys down.
+
+**Init** (`0x13032176(params, config)`, called from `main` at `0x1302C938`; the same sequence again in `0x13031F5C` and
+`0x13031F92` after a sleep):
+- `params` (stack at `0x1302C90A`): speed 6, filter time 10.0 (float at `0x13045290`), event callback `0x30007C6A`,
+  argument 0. `config` = the 20 bytes at `0x130490D0` (above), copied to `0x20013698`.
+- Chip check: eFuse word 0 byte 1 must be `0x83`. On chips whose low byte is not `0x10`, `0x12` or `0x13`, speeds above 3
+  are lowered to 3; the block is only started if the low byte is `0x12`/`0x13` or the speed is below 4 (ours: `0x12`).
+- **Scan period by speed** (floats `0x13045384`–`0x130453BC`, in ms; inference from the 8 MHz arithmetic): 1 → 0.5,
+  2 → 0.25, 3 → 0.125, 4 → 0.0625, 5 → 0.03125, **6 → 0.02 (fw 1.13: one scan every 20 µs)**, other → 1.0. The idle
+  part of a period in 8 MHz ticks = (period − (7 · 0.00200025 + 0.002)) · 8000 = 31 for speed 6, i.e. about 2 µs per
+  line for the 7 lines of the first pin list plus 2 µs.
+- Pads: pad bit 15 cleared on all 23 lines (`0x13010AB4`), pinmux: rows `0x3A`–`0x40`, columns 0–7 `0x26`–`0x2D`,
+  columns 8–15 function 2 (tables `0x130453C0`, `0x130522F4`).
+- Clock ID `0x17`: `0x30003842(0x17, 0)` (24 MHz crystal), divider 3 (`0x30003A4E`), on (`0x30003CCE`): 8 MHz.
+- Disable (`0x130324DA`: `+0x1004` = 0, `+0x28` bit 0 = 0), configure (`0x1303254A`), clear `+0x18` bit 16
+  (`0x1303250C`), interrupt 45 → `0x3000B4E4`, enable (`0x130324B6`: `+0x1004` = 1, `+0x28` bit 0 = 1).
+- A wake lock named `kscan` (`0x2000E664`, `0x1301B26E`) and a PM device (`0x2000D658`: suspend `0x13031E7A`, resume
+  `0x13031EAE`, re-init `0x13031F5C`; `0x1301B18E`) are registered. `0x1303212A` (from `main`) makes the 7 rows wake-up
+  pins of one kind and the 16 columns of the other (`0x1301AA26`, AON wake masks; meaning a hypothesis).
+
+**Registers written by `0x1303254A`** (base `0xB0800000`; values for fw 1.13):
+
+| Offset | Value | Source / meaning (inference unless noted) |
+|---|---|---|
+| `+0x04` | `0x001F0010` | idle ticks per period (31) << 16 \| ticks per line (16 = 2 µs at 8 MHz) |
+| `+0x08` | `0x00800808` | timing fields 8, 8, 8 (struct `+0x0C`, `+0x0E`, `+0x14`) |
+| `+0x0C` | `0x00080008` | timing fields 8, 8 |
+| `+0x10` | `0x00002808` | `0x28` << 8 \| 8 |
+| `+0x14` | `0x14` | 5-bit field, 20 |
+| `+0x18` | `0x11000`, then bit 16 cleared | interrupt enables (DMA mode; `0x11111` without DMA) |
+| `+0x24` | `0x00FFFF7F` | line masks: bits 6:0 the 7 rows, bits 23:8 the 16 columns (confirmed from the code) |
+| `+0x28` | mode << 4 \| (no DMA) << 8, then bit 0 = enable | mode 0 = matrix (confirmed from the code) |
+| `+0x38` | 80 000 | filter time 10 ms in 8 MHz ticks (a hardware debounce or event timeout, unknown) |
+| `+0x1004` | 1 | DMA on |
+| `+0x1008` | 3 | |
+| `+0x100C` | `0x3F` | (1 << buffers) − 1 \| `0x30` |
+| `+0x1010` | `0x3F` | DMA status, write 1 to clear (below) |
+| `+0x1018` + 8·i, `+0x101C` + 8·i | `0x200136C0` + `0x40`·i, `0x20` | 4 DMA buffers of 32 bytes |
+| `+0x1038` | 3 | buffers − 1 |
+| `+0x103C` | MHz of clock ID `0x29` | (the bus clock) |
+
+Read: `+0x1C` status (bit 16 handled), `+0x20` status clear (write the value read), `+0x3C`… one status word per row
+(bit = column; the handler reads 12 words), `+0x1010` DMA status, `+0x1014` DMA position (bits 1:0 buffer, bits 31:16
+bytes written).
+
+**Interrupt 45** (`0x3000B4E4` → `0x3000B798`): if `+0x1010` ≠ 0, write it back (clear) and call the DMA callback
+`0x3000B65E` with it: status bit i (0–3) = buffer i full, process it from the read index to 32; bit 4 = a partly filled
+buffer (timeout, inference), process up to the position in `+0x1014`. Then, if `+0x1C` ≠ 0, call `0x13032020` with it
+and write it to `+0x20`. After DMA events the vendor sets `+0x18` bit 16; `0x13032020` (bit 16 in the status) then
+reads the row status words, sets every key's state from them, and clears `+0x18` bit 16 again. Hypothesis: a one-shot
+"matrix state" interrupt that resynchronises the key states after the events.
+
+**DMA events** (`0x3000B4FA`): one byte per event, **scan code = (byte >> 5) · 16 + (byte & `0x1F`)** (row, column). Each
+event toggles the key. A toggle is accepted only if the key has none yet (bit 29) or at least 10 000 µs (10 × 1000,
+`0x2000E66C`) have passed since its last accepted toggle; an accepted toggle stores the time, calls `0x30007C6A`
+(the key-index table, [layout.md](layout.md)) and counts keys down. The vendor's own debounce `0x130223BA` follows.
+
+**Power management.** After each batch of events: keys down = 0 → the `kscan` wake lock is released (`0x1301B2A4`),
+otherwise it is taken (`0x30007524`). The wake locks are the list at `0x2000E3C4` (`gp`+484) that the idle hook
+`0x1301A704` sums: **while a key is down, fw 1.13 only uses the light sleep (`wfi`, woken by its 1 kHz tick and by
+interrupt 45); with no key down it may take the deeper path**, where the PM device's suspend hook sets pad bit 15 on
+the 7 rows (wake-up enable, inference) so a key press wakes the chip.
+
+**What our firmware would need to use it** (not done): the init above (pinmux, clock ID `0x17`, the register values),
+4 DMA buffers in SRAM, the DMA status/position handling from the polling loop (no interrupt handler needed), and
+interrupt 45 enabled in the CLIC during the idle sleep (as the machine timer, `mstatus.MIE` = 0), so a key event ends
+the `wfi`; the 1 ms scan timer would go and the loop would sleep until the radio's next deadline. Open: the meaning of
+`+0x08`–`+0x14`, `+0x38` and `+0x18`; whether the block drives the rows (the timing counts 7 lines, while our GPIO
+scan drives the columns; with the diodes this fits if it drives the rows high and senses the columns, inference);
+whether an event is a toggle or carries the level; the current at speed 6 vs a slower speed; an emulator model.
 
 ### GPIO and board pins (fw 1.13, 2026-11-13)
 

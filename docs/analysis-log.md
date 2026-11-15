@@ -2016,6 +2016,28 @@ per 1 ms scan. Three options were weighed:
   out for a few minutes (`power auto`), replug, `power` and `battery history`: the share in `wfi` with the cable out,
   and `radio` for failed events.
 
+## 2026-11-15 (offline, static) – how fw 1.13 drives the `kscan` controller
+
+Details in [hardware.md](hardware.md#the-kscan-controller-fw-113-static-2026-11-15); decompiles in
+`work/out/kscan-dec*.txt` (not committed). Nothing was sent to the keyboard (battery run A was running).
+
+- **Confirmed from the code:** init `0x13032176` (from `main` at `0x1302C938`) with speed 6, filter 10.0, callback
+  `0x30007C6A`; clock ID `0x17` = 24 MHz ÷ 3 = 8 MHz; the register values of `0x1303254A` (line masks `+0x24` =
+  `0x00FFFF7F`, enable `+0x28` bit 0, a DMA part at `+0x1004`–`+0x103C` with 4 buffers of 32 bytes at `0x200136C0`);
+  interrupt 45 → `0x3000B798`, which handles the DMA status `+0x1010` (buffers full, partial) and the status `+0x1C`
+  (bit 16: read the row status words from `+0x3C`).
+- **Events:** one byte each, scan code = (byte >> 5) · 16 + (byte & `0x1F`); a toggle is accepted at most every
+  10 000 ticks of the 1 MHz timer per key, then `0x30007C6A` and the vendor's debounce `0x130223BA`.
+- **Scan rate (inference):** the period table is in ms; speed 6 = **one scan every 20 µs** on chips with low ID byte
+  `0x12`/`0x13` (ours), at most 0.125 ms (8 kHz) on others; 7 lines of about 2 µs per scan.
+- **Power:** a wake lock `kscan` is held while a key is down; the idle hook (`0x1301A704`) sums exactly that lock list
+  (`0x2000E3C4`). So fw 1.13 sleeps lightly while a key is down and may sleep deeper otherwise; the PM device sets pad
+  bit 15 on the 7 rows on suspend (wake-up, inference) and re-initialises the block on resume (`0x13031F5C`).
+- **For us:** with the block running, interrupt 45 could end our `wfi` on a key event and the 1 ms scan timer could go,
+  so the loop would sleep until the radio's next deadline. Needed: the init, DMA buffers, polling the DMA status in
+  the loop, an emulator model. Open: the timing fields `+0x08`–`+0x14`, `+0x38`, `+0x18`; which lines the block drives;
+  toggle vs level events; the block's own current at 20 µs vs a slower period.
+
 ## Open questions
 
 Highest priority first:
@@ -2030,7 +2052,9 @@ Highest priority first:
    each position of the power switch (a replug restarted it on 2026-11-13 and 2026-11-14 night; with the switch on, it
    did not, 2026-11-14 08:33; with USB out, switching off restarted it, 2026-11-14 13:14, while on 2026-11-12 keys
    still reached the dongle with the switch off).
-2. **Key matrix, the rest:** the `kscan` register layout; whether row 6 and key indices 112–114 are used; the unit of the
+2. **Key matrix, the rest:** the `kscan` register layout is decoded statically (2026-11-15, init values, DMA events,
+   interrupt 45); open there: the timing fields `+0x08`–`+0x14`, `+0x38` and `+0x18`, which lines it drives, toggle vs
+   level events. Also open: whether row 6 and key indices 112–114 are used; the unit of the
    vendor's time function `0x30006EF4` (the debounce tick). The vendor functions in layer 1 (`0x50` entries) are not
    decoded, apart from `0x34`–`0x38` (Fn+1–5: work mode, 2026-11-15) and `0x4F`/`0x50` (tilt motor).
 3. **Flash:** ~~the JEDEC ID~~ `85 60 14`, Puya P25Q80L, 1 MiB (2026-11-14). The original write-protect state is unknown
