@@ -1,8 +1,8 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-15, about 17:10. **Start with [Start here](#start-here-2026-11-15-midday)**: **battery run A is
-done** (cable out 11:48–16:31, read 16:32: 4129 → 4087 mV in 4:41, −7.3 mV/h; [analysis-log.md](analysis-log.md)); the
-keyboard is charging on the cable. Next is run B (`power auto`). Offline since 15:50: **M3 0.12 with the `kscan` block
+Last updated 2026-11-15, about 17:15. **Start with [Start here](#start-here-2026-11-15-midday)**: **battery run A is
+done** (cable out 11:48–16:31, read 16:32: 4129 → 4087 mV in 4:41, −7.3 mV/h; [analysis-log.md](analysis-log.md));
+**battery run B (`power auto`) runs since 17:12:40** (do not reset the keyboard until the user replugs). Offline since 15:50: **M3 0.12 with the `kscan` block
 (`scan hw`)**, and since 17:00 **M3 0.13** = 0.12 + HID reports rebuilt only on change + `power cost`; both built and
 checked in the emulator, **not flashed** ([The kscan step](#the-kscan-step-offline-from-2026-11-15)). The underlying evidence is in
 [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in [safety.md](safety.md).
@@ -18,8 +18,13 @@ checked in the emulator, **not flashed** ([The kscan step](#the-kscan-step-offli
   back: "Where the keyboard is now" in [Next session: plan](#next-session-plan) (unchanged).
 - **Battery run A (`power off`) is done:** 11:48–16:31 on battery, no reset; 282 entries, 4129 → 4087 mV, slope
   −7.3 ± 0.1 mV/h, 0 % in `wfi`; about 5400 key reports over the radio (light use); copy in
-  `work/console/run-a-power-off-20261115.txt`. At 16:32 the keyboard was charging (pins `11`, 4358 mV with the cable
-  in), still `power off` until run B sets `power auto`.
+  `work/console/run-a-power-off-20261115.txt`.
+- **Battery run B (`power auto`) is running:** charge full at 17:12 (pins `10`, 4649 mV with the cable in; charging
+  16:31–17:12); 17:12:40 `tools/c87-console.py "power auto" "battery history clear" battery`, then the user pulled the
+  cable (power switch on). Same rules as A: any reset ends the run and clears the history. When the user replugs: at
+  once `tools/c87-console.py "battery history" battery power radio`, copy that session from the day's console log to
+  `work/console/run-b-power-auto-20261115.txt`, then `tools/battery-report.py
+  work/console/run-a-power-off-20261115.txt work/console/run-b-power-auto-20261115.txt --from-mv 4087 --to-mv 4122`.
 - **Dongle:** unchanged vendor firmware `0x0102`, in the PC.
 
 ### Plan, in order
