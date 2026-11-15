@@ -45,6 +45,12 @@
 //!   fast. An event packet answered there (after a failed event) re-anchors the next event, as in fw 1.13.
 //! - Events that passed while the polling loop was elsewhere are hopped over (and count as failed), so the device stays
 //!   on the dongle's channel sequence.
+//! - **Tuning ahead:** once the between-events window has closed (`BETWEEN_GUARD_US` before the next event), the
+//!   synthesizer is set to the next event's channel, so it has settled when the event's first packet goes out. Set at
+//!   the event itself (as up to `2d74ba4`), the first packet after a hop between RF channels 16 and 44 went unanswered
+//!   in 80–100 % of events on the keyboard (2026-11-15; 68 → 44 0 %, 44 → 16 80 %, 16 → 44 100 %) at any event
+//!   delay, and its retransmission 277 µs later was answered (hypothesis: our synthesizer settles slowly on those
+//!   jumps). `Device::set_tune_ahead` turns it off for comparison.
 //! - Diagnostics: an event log (`LogEntry`, the last `LOG_ENTRIES`, with the result of each event's first try), event
 //!   counts per channel, and the result of every data packet's transmission (`TryStats`: answered, or why not).
 //!
@@ -515,6 +521,10 @@ pub struct Device {
     next_event: u32,
     /// µs added to each event's due time after its anchor plus the interval (`EVENT_DELAY_US` by default).
     event_delay: u32,
+    /// Tune to the next event's channel when the between-events window closes (see the module doc), and the channel
+    /// so tuned (0: none since the last event).
+    tune_ahead: bool,
+    tuned: u8,
     in_event: bool,
     /// The current event's due time and first transmit start.
     event_due: u32,
@@ -567,6 +577,8 @@ impl Device {
             connected_at: 0,
             next_event: 0,
             event_delay: EVENT_DELAY_US,
+            tune_ahead: true,
+            tuned: 0,
             in_event: false,
             event_due: 0,
             event_first: 0,
@@ -629,6 +641,15 @@ impl Device {
         }
         self.event_delay = us;
         true
+    }
+
+    /// Whether the synthesizer is set to the next event's channel ahead of the event (see the module doc).
+    pub fn tune_ahead(&self) -> bool {
+        self.tune_ahead
+    }
+
+    pub fn set_tune_ahead(&mut self, on: bool) {
+        self.tune_ahead = on;
     }
 
     /// The event log: the entries written since `start` and the ring (entry n at n % `LOG_ENTRIES`).
@@ -732,6 +753,7 @@ impl Device {
         r.set_device_address(PAIR_BASE, self.pair.prefix());
         r.set_channel(CONNECT_CHANNEL);
         self.channel = CONNECT_CHANNEL;
+        self.tuned = 0;
         let now = radio::timer();
         self.deadline = now.wrapping_add(CONNECT_WINDOW_US);
         self.next_try = now;
@@ -815,7 +837,10 @@ impl Device {
             self.channel_index = self.hop.mapped();
             self.channel = radio::rf_channel(self.channel_index, r.rate);
             self.hop.advance();
-            r.set_channel(self.channel);
+            if self.tuned != self.channel {
+                r.set_channel(self.channel);
+            }
+            self.tuned = 0;
             self.event_due = self.next_event;
             self.in_event = true;
             self.tries = 0;
@@ -833,7 +858,15 @@ impl Device {
             }
             return self.event_try(r);
         }
-        if !self.had_event || until(self.next_event) < BETWEEN_GUARD_US as i32 {
+        if until(self.next_event) < BETWEEN_GUARD_US as i32 {
+            // The between-events window has closed: tune to the next event's channel now (module doc).
+            if self.tune_ahead && self.tuned == 0 {
+                self.tuned = radio::rf_channel(self.hop.mapped(), r.rate);
+                r.set_channel(self.tuned);
+            }
+            return None;
+        }
+        if !self.had_event {
             return None;
         }
         // Between events: the packet in flight, else the oldest report (after the first keep-alive was answered).

@@ -386,6 +386,18 @@ async fn radio_delay(arg: Option<&str>) {
     outln!("radio delay: {us} us after the anchor plus the interval (default {})", srf::EVENT_DELAY_US);
 }
 
+/// `radio tune [on|off]`: show or set tuning ahead (`srf::Device::set_tune_ahead`); not stored, on after a reset.
+async fn radio_tune(arg: Option<&str>) {
+    match arg {
+        Some("on") => with_link(|l| l.device.set_tune_ahead(true)),
+        Some("off") => with_link(|l| l.device.set_tune_ahead(false)),
+        Some(_) => return outln!("usage: radio tune [on|off]"),
+        None => {}
+    }
+    let on = with_link(|l| l.device.tune_ahead());
+    outln!("radio tune: {} (the next event's channel is set ahead of it; default on)", if on { "on" } else { "off" });
+}
+
 async fn radio_command(args: &str) {
     let mut words = args.split_ascii_whitespace();
     match (words.next(), words.next(), words.next()) {
@@ -399,8 +411,9 @@ async fn radio_command(args: &str) {
         (Some("log"), None, _) => return xip::cold(radio_log()).await,
         (Some("timer"), None, _) => return xip::cold(radio_timer()).await,
         (Some("delay"), us, None) => return xip::cold(radio_delay(us)).await,
+        (Some("tune"), w, None) => return xip::cold(radio_tune(w)).await,
         (None, None, _) => {}
-        _ => return outln!("usage: radio [on|off|log|timer|delay [US]]"),
+        _ => return outln!("usage: radio [on|off|log|timer|delay [US]|tune [on|off]]"),
     }
     xip::cold(radio_status()).await;
 }
@@ -539,7 +552,8 @@ impl App for M3 {
                    paired); without an argument: output, state and counters\r\n\
   radio log        the last 64 connection events (time, channel, tries, anchor, PID, first try's result)\r\n\
   radio timer      the radio's timer and mtime against the USB frames over 1 s (ppm)\r\n\
-  radio delay [US] the connection events' delay after anchor + interval (default 850 us, 0 to 20000; not stored)\r\n"
+  radio delay [US] the connection events' delay after anchor + interval (default 850 us, 0 to 20000; not stored)\r\n\
+  radio tune [on|off] tune to the next event's channel ahead of the event (default on; not stored)\r\n"
     }
 }
 
