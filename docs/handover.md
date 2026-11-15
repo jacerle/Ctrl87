@@ -78,7 +78,7 @@ keep the copies in `work/fwbuild/m3-0.10/`, `m3-0.11/`, `m3-0.12/` and `m3-0.13/
    the block scans, back to GPIO with the pads restored; `tools/compare-kscan.py`: the set-up equals fw 1.13's (29
    block writes, 23 clock writes, pads and pin functions at the enable). `rmk` passes too.
 
-**Next: silicon tests** (with approval, cable secured, M3 0.12 flashed and its GPIO key test passed; nothing here
+**Next: silicon tests** (with approval, cable secured, M3 0.13 flashed and its GPIO and USB key tests passed; nothing here
 writes flash; a reset always returns to GPIO):
 1. `tools/c87-console.py "log on" "scan hw 60" --log 70`, then press keys in all columns (0–15, rows 0–5),
    rollover, a held key, fast taps; the log should show `scan: hw, …` once no key is down, then `key (r,c) down/up`
