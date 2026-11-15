@@ -1627,7 +1627,35 @@ else was sent to the keyboard or the dongle. Console logs in `work/console/20261
   too short for the dongle's hop. Inference: its hop plus synthesizer settling takes longer than about 180 µs after its
   event time, and longer on some channels. The link still holds because both sides re-anchor on the answered try.
   Candidate fix: about 750 µs (not built).
-- **Untested at this point:** key reports over the radio (the user types through the dongle next).
+- **Untested at 05:57:** key reports over the radio; typed at 05:58–06:03 (below).
+
+## 2026-11-15 06:03 – typing through the dongle with M3 0.8
+
+Approved: `tools/c87-console.py "radio"` and `"radio log"` only (logs `work/console/20261115-060343-radio*.txt`); the
+radio stays on.
+- **The user's report (subjective):** "very responsive, none of the earlier problems, works as well as the factory
+  firmware over the dongle". Distance not tested: the USB cable was still plugged in.
+- **Confirmed (counters, 06:03:43, verbatim):**
+  ```
+  radio on: Connected, channel 68, 0 reports queued; pairing record: device f810e6be, host ed31ac4a, base afa0cfa9, prefix 5d
+    connects 1, requests 3, events 3713 ok 0 failed (0 skipped), reports 25 at events 1293 between (0 replaced), retries 6886, link losses 0, windows over 0, engine timeouts 0, latency mean 274 us max 1589 us, host data 1; last host data: 00 01
+    events per channel (ok/failed): ch 16 (index 6) 1305/0 ch 44 (index 20) 1304/0 ch 68 (index 32) 1104/0
+  ```
+  So about 6 min with 0 failed events, 0 link losses, one connect; 1318 key reports, 98 % between events; latency mean
+  274 µs, max 1.6 ms (0.7: mean 234 ms, max 2.66 s). `radio log` (3721 entries, last 64): all `E`, tries 2 in 38, 3 in
+  26: the first try is still never answered (`EVENT_DELAY_US`).
+- **Daily use, from the code (static):**
+  - the radio never starts by itself: `RADIO_ON` is `false` at boot (`firmware/src/bin/m3/main.rs:58`) and is set only
+    by `radio_on()` (`:98`), called from the console's `radio on` (`:284`) and the emulator's self-test (`:551`, only
+    when `SRF_SELFTEST` is poked). After any reset or power cycle the keyboard types over USB until `radio on` again;
+  - after a link loss (16 failed events in a row, `srf.rs:55`, `:684–691`) it reconnects by itself (`connect()`, a new
+    20 s window, `srf.rs:61`, `:515–521`). If no answer comes in 20 s it reports `ConnectFailed` and stops
+    (`srf.rs:526–531`); the next key press calls `wake` (`main.rs:530–534`, `srf.rs:483–487`), which connects again;
+  - while the radio is on, both USB HID interfaces send empty reports (`hid_on`, `main.rs:584`) and a key press does
+    not request USB remote wake-up (`main.rs:520`); USB stays up for the console. Media keys go only over USB
+    (`main.rs:7–9`), so they do nothing while the radio is on. `radio off` (`main.rs:103`) returns typing to USB.
+  - Whether unplugging the cable resets the chip (and so turns the radio off) is not known: the keyboard runs from its
+    battery (inference: it keeps running).
 
 ## Open questions
 
@@ -1687,5 +1715,6 @@ Highest priority first:
    it drifts out of sync about every 8 s. Found statically since: no re-anchoring of events and PID reuse. **M3 0.8
    fixes both, and since 2026-11-15 05:57 holds the link on the keyboard** (205 events answered, 0 failed, no link
    loss in about 20 s); `0xA0200094` latches the transmit start (confirmed); the engine timer is −17 ppm against USB
-   frames. Open: key reports over the radio (typing test), the dongle's hop latency (the first try is never answered;
-   `EVENT_DELAY_US` about 750 µs is a candidate).
+   frames. **Since 05:58 the user types through the dongle** (1318 reports, 0 failed events, latency mean 274 µs,
+   subjectively as good as the factory firmware). Open: distance, the dongle's hop latency (the first try is never
+   answered; `EVENT_DELAY_US` about 750 µs is a candidate), starting the radio without the console.

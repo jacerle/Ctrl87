@@ -1,10 +1,11 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-15 05:59 (**M3 0.8 runs on the keyboard and the link to the real dongle holds**: 205 events
-answered, 0 failed, no link loss; `0xA0200094` = transmit start confirmed; the dongle answers only the 2nd or 3rd try
-of each event, so `EVENT_DELAY_US` is too short; next: the typing test (in progress), then optionally `EVENT_DELAY_US`
-≈ 750 µs — item 6; before that: **M3 0.8 built and committed, offline**: re-anchors every event as fw 1.13 does, one
-content per PID, `radio log`/`radio timer`; holds the link in the emulator's dongle model; before that:
+Last updated 2026-11-15 06:05 (**M3 0.8 in daily use through the vendor dongle**: the user reports it as responsive as
+the factory firmware; about 6 min, 1318 key reports, 0 failed events, no link loss, latency mean 274 µs; distance
+untested; the radio starts only with the console's `radio on` — item 6; before that: **M3 0.8 holds the link on the
+keyboard** (05:57), `0xA0200094` = transmit start confirmed, the dongle answers only the 2nd or 3rd try of each event,
+so `EVENT_DELAY_US` is too short; before that: **M3 0.8 built and committed, offline**: re-anchors every event as fw
+1.13 does, one content per PID, `radio log`/`radio timer`; holds the link in the emulator's dongle model; before that:
 **M3 0.7 runs on the keyboard (bank A) and connects to the real vendor dongle**, but
 drifts out of sync about every 8 s, so typing through the dongle is laggy and bursty; two causes found statically: no
 re-anchoring of events and PID reuse (item 6); radio is off now, the keyboard types over USB; before that: **M3 0.7
@@ -148,15 +149,24 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
      take more than about 180 µs). It holds because both sides re-anchor on the answered try;
    - `radio timer`: engine timer −17 ppm, `mtime` −32 ppm against USB frames.
 
-   **Next:** the typing test through the dongle (in progress by the user; key reports over the radio are untested so
-   far): look for no repeated characters and low latency, then `"radio"`/`"radio log"` and `"radio off"`. Then
-   optionally `EVENT_DELAY_US` ≈ 750 µs in `firmware/src/srf.rs` (not built), flash with approval, expect `tries 1`.
+   **Typing, 05:58–06:03** ([analysis-log.md](analysis-log.md)): the user: "very responsive, none of the earlier
+   problems, works as well as the factory firmware over the dongle" (subjective; cable still plugged in, distance
+   untested). Counters (confirmed): 3713 events ok, 0 failed, 1 connect, 0 link losses, reports 25 at events and 1293
+   between, 0 replaced, 6886 retries, latency mean 274 µs max 1589 µs; per channel ch 16 1305/0, ch 44 1304/0, ch 68
+   1104/0. Still tries 2 or 3 per event.
+
+   **Next:** a distance test (cable out); optionally `EVENT_DELAY_US` ≈ 750 µs in `firmware/src/srf.rs` (not built),
+   flash with approval, expect `tries 1`; optionally start the radio without the console (a key combination or a
+   stored setting), since now every reset needs `radio on`.
 7. Unchanged and independent: the RMK checks (battery charging under our firmware), the M4 next steps, the ideas list.
 
 
 **Where the keyboard is now (since 2026-11-15 05:57):** **M3 0.8 from bank A** (`1209:0001`, USB high speed, 160 MHz),
-**radio ON** at the moment, connected to the vendor dongle (USB HID reports stay empty while the radio is on; `radio
-off` returns typing to USB). Bank A `0x2000`–`0x2E000` holds M3 0.8 (SHA-256 `a66627a6…e5f5`, verified by read-back,
+**radio ON, in daily use over the vendor dongle** (USB HID reports stay empty while the radio is on; media keys do
+nothing then; `radio off` returns typing to USB). **After a reset, power cycle or reflash the radio is off and the
+keyboard types over USB** until `tools/c87-console.py "radio on"` (static: `RADIO_ON` starts false). A link loss
+reconnects by itself; after 20 s without an answer it stops until the next key press. Whether unplugging the cable
+resets the chip is not known (it runs from the battery). Bank A `0x2000`–`0x2E000` holds M3 0.8 (SHA-256 `a66627a6…e5f5`, verified by read-back,
 log `work/xloader/20261115-055719-write.txt`); RMK 0.4's image there is
 overwritten. **Bank B still holds vendor 1.13** (set to wired mode with Fn+5 before the 2026-11-14 write). RMK's storage at
 `0x70000`–`0x78000` with the user's Vial settings (CapsLock = Win, J = `TD0`) is untouched. The whole flash before
