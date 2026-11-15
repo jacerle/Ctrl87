@@ -1,6 +1,9 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-15 06:05 (**M3 0.8 in daily use through the vendor dongle**: the user reports it as responsive as
+Last updated 2026-11-15 06:36 (**M3 0.9 built offline, not yet flashed** — item 6: `7f9431b` event delay 850 µs,
+`radio delay`, try diagnostics; `31fb133` radio as the key output at start-up when the pairing record exists, Fn+4 /
+Fn+5 switch radio/USB (Fn+5 sends the releases and the disconnect request), media keys over the radio (`12 0E`);
+image SHA-256 `d78fc79c…a4e7`; before that: **M3 0.8 in daily use through the vendor dongle**: the user reports it as responsive as
 the factory firmware; about 6 min, 1318 key reports, 0 failed events, no link loss, latency mean 274 µs; distance
 untested; the radio starts only with the console's `radio on` — item 6; before that: **M3 0.8 holds the link on the
 keyboard** (05:57), `0xA0200094` = transmit start confirmed, the dongle answers only the 2nd or 3rd try of each event,
@@ -102,7 +105,7 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
    channel (Wi-Fi or the environment, hypothesis). Optional: listen with nothing connected.
 4. **Done offline (15:30): SmartRF in our keyboard firmware, M3 0.7** ([analysis-log.md](analysis-log.md),
    [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14),
-   [firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-07)). `firmware/src/srf.rs` and the
+   [firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-08-09)). `firmware/src/srf.rs` and the
    console command `radio on|off`:
    - it reads the pairing record from the vendor's KV store (read only), sends connect requests and keeps events on
      the µs timer with CSA #1 hops and the PID rule;
@@ -126,7 +129,7 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
      times (probably the PC's auto-repeat while releases are late, hypothesis).
    - The timer-rate hypothesis is superseded by item 6 (causes found in the code); `radio timer` still measures the rate.
 6. **Done offline, and on the keyboard 2026-11-15 05:57: M3 0.8** ([analysis-log.md](analysis-log.md), [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14),
-   [firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-08)). Both causes confirmed in the
+   [firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-08-09)). Both causes confirmed in the
    code: fw 1.13 anchors each next event on its last (answered) transmission, the dongle re-anchors on every event
    packet it answers and opens its window only at its own event time; and the dongle drops new content under an old
    PID. 0.8 anchors on its own transmit start + 100 000 + 150 µs, keeps one packet in flight per PID, sends a
@@ -155,9 +158,22 @@ passes/s, XIP 27340; 0.4: 29670). Next: the remaining checks under RMK.
    between, 0 replaced, 6886 retries, latency mean 274 µs max 1589 µs; per channel ch 16 1305/0, ch 44 1304/0, ch 68
    1104/0. Still tries 2 or 3 per event.
 
-   **Next:** a distance test (cable out); optionally `EVENT_DELAY_US` ≈ 750 µs in `firmware/src/srf.rs` (not built),
-   flash with approval, expect `tries 1`; optionally start the radio without the console (a key combination or a
-   stored setting), since now every reset needs `radio on`.
+   **Done offline (06:36): M3 0.9** (`7f9431b`, `31fb133`; [analysis-log.md](analysis-log.md),
+   [firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-08-09)): event delay 850 µs (`radio
+   delay US` to change it, not stored), `radio`/`radio log` show why tries fail (`first:` column, tries line); the
+   radio is the key output at start-up when `/srf/pair_info` exists, else USB; Fn+4 = radio, Fn+5 = USB (releases +
+   disconnect request, then radio off), RAM only; media keys go over the radio. `build-firmware.sh m3` passed
+   (emulator: 11 consumer reports, disconnect answered, radio starts equal the vendor's). Image
+   `work/fwbuild/ctrl87-m3-abin.bin`, `0x2C000` bytes, SHA-256 `d78fc79cf1faf50255c2b09fc39fff4e881e811736f147e00be44166791aa4e7`.
+   **Behaviour change for the user:** after 0.9 the keyboard always starts on the radio when paired; with only a
+   cable and no dongle, press **Fn+5** to type over USB.
+
+   **Next (needs approval; secure the cable):** from M3 0.8 running: `tools/c87-console.py loader`, then
+   `tools/xloader.py write 0x2000 work/fwbuild/ctrl87-m3-abin.bin --yes --reboot`. Checks: `radio` shows
+   `output: radio (since start-up)` and connected without `radio on`; `radio log` `first:` column (is the first try
+   now answered at 850 µs? if not, which reason) and the `radio` tries line; if first tries still fail, sweep
+   `radio delay 600`, `850`, `1000`; Fn+F10–F12 media keys through the dongle; Fn+5 → types over USB, Fn+4 → back
+   to radio. Later: a distance test (cable out).
 7. Unchanged and independent: the RMK checks (battery charging under our firmware), the M4 next steps, the ideas list.
 
 

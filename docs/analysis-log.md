@@ -1460,7 +1460,7 @@ typed (`work/probe-dongle-0.7-host-1426.txt`). Nothing was written to either fla
 
 Nothing was sent to the keyboard or the dongle. Details in
 [hardware.md](hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14) ("The keyboard's radio
-start" and "Our device role, emulated") and [firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-07).
+start" and "Our device role, emulated") and [firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-08-09).
 - **The keyboard's radio start (emulated):** fw 1.13 runs the dongle's SmartRF start twice, at 2 Mbit/s at boot and at
   4 Mbit/s when it enters 2.4 GHz mode, both on channel 24 in the transmit direction. It differs from the dongle in
   three places: the early step (8, 8) (`0x30002654`), the 200 µs receive timeout (`0x13031ABC`), and the output power
