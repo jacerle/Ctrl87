@@ -1,8 +1,9 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-15, about 12:15. **Start with [Start here](#start-here-2026-11-15-midday)**: battery run A is running on
-the keyboard (cable out since about 11:48) and must not be disturbed. The underlying evidence is in
-[analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in [safety.md](safety.md).
+Last updated 2026-11-15, about 12:40 (**session ended at the user's request**). **Start with
+[Start here](#start-here-2026-11-15-midday)**: battery run A is running on the keyboard (cable out since about 11:48) and
+must not be disturbed. The underlying evidence is in [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md),
+and the rules are in [safety.md](safety.md).
 
 ## Start here (2026-11-15 midday)
 
@@ -61,6 +62,25 @@ keep the 0.10 and 0.11 copies in `work/fwbuild/m3-0.10/` and `m3-0.11/`.
    held keys, interrupt 45 ending `wfi`, the share in `wfi`, the radio unaffected, then a battery run.
 5. Open questions to settle on silicon: the timing fields `+0x08`–`+0x14`, `+0x38`, `+0x18`; which lines the block
    drives; toggle vs level events; the block's current at 20 µs vs a slower period.
+
+**State at the session end (12:40): started, interrupted, WIP commit "WIP kscan" — not compiled, not tested.**
+- In the tree: `soc.rs` (`CLK_KSCAN`, pad bit 15 and pad save/restore helpers, the data-cache helpers moved here from
+  `radio.rs` as `soc::dcache_*`), `radio.rs` (uses them; meant to change no register writes), `clock.rs` (`ID_KSCAN`,
+  `set_divider_bit0_set` after the vendor's `0x30003A4E`, a settle wait for ID `0x17` in `select_source` after
+  `0x1300399E` (cycle count inferred), `kscan_clock_on()`, not called yet).
+- **First thing next time:** `tools/build-firmware.sh m3` and `rmk` must pass with these changes (the radio comparison
+  proves `radio.rs` unchanged in effect); if not, fix or revert them before going on.
+- Not started: `kscan.rs`, the debounce refactor in `matrix.rs`, interrupt 45 in `rt::sleep_until`, `scan hw|gpio`, the
+  emulator model, the vendor-driver validation, build checks, docs, the 0.12 image.
+- **Findings from a fw 1.13 run in `emu-vendor.py`** (`--trace b0800000-b0802000`; to be written into hardware.md):
+  the DMA buffer addresses are written as SRAM offsets (`+0x1018` = `0x000136C0`, `0x00013700`, …), not
+  `0x200136C0` (hardware.md needs this correction); the register write order and values match hardware.md, with
+  `+0x38` = `0x13880` and `+0x103C` = `0x50` (CPU clock / (clock register `+0x10` bits 13:8 + 1), in MHz, from
+  `0x30003F54(0x29)`); interrupt 45 is enabled in the CLIC; the vendor keeps each buffer's read index right after its
+  32 bytes (buffer + `0x20`); `0x30007C6A` stores 1/0 at `0x2001B594[table[scan code]]` and the table at `0x2000C204`
+  matches layout.md; fw 1.13's 10 ms toggle filter reads the µs timer `0xB0101014`, which the emulator must count up
+  (else every release after the first toggle is filtered); M3's switch to 160 MHz fails in `emu-vendor.py` (it
+  stays at 24 MHz, so 1 ms = 24 000 instructions there).
 
 ### Earlier status lines (newest first)
 
