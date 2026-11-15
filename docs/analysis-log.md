@@ -2194,6 +2194,18 @@ table 100 → 100 %, wfi 0.0 % throughout; **slope −7.3 ± 0.1 mV/h** (281 ent
   pass; bank A boots). Untested on silicon; the Esc check runs before the clock switch, so a bad flash timing still
   leaves the ROM loader reachable.
 
+## 2026-11-15 18:50– (offline, static) – the LED stream: IODMA and the WS2812 frame of fw 1.13
+
+Details in [hardware.md](hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15). Decompiled `0x13028C02` (set-up),
+`0x13029A98` (start), `0x13023636` (block list), `0x13023D36` (frame), `0x13029C0E` (blanking): one IODMA transfer of
+1686 words on pin 3, 281 LEDs × 24 bytes, G-R-B MSB first, `0x0F` = 1 and `0x03` = 0, about 125 ns per sample (3
+clocks of the 24 MHz IODMA clock; inference from the delay formula). 281 = 87 + 192 + 2, so the 16 × 12 display is
+most likely on the same chain (hypothesis). Correction: the LED init sets pin 4 **low** and pin 17 high; pin 4 goes
+high in the main loop (`0x1302D99C`). fw 1.13 in `emu-vendor.py` stops at `0x13010C1E` (an XThead instruction the
+emulator lacks) after the block reset, before the first transfer. Next: the chain order (which position is which key
+or pixel), then a driver in M3 (`led` console command) checked against these register writes, tested with the cable
+in.
+
 ## Open questions
 
 Highest priority first:

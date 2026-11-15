@@ -433,9 +433,9 @@ handler is registered on interrupt 23 (`0x30003354(0x17, handler, 0)`).
 | Pin | Use | Evidence | Status |
 |---|---|---|---|
 | 2 | Input without pull, with a GPIO interrupt that enables wake-up on this pin (`0x13029DCA`) | main init `0x1302C7AE`, which also sets pad bit 15; the main loop's charge state (`0x1302D4BE`): low = on battery | **USB/charger power present**: supported by observation (M3 0.10, 2026-11-15: 1 with the cable, 0 without; [Battery voltage ADC](#on-silicon-m3-010-2026-11-15-1132-cable-in)) |
-| 3 | **Per-key LED data**, pinmux code `0x2E` (IODMA output) | LED init `0x13028C02`: IODMA at `0xB0D00000`, clock `0x16`, interrupt 47, a buffer of `0x696` words at `0x3001C7E0` | Supported; LED type (probably WS2812-style serial RGB) and data format open |
-| 4 | LED power enable, active high (hypothesis) | set high in LED init; set low after the LEDs are blanked (`0x13029C0E`) and before sleep | Hypothesis |
-| 17 | Second enable, active high, used with the LEDs | set high in LED init; low on "enter sleep" (`0x1301DB16`) | Hypothesis |
+| 3 | **Per-key LED data**, pinmux code `0x2E` (IODMA output) | LED init `0x13028C02`: IODMA at `0xB0D00000`, clock `0x16`, interrupt 47, a buffer of `0x696` words at `0x3001C7E0` | Supported; WS2812-style GRB stream, format decoded statically ([below](#led-chain-and-iodma-fw-113-static-2026-11-15)) |
+| 4 | LED enable, active high (hypothesis) | output, **low** in the LED init (`0x13028D0E`); high in the main loop (`0x1302D99C`); low after the LEDs are blanked (`0x13029CC8`). (Also `BOOT` on `JP1`.) | Hypothesis (corrected 2026-11-15: the init sets it low, not high) |
+| 17 | Second enable, active high, used with the LEDs (probably their supply) | output, high in the LED init (`0x13028D1A`); low on "enter sleep" and "enter deepsleep" (`0x1301DB16`, `0x1301DC44`) | Hypothesis |
 | 22, 23 | Probably **USB D+/D−** (pinmux function 1); wake-up is refused on them | `0x13010E90`, called right before both USB start-ups | Supported |
 | 25 | Input with pull (mode 3) in main init; returned to mode 0 when the block at `0xB5000000` is shut down (`0x13028E48`) | read with pin 2 high: low = charge state "full" (`0x1302D4CE`) | **Charger "full" status, low = full**: supported by observation (2026-11-15: 0 with USB and full cells, 1 while charging and on battery) |
 | 36, 41 | **Tilt motor**, PWM: one pin per direction | vendor key functions `0x4F`/`0x50` start PWM on 41 or 36 while held, and stop it on release (`0x13020B40`, cases `0x46`/`0x47`) | Supported |
@@ -450,18 +450,34 @@ check in that handler (relevant for [wishlist](wishlist.md) T1).
 pinmux code `0x18` + channel, and reads the input clock with `0x30003F54(10)`. `0x13029080(pin, freq)` sets a period and a 90 %
 compare value (from 1000 and 900 × clock / 10⁹). `0x13028F80`/`0x13028FF4` stop or free the channel.
 
-**Not found yet:** the dot-matrix display interface (`0xFC000` holds a 16 × 12 RGB565 image, so the display may be a second
-chain of RGB LEDs on the same IODMA stream), the Esc/side/logo lights, and the charger status.
+**Not found yet:** the dot-matrix display (`0xFC000` holds a 16 × 12 RGB565 image; most likely 192 LEDs of the key LED
+chain, [below](#led-chain-and-iodma-fw-113-static-2026-11-15)), the Esc/side/logo lights, and the chain order.
 
-**LED chain size (static, 2026-11-15, `work/out/led-init.c`):** the LED init `0x13028C02` sets up one IODMA transfer of
-`0x696` = 1686 words from SRAM `0x3001C7E0` (descriptor at `0x20011DF4`: 4, `0x1C7E0`, 0, `0x696`, then a per-word delay
-from the IODMA clock, clamped to `IODMA_DELAY_MAX` = `0xFFFFF` cycles), registers interrupt 47, and sets pins 4 and 17
-(`0x13028B28`/`0x13028722`). The blanking routine `0x13029C0E` clears three 281-byte buffers (`0x2001AD36`,
-`0x2001AE4F`, `0x2001AF68`: probably R, G and B) before pin 4 goes low. 1686 = 281 × 6, so **281 RGB LEDs at 6 words
-each** (hypothesis); 281 = 87 keys + 192 (16 × 12, the display) + 2, which would put the display on the same chain as
-the keys. In `emu-vendor.py` fw 1.13 resets the block (`0x13026B30`: `+0x04`–`+0x18`, channel registers `+0x1004`–
-`+0x103C`, `+0x1010` = `0x3F`) and then stops on an XThead instruction the emulator lacks (`0x13010C1E`) before the
-first transfer, so the word format and the chain order are still open.
+### LED chain and IODMA (fw 1.13, static, 2026-11-15)
+
+Decompiled into `work/out/led-init.c`, `led-update.c`, `iodma-setup.c` (`tools/run-ghidra.sh C87Decompile.java`).
+
+- **Set-up** (`0x13028C02`): clock ID `0x16` from the crystal (`0x30003842(0x16, 0)`, 24 MHz) and on; pin 3 to pinmux
+  `0x2E`; block reset (`0x13026B30`: `+0x04`–`+0x18` = 0 except `+0x10` = 1, channel `+0x1004`–`+0x103C` = 0 except
+  `+0x1010` = `0x3F`); interrupt 47 (`0x30003354(47, …)`); a descriptor at `0x20011DF4`: 4, mode 0, buffer
+  `0x1C7E0` (SRAM offset; `0x3001C7E0`), `0x696` = 1686 words, and the per-word delay. Then pin 4 output low and pin
+  17 output high.
+- **Delay per sample:** 10¹² / f (`0xE8_D4A51000`, ps per clock), then (124 999 + …) / that − 1 (`0x1302A666` is a
+  64-bit division; a custom instruction `0xC0A61577` in between is not decoded, probably rounding), clamped to
+  `IODMA_DELAY_MAX` `0xFFFFF`. So about **125 ns per sample, 3 clocks at 24 MHz, register value 2** (inference).
+- **Frame** (`0x13023D36`): **281 LEDs × 24 bytes** (`0x1A58` bytes = 1686 words). Per LED, **G, R, B**, each **MSB
+  first**, one byte per bit: **`0x0F` for 1, `0x03` for 0**. Read as 8 samples per byte, least significant first
+  (inference), a bit lasts 1 µs and is high for 500 ns (1) or 250 ns (0): the WS2812 protocol. The colours come from
+  three 281-byte planes, R `0x2001AD36`, G `0x2001AE4F`, B `0x2001AF68`, indexed by chain position.
+- **Start** (`0x13029A98`, interrupts off; returns at once while the previous transfer runs, flag `0x2000E304`): clean
+  the buffer from the D-cache (`0x13010836`, `0x696 << 2` bytes); `+0x1004` = 0, `+0x04` = 0; `+0x08` = 4 << 1 | mode
+  (8); `+0x14` = word count; `+0x18` = delay; `0x13023636` splits the buffer into up to 4 blocks of at most `0xFFFF`
+  words: address and length into `+0x1018`/`+0x101C`, `+0x1020`/`+0x1024`, `+0x1028`/`+0x102C`, `+0x1030`/`+0x1034`
+  (one block here); `+0x1038` = blocks − 1; `+0x103C` = `0x7FFF`; `+0x1008` = 0; `+0x0C` = 1; `+0x100C` = `0x3F`;
+  then `+0x1004` = 1 and `+0x04` = 1. The interrupt-47 callback (`0x130232FE`) clears the busy flag `0x2001AD00`.
+- **Chain size:** 281 = 87 keys + 192 (16 × 12, the display) + 2, so the display is most likely on the same chain
+  (hypothesis; the chain order is the next step). In `emu-vendor.py` fw 1.13 only reaches the block reset, then stops
+  on an XThead instruction the emulator lacks (`0x13010C1E`).
 
 ## USB controller: Synopsys DWC2 (confirmed)
 
