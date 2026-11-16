@@ -2,11 +2,11 @@
 
 Last updated 2026-11-16, about 06:00. **Start with [Start here](#start-here-2026-11-15-midday)**: **battery runs A
 and B are done** (A `power off` −7.1 mV/h, B `power auto` −5.3 mV/h over 4087–4122 mV; B idle at night −3.8 mV/h;
-[analysis-log.md](analysis-log.md)). **M3 0.13 runs on the keyboard since 05:36** (all tests passed; 91.5 % in `wfi`
-idle on battery, 0.10: 65 %). **Suspend checked 05:33:** the PC sleeps in S3 with our radio connected; the 20:40
-abort most likely came from mouse input while suspending ([analysis-log.md](analysis-log.md)). Built and checked in
-the emulator, **not flashed**: **M3 0.12** (the `kscan` block, `scan hw`; contained in 0.13), **M3 0.14** (0.13 + the
-flash clock: SCLK 80 MHz like fw 1.13) and
+[analysis-log.md](analysis-log.md)). **M3 0.14 runs on the keyboard since 06:02** (0.13 tested 05:36–05:56: 91.5 %
+in `wfi` idle on battery, 0.10: 65 %; 0.14 adds the flash clock at 160 MHz: an XIP miss about 188 cycles per line,
+was about 1190). **Suspend checked 05:33:** the PC sleeps in S3 with our radio connected; the 20:40 abort most likely
+came from mouse input while suspending ([analysis-log.md](analysis-log.md)). Built and checked in the emulator, **not
+flashed**: **M3 0.15** (0.14 + the LED driver) and
 **M4 0.5** (RMK with our patch: fixed storage `BUILD_HASH`, reboot on RISC-V; + the flash clock)
 ([The kscan step](#the-kscan-step-offline-from-2026-11-15), [analysis-log.md](analysis-log.md)). The underlying evidence is in
 [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in [safety.md](safety.md).
@@ -15,12 +15,12 @@ flash clock: SCLK 80 MHz like fw 1.13) and
 
 ### Where the keyboard and dongle are
 
-- **Keyboard: M3 0.13 in bank A** (`0x2000`–`0x30000`, SHA-256
-  `a020c654addb44209e688f3ee77334fdf068e1dcf6c245c57392dfb22c418dec`, flashed 2026-11-16 05:36, log
-  `work/xloader/20261116-053630-write.txt`; copy in `work/fwbuild/m3-0.13/`; 0.10 in `work/fwbuild/m3-0.10/`). Radio
-  (vendor dongle) is the key output; idle sleep; battery history in RAM. Bank B: vendor 1.13. RMK's storage
-  `0x70000`–`0x78000` untouched. Ways back: "Where the keyboard is now" in [Next session: plan](#next-session-plan)
-  (unchanged).
+- **Keyboard: M3 0.14 in bank A** (`0x2000`–`0x30000`, SHA-256
+  `4116f3c5b20fdb2c11165828b6eb7bf656b7cfa0719a3bbc48619ea8226e38a9`, flashed 2026-11-16 06:02, log in
+  `work/xloader/`; copy in `work/fwbuild/m3-0.14/`; 0.13 in `work/fwbuild/m3-0.13/` is the fallback). Radio (vendor
+  dongle) is the key output; idle sleep; battery history in RAM; the `kscan` block only after `scan hw`. Bank B:
+  vendor 1.13. RMK's storage `0x70000`–`0x78000` untouched. Ways back: "Where the keyboard is now" in
+  [Next session: plan](#next-session-plan) (unchanged).
 - **Battery run A (`power off`) is done:** 11:48–16:31 on battery, no reset; 282 entries, 4129 → 4087 mV, slope
   −7.3 ± 0.1 mV/h, 0 % in `wfi`; about 5400 key reports over the radio (light use); copy in
   `work/console/run-a-power-off-20261115.txt`.
@@ -57,7 +57,8 @@ flash clock: SCLK 80 MHz like fw 1.13) and
    power decision: what explains the +590 cycles per pass since 0.9), and `power auto`. Then cable out a few minutes:
    expected about 85–88 % in `wfi` (emulator 85.8 %). (0.11 in `work/fwbuild/m3-0.11/`, `3260c441…9907`, stays the
    fallback without the debounce change.)
-3b. **Then M3 0.14** (0.13 + the flash clock, [hardware.md](hardware.md#the-vendors-flash-timing-at-160-mhz-fw-113-static-and-emulated-2026-11-15);
+3b. **Done 06:02: M3 0.14 flashed and checked** (flash clock 160 MHz, rx delay 2, XIP miss about 188 cycles per line,
+   typing normal; [analysis-log.md](analysis-log.md)). The original step: M3 0.14 (0.13 + the flash clock, [hardware.md](hardware.md#the-vendors-flash-timing-at-160-mhz-fw-113-static-and-emulated-2026-11-15);
    `work/fwbuild/m3-0.14/ctrl87-m3-abin.bin`, `4116f3c5b20fdb2c11165828b6eb7bf656b7cfa0719a3bbc48619ea8226e38a9`,
    `0x2E000` bytes), with approval, as in 3. The start-up log must show `flash clock 160 MHz, rx delay 0x2`; `flash`:
    `baudr 0x2`, `rx_dly 0x2`, JEDEC `85 60 14`; `xip`: the cold miss cost (was about 1190 cycles per line, expected

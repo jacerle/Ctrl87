@@ -2340,6 +2340,16 @@ per pass; stack 43.9 KB never used.
   85.8 %. Battery 4102 → 4094 mV over 5 min (too short for a slope). Radio since 05:49: 3821 events ok, 184 failed
   (4.6 %, 161 of them on channel 16), 0 link losses, latency mean 3.5 ms, max 64.5 ms.
 
+## 2026-11-16 06:02 – M3 0.14 on the keyboard: the flash clock at 160 MHz
+
+**Flashed 06:02, with approval** (same cable session as 0.13): `loader`, `xloader.py write 0x2000
+work/fwbuild/m3-0.14/ctrl87-m3-abin.bin --yes --reboot`: download and read-back verify OK (`4116f3c5…a9`). Start-up
+log: `flash clock 160 MHz, rx delay 0x2`; radio connected after 3 requests. `flash`: JEDEC `85 60 14`, SR1/2/3 `00
+02 00`, `baudr 0x2`, `rx_dly 0x2`, write-enable test ok. **`xip`: 1 KiB (32 lines) cold 6013 cycles = about 188 per
+line** (before about 1190; expected 160–240), warm 493; SRAM 269/269; 4 KiB through the window cold 25 428, warm
+5130. `info`: 43 240 passes/s with the radio as output (0.13: 41 580; the hot code is in SRAM, so most likely
+start-up noise, inference), stack 43.6 KB never used. The user typed two sentences and a media key: normal.
+
 ## Open questions
 
 Highest priority first:
