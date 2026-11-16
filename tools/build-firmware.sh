@@ -260,8 +260,13 @@ PY
     # must have been ended by interrupt 45. No column may be driven by GPIO while the block scans. SCAN_SELFTEST = 3
     # then asks for the GPIO scan (`scan gpio`): logged, the 23 pad registers back to their values before the block,
     # and the GPIO scan running again. SCAN_SELFTEST = 5 asks for the block again (`scan hw`): enabled again with the
-    # same pads as the first time, no GPIO scan after it, and a fourth key (kscan column 3 in row 2) down and up. Then
-    # the block's set-up at start-up is compared with fw 1.13's.
+    # same pads as the first time, no GPIO scan after it, and a fourth key (kscan column 3 in row 2) down and up.
+    # SCAN_SELFTEST = 7 starts the latency probe (`scan latency 80000`), two keys come (row 0, columns 5 and 6), and 9
+    # ends it: its log line must have seen all 4 event bytes land, reported about the model's partial-buffer timeout
+    # later (--kscan-timeout 1000 model us = 20 000 instructions; M3 stays at 24 MHz here, mtime one tick per
+    # instruction, so 833 us by M3's clock; a pass of the polling loop is about 3800 instructions, 160 us), and the
+    # row words change in the pass of each landing (the model writes both at once). Then the block's set-up at
+    # start-up is compared with fw 1.13's.
     sym=$(awk '$4 == "SCAN_SELFTEST" { print $1 }' "$out/$name.nm")
     "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
       --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
@@ -270,9 +275,10 @@ PY
       --no-answer b0200000-b0202000,b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0210000,b0700028-b0700030 \
       --read-seq b40400a0:9:0xda8 --read-seq b40400cc:3:0x8 --read-seq b4040264:5:0x3 --time-scale 1 \
       --srf-time-scale 0.05 --srf-host --poke "0x$sym=1@2000000" --poke "0x$sym=3@10000000" --poke "0x$sym=5@11000000" \
-      --kscan 120000:+0x12,180000:-0x12,220000:+0x1C,225000:-0x1C,226000:+0x1C,300000:-0x1C,350000:+0x1F,400000:-0x1F,560000:+0x23,600000:-0x23 \
+      --poke "0x$sym=7@14000000" --poke "0x$sym=9@18000000" --kscan-timeout 1000 \
+      --kscan 120000:+0x12,180000:-0x12,220000:+0x1C,225000:-0x1C,226000:+0x1C,300000:-0x1C,350000:+0x1F,400000:-0x1F,560000:+0x23,600000:-0x23,700000:+0x05,740000:-0x05,780000:+0x06,800000:-0x06 \
       --trace b0800000-b0802000,b0730100-b07301b4,b0900000-b09000b4,b0910000-b09100b4,b0700010-b0700014,b06000e8-b06000ec,b020000c-b0200010 \
-      --log --max-insns 14000000 > "$out/emu-$app-kscan.txt"
+      --log --max-insns 19000000 > "$out/emu-$app-kscan.txt"
     python3 - "$out/emu-$app-kscan.txt" <<'PY' || { echo "kscan check FAILED (see $out/emu-$app-kscan.txt)" >&2; exit 1; }
 import re
 import sys
@@ -280,7 +286,8 @@ import sys
 text = open(sys.argv[1]).read()
 keys = re.findall(r"log: key \((\d+),(\d+)\) (down|up)", text)
 want = [("1", "2", "down"), ("1", "2", "up"), ("1", "12", "down"), ("1", "12", "up"), ("1", "15", "down"),
-        ("1", "15", "up"), ("2", "3", "down"), ("2", "3", "up")]
+        ("1", "15", "up"), ("2", "3", "down"), ("2", "3", "up"), ("0", "5", "down"), ("0", "5", "up"),
+        ("0", "6", "down"), ("0", "6", "up")]
 m = re.search(r"kscan: (\d+) events delivered, (\d+) key changes while the block was off, (\d+) not reached; (\d+) idle "
               r"sleeps ended by interrupt 45", text)
 if keys != want or not m or m.group(2, 3) != ("0", "0") or int(m.group(4)) < 1:
@@ -291,9 +298,9 @@ pokes = {int(v, 16): int(t) for t, v in re.findall(r"^\s*(\d+)  poke 0x[0-9a-f]+
 enables = [t for t, a, v in writes if a == 0xB0800028 and v & 1]
 back, again = pokes[3], pokes[5]
 switches = re.findall(r"log: scan: (hw|gpio)", text)
-if not enables or enables[0] >= pokes[1] or switches != ["hw", "gpio", "hw"]:
+if not enables or enables[0] >= pokes[1] or switches != ["hw", "gpio", "hw", "hw", "hw"]:
     sys.exit(f"kscan: block enables at {enables} (the first must come before the log poke at {pokes[1]}, by itself); "
-             f"logged switches {switches}, expected hw, gpio, hw")
+             f"logged switches {switches}, expected hw, gpio, hw, then hw twice (the latency probe's restarts)")
 enable, enable2 = enables[0], next((t for t in enables if t > again), None)
 pads = lambda upto: {a: v for t, a, v in writes if 0xB0730100 <= a < 0xB07301B4 and t < upto}
 gpio = lambda lo, hi: sum(1 for t, a, v in writes if a == 0xB020000C and lo < t < hi)
@@ -307,9 +314,16 @@ if enable2 is None or pads(enable + 1) != pads(enable2 + 1) or gpio(enable2, 1 <
     sys.exit(f"kscan: block again: enabled {enable2 is not None}, pads as at start-up "
              f"{enable2 is not None and pads(enable + 1) == pads(enable2 + 1)}, column drives after it "
              f"{gpio(enable2 or 0, 1 << 62)}")
+p = re.search(r"log: kscan latency probe \(\+0x38 = 80000 ticks, 10000 us at 8 MHz\): byte landed -> reported (\d+) "
+              r"times, min \d+ / mean (\d+) / max \d+ us; level change -> byte landed (\d+) times, min \d+ / mean (\d+) "
+              r"/ max \d+ us; reported before seen (\d+), landed with no level change seen (\d+)", text)
+if not p or p[1] != "4" or p[5] != "0" or not 500 <= int(p[2]) <= 1000 or p[3] != "4" or int(p[4]) > 160 \
+        or p[6] != "0":
+    sys.exit(f"kscan: latency probe: {re.findall(r'log: kscan latency.*', text)}")
 print(f"kscan: the block at start-up; {len(keys)} key events as scripted (a bounce filtered); {m.group(1)} events "
       f"delivered, {m.group(4)} idle sleeps ended by interrupt 45; no GPIO scan while the block scanned; back to GPIO "
-      f"with the pads restored; the block again with the same pads")
+      f"with the pads restored; the block again with the same pads; latency probe: landed -> reported mean {p[2]} us "
+      f"(model 833), level change -> landed mean {p[4]} us (model 0)")
 PY
     if [[ -f "$root/work/emu-vendor/kbd-113-bankA.bin" ]]; then
       "$root/work/venv/bin/python" "$root/tools/compare-kscan.py" "$out/emu-$app-kscan.txt" \

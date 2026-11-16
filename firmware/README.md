@@ -349,13 +349,27 @@ the CPU with interrupt 45 when a key changes
   cleared and the block's status checked before each `wfi`). `power` counts the sleeps that interrupt 45 ended.
 - **`scan`** shows the mode, the GPIO counters, and for the block: events, bad bytes, DMA reports (full, partial),
   row-word reports, keys the row words corrected, other status bits, the last row words.
+- **Latency probe** (0.18, `scan latency TICKS`, a test, RAM only): what `+0x38` (fw 1.13: 80 000 ticks = 10 ms,
+  its "filter time") does is open, and fw 1.13 also drops a key's events for the same 10 ms after its last accepted
+  change in software (`0x3000B4FA`, `0x2000E66C` = 10 000 µs). The probe restarts the block with `+0x38` = TICKS,
+  fills the DMA buffers with `0xFF` (no valid event; a buffer again after it was reported full) and measures from the
+  polling loop: **byte landed → reported** (from the pass that first sees an event byte in its buffer to the status
+  report that covers it: the wait of a partly filled buffer) and **level change → byte landed** (the row words are
+  asked for on every scan, `+0x18` bit 16 left on; from the pass that sees a key's level change in them to its byte
+  landing: a filter before the event), and whether `+0x1014` moves between reports. While it runs, the row words
+  only feed the probe (no key corrections), and the idle sleep does not start (`kscan::pending`), so that the probe
+  sees every pass. `scan latency` shows the results; `scan latency off`, `scan hw` and `scan gpio` end
+  it (`off` logs them), and the block restarts with 80 000. A pass of the loop takes about 17–25 µs (M3 0.13: 41 580
+  passes/s with the radio as the key output, 60 150 with USB), which is the resolution.
 - **Emulator check** (`tools/build-firmware.sh m3`): `tools/emu-vendor.py --kscan` models the block (DMA buffers, status,
-  row words, interrupt 45, a partial buffer reported 100 µs after its last event; validated against fw 1.13's own driver,
-  which gets its key states from it). Since 0.18 M3 must switch to the block at start-up by itself (`SCAN_SELFTEST` = 1
-  only turns the key log on); three scripted keys (kscan columns 2, 11 and 8, one with a 1 ms bounce) must come out as
-  three presses and three releases at key-index columns 2, 12 and 15, and interrupt 45 must end idle sleeps; then
-  `scan gpio` (3: pads restored, GPIO scan running) and `scan hw` again (5: the same pads as at start-up, a fourth key
-  down and up). `tools/compare-kscan.py` then checks the set-up against fw 1.13's in the same emulator: the block's
+  row words, interrupt 45, a partial buffer reported `--kscan-timeout` µs after its last event, 1000 in this check;
+  validated against fw 1.13's own driver, which gets its key states from it). Since 0.18 M3 must switch to the block
+  at start-up by itself (`SCAN_SELFTEST` = 1 only turns the key log on); three scripted keys (kscan columns 2, 11 and
+  8, one with a 1 ms bounce) must come out as three presses and three releases at key-index columns 2, 12 and 15, and
+  interrupt 45 must end idle sleeps; then `scan gpio` (3: pads restored, GPIO scan running), `scan hw` again (5: the
+  same pads as at start-up, a fourth key down and up), and the latency probe (7 and 9: two more keys; all 4 bytes
+  seen landing, reported the model's timeout later, and the row words changing in the same pass, as the model writes
+  both at once). `tools/compare-kscan.py` then checks the set-up against fw 1.13's in the same emulator: the block's
   register writes and clock ID `0x17`'s in order and value (buffer addresses and the bus clock aside), the pads and pin
   functions equal at the enable. The other emulated M3 runs model the block without key changes (`--kscan ""`;
   `tools/emu-firmware.py` reads its status registers as 0).
@@ -421,6 +435,7 @@ Before 0.17 a trap or panic halted the firmware for good: no keys over the radio
 | `reg ADDR` | one 32-bit read at any address (may have side effects on FIFO registers) | maybe |
 | `scan` | idle row levels, scan and press counts, keys down; since M3 0.11 also the quick scans (no key closed with all columns driven, so the per-column pass was skipped); since 0.12 the mode and the `kscan` counters | no |
 | `scan hw [vendor\|up\|none] [S]`, `scan gpio` | (0.12) the scan by the `kscan` block (for S seconds, or until `scan gpio`) or by GPIO ([above](#hardware-key-scan-kscan-m3-012)); after a reset M3 (0.18 on) scans by the block, RMK by GPIO | the scan mode, the 23 matrix pads and pin functions, the `kscan` block and its clock (RAM only) |
+| `scan latency [TICKS\|off]` | (0.18) the `kscan` latency probe ([above](#hardware-key-scan-kscan-m3-012)): with TICKS it restarts the block with `+0x38` = TICKS (1–80 000 000) and measures; without an argument its results; `off` ends it and logs them | `+0x38`, the `kscan` block (restart), the DMA buffers (RAM only) |
 | `log on/off` | key event log (default off) | no |
 | `crash` | the crash record: this start's number, the automatic restarts since the record began, the alert, the latest restart (trap registers, code addresses on the stack, or no recorded end), the AON registers at this start, the watchdog's state and registers ([above](#crash-record-watchdog-and-alert-m3-017)) | no |
 | `crash clear` | dismiss the alert (as Fn+Backspace held 2 s) | the record's alert (SRAM) |

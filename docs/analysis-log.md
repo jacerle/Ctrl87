@@ -2487,11 +2487,33 @@ Step 2 of the handover plan. Details in [firmware/README.md](../firmware/README.
   model the block with no key changes: `emu-vendor.py --kscan ""`, and in `emu-firmware.py` its status registers
   read 0. Without that, the plain-memory status word `+0x1010` (`0x3F` from the set-up) would read as full buffers
   of zero bytes, i.e. Esc toggles (inferred from `kscan::poll`, not run).
-- **Image:** `work/fwbuild/m3-0.18/ctrl87-m3-abin.bin`, SHA-256
-  `515b438caae112afa9093ad7d03d19c5260630c2574e32f7dbf30dc72d3e0386`, `0x2F000` bytes (bank A `0x2000`–`0x31000`).
+- **Image (with the latency probe below, 18:30):** `work/fwbuild/m3-0.18/ctrl87-m3-abin.bin`, SHA-256
+  `67cc2d10989e4b37da75c5ddf50daf7cf5d7ab77450509f8d96a08b6d20d70d9`, `0x2F000` bytes (bank A `0x2000`–`0x31000`;
+  the first 0.18 image of 17:20, `515b438c…0386`, without the probe, was never flashed).
 - **Risk:** if the block stops reporting on silicon while the firmware keeps running, the keyboard types nothing, and
   the watchdog does not see it. The way back is `tools/c87-console.py "scan gpio"` over USB, or Esc at start-up and
   0.17 written back. 0.14 ran the block for about 9 minutes in all (06:06–06:15); it has not run for hours yet.
+
+## 2026-11-16 17:40–18:30 (offline) – what `+0x38` and `+0x08`–`+0x14` are: decompilation, and a latency probe in 0.18
+
+- **Decompilation (static, `work/out/kscan-dec.txt`):** the timing fields `+0x08`–`+0x14` are constants that fw
+  1.13's init stores and packs (8, 8, 8, 8, 8, `0x28`, and 20 from initialised data); only `+0x04` is computed (from
+  the speed). So fw 1.13 does not tell what they mean
+  ([hardware.md](hardware.md#the-kscan-controller-fw-113-static-2026-11-15)). One "filter time" (10.0 ms) gives both
+  `+0x38` (× 8000.0 = 80 000 ticks) and the software lock-out per key (× 1000.0 = 10 000 µs, already known from
+  `0x3000B4FA`). A web search for NationalChip's SDK found nothing.
+- **Latency probe** (`scan latency TICKS`, [firmware/README.md](../firmware/README.md#hardware-key-scan-kscan-m3-012)),
+  built into M3 0.18 before it is flashed: restarts the block with `+0x38` = TICKS and measures, per pass of the
+  polling loop, byte landed (DMA buffers pre-filled with `0xFF`) → reported, and level change in the row words (asked
+  for on every scan) → byte landed. Whichever delay follows TICKS (80 000, 8 000, 800 000) says what `+0x38` is.
+- **Emulator check:** with the model's partial-buffer timeout at 1000 model µs (833 µs by M3's 24 MHz clock in that
+  run), the probe measured landed → reported mean 817 µs (min 684, max 866: one pass is about 160 µs there) and level
+  → landed 0 for all 4 bytes. Two first attempts read 0 and 16–33 ms: the model's 100 µs timeout was shorter than a
+  pass, and the row words were read after the landings in a pass; the check now uses 1000 µs, and the probe reads
+  the row words first.
+- **Cost (M3):** `.data` +1264 bytes, `.bss` −160 (the driver state, now with the probe's landing times for 128
+  slots and level times for 112 keys, moved to `.data`: its `filter` starts non-zero); `.text` +2.4 KB. Stack margin
+  in the emulator: M3 21.7 KB (was 26.3 KB), RMK 9.4 KB (was 13.7 KB).
 
 ## Open questions
 

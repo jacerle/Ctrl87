@@ -406,6 +406,17 @@ drives the rows high and senses the columns, inference); whether an event is a t
 the block raises `+0x1C` bit 16 with the row words when `+0x18` bit 16 is enabled; how long a partly filled buffer
 waits before status bit 4; the current at speed 6 vs a slower speed.
 
+**Where the timing values come from (2026-11-16, static, `work/out/kscan-dec.txt`):** `0x13032176` stores fixed
+constants in the driver state and `0x1303254A` packs them: `+0x04` = idle ticks (computed from the speed, the only
+computed field) << 16 | `0x10`; `+0x08` = 8 << 20 | 8 << 8 | 8; `+0x0C` = 8 << 16 | 8; `+0x10` = `0x28` << 8 | 8;
+`+0x14` = 20 (`0x2000D68C`, initialised data, 5 bits). None is derived from a time or a count with a name, so fw
+1.13 does not tell what they mean; at 8 MHz, 8 ticks = 1 µs (inference). Only silicon experiments (one field at a
+time, with the latency probe or a logic analyser on a row and a column line) or another firmware built on the same
+SDK can tell more. The one "filter time" (10.0 ms, `0x13045290`) gives both `+0x38` (× 8000.0 at `0x1304539C` =
+80 000 ticks) and the software lock-out (× 1000.0 at `0x13045398` = 10 000 µs); with 0.0 the driver takes 5.0 ms
+(`0x13045394`). M3 0.18 measures `+0x38` on silicon with `scan latency`
+([firmware/README.md](../firmware/README.md#hardware-key-scan-kscan-m3-012)).
+
 ### GPIO and board pins (fw 1.13, 2026-11-13)
 
 **GPIO registers (confirmed).** Two ports, `0xB0200000` (pins 0–31) and `0xB0201000` (pins 32–44); the driver keeps the bases in
