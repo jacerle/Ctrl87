@@ -2350,6 +2350,28 @@ line** (before about 1190; expected 160–240), warm 493; SRAM 269/269; 4 KiB th
 5130. `info`: 43 240 passes/s with the radio as output (0.13: 41 580; the hot code is in SRAM, so most likely
 start-up noise, inference), stack 43.6 KB never used. The user typed two sentences and a media key: normal.
 
+## 2026-11-16 06:06–06:15 – the `kscan` block on silicon (M3 0.14, `scan hw`): works on the first try
+
+With approval; nothing written to flash. **06:06:57 `"log on" "scan hw 60" --log 75`:** the switch waited for no key
+down, then `scan: hw`; the user typed over the whole keyboard (rows 0–5, chords, a held key, fast taps; the user: as
+usual): **320 presses and 320 releases** logged as `key (r,c)` with the right key codes, key-index columns 0–13 and 15
+(14, the arrow keys, not pressed), and `scan: gpio` by itself after 60 s. `scan` afterwards: kscan 616 events, 0 bad
+bytes, DMA reports 19 full / 584 partial, **row-word reports 391, 0 keys corrected**, other status bits 0, `down:`
+empty. So the column table, the row order and the DMA event decoding from fw 1.13 are right on silicon, and the row
+words come.
+
+- **`scan hw 120` + `power test 60` (cable in, no keys):** 92.8 % in `wfi` over 64 s, 1189 sleeps, 0 interrupt-45
+  wake-ups (nothing pressed).
+- **`scan hw 600`, cable out 06:10:33–about 06:15 (`power auto`, radio output; the user typed a paragraph with Shift
+  and Caps Lock for 2–3 minutes, then left it idle; as usual):** `wfi` per minute **98.6, 98.9, 99.0 %** (0.13 in GPIO
+  mode: 77–81 % typing, 91.5 % idle; 0.10: 65 %). 469 presses in this period; 1797 sleeps ended early by interrupt
+  45; kscan 1608 events in all, 0 bad bytes, 1297 row-word reports, 0 keys corrected. Radio since 06:02: 7116 events
+  ok, 85 failed (1.2 %), 0 link losses, latency mean 1.9 ms, max 144 ms.
+- Not noticed by the user: any delay from partly filled DMA buffers (the 10 ms filter hypothesis); not measured.
+- Still open: the timing fields `+0x08`–`+0x14`, `+0x38`, `+0x18`; which lines the block drives; the block's current
+  at its 20 µs period vs a slower one; the key latency in hardware mode. Next step for daily use: hardware mode as the
+  default at start-up (a new build), GPIO as the fallback.
+
 ## Open questions
 
 Highest priority first:

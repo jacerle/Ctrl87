@@ -4,7 +4,9 @@ Last updated 2026-11-16, about 06:00. **Start with [Start here](#start-here-2026
 and B are done** (A `power off` −7.1 mV/h, B `power auto` −5.3 mV/h over 4087–4122 mV; B idle at night −3.8 mV/h;
 [analysis-log.md](analysis-log.md)). **M3 0.14 runs on the keyboard since 06:02** (0.13 tested 05:36–05:56: 91.5 %
 in `wfi` idle on battery, 0.10: 65 %; 0.14 adds the flash clock at 160 MHz: an XIP miss about 188 cycles per line,
-was about 1190). **Suspend checked 05:33:** the PC sleeps in S3 with our radio connected; the 20:40 abort most likely
+was about 1190). **The `kscan` block works on silicon (06:06–06:15, `scan hw`):** keys correct, 0 bad bytes, and
+98.6–99.0 % in `wfi` on battery while typing. **Suspend checked 05:33:** the PC sleeps in S3 with our radio
+connected; the 20:40 abort most likely
 came from mouse input while suspending ([analysis-log.md](analysis-log.md)). Built and checked in the emulator, **not
 flashed**: **M3 0.15** (0.14 + the LED driver) and
 **M4 0.5** (RMK with our patch: fixed storage `BUILD_HASH`, reboot on RISC-V; + the flash clock)
@@ -68,7 +70,10 @@ flashed**: **M3 0.15** (0.14 + the LED driver) and
    `0x37000` bytes) whenever RMK is tried next: the storage at `0x70000` must be read without a reset (log `storage: 0
    sectors erased, 0 writes`), the start faster than 236 ms, `xip` and `info` as above (0.4: 29 670 passes/s); then
    the `Reboot` and `QK_CLEAR_EEPROM` keys from Vial, and the tap dance, a macro and a combo (task 0 follow-ups).
-4. **Then the `kscan` test on the keyboard** (with approval; the block's first run on silicon), as in "Next: silicon
+4. **Done 06:06–06:15: the `kscan` test on the keyboard** ([analysis-log.md](analysis-log.md)): 320 + 469 presses
+   through the block, all correct, 0 bad bytes, 0 keys corrected; `wfi` 98.6–99.0 % with the cable out while typing
+   (0.13 GPIO: 77–81 %). Next for daily use: hardware mode as the start-up default in a new build (GPIO the fallback);
+   still open: the timing fields, the key latency, the block's current. The original step: as in "Next: silicon
    tests" under [The kscan step](#the-kscan-step-offline-from-2026-11-15).
 4b. **LEDs and the display (offline, from 2026-11-15 18:50):** steps 1–3 done
    ([hardware.md](hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15)): the IODMA set-up and start, the frame
