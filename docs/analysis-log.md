@@ -2560,6 +2560,17 @@ With approval, cable secured. 0.17 had run 2742 s without a new automatic restar
   GPIO input path does not see the pads, or the lines sit low (inference). That leaves a logic analyser on a row and a
   column line. The 122 extra events suggest that the block does not hold back bounces.
 
+## 2026-11-16 18:25 (offline) – M3 0.19: the latency probe removed again (built, not flashed)
+
+The probe (`scan latency`, M3 0.18) answered its question (`+0x38`, above), and its "level change → byte landed"
+figure turned out to measure hold times. It cost `.data` +1264 bytes and stack margin (M3 −4.6 KB, RMK −4.3 KB), so
+0.19 is 0.18 without it: `kscan.rs` as in 0.18's first build plus updated comments, no `scan latency`, no
+`SCAN_SELFTEST` 7/9, the `kscan` build check as before the probe. All checks pass; stack margin in the emulator M3
+26 352 bytes, RMK 13 716 bytes (as before the probe; the RMK image is byte for byte the one built at 17:30,
+`3b967b62…452b`). Image `work/fwbuild/m3-0.19/ctrl87-m3-abin.bin`, SHA-256
+`d1ca053f7fb51888bc2ea17a96732f93beb58b317060c476ef2cc05c1b21b247`, `0x2F000` bytes. The keyboard keeps 0.18 until
+the next flash; it behaves the same as long as `scan latency` is not used.
+
 ## Open questions
 
 Highest priority first:
@@ -2575,9 +2586,10 @@ Highest priority first:
    did not, 2026-11-14 08:33; with USB out, switching off restarted it, 2026-11-14 13:14, while on 2026-11-12 keys
    still reached the dongle with the switch off).
 2. **Key matrix, the rest:** the `kscan` register layout is decoded statically (2026-11-15, init values, DMA events,
-   interrupt 45) and M3 0.12 drives it in the emulator (`scan hw`); open there (silicon): the timing fields
-   `+0x08`–`+0x14`, `+0x38` and `+0x18`, which lines it drives, toggle vs level events, the row-word report, the delay
-   of a partly filled DMA buffer. Also open: whether row 6 and key indices 112–114 are used; the unit of the
+   interrupt 45) and the block is M3's scan since 0.18 (2026-11-16): events are toggles, the row words come, a byte
+   is reported within one polling pass, `+0x38` is the row-word period. Open: the timing fields `+0x08`–`+0x14` and
+   the other `+0x18` bits, which lines it drives, whether it holds an event back after the contact closes (needs a
+   logic analyser). Also open: whether row 6 and key indices 112–114 are used; the unit of the
    vendor's time function `0x30006EF4` (the debounce tick). The vendor functions in layer 1 (`0x50` entries) are not
    decoded, apart from `0x34`–`0x38` (Fn+1–5: work mode, 2026-11-15) and `0x4F`/`0x50` (tilt motor).
 3. **Flash:** ~~the JEDEC ID~~ `85 60 14`, Puya P25Q80L, 1 MiB (2026-11-14). The original write-protect state is unknown

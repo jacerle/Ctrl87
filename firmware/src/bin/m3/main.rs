@@ -51,7 +51,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.18";
+const VERSION: &str = "M3 0.19";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -121,9 +121,8 @@ static SRF_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
 /// For the emulator (`tools/emu-vendor.py --kscan`, tools/build-firmware.sh): writing 1 here turns the key event log on
 /// (the `kscan` scan is already asked for at start-up); M3 sets 2. Writing 3 asks for the GPIO scan (`scan gpio`); M3
-/// sets 4. Writing 5 asks for the `kscan` scan again (`scan hw`); M3 sets 6. Writing 7 starts the latency probe with
-/// fw 1.13's `+0x38` (`scan latency 80000`); M3 sets 8. Writing 9 ends it (`scan latency off`: its results in the
-/// log); M3 sets 10. Like `SRF_SELFTEST`, it also lifts the idle sleep's start-up wait.
+/// sets 4. Writing 5 asks for the `kscan` scan again (`scan hw`); M3 sets 6. Like `SRF_SELFTEST`, it also lifts the
+/// idle sleep's start-up wait.
 #[unsafe(no_mangle)]
 static SCAN_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
@@ -815,14 +814,6 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                 5 => {
                     matrix::request_mode(Some(kscan::Pads::Vendor), None);
                     SCAN_SELFTEST.store(6, Ordering::Relaxed);
-                }
-                7 => {
-                    console::latency_probe(Some(kscan::FILTER_TICKS));
-                    SCAN_SELFTEST.store(8, Ordering::Relaxed);
-                }
-                9 => {
-                    console::latency_probe(None);
-                    SCAN_SELFTEST.store(10, Ordering::Relaxed);
                 }
                 _ => {}
             }

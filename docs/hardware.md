@@ -400,22 +400,24 @@ the same order (checked against fw 1.13 in `emu-vendor.py` by `tools/compare-ksc
 row words from its polling loop (no interrupt handler) and enables interrupt 45 in the CLIC during the idle sleep, so
 a key event ends the `wfi`; the 1 ms scan wake-up goes ([firmware/README.md](../firmware/README.md#hardware-key-scan-kscan-m3-012)).
 `tools/emu-vendor.py --kscan` models the block as fw 1.13's driver reads it; fw 1.13 itself gets its key states through
-the model. Not yet run on the keyboard. Open: the meaning of `+0x08`–`+0x14`, `+0x38` and `+0x18`; whether the block
-drives the rows (the timing counts 7 lines, while our GPIO scan drives the columns; with the diodes this fits if it
-drives the rows high and senses the columns, inference); whether an event is a toggle or carries the level; whether
-the block raises `+0x1C` bit 16 with the row words when `+0x18` bit 16 is enabled; how long a partly filled buffer
-waits before status bit 4; the current at speed 6 vs a slower speed.
+the model. **On the keyboard since 2026-11-16** (M3 0.14 `scan hw`, the start-up scan since M3 0.18): events are
+toggles, the row words come when `+0x18` bit 16 is on, interrupt 45 ends `wfi`, an event byte is reported within one
+polling pass of landing (no wait for a partly filled buffer), and `+0x38` is the row-word period (table above). Open:
+the meaning of `+0x08`–`+0x14` and the other `+0x18` bits; whether the block drives the rows (the timing counts 7
+lines, while our GPIO scan drives the columns; with the diodes this fits if it drives the rows high and senses the
+columns, inference); whether it holds an event back after the contact closes (the GPIO input registers read the
+matrix pins as 0 while it scans, so only a logic analyser can tell); the current at speed 6 vs a slower speed.
 
 **Where the timing values come from (2026-11-16, static, `work/out/kscan-dec.txt`):** `0x13032176` stores fixed
 constants in the driver state and `0x1303254A` packs them: `+0x04` = idle ticks (computed from the speed, the only
 computed field) << 16 | `0x10`; `+0x08` = 8 << 20 | 8 << 8 | 8; `+0x0C` = 8 << 16 | 8; `+0x10` = `0x28` << 8 | 8;
 `+0x14` = 20 (`0x2000D68C`, initialised data, 5 bits). None is derived from a time or a count with a name, so fw
 1.13 does not tell what they mean; at 8 MHz, 8 ticks = 1 µs (inference). Only silicon experiments (one field at a
-time, with the latency probe or a logic analyser on a row and a column line) or another firmware built on the same
-SDK can tell more. The one "filter time" (10.0 ms, `0x13045290`) gives both `+0x38` (× 8000.0 at `0x1304539C` =
-80 000 ticks) and the software lock-out (× 1000.0 at `0x13045398` = 10 000 µs); with 0.0 the driver takes 5.0 ms
-(`0x13045394`). On silicon `+0x38` turned out to be the row-word report period, not an event delay (M3 0.18
-`scan latency`, [analysis-log.md](analysis-log.md); table above).
+time, with a logic analyser on a row and a column line) or another firmware built on the same SDK can tell more. The
+one "filter time" (10.0 ms, `0x13045290`) gives both `+0x38` (× 8000.0 at `0x1304539C` = 80 000 ticks) and the
+software lock-out (× 1000.0 at `0x13045398` = 10 000 µs); with 0.0 the driver takes 5.0 ms (`0x13045394`). On
+silicon `+0x38` turned out to be the row-word report period, not an event delay (measured with M3 0.18's `scan
+latency`, a test since removed; [analysis-log.md](analysis-log.md); table above).
 
 ### GPIO and board pins (fw 1.13, 2026-11-13)
 

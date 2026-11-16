@@ -356,17 +356,13 @@ async fn cmd_efuse() {
     }
 }
 
-/// `scan [gpio|hw [vendor|up|none] [SECONDS]|latency [TICKS|off]]`: the scan mode (RAM only; after a reset M3 asks for
-/// hw, RMK stays on GPIO), its counters and the keys down; or the `kscan` latency probe.
+/// `scan [gpio|hw [vendor|up|none] [SECONDS]]`: the scan mode (RAM only; after a reset M3 asks for hw, RMK stays on
+/// GPIO), its counters and the keys down.
 async fn cmd_scan(args: [Option<&str>; 3]) {
-    const USAGE: &str =
-        "usage: scan [gpio|hw [vendor|up|none] [SECONDS (1-3600): then back to gpio]|latency [TICKS (1-80000000)|off]]";
+    const USAGE: &str = "usage: scan [gpio|hw [vendor|up|none] [SECONDS (1-3600): then back to gpio]]";
     match args[0] {
         None => {}
-        Some("gpio") if args[1].is_none() => {
-            kscan::set_probe(None);
-            matrix::request_mode(None, None);
-        }
+        Some("gpio") if args[1].is_none() => matrix::request_mode(None, None),
         Some("hw") => {
             let (mut pads, mut seconds) = (kscan::Pads::Vendor, None);
             for w in args[1..].iter().flatten() {
@@ -380,27 +376,7 @@ async fn cmd_scan(args: [Option<&str>; 3]) {
                     },
                 }
             }
-            kscan::set_probe(None);
             matrix::request_mode(Some(pads), seconds);
-        }
-        Some("latency") if args[2].is_none() => {
-            match args[1] {
-                None => {}
-                Some("off") => return latency_probe(None),
-                Some(n) => match n.parse::<u32>() {
-                    Ok(t @ 1..=80_000_000) => {
-                        latency_probe(Some(t));
-                        return outln!(
-                            "kscan latency probe with +0x38 = {t}: starts once no key is down (the block restarts); \
-                             `scan latency` shows it, `scan latency off` ends it"
-                        );
-                    }
-                    _ => return outln!("{USAGE}"),
-                },
-            }
-            let mut l = Line::new();
-            kscan::describe_probe(&mut l);
-            return out_line(&l).await;
         }
         _ => return outln!("{USAGE}"),
     }
@@ -462,21 +438,6 @@ async fn cmd_scan(args: [Option<&str>; 3]) {
     out_line(&l).await;
 }
 
-/// Start (`Some(+0x38)`) or end (`None`: its results go to the log) the `kscan` latency probe. The block restarts once
-/// no key is down, with the pads it has (the vendor's if it was off) and, after the probe, fw 1.13's `+0x38`.
-pub fn latency_probe(filter: Option<u32>) {
-    if filter.is_none() {
-        let mut l = Line::new();
-        kscan::describe_probe(&mut l);
-        log_line(&l);
-    }
-    kscan::set_probe(filter);
-    if filter.is_some() || kscan::is_on() {
-        let pads = if kscan::is_on() { kscan::pads() } else { kscan::Pads::Vendor };
-        matrix::request_mode(Some(pads), None);
-    }
-}
-
 async fn cmd_help<A: App>(app: &A) {
     out(b"commands:\r\n\
   info             clocks, PMU, boot-mode and USB registers, stack watermark, loop rate; measures mtime\r\n\
@@ -498,9 +459,6 @@ async fn cmd_help<A: App>(app: &A) {
   scan [gpio|hw [vendor|up|none] [S]] the scan mode, RAM only: hw = the kscan block (pad pulls as the vendor's or all\r\n\
                    up/none; starts once no key is down; with S, back to gpio after S seconds), gpio = back at once;\r\n\
                    after a reset M3 asks for hw, RMK scans by gpio; matrix statistics and keys down\r\n\
-  scan latency [TICKS|off] a test: restart the kscan block with +0x38 = TICKS (fw 1.13: 80000) and measure when\r\n\
-                   event bytes land, are reported, and when the row words changed (no idle sleep meanwhile);\r\n\
-                   without an argument the results; off: results to the log, +0x38 back to 80000\r\n\
   log on|off       key event log (default off)\r\n")
             .await;
     }

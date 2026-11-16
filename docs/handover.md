@@ -1,10 +1,12 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-16, about 18:20. **Start with [Start here](#start-here-2026-11-15-midday)**. **Since 17:58: M3
-0.18 on the keyboard: the `kscan` block is the start-up scan** (3-minute key test right), with the latency probe
-`scan latency TICKS`, which settled **`+0x38`: the row-word report period, not an event delay** (event bytes are
-reported within one polling pass at 1, 10 and 100 ms; row words every `+0x38` / 8 MHz)
-([analysis-log.md](analysis-log.md)). **This afternoon:**
+Last updated 2026-11-16, about 18:30. **Start with [Start here](#start-here-2026-11-15-midday)**. **Since 17:58: M3
+0.18 on the keyboard: the `kscan` block is the start-up scan** (3-minute key test right, a key held across a restart
+right), with the latency probe `scan latency TICKS`, which settled **`+0x38`: the row-word report period, not an event
+delay** (event bytes are reported within one polling pass at 1, 10 and 100 ms; row words every `+0x38` / 8 MHz)
+([analysis-log.md](analysis-log.md)). **M3 0.19** (built 18:25, not flashed) = 0.18 without the probe
+(`work/fwbuild/m3-0.19/`, `d1ca053f…b247`): flash it with the next change, or before the battery run. **This
+afternoon:**
 after the PC's power-on (16:08) the keyboard (M3 0.15) was dead until a power loss; the kernel log and the console showed
 a cold start at 16:09:17 and nothing about the cause ([analysis-log.md](analysis-log.md)). **M3 0.17 runs on the
 keyboard since 17:12** and was tested there: a crash record in SRAM that survives soft and watchdog resets, the
@@ -60,7 +62,8 @@ clock) is still not flashed. The underlying evidence is in
    reported within one pass). Left from this step:
    - **Done 18:19: a key held across a restart:** Left Shift `(4,0)` held through `reboot`: GPIO scan with the
      switch waiting, then `mode hw` after the release ([analysis-log.md](analysis-log.md)).
-   - **a battery run on 0.18** (`power auto`, cable out, as B) to compare with A/B.
+   - **a battery run** (`power auto`, cable out, as B) to compare with A/B; on 0.19 if it is flashed first (the same
+     scan and sleep as 0.18).
    - whether the block holds an event back after the contact closes: needs a reference; the GPIO input registers
      read all matrix pins 0 while the block scans (18:16), so a logic analyser on a row and a column line.
 3. **Text and images on the display** (fw 1.13's font at `0x13050BA8`, 24 bytes per image, `89 + 16 · row + column`).
