@@ -3,8 +3,8 @@
 Last updated 2026-11-16, about 05:20. **Start with [Start here](#start-here-2026-11-15-midday)**: **battery runs A
 and B are done** (A `power off` −7.1 mV/h, B `power auto` −5.3 mV/h over 4087–4122 mV; B idle at night −3.8 mV/h;
 [analysis-log.md](analysis-log.md)); the keyboard is on the cable again, M3 0.10 still running (up since 11:32
-yesterday). **New open item: the PC does not suspend while our radio is connected** (`Wakeup pending`, journal of
-2026-11-15 07:30 and 20:40; [analysis-log.md](analysis-log.md)). Offline since 15:50, all built and checked in the
+yesterday). **Suspend checked 05:33:** the PC sleeps in S3 with our radio connected; the 20:40 abort most likely came
+from mouse input while suspending ([analysis-log.md](analysis-log.md)). Offline since 15:50, all built and checked in the
 emulator, **none flashed**: **M3 0.12** (the `kscan` block, `scan hw`), **M3 0.13**
 (+ HID reports rebuilt only on change, `power cost`), **M3 0.14** (+ the flash clock: SCLK 80 MHz like fw 1.13) and
 **M4 0.5** (RMK with our patch: fixed storage `BUILD_HASH`, reboot on RISC-V; + the flash clock)
@@ -26,9 +26,10 @@ emulator, **none flashed**: **M3 0.12** (the `kscan` block, `scan hw`), **M3 0.1
 - **Battery run B (`power auto`) is done:** 17:12:40–05:13 on battery, no reset; 721 entries, 4128 → 4066 mV; over
   4087–4122 mV −5.3 mV/h vs A's −7.1; typing until 20:40 −6.3 mV/h, idle after −3.8 mV/h; `wfi` 65 % throughout;
   copy in `work/console/run-b-power-auto-20261115.txt`.
-- **Suspend:** S3 entries aborted with `Wakeup pending` (USBSTS PCD on the dongle's controller `0b:00.0`) every time
-  our radio was connected; held with the radio off (2026-11-14). Next: runtime-suspend only the dongle (needs root)
-  with `radio on` vs `radio off`, see [analysis-log.md](analysis-log.md).
+- **Suspend:** the S3 aborts (`Wakeup pending`, 2026-11-15 07:30 and 20:40; 20:40 suspended with the mouse) are not the
+  keyboard: a real suspend at 05:33 with the radio connected and no input held, and runtime suspend of the dongle
+  holds across `radio on` (a key press wakes it, as it should). Unexplained: Ctrl87 stopped typing over USB once
+  around 05:23 after `radio off`, not reproduced ([analysis-log.md](analysis-log.md)).
 - **Dongle:** unchanged vendor firmware `0x0102`, in the PC.
 
 ### Plan, in order

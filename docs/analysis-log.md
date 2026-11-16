@@ -2259,7 +2259,7 @@ target that).
   443 428 ok, 1840 failed (0.4 %); reports 151 at events and 7411 between (about 3800 key presses), 0 replaced; latency
   mean 1.3 ms, max 151 ms; host data 17 times, last `00 01`.
 
-## 2026-11-15 20:40 – the PC does not suspend while the keyboard's radio is connected (journal, no test yet)
+## 2026-11-15 20:40 – 2026-11-16 05:33 – PC suspend aborted with the radio connected: not the keyboard
 
 The user: the PC wakes again at once from suspend, as if the keyboard kept sending something; also during run A.
 From `journalctl` (no root needed):
@@ -2282,6 +2282,36 @@ wake-up for traffic from our keyboard while the host suspends). Our side sends k
 suspend) is not decoded. The mouse receiver is the other candidate. Test without suspending the PC: runtime-suspend
 only the dongle (`power/control` = `auto`, needs root) and watch `runtime_status` with `radio on` and after `radio
 off`.
+
+**2026-11-16 05:20–05:30, first attempt:** with `power/control` = `auto` on the dongle (3-2, set by the user), it
+stayed `active` for 25 s with `radio on` and 20 s after `radio off` (0 ms suspended). Cause on the host side: all
+keyboards show Num Lock lit (`input2::numlock` = 1; GNOME's `numlock-state` = true, none of the keyboards has the
+key), and `usbhid` refuses runtime suspend while an LED is on unless `usbhid.ignoreled` = 1 (0 here). So no result
+yet; next: `ignoreled` = 1 (root), then the same two windows.
+
+**05:29–05:32, with `usbhid.ignoreled` = 1 (set by the user):** the dongle runtime-suspended at once and stayed
+suspended 20 s with `radio off` and **30 s across `radio on`** (connected after 3 requests, 267 events answered,
+host data `00 01` once; 0 resumes, `wakeup_count` 0). So neither the connect nor the keep-alives wake it. One key
+press (Enter, about 05:32:07) resumed it at once (`resuming` → `active` within 10 ms) and it suspended again 10.7 s
+later, as it should. The runtime test therefore does not reproduce the S3 aborts; open: what differs in a system
+suspend (input during the 4 s of device suspend, e.g. the mouse or a key release; or the dongle itself), next to test
+with a real suspend with the radio connected and no input.
+
+**05:33, real suspend with the radio connected (with the user's approval):** `systemctl suspend` from the shell at
+05:33:16, nobody touching mouse or keyboard: `PM: suspend entry (deep)` → `Preparing to enter system sleep state S3`
+→ `Low-level resume complete`, **no `Wakeup pending`**, USBSTS `0x401` on both controllers (no PCD). The PC slept
+about 20 s until the user woke it by hand. The keyboard stayed connected through it (0 link losses; host data 2 → 9).
+**So the radio's link and keep-alives do not stop S3.** The 20:40 abort most likely came from input during the
+device suspend: the user suspended from GNOME's menu with the mouse, and the Logitech receiver (3-4) has
+`power/wakeup` enabled on the same controller (inference; the journal does not name the source). The 07:30 aborts
+fit the same pattern (not checked). Test settings that last until a reboot or replug: `usbhid.ignoreled` = 1, dongle
+`power/control` = `auto`.
+
+**Side observation, not reproduced:** after that `radio off` (about 05:21, key output to USB over the cable), the
+user found at 05:23 that the Ctrl87 did not type once he had unplugged the Leopold (3-6, 05:23:10); replugging the
+Ctrl87's cable (05:23:35, no firmware reset, up 64 415 s) fixed it. The kernel log shows nothing for 3-3 between those
+times and the firmware's log nothing before the cable pull. Whether it typed between 05:21 and 05:23 is unknown. A
+second `radio on` / `radio off` at 05:27 typed fine over USB. Open.
 
 ## Open questions
 
