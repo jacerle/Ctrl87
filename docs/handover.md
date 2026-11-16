@@ -62,8 +62,8 @@ clock) is still not flashed. The underlying evidence is in
    reported within one pass). Left from this step:
    - **Done 18:19: a key held across a restart:** Left Shift `(4,0)` held through `reboot`: GPIO scan with the
      switch waiting, then `mode hw` after the release ([analysis-log.md](analysis-log.md)).
-   - **a battery run** (`power auto`, cable out, as B) to compare with A/B; on 0.19 if it is flashed first (the same
-     scan and sleep as 0.18).
+   - **Running since 18:42: battery run C** (`power auto`, `kscan` block, on 0.18; cable out, as B) to compare with
+     A/B; end and read-out in [analysis-log.md](analysis-log.md).
    - whether the block holds an event back after the contact closes: needs a reference; the GPIO input registers
      read all matrix pins 0 while the block scans (18:16), so a logic analyser on a row and a column line.
 3. **Text and images on the display** (fw 1.13's font at `0x13050BA8`, 24 bytes per image, `89 + 16 · row + column`).

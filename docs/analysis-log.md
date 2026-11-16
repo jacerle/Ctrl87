@@ -2578,6 +2578,16 @@ on `key (1,N+1) down` and `led N 0 0 0` on its release, so keys 1–5 lit LEDs 0
 at the end. **The user, by eye: keys 1–5 light the five lights next to Esc from top to bottom**, so LED 0 is the top
 one and LED 4 the bottom one. The case did not have to be opened.
 
+## 2026-11-16 18:42– – battery run C (`power auto`) on M3 0.18 (`kscan` block)
+
+Started 18:42:50 with `power auto`, `battery history clear`, `battery` (cable in, full: pins `10`, 4643 mV with USB
+power); the keyboard has run since a `reboot` at about 18:19 (start 14 in the crash record, alert 0), scan mode hw
+(`kscan`), radio connected (0 link losses). The user pulls the cable (power switch on) and types as usual. Not
+flashed first: 0.19 differs from 0.18 only by the latency probe, which is not used. The history keeps 1024 entries
+(17 h); a reset (a watchdog restart too) loses it. At the end: replug, then `tools/c87-console.py "battery history"
+battery power radio crash` and a copy to `work/console/run-c-power-auto-kscan-20261116.txt`; compare with
+`tools/battery-report.py` on the three runs' copies in `work/console/`, `--from-mv 4087 --to-mv 4122`.
+
 ## Open questions
 
 Highest priority first:
