@@ -1,28 +1,30 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-16, about 06:00. **Start with [Start here](#start-here-2026-11-15-midday)**: **battery runs A
-and B are done** (A `power off` −7.1 mV/h, B `power auto` −5.3 mV/h over 4087–4122 mV; B idle at night −3.8 mV/h;
-[analysis-log.md](analysis-log.md)). **M3 0.14 runs on the keyboard since 06:02** (0.13 tested 05:36–05:56: 91.5 %
-in `wfi` idle on battery, 0.10: 65 %; 0.14 adds the flash clock at 160 MHz: an XIP miss about 188 cycles per line,
-was about 1190). **The `kscan` block works on silicon (06:06–06:15, `scan hw`):** keys correct, 0 bad bytes, and
-98.6–99.0 % in `wfi` on battery while typing. **Suspend checked 05:33:** the PC sleeps in S3 with our radio
-connected; the 20:40 abort most likely
-came from mouse input while suspending ([analysis-log.md](analysis-log.md)). Built and checked in the emulator, **not
-flashed**: **M3 0.15** (0.14 + the LED driver) and
-**M4 0.5** (RMK with our patch: fixed storage `BUILD_HASH`, reboot on RISC-V; + the flash clock)
-([The kscan step](#the-kscan-step-offline-from-2026-11-15), [analysis-log.md](analysis-log.md)). The underlying evidence is in
+Last updated 2026-11-16, about 06:45. **Start with [Start here](#start-here-2026-11-15-midday)**. This morning, all
+with approval and in [analysis-log.md](analysis-log.md): **battery runs A and B done** (A `power off` −7.1 mV/h, B
+`power auto` −5.3 mV/h over 4087–4122 mV; B idle −3.8 mV/h); **suspend aborts are not the keyboard** (S3 held with
+the radio connected; 20:40 most likely the mouse); **M3 0.13** flashed and tested (USB reports, 91.5 % in `wfi` idle
+on battery, 0.10: 65 %); **M3 0.14** (flash clock 160 MHz, XIP miss about 188 cycles per line, was 1190); **the
+`kscan` block works on silicon** (`scan hw`: keys correct, 98.6–99.0 % in `wfi` on battery while typing); **M3 0.15
+on the keyboard since 06:18: the LED chain lights** with sample delay 3 (2 lit only some LEDs), chain order confirmed.
+**M3 0.16** (delay 3 as the default) is built and checked, not flashed. **M4 0.5** (RMK + the flash clock) is still
+not flashed. The underlying evidence is in
 [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in [safety.md](safety.md).
 
 ## Start here (2026-11-15 midday)
 
 ### Where the keyboard and dongle are
 
-- **Keyboard: M3 0.14 in bank A** (`0x2000`–`0x30000`, SHA-256
-  `4116f3c5b20fdb2c11165828b6eb7bf656b7cfa0719a3bbc48619ea8226e38a9`, flashed 2026-11-16 06:02, log in
-  `work/xloader/`; copy in `work/fwbuild/m3-0.14/`; 0.13 in `work/fwbuild/m3-0.13/` is the fallback). Radio (vendor
-  dongle) is the key output; idle sleep; battery history in RAM; the `kscan` block only after `scan hw`. Bank B:
-  vendor 1.13. RMK's storage `0x70000`–`0x78000` untouched. Ways back: "Where the keyboard is now" in
-  [Next session: plan](#next-session-plan) (unchanged).
+- **Keyboard: M3 0.15 in bank A** (`0x2000`–`0x30000`, SHA-256
+  `45e44da00b041ec93dae1ea99738ad672d537353e92a518244c7d43011ba7d70`, flashed 2026-11-16 06:18, log in
+  `work/xloader/`; copies of 0.13–0.16 in `work/fwbuild/m3-0.1x/`). Radio (vendor dongle) is the key output; GPIO
+  scan with the quick check (the `kscan` block only after `scan hw`, RAM only); idle sleep; battery history in RAM;
+  LEDs off (`led` uses delay 2 by default in 0.15: give `led delay 3` first). Bank B: vendor 1.13. RMK's storage
+  `0x70000`–`0x78000` untouched. Ways back: "Where the keyboard is now" in [Next session: plan](#next-session-plan)
+  (unchanged).
+- **On the PC until a reboot or replug** (test settings from the suspend check): `usbhid.ignoreled` = 1, the dongle
+  (3-2) `power/control` = `auto`. Harmless; `echo 0 | sudo tee /sys/module/usbhid/parameters/ignoreled` and `echo on
+  | sudo tee /sys/bus/usb/devices/3-2/power/control` restore them.
 - **Battery run A (`power off`) is done:** 11:48–16:31 on battery, no reset; 282 entries, 4129 → 4087 mV, slope
   −7.3 ± 0.1 mV/h, 0 % in `wfi`; about 5400 key reports over the radio (light use); copy in
   `work/console/run-a-power-off-20261115.txt`.
@@ -36,6 +38,20 @@ flashed**: **M3 0.15** (0.14 + the LED driver) and
 - **Dongle:** unchanged vendor firmware `0x0102`, in the PC.
 
 ### Plan, in order
+
+**Next (2026-11-16 afternoon, with the user), each with approval and the cable secured:**
+1. **Flash M3 0.16** (`work/fwbuild/m3-0.16/ctrl87-m3-abin.bin`, `1accb87f05a6b04ac7bf37730479c2313a9e369c6fd982c892afef4e920db221`)
+   as in step 3 below; `info`; `led keys 0 0 0x08` without `led delay`: all keys dim blue; `led off`.
+2. **The `kscan` block as the start-up default** (new build, offline first): hardware mode after start-up, GPIO as
+   the fallback (`scan gpio`); keep the Esc loader check before it; emulator checks as for 0.12; then on the
+   keyboard a key test and a battery run to compare with A/B.
+3. **Text and images on the display** (fw 1.13's font at `0x13050BA8`, 24 bytes per image, `89 + 16 · row + column`).
+4. When the user opens the case: the order of LEDs 0–4 under the diffuser next to Esc (`led 0 0x10 0 0` … one at a
+   time).
+5. Open, not urgent: the one-off USB typing stop at 05:23 after `radio off` (not reproduced); the `kscan` timing
+   fields and key latency; channel 16's failed radio events.
+
+**History of this list (steps done this morning):**
 
 1. **Done 16:32: end of run A** (results above and in [analysis-log.md](analysis-log.md)).
 2. **Done 05:13: run B (`power auto`)** (results above and in [analysis-log.md](analysis-log.md)).
