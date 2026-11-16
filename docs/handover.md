@@ -1,12 +1,12 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-16, about 05:20. **Start with [Start here](#start-here-2026-11-15-midday)**: **battery runs A
+Last updated 2026-11-16, about 06:00. **Start with [Start here](#start-here-2026-11-15-midday)**: **battery runs A
 and B are done** (A `power off` −7.1 mV/h, B `power auto` −5.3 mV/h over 4087–4122 mV; B idle at night −3.8 mV/h;
-[analysis-log.md](analysis-log.md)); the keyboard is on the cable again, M3 0.10 still running (up since 11:32
-yesterday). **Suspend checked 05:33:** the PC sleeps in S3 with our radio connected; the 20:40 abort most likely came
-from mouse input while suspending ([analysis-log.md](analysis-log.md)). Offline since 15:50, all built and checked in the
-emulator, **none flashed**: **M3 0.12** (the `kscan` block, `scan hw`), **M3 0.13**
-(+ HID reports rebuilt only on change, `power cost`), **M3 0.14** (+ the flash clock: SCLK 80 MHz like fw 1.13) and
+[analysis-log.md](analysis-log.md)). **M3 0.13 runs on the keyboard since 05:36** (all tests passed; 91.5 % in `wfi`
+idle on battery, 0.10: 65 %). **Suspend checked 05:33:** the PC sleeps in S3 with our radio connected; the 20:40
+abort most likely came from mouse input while suspending ([analysis-log.md](analysis-log.md)). Built and checked in
+the emulator, **not flashed**: **M3 0.12** (the `kscan` block, `scan hw`; contained in 0.13), **M3 0.14** (0.13 + the
+flash clock: SCLK 80 MHz like fw 1.13) and
 **M4 0.5** (RMK with our patch: fixed storage `BUILD_HASH`, reboot on RISC-V; + the flash clock)
 ([The kscan step](#the-kscan-step-offline-from-2026-11-15), [analysis-log.md](analysis-log.md)). The underlying evidence is in
 [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in [safety.md](safety.md).
@@ -15,11 +15,12 @@ emulator, **none flashed**: **M3 0.12** (the `kscan` block, `scan hw`), **M3 0.1
 
 ### Where the keyboard and dongle are
 
-- **Keyboard: M3 0.10 in bank A** (`0x2000`–`0x2F000`, SHA-256
-  `6dff489eaac5d23c7cfa47d6b7f717f491c5c4075af56bf0ab93e454e0446140`, flashed 11:32, log
-  `work/xloader/20261115-113159-write.txt`; copy in `work/fwbuild/m3-0.10/`). Radio (vendor dongle) is the key
-  output; idle sleep; battery history in RAM. Bank B: vendor 1.13. RMK's storage `0x70000`–`0x78000` untouched. Ways
-  back: "Where the keyboard is now" in [Next session: plan](#next-session-plan) (unchanged).
+- **Keyboard: M3 0.13 in bank A** (`0x2000`–`0x30000`, SHA-256
+  `a020c654addb44209e688f3ee77334fdf068e1dcf6c245c57392dfb22c418dec`, flashed 2026-11-16 05:36, log
+  `work/xloader/20261116-053630-write.txt`; copy in `work/fwbuild/m3-0.13/`; 0.10 in `work/fwbuild/m3-0.10/`). Radio
+  (vendor dongle) is the key output; idle sleep; battery history in RAM. Bank B: vendor 1.13. RMK's storage
+  `0x70000`–`0x78000` untouched. Ways back: "Where the keyboard is now" in [Next session: plan](#next-session-plan)
+  (unchanged).
 - **Battery run A (`power off`) is done:** 11:48–16:31 on battery, no reset; 282 entries, 4129 → 4087 mV, slope
   −7.3 ± 0.1 mV/h, 0 % in `wfi`; about 5400 key reports over the radio (light use); copy in
   `work/console/run-a-power-off-20261115.txt`.
@@ -36,7 +37,10 @@ emulator, **none flashed**: **M3 0.12** (the `kscan` block, `scan hw`), **M3 0.1
 
 1. **Done 16:32: end of run A** (results above and in [analysis-log.md](analysis-log.md)).
 2. **Done 05:13: run B (`power auto`)** (results above and in [analysis-log.md](analysis-log.md)).
-3. **Then flash M3 0.13** (0.12 plus two changes from 2026-11-15 17:00, [analysis-log.md](analysis-log.md): the USB
+3. **Done 05:36–05:56: M3 0.13 flashed and tested** ([analysis-log.md](analysis-log.md)): key test, USB reports,
+   `nkro`/`hid`, Fn+4/Fn+5 with a key held all normal; loop 41 580 passes/s (radio) and 60 150 (USB); `power cost`
+   about 240 cycles for the `idle` future; cable out 91.5 % in `wfi` idle, 77–81 % while typing. The original step:
+   flash M3 0.13 (0.12 plus two changes from 2026-11-15 17:00, [analysis-log.md](analysis-log.md): the USB
    HID tasks rebuild their reports only when the key state, output, `hid`, `nkro` or protocol changed, and the console
    command `power cost`; it contains 0.11's quick scan; the `kscan` block only after `scan hw`; image
    `work/fwbuild/m3-0.13/ctrl87-m3-abin.bin`, SHA-256 `a020c654addb44209e688f3ee77334fdf068e1dcf6c245c57392dfb22c418dec`,

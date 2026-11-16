@@ -2313,6 +2313,33 @@ Ctrl87's cable (05:23:35, no firmware reset, up 64 415 s) fixed it. The kernel l
 times and the firmware's log nothing before the cable pull. Whether it typed between 05:21 and 05:23 is unknown. A
 second `radio on` / `radio off` at 05:27 typed fine over USB. Open.
 
+## 2026-11-16 05:36–05:56 – M3 0.13 on the keyboard: key test, USB reports, `power cost`, cable out
+
+**Flashed 05:36, with approval, cable secured** (log `work/xloader/20261116-053630-write.txt`): `c87-console.py
+loader`, `xloader.py write 0x2000 work/fwbuild/m3-0.13/ctrl87-m3-abin.bin --yes --reboot`: download and read-back
+verify OK (`a020c654…8dec`, `0x2000`–`0x30000`), boot mode back to 0. Start-up log: rows idle `0x7f`, 160 MHz, radio
+connected after 4 requests. `info`: **41 580 passes/s with the radio as output** (0.10: about 27 660), 3848 cycles
+per pass; stack 43.9 KB never used.
+
+- **Key test (GPIO mode, radio output, log on 05:36:51–05:41:51; the user: all normal):** fast typing, rollover
+  (`asdf` chords, `jkl;`), held Esc / a middle key / a right-hand key, Shift/Ctrl with letters, a media key: 329
+  presses and 329 releases logged, columns 0–14 seen; `scan` afterwards: 316 807 scans, 275 810 quick, `down:` empty.
+- **USB reports (new in 0.13; the user, by eye):** after Fn+5, typing over USB normal; **`info` with USB as the output:
+  60 150 passes/s, 2660 cycles per pass** (0.10: 19 450; expected about 28 000: the reports are no longer rebuilt on
+  every pass and the quick scan is in too); `nkro off` (boot report): rollover, modifiers and a media key normal;
+  `hid off`: nothing typed arrived; `hid on` again. Fn+4 / Fn+5 three times each way with a key held: every switch
+  closed cleanly (`disconnect answered`, connected after 3–4 requests); the held key's repeat paused under a second
+  and went on. Expected: the old output releases the key and the new one reports it pressed, so the host's repeat
+  restarts after its delay (inference from `output_usb`/`output_radio` and the reports built from the key state).
+- **`power cost`** (`power off`, three runs, cycles per call): `mtime` read 13, critical section 12, atomic load 7,
+  32-bit division 8, `battery::poll` 88, the power decision 148 (off). So 0.10's `idle` future costs about 240
+  cycles per pass, not the whole +590 seen from 0.9 to 0.10; the rest stays unexplained, and with 0.13's loop at
+  41 580 passes/s it no longer matters (inference).
+- **Cable out 05:50–05:55 (`power auto`, radio output, the user typed some):** `wfi` per minute 32.5 % (partial),
+  77.0, 78.9, 81.4 % (typing), then **91.5 and 91.4 %** (idle); 0.10 was 65 % either way, the emulator predicted
+  85.8 %. Battery 4102 → 4094 mV over 5 min (too short for a slope). Radio since 05:49: 3821 events ok, 184 failed
+  (4.6 %, 161 of them on channel 16), 0 link losses, latency mean 3.5 ms, max 64.5 ms.
+
 ## Open questions
 
 Highest priority first:
