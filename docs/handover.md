@@ -1,9 +1,11 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-15, about 18:40. **Start with [Start here](#start-here-2026-11-15-midday)**: **battery run A is
-done** (cable out 11:48–16:31, read 16:32: 4129 → 4087 mV in 4:41, −7.3 mV/h; [analysis-log.md](analysis-log.md));
-**battery run B (`power auto`) runs since 17:12:40** (do not reset the keyboard until the user replugs). Offline since
-15:50, all built and checked in the emulator, **none flashed**: **M3 0.12** (the `kscan` block, `scan hw`), **M3 0.13**
+Last updated 2026-11-16, about 05:20. **Start with [Start here](#start-here-2026-11-15-midday)**: **battery runs A
+and B are done** (A `power off` −7.1 mV/h, B `power auto` −5.3 mV/h over 4087–4122 mV; B idle at night −3.8 mV/h;
+[analysis-log.md](analysis-log.md)); the keyboard is on the cable again, M3 0.10 still running (up since 11:32
+yesterday). **New open item: the PC does not suspend while our radio is connected** (`Wakeup pending`, journal of
+2026-11-15 07:30 and 20:40; [analysis-log.md](analysis-log.md)). Offline since 15:50, all built and checked in the
+emulator, **none flashed**: **M3 0.12** (the `kscan` block, `scan hw`), **M3 0.13**
 (+ HID reports rebuilt only on change, `power cost`), **M3 0.14** (+ the flash clock: SCLK 80 MHz like fw 1.13) and
 **M4 0.5** (RMK with our patch: fixed storage `BUILD_HASH`, reboot on RISC-V; + the flash clock)
 ([The kscan step](#the-kscan-step-offline-from-2026-11-15), [analysis-log.md](analysis-log.md)). The underlying evidence is in
@@ -21,22 +23,18 @@ done** (cable out 11:48–16:31, read 16:32: 4129 → 4087 mV in 4:41, −7.3 mV
 - **Battery run A (`power off`) is done:** 11:48–16:31 on battery, no reset; 282 entries, 4129 → 4087 mV, slope
   −7.3 ± 0.1 mV/h, 0 % in `wfi`; about 5400 key reports over the radio (light use); copy in
   `work/console/run-a-power-off-20261115.txt`.
-- **Battery run B (`power auto`) is running:** charge full at 17:12 (pins `10`, 4649 mV with the cable in; charging
-  16:31–17:12); 17:12:40 `tools/c87-console.py "power auto" "battery history clear" battery`, then the user pulled the
-  cable (power switch on). Same rules as A: any reset ends the run and clears the history. When the user replugs: at
-  once `tools/c87-console.py "battery history" battery power radio`, copy that session from the day's console log to
-  `work/console/run-b-power-auto-20261115.txt`, then `tools/battery-report.py
-  work/console/run-a-power-off-20261115.txt work/console/run-b-power-auto-20261115.txt --from-mv 4087 --to-mv 4122`.
+- **Battery run B (`power auto`) is done:** 17:12:40–05:13 on battery, no reset; 721 entries, 4128 → 4066 mV; over
+  4087–4122 mV −5.3 mV/h vs A's −7.1; typing until 20:40 −6.3 mV/h, idle after −3.8 mV/h; `wfi` 65 % throughout;
+  copy in `work/console/run-b-power-auto-20261115.txt`.
+- **Suspend:** S3 entries aborted with `Wakeup pending` (USBSTS PCD on the dongle's controller `0b:00.0`) every time
+  our radio was connected; held with the radio off (2026-11-14). Next: runtime-suspend only the dongle (needs root)
+  with `radio on` vs `radio off`, see [analysis-log.md](analysis-log.md).
 - **Dongle:** unchanged vendor firmware `0x0102`, in the PC.
 
 ### Plan, in order
 
 1. **Done 16:32: end of run A** (results above and in [analysis-log.md](analysis-log.md)).
-2. **Run B (`power auto`)**, with approval: charge until full (the charger shows `pins 10` in `battery`: pin 25 low),
-   ideally to about the start of run A (4124 mV on battery after a full charge), then
-   `tools/c87-console.py "power auto" "battery history clear" battery`, cable out for about the same time and similar
-   use, replug, read and analyse as in 1. Compare both runs with `tools/battery-report.py A.txt B.txt --from-mv X
-   --to-mv Y` over a common voltage range (the Li-ion curve is not linear). Expected wfi share in B: about 65 %.
+2. **Done 05:13: run B (`power auto`)** (results above and in [analysis-log.md](analysis-log.md)).
 3. **Then flash M3 0.13** (0.12 plus two changes from 2026-11-15 17:00, [analysis-log.md](analysis-log.md): the USB
    HID tasks rebuild their reports only when the key state, output, `hid`, `nkro` or protocol changed, and the console
    command `power cost`; it contains 0.11's quick scan; the `kscan` block only after `scan hw`; image

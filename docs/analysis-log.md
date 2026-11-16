@@ -2221,6 +2221,68 @@ IODMA registers end as the vendor's start leaves them (with our frame's SRAM off
 failed only in the check itself (`--dump` takes a hex length). Image `45e44da0…7d70`; stack 34.2 KB above `.bss` (0.14:
 43.9 KB; the frame is 6.7 KB). Untested on silicon: whether the LEDs light, the sample timing, the chain order.
 
+## 2026-11-15 17:12–2026-11-16 05:13 – battery run B (`power auto`) on M3 0.10
+
+Started 17:12:40 with `power auto`, `battery history clear`, `battery` (full: pins `10`); the user pulled the cable
+(power switch on) and replugged at about 05:13 (`[63663023 ms] usb: bus reset`). Read at 05:13:09 with
+`tools/c87-console.py "battery history" battery power radio`; no reset (up 63 669 s, 721 entries). Copy:
+`work/console/run-b-power-auto-20261115.txt`. Use: the user typed until about 20:40 and shut the PC down then, so the
+last 8.5 h were idle; the dongle stayed powered and connected all night (0 link losses).
+
+```
+    0  20460 s  4128 mV  wfi   0.0 %  auto  usb suspended  out radio  pins 01  ok 4
+    1  20520 s  4127 mV  wfi  62.6 %  auto  usb suspended  out radio  pins 01  ok 4
+    …
+  720  63660 s  4066 mV  wfi  65.1 %  auto  usb suspended  out radio  pins 01  ok 4
+```
+
+`tools/battery-report.py A B --from-mv 4087 --to-mv 4122`:
+
+| run | mode | mV/h (4087–4122 mV) | h per 100 mV | mean wfi |
+|---|---|---|---|---|
+| A (4:41, light use) | `off` | −7.1 ± 0.1 | 14.0 | 0.0 % |
+| B (12:00) | `auto` | −5.3 ± 0.0 | 18.9 | 65.0 % |
+
+Over the whole run B: 4128 → 4066 mV, −4.4 mV/h (22.8 h per 100 mV). **Split at 20:40** (a least-squares fit of
+`battery-report.py --csv`, not a tool option): typing 17:13–20:40 −6.3 mV/h (4127 → 4098), idle 20:40–05:13 −3.8
+mV/h (4099 → 4066; −4.0 within 4087–4122). So `power auto` saves about 25 % against run A over the same voltage
+range, but B's range mixes typing and idle, and A had light use throughout: the saving with equal use lies between
+about 15 % (B typing, −6.0 within the range, vs A) and 45 % (B idle vs A) (inference; the voltage curve is not
+linear, so the two halves sit on different parts of it). The `wfi` share stayed at 65.1 % whether the user typed or
+not: the matrix scan's settle delays dominate, not the radio or the keys (0.11's quick scan and the `kscan` block
+target that).
+
+- **After the replug:** `battery` 4240 mV, pins `11` (charging); 0 failed readings, 2941 deferrals for the radio.
+- **`power`:** auto; 65.0 % in `wfi` since the last status, 0 early wake-ups; passes awake: USB host active 16.8 M,
+  radio busy 8.9 M, next wake-up too close 0.39 M.
+- **Radio** (counters since the `radio on` at about 16:50): 1 connect, 0 link losses, 0 engine timeouts; events
+  443 428 ok, 1840 failed (0.4 %); reports 151 at events and 7411 between (about 3800 key presses), 0 replaced; latency
+  mean 1.3 ms, max 151 ms; host data 17 times, last `00 01`.
+
+## 2026-11-15 20:40 – the PC does not suspend while the keyboard's radio is connected (journal, no test yet)
+
+The user: the PC wakes again at once from suspend, as if the keyboard kept sending something; also during run A.
+From `journalctl` (no root needed):
+
+- **2026-11-15 20:40:58** (run B, radio connected, cable out): `PM: suspend entry (deep)` → `Wakeup pending. Abort CPU
+  freeze` → `xhci_hcd 0000:0b:00.0: xHC error in resume, USBSTS 0x411`. USBSTS bit 4 (PCD, port change detect) is set;
+  the successful resumes of 2026-11-14/15 log `0x401` there. So a port on the controller `0b:00.0` changed while the
+  PC was suspending: a device signalled resume (inference). systemd then tried `s2idle`, which fails on this PC for
+  another reason (`amdgpu … BIOS has not been configured for suspend-to-idle`, `-22`).
+- **2026-11-15 07:30:25 and 07:30:52** (M3 0.9, radio connected since 07:03): the same `Wakeup pending` abort twice;
+  07:31:24 and 07:31:42 slept 12 s and 8 s.
+- **2026-11-14 18:40 and 20:39** (keyboard on USB, radio off since 15:40): both suspends held (the second until 05:48).
+- On `0b:00.0`: the vendor dongle 3-2 (`36b0:2002`, `power/wakeup` enabled), a Logitech receiver 3-4 (enabled), a
+  `04b4:0101` HID keyboard 3-6 (enabled), our keyboard 3-3 when cabled (enabled), AURA and Bluetooth (disabled).
+
+Every failure so far had our radio connected and every success had it off (hypothesis: the dongle signals a remote
+wake-up for traffic from our keyboard while the host suspends). Our side sends key reports only on a change
+(`bin/m3/main.rs`, scan task) and otherwise the keep-alive `52` at each 100 ms event, as fw 1.13 does while connected
+(`srf.rs`). Whether fw 1.13 drops the link after an idle timeout (so that the dongle sees nothing during a host
+suspend) is not decoded. The mouse receiver is the other candidate. Test without suspending the PC: runtime-suspend
+only the dongle (`power/control` = `auto`, needs root) and watch `runtime_status` with `radio on` and after `radio
+off`.
+
 ## Open questions
 
 Highest priority first:
