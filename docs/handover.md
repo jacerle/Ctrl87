@@ -54,8 +54,8 @@ clock) is still not flashed. The underlying evidence is in
 1. **Done 16:53–17:15: M3 0.17 on the keyboard** ([analysis-log.md](analysis-log.md)). If the keyboard stops again:
    once it is back (by itself after 5.6 s, or after a power cycle), `tools/c87-console.py crash` and the first console
    lines; name the code addresses with `work/fwbuild/m3-0.17/ctrl87-m3.nm`. A power-off (cable out *and* switch off)
-   loses the record. Open: the morning's cause; whether a reset into the ROM loader with the watchdog running ever
-   takes longer than its 89 s.
+   loses the record. Open: the morning's cause. Answered statically (19:00): a loader session has no 89 s limit,
+   the reset stops the watchdog and nothing in the loader restarts it ([analysis-log.md](analysis-log.md)).
 2. **Done 17:58–18:15: M3 0.18 on the keyboard, the `kscan` block as the start-up default**
    ([analysis-log.md](analysis-log.md)): key test right (521 presses, all rows and columns, Fn layer, Fn+4/Fn+5);
    `scan gpio`/`scan hw` switch; the latency probe settled `+0x38` (the row-word report period; event bytes are

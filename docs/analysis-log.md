@@ -2588,6 +2588,30 @@ flashed first: 0.19 differs from 0.18 only by the latency probe, which is not us
 battery power radio crash` and a copy to `work/console/run-c-power-auto-kscan-20261116.txt`; compare with
 `tools/battery-report.py` on the three runs' copies in `work/console/`, `--from-mv 4087 --to-mv 4122`.
 
+## 2026-11-16 19:00 (offline) – does the watchdog run during a ROM-loader session? No (static)
+
+The open question from 0.17: `soc::system_reset(Some(3))` can only set the longest timeout (89 s) before the reset into
+the ROM loader, since the enable does not clear. If the watchdog kept counting, a loader session longer than 89 s
+(a full restore, or the loader left open) would be reset mid-write. Checked in the code that runs from the reset to
+the end of an `xloader.py` session ([hardware.md](hardware.md#watchdog-stage-2-static-2026-11-16)):
+
+- **Mask ROM** (`work/out/rom.asm`): no `lui` of `0xB0000` and no word `0xB0000000`; its clock gate routine `0x44A6`
+  is reached only through `0x990`, with IDs 1, 6, 7, 10, 16 and 18.
+- **BINH** (normal boot only): no access to the clock block `0xB0600000`.
+- **Stage 1** (`work/out/s1.asm`): its clock table at `0x20001CC0` has 11 entries (IDs 0, 1, 2, 6, 7, 8, 9, 12, 13,
+  16, 18), none `0x0B`.
+- **Stage 2** (`work/out/s2.asm`): clock `0x0B` is gated on only in `0x10005D32` (the `wdt init <ms>` test command,
+  table entry `0x1000FBC0` with `ping`/`stop`) and in `reboot` (`0x10005DFE`). `xloader.py` sends neither, except
+  `reboot` at the end.
+- **Silicon** (2026-11-16 afternoon): no start after a soft or a watchdog reset found the watchdog running, and the
+  ROM and BINH run in between without touching it, so the reset itself stops it (clock gate or block reset; not told
+  apart).
+
+Result (inference, supported by both): nothing restarts the watchdog during a loader session, so there is no 89 s
+limit. A loader write of bank A takes about 2 s anyway (`work/xloader/20261116-175804-write.txt`). Direct check when
+convenient: a loader session left open for more than 90 s, then `wdt` in the console. No code change: `stop_for_loader`
+stays as a guard.
+
 ## Open questions
 
 Highest priority first:

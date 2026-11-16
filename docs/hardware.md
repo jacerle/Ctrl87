@@ -852,6 +852,16 @@ From NationalChip's stage-2 loader (`work/nationalchip/v1139/sagitta_stage2.bin`
     read `0x0`/`0x2`/`0x41` after a watchdog reset (soft reset `0x0`/`0x0`/`0x40`, power-on `0x1`/`0x2`/`0x17F`).
   - A soft reset (CSR `0x7E1`) did not leave it running either (no "found running" at the starts after `crash test
     trap`/`panic`).
+  - **No watchdog in a ROM-loader session (static, 2026-11-16 evening):** nothing between the reset and the end of a
+    `xloader.py` session can start it again. The mask ROM never addresses `0xB0000000` and gates on only clocks 1, 6,
+    7, 10, 16 and 18 (its gate routine `0x44A6`, called only through `0x990`); BINH does not touch the clock block;
+    stage 1's clock table (`0x20001CC0`, 11 entries) has no ID `0x0B`; stage 2 gates `0x0B` on only in `wdt init`
+    (`0x10005D32`, its watchdog test command, entry `0x1000FBC0`) and `reboot` (`0x10005DFE`), and `xloader.py`
+    sends `reboot` only as its last command. Since the starts after soft and watchdog resets never found it running
+    and nothing between the reset and our start-up touches it, the reset itself stops it (gate or block reset; still
+    not told apart). So the 89 s that `wdt::stop_for_loader` leaves are not a limit on a loader session (a write of
+    bank A takes about 2 s, `work/xloader/20261116-175804-write.txt`). Inference from the code and the starts above;
+    a direct check: `wdt` in the console after a loader session that lasted more than 90 s.
 
 ## Battery voltage ADC (fw 1.13, static, 2026-11-15)
 

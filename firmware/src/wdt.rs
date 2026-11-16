@@ -6,9 +6,10 @@
 //!   `start` picks the shortest timeout of at least the requested one, so no assumption about the clock's source or
 //!   divider is needed. A counter that does not move (the emulator) leaves the watchdog off.
 //! - **Feeding:** `feed` writes the restart key; the application calls it from its polling loop.
-//! - **Resets:** whether a soft reset (CSR `0x7E1`) stops the watchdog is not known, so the start-up stops one it finds
-//!   running (`stop_if_running`, before the Esc check that may enter the ROM loader), and `soc::system_reset` stops it
-//!   before entering the ROM loader, which must not be reset in the middle of a flash write.
+//! - **Resets:** on the keyboard a soft reset (CSR `0x7E1`) and a watchdog reset leave it stopped, and nothing in the
+//!   ROM loader restarts it (docs/hardware.md). As a guard the start-up stops one it finds running (`stop_if_running`,
+//!   before the Esc check that may enter the ROM loader), and `soc::system_reset` stops it before entering the ROM
+//!   loader, which must not be reset in the middle of a flash write.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 

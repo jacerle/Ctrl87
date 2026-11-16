@@ -395,7 +395,9 @@ Before 0.17 a trap or panic halted the firmware for good: no keys over the radio
   a loaded value: right after the enable it may not) and the shortest timeout of at least 4 s is chosen (`2^(16 +
   TOP)` cycles; on the keyboard 24.0 MHz, top 11, 5592 ms). The polling loop feeds it every 250 ms, with the record's
   heartbeat. Its enable does not clear on the keyboard, so a reset into the ROM loader can only set the longest
-  timeout (89 s) and restart it; the start-up does the same for one a reset left running (none so far).
+  timeout (89 s) and restart it; the start-up does the same for one a reset left running (none so far). The reset
+  itself stops it, and nothing in the ROM loader or NationalChip's stages restarts it, so a loader session has no
+  time limit ([docs/hardware.md](../docs/hardware.md#watchdog-stage-2-static-2026-11-16), static).
 - **Alert** (M3): each automatic restart (trap, panic, no recorded end) counts up the record's alert; while it is not
   zero, the display's **top-left pixel** lights red (`0x20 0 0`). Lighting it powers the whole LED chain, so on battery
   it shows only for the first 5 s after start-up; with USB power (charger pin 2) it stays on. **Dismiss** with
