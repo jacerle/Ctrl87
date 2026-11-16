@@ -11,6 +11,7 @@ pub mod console;
 pub mod battery;
 pub mod clock;
 pub mod crash;
+pub mod display;
 pub mod flash;
 pub mod keymap;
 pub mod kscan;

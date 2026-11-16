@@ -390,6 +390,59 @@ if bad or not pins or len(data) != 281 * 24 or wrong:
 print("LED: IODMA start as fw 1.13 (1686 words from the frame; delay 3, as silicon needs), pins 4 and 17 high, frame G-R-B MSB first "
       "with 0x0F/0x03 per bit (LEDs 5 and 280 set, the rest dark)")
 PY
+    # The display's pictures (src/display.rs): LED_SELFTEST = 3 draws the text `M3` / `0.20` in 0x10 0 0, 5 fw 1.13's
+    # image 17 in 0 0x10 0, read from bank B of the emulated flash (flash-1.bin's 1.13). Each frame must hold the picture
+    # on LEDs 89-280 (pixel (r, c) = 89 + 16 r + c, bit c of the row word) and nothing else lit.
+    for sel in 3 5; do
+      "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
+        --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
+        --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
+        --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
+        --poke "0x$sym=$sel@2000000" --kscan "" --dump "$frame:$(printf '%x' $((281 * 24)))" --log \
+        --max-insns 4000000 > "$out/emu-$app-display-$sel.txt"
+    done
+    python3 - "$out" "$app" "$root/work/fw/c87_keyboard_0113.bin" <<'PY' || { echo "display check FAILED (see $out/emu-$app-display-*.txt)" >&2; exit 1; }
+import re
+import sys
+
+out, app, vendor = sys.argv[1:4]
+
+def led(rgb):
+    r, g, b = rgb
+    return bytes(0x0F if c & 0x80 >> i else 0x03 for c in (g, r, b) for i in range(8))
+
+# The 3 x 5 font drawn by hand: `M3` centred on rows 0-4, `0.20` on rows 6-10.
+art = """
+....#.#.###.....
+....###...#.....
+....###.###.....
+....#.#...#.....
+....#.#.###.....
+................
+###.....###.###.
+#.#.......#.#.#.
+#.#.....###.#.#.
+#.#.....#...#.#.
+###..#..###.###.
+................
+""".split()
+text_rows = [sum(1 << c for c, ch in enumerate(row) if ch == "#") for row in art]
+v = open(vendor, "rb").read()[0x4EBA8 + 17 * 24:0x4EBA8 + 18 * 24]
+image_rows = [v[2 * r] | v[2 * r + 1] << 8 for r in range(12)]
+for sel, rows, rgb, what in ((3, text_rows, (0x10, 0, 0), "text M3 / 0.20"), (5, image_rows, (0, 0x10, 0), "fw 1.13 image 17")):
+    text = open(f"{out}/emu-{app}-display-{sel}.txt").read()
+    m = re.search(r"^dump 0x[0-9a-f]+: (.*)$", text, re.M)
+    data = bytes.fromhex(m.group(1).replace(" ", "")) if m else b""
+    want = {i: led((0, 0, 0)) for i in range(281)}
+    for r, bits in enumerate(rows):
+        for c in range(16):
+            if bits >> c & 1:
+                want[89 + 16 * r + c] = led(rgb)
+    wrong = [i for i in range(281) if data[24 * i:24 * i + 24] != want[i]]
+    if len(data) != 281 * 24 or wrong or not any(rows):
+        sys.exit(f"display: {what}: frame {len(data)} bytes, LEDs with wrong bytes: {wrong[:10]}")
+    print(f"display: {what} on LEDs 89-280 as drawn, the rest dark")
+PY
   fi
   if [[ "$app" == rmk ]]; then
     emu=("$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")"

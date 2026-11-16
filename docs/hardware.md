@@ -503,7 +503,11 @@ Decompiled into `work/out/led-init.c`, `led-update.c`, `iodma-setup.c` (`tools/r
     Images are 24 bytes, 2 per row, bit c of the row's 16-bit word = column c (`0x1301CE68` draws one in a colour,
     `0x1301CBCE` from the font at `0x13050BA8`). Drawn with row 0 at the top and bit 0 on the left, that font reads
     correctly ("ESC", "F1" … "F11": the key labels the display shows), so LED 89 is the top left pixel (as far as fw
-    1.13's images appear upright on the keyboard).
+    1.13's images appear upright on the keyboard). **The images (rendered 2026-11-16 evening):** 96 of them, 0–95; 0
+    = "ESC", 1–12 = "F1"–"F12", 17–26 = large digits 1–9 and 0, the rest key labels in 2–4 letters, arrows and
+    symbols; from 96 on the bytes are no longer pictures. In flash they sit at image offset `0x4EBA8` of the update
+    file (the font address minus `0x13002000`), so at `0xC6BA8` with fw 1.13 in bank B (checked in both flash dumps).
+    M3 0.20 draws them from there (`led image N`).
   - Other tables: `0x13045294` = keys 22–31 (`1`–`0`), the battery gauge (green, yellow/red by level, a green wave
     while charging); `0x13048884`/`0x130489E4`, row sweeps for an effect; `0x13048420`, RGB triples of a colour wheel.
 - In `emu-vendor.py` fw 1.13 only reaches the block reset, then stops on an XThead instruction the emulator lacks
@@ -861,7 +865,7 @@ From NationalChip's stage-2 loader (`work/nationalchip/v1139/sagitta_stage2.bin`
     and nothing between the reset and our start-up touches it, the reset itself stops it (gate or block reset; still
     not told apart). So the 89 s that `wdt::stop_for_loader` leaves are not a limit on a loader session (a write of
     bank A takes about 2 s, `work/xloader/20261116-175804-write.txt`). Inference from the code and the starts above;
-    a direct check: `wdt` in the console after a loader session that lasted more than 90 s.
+    a direct check: no disconnect of `a700:0002` in `journalctl -k` while a loader session sits idle for 2 minutes.
 
 ## Battery voltage ADC (fw 1.13, static, 2026-11-15)
 

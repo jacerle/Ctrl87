@@ -135,6 +135,24 @@ pub fn set(first: usize, last: usize, rgb: [u8; 3]) -> Result<(), Error> {
     Ok(())
 }
 
+/// Draw a picture on the display in the frame: pixel (row r, column c) is `rgb` where bit c of `rows[r]` is set, else
+/// dark (`display::Image`; shown by the next `show`). The rest of the chain keeps its colours.
+pub fn set_display(rows: &[u16; DISPLAY_ROWS], rgb: [u8; 3]) -> Result<(), Error> {
+    if rgb.iter().any(|&c| c > MAX_LEVEL) {
+        return Err(Error::Level);
+    }
+    critical_section::with(|cs| {
+        let mut s = STATE.borrow_ref_mut(cs);
+        fill_dark(&mut s);
+        for (r, bits) in rows.iter().enumerate() {
+            for c in 0..DISPLAY_COLS {
+                encode(FIRST_PIXEL + r * DISPLAY_COLS + c, if bits >> c & 1 != 0 { rgb } else { [0; 3] });
+            }
+        }
+    });
+    Ok(())
+}
+
 fn fill_dark(s: &mut State) {
     if !s.filled {
         for i in 0..LEDS {

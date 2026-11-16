@@ -51,7 +51,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.19";
+const VERSION: &str = "M3 0.20";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -128,6 +128,8 @@ static SCAN_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
 /// For the emulator (tools/build-firmware.sh): writing 1 here sets LED 5 (Esc) to `0x10 0x20 0x30` and LED 280 (the
 /// display's last pixel) to `1 2 3` and sends the frame, as `led 5 16 32 48` and `led 280 1 2 3` would; M3 sets 2.
+/// Writing 3 draws the text `M3` / `0.20` in `0x10 0 0` (`led text 0x10 0 0 M3 0.20`), writing 5 fw 1.13's image 17
+/// in `0 0x10 0` (`led image 17 0 0x10 0`); M3 sets 4 and 6.
 #[unsafe(no_mangle)]
 static LED_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
@@ -463,11 +465,19 @@ fn number(s: &str) -> Option<u32> {
     }
 }
 
-const LED_USAGE: &str = "usage: led [INDEX[-INDEX]|all|group|keys|display R G B | pixel ROW COL R G B | off | delay N]";
+const LED_USAGE: &str = "usage: led [INDEX[-INDEX]|all|group|keys|display R G B | pixel ROW COL R G B | text R G B LINE \
+                         [LINE] | image N R G B | off | delay N]";
 
-/// `led`: the LED chain (`ctrl87_fw::led`). Off until asked; `led off` darkens it and drops its enables again.
+/// What a `led` command draws: LEDs `first..=last` in one colour, or a picture on the display.
+enum Draw {
+    Range(usize, usize),
+    Picture(ctrl87_fw::display::Image),
+}
+
+/// `led`: the LED chain (`ctrl87_fw::led`) and the display's pictures (`ctrl87_fw::display`). Off until asked; `led
+/// off` darkens it and drops its enables again.
 async fn led_command(args: &str) {
-    use ctrl87_fw::led;
+    use ctrl87_fw::{display, led};
     let mut words = [""; 6];
     let mut n = 0;
     for word in args.split_ascii_whitespace() {
@@ -478,8 +488,8 @@ async fn led_command(args: &str) {
         n += 1;
     }
     let w = &words[..n];
-    // The LEDs `first..=last` and where their colour starts in `w`.
-    let range = match w {
+    // What to draw and where its colour (three words) starts in `w`.
+    let draw = match w {
         [] => None,
         ["off"] => {
             led::off();
@@ -492,34 +502,49 @@ async fn led_command(args: &str) {
             }
             _ => return outln!("led delay: 0 to {:#x} (IODMA clocks per sample minus 1)", led::MAX_DELAY),
         },
-        ["all", ..] => Some((0, led::LEDS - 1, 1)),
-        ["group", ..] => Some((0, led::FIRST_KEY - 1, 1)),
-        ["keys", ..] => Some((led::FIRST_KEY, led::FIRST_PIXEL - 1, 1)),
-        ["display", ..] => Some((led::FIRST_PIXEL, led::LEDS - 1, 1)),
+        ["all", ..] => Some((Draw::Range(0, led::LEDS - 1), 1)),
+        ["group", ..] => Some((Draw::Range(0, led::FIRST_KEY - 1), 1)),
+        ["keys", ..] => Some((Draw::Range(led::FIRST_KEY, led::FIRST_PIXEL - 1), 1)),
+        ["display", ..] => Some((Draw::Range(led::FIRST_PIXEL, led::LEDS - 1), 1)),
         ["pixel", r, c, ..] => match (number(r), number(c)) {
             (Some(r), Some(c)) if (r as usize) < led::DISPLAY_ROWS && (c as usize) < led::DISPLAY_COLS => {
                 let i = led::FIRST_PIXEL + r as usize * led::DISPLAY_COLS + c as usize;
-                Some((i, i, 3))
+                Some((Draw::Range(i, i), 3))
             }
             _ => return outln!("led pixel: row 0-11, column 0-15"),
+        },
+        ["text", _, _, _, lines @ ..] if !lines.is_empty() => match display::text(lines) {
+            Ok(image) => Some((Draw::Picture(image), 1)),
+            Err(e) => return outln!("led text: {e}"),
+        },
+        ["image", i, _, _, _] => match number(i).map(|i| display::vendor_image(i as usize)) {
+            Some(Ok(image)) => Some((Draw::Picture(image), 2)),
+            Some(Err(e)) => return outln!("led image: {e}"),
+            None => return outln!("{LED_USAGE}"),
         },
         &[spec, ..] => {
             let (a, b) = spec.split_once('-').unwrap_or((spec, spec));
             match (number(a), number(b)) {
-                (Some(a), Some(b)) => Some((a as usize, b as usize, 1)),
+                (Some(a), Some(b)) => Some((Draw::Range(a as usize, b as usize), 1)),
                 _ => return outln!("{LED_USAGE}"),
             }
         }
     };
-    if let Some((first, last, at)) = range {
-        let rgb = match w[at..] {
-            [r, g, b] => match (number(r), number(g), number(b)) {
+    if let Some((draw, at)) = draw {
+        let rgb = match w.get(at..at + 3) {
+            Some(&[r, g, b]) => match (number(r), number(g), number(b)) {
                 (Some(r), Some(g), Some(b)) if r <= 255 && g <= 255 && b <= 255 => [r as u8, g as u8, b as u8],
                 _ => return outln!("{LED_USAGE}"),
             },
             _ => return outln!("{LED_USAGE}"),
         };
-        if let Err(e) = led::set(first, last, rgb) {
+        let set = match draw {
+            // A range takes exactly its colour; text has its lines after the colour.
+            Draw::Range(_, _) if w.len() != at + 3 => return outln!("{LED_USAGE}"),
+            Draw::Range(first, last) => led::set(first, last, rgb),
+            Draw::Picture(image) => led::set_display(&image, rgb),
+        };
+        if let Err(e) = set {
             return outln!("led: {e}");
         }
         led::show();
@@ -700,7 +725,9 @@ impl App for M3 {
   led I[-J]|all|group|keys|display R G B   LEDs I..J (0-4 next to Esc, 5-88 keys, 89-280 display) to a colour\r\n\
                    (each 0 to 0x50) and send the chain; led pixel ROW COL R G B (display 12 x 16); led off: dark,\r\n\
                    enables low; led delay N: IODMA clocks per sample - 1 (default 3); led: state. Off until asked,\r\n\
-                   RAM only\r\n"
+                   RAM only\r\n\
+  led text R G B LINE [LINE] up to 2 lines of 4 characters on the display (A-Z, 0-9, . - : % / + ! ? = _ < >)\r\n\
+  led image N R G B fw 1.13's display image N (0 to 95), read from bank B\r\n"
     }
 }
 
@@ -817,12 +844,28 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                 }
                 _ => {}
             }
-            if LED_SELFTEST.load(Ordering::Relaxed) == 1 {
-                use ctrl87_fw::led;
-                let _ = led::set(5, 5, [0x10, 0x20, 0x30]);
-                let _ = led::set(280, 280, [1, 2, 3]);
-                led::show();
-                LED_SELFTEST.store(2, Ordering::Relaxed);
+            match LED_SELFTEST.load(Ordering::Relaxed) {
+                1 => {
+                    use ctrl87_fw::led;
+                    let _ = led::set(5, 5, [0x10, 0x20, 0x30]);
+                    let _ = led::set(280, 280, [1, 2, 3]);
+                    led::show();
+                    LED_SELFTEST.store(2, Ordering::Relaxed);
+                }
+                v @ (3 | 5) => {
+                    use ctrl87_fw::{display, led};
+                    let (image, rgb) = if v == 3 {
+                        (display::text(&["M3", "0.20"]), [0x10, 0, 0])
+                    } else {
+                        (display::vendor_image(17), [0, 0x10, 0])
+                    };
+                    if let Ok(image) = image {
+                        let _ = led::set_display(&image, rgb);
+                        led::show();
+                    }
+                    LED_SELFTEST.store(v + 1, Ordering::Relaxed);
+                }
+                _ => {}
             }
             let hw = matrix::hw();
             if !hw && rt::mtime().wrapping_sub(last_tick) < period {

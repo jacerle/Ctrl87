@@ -2609,8 +2609,37 @@ the end of an `xloader.py` session ([hardware.md](hardware.md#watchdog-stage-2-s
 
 Result (inference, supported by both): nothing restarts the watchdog during a loader session, so there is no 89 s
 limit. A loader write of bank A takes about 2 s anyway (`work/xloader/20261116-175804-write.txt`). Direct check when
-convenient: a loader session left open for more than 90 s, then `wdt` in the console. No code change: `stop_for_loader`
-stays as a guard.
+convenient: leave a loader session idle for 2 minutes after `c87-console.py loader` with 0.17 or later running, and
+watch `journalctl -k` for a disconnect and new enumeration of `a700:0002` (boot mode 3 survives a reset, so the loader
+would come back by itself). No code change: `stop_for_loader` stays as a guard.
+
+## 2026-11-16 19:10 (offline) – M3 0.20: text and fw 1.13's images on the display (built, not flashed)
+
+Step 3 of the plan, offline while run C goes on. Details in [firmware/README.md](../firmware/README.md#console-commands)
+and [hardware.md](hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15).
+
+- **fw 1.13's images, rendered:** the address `0x13050BA8` is in Ghidra's import of the update file at `0x13002000`,
+  so the images start at file offset `0x4EBA8` (the payload file is `0x40` further on; read from there, every image
+  came out shifted by 8 rows). 96 images: 0 = "ESC", 1–12 = "F1"–"F12", 17–26 = large digits 1–9, 0, other key labels,
+  arrows and symbols; from 96 on no pictures. In both flash dumps they sit at `0xC6BA8` (fw 1.13 in bank B).
+- **`firmware/src/display.rs`:** `Image` = 12 row words, bit c = column c (the vendor's layout); `text` in a 3 × 5 font
+  of our own (A–Z, 0–9, 12 symbols; 2 lines of 4 characters, centred); `vendor_image(n)` reads from bank B through the
+  XIP window after checking the first 16 bytes of its `ABIN` header against fw 1.13's, so no vendor data is in our
+  image. `led::set_display` draws an `Image` in one colour. Console: `led text R G B LINE [LINE]`, `led image N R G
+  B`. The code is in XIP (`.xip.text.display`); a first build that formatted the bad character with `{:?}` pulled
+  about 4 KB of Unicode tables into SRAM, so the error shows the byte instead.
+- **Checks (`tools/build-firmware.sh m3`, all pass):** `LED_SELFTEST` 3 draws `M3` / `0.20` and 5 draws image 17 (the
+  emulated flash is flash-1.bin with our image in bank A, so bank B holds 1.13); every byte of both frames equals
+  the expected picture (the text against a hand-drawn bitmap in the script, the image against the update file), the
+  rest of the chain dark. RMK builds and passes its checks; its image is byte for byte 0.19's (`3b967b62…452b`).
+- **Cost:** SRAM part +1312 bytes over 0.19 (strings, `led::set_display`, the self-test branch), stack margin in the
+  emulator 25 040 bytes (0.19: 26 352).
+- **Image** `work/fwbuild/m3-0.20/ctrl87-m3-abin.bin`, SHA-256
+  `410a330024a644fe1b63ff07b39dfdc41a85bbaf1381f8d1caa43f2b286a1f10`, `0x2F000` bytes (bank A `0x2000`–`0x31000`).
+  0.20 includes 0.19 (no latency probe). Not flashed: run C goes on with 0.18.
+- **On the keyboard later** (with approval, after run C, cable in): flash as usual, then `led text 0x10 0 0 M3 0.20`,
+  `led text 0 0x10 0 abcd 1234`, `led image 0 0x10 0x10 0x10` (ESC), `led image 17 0 0x10 0`, `led image 96 1 1 1`
+  (expected: the range error), `led off`. Check: upright, centred, no pixel off by one; the keys stay dark.
 
 ## Open questions
 
