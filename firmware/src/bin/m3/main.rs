@@ -1,7 +1,9 @@
 //! Open firmware for the Focus Lab CTRL87 (docs/firmware-plan.md), milestone M3 on the NationalChip Sagitta: a wired
 //! USB keyboard for daily use.
 //! - At start-up: safe pin states, matrix set-up, then 160 MHz and USB high speed (full speed if the switch is refused).
-//! - The matrix is scanned every millisecond (columns drive); layers 0 and Fn come from the vendor's defaults.
+//! - Keys: the vendor's key-scan block `kscan` scans the matrix and wakes the CPU on a change (0.18; `scan gpio` on
+//!   the console goes back to the millisecond GPIO scan until the next reset); layers 0 and Fn come from the vendor's
+//!   defaults.
 //! - USB: a boot keyboard, an NKRO keyboard with consumer control (media keys), and a CDC-ACM console that keeps the
 //!   `loader` command, so the next image can be flashed without `JP1`.
 //! - 2.4 GHz (0.7–0.9): the SmartRF device role (src/srf.rs) towards the unmodified vendor dongle, with the pairing
@@ -49,7 +51,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.17";
+const VERSION: &str = "M3 0.18";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -117,9 +119,10 @@ fn with_link<R>(f: impl FnOnce(&mut Link) -> R) -> R {
 #[unsafe(no_mangle)]
 static SRF_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
-/// For the emulator (`tools/emu-vendor.py --kscan`, tools/build-firmware.sh): writing 1 here asks for the `kscan` scan
-/// (`scan hw`, the vendor's pad pulls) and turns the key event log on; M3 sets 2. Writing 3 asks for the GPIO scan
-/// again (`scan gpio`); M3 sets 4. Like `SRF_SELFTEST`, it also lifts the idle sleep's start-up wait.
+/// For the emulator (`tools/emu-vendor.py --kscan`, tools/build-firmware.sh): writing 1 here turns the key event log on
+/// (the `kscan` scan is already asked for at start-up); M3 sets 2. Writing 3 asks for the GPIO scan (`scan gpio`); M3
+/// sets 4. Writing 5 asks for the `kscan` scan again (`scan hw`); M3 sets 6. Like `SRF_SELFTEST`, it also lifts the
+/// idle sleep's start-up wait.
 #[unsafe(no_mangle)]
 static SCAN_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
@@ -801,13 +804,16 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
             console::LOOPS.fetch_add(1, Ordering::Relaxed);
             match SCAN_SELFTEST.load(Ordering::Relaxed) {
                 1 => {
-                    matrix::request_mode(Some(kscan::Pads::Vendor), None);
                     console::LOG_KEYS.store(true, Ordering::Relaxed);
                     SCAN_SELFTEST.store(2, Ordering::Relaxed);
                 }
                 3 => {
                     matrix::request_mode(None, None);
                     SCAN_SELFTEST.store(4, Ordering::Relaxed);
+                }
+                5 => {
+                    matrix::request_mode(Some(kscan::Pads::Vendor), None);
+                    SCAN_SELFTEST.store(6, Ordering::Relaxed);
                 }
                 _ => {}
             }
@@ -1068,6 +1074,10 @@ extern "C" fn main() -> ! {
         Err(e) => write!(l, "watchdog: off ({e:?})"),
     };
     console::log_line(&l);
+
+    // The key scan: the `kscan` block, which the polling loop's first scans switch to once no key is closed (the Esc
+    // check in `xip::early_start` scanned by GPIO). `scan gpio` on the console goes back until the next reset.
+    matrix::request_mode(Some(kscan::Pads::Vendor), None);
 
     let mut session = 0;
     loop {

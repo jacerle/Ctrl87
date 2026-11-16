@@ -1,18 +1,20 @@
 //! Key matrix: the scan, in one of two modes, and the debounce they share (docs/firmware-plan.md, M3).
 //!
-//! **GPIO mode (default after every reset).** Confirmed on the keyboard with the M2 diag build (2026-11-13): every line
-//! is pulled up (pad pull mode 3), a column driven low pulls the rows of its pressed keys low through the diodes. So a
-//! scan drives one column low at a time and reads the rows. Lines are only ever driven low, against pulled-up inputs,
-//! so no two outputs can fight. While no key is down, a scan first drives all columns low at once and reads the rows
-//! once (`rows_closed`): if no row follows, no key is closed, so the per-column pass is skipped. That is the common
-//! case, and it busy-waits one settle time instead of 16, so the idle sleep (`power.rs` in M3) gets most of that time.
-//! The caller scans every `SCAN_PERIOD_US`.
+//! **GPIO mode (RMK's mode after every reset; M3 asks for hardware mode at start-up, and the Esc check at start-up
+//! always scans by GPIO).** Confirmed on the keyboard with the M2 diag build (2026-11-13): every line is pulled up (pad
+//! pull mode 3), a column driven low pulls the rows of its pressed keys low through the diodes. So a scan drives one
+//! column low at a time and reads the rows. Lines are only ever driven low, against pulled-up inputs, so no two outputs
+//! can fight. While no key is down, a scan first drives all columns low at once and reads the rows once
+//! (`rows_closed`): if no row follows, no key is closed, so the per-column pass is skipped. That is the common case,
+//! and it busy-waits one settle time instead of 16, so the idle sleep (`power.rs` in M3) gets most of that time. The
+//! caller scans every `SCAN_PERIOD_US`.
 //!
-//! **Hardware mode (`hw`, console `scan hw`; RAM only).** The `kscan` block scans and reports key changes (`kscan.rs`);
-//! `scan` only reads what it reported, so the caller may call it on every pass, and a sleeping CPU wakes on interrupt
-//! 45 instead of every millisecond (`next_release` tells it when a release falls due). Not yet tried on silicon. The
-//! switch (either way) waits until no key is down, so the block starts from all keys open, as its events (toggles)
-//! assume, and the Enter of the console command is not cut off.
+//! **Hardware mode (`hw`, console `scan hw`; M3's default since 0.18).** The `kscan` block scans and reports key
+//! changes (`kscan.rs`); `scan` only reads what it reported, so the caller may call it on every pass, and a sleeping CPU
+//! wakes on interrupt 45 instead of every millisecond (`next_release` tells it when a release falls due). Works on
+//! silicon (2026-11-16, M3 0.14). The switch (either way) waits until no key is down, so the block starts from all
+//! keys open, as its events (toggles) assume, and the Enter of the console command is not cut off; from GPIO mode it
+//! also waits until a quick scan finds no key closed (at start-up nothing has been debounced yet).
 //!
 //! **Debounce** like the vendor (`0x130223BA`, docs/layout.md): a press is reported as soon as the key is seen closed;
 //! a release once the key has been open since it was last seen closed `RELEASE_US` ago. With the GPIO scan "last seen
@@ -333,7 +335,9 @@ pub fn scan(mut on_event: impl FnMut(Event)) -> u32 {
             critical_section::with(|cs| MATRIX.borrow_ref_mut(cs).request = None);
             false
         }
-        Some(r) if none_down || matches!(r, Request::Gpio) => {
+        // To the block only once no key is closed: from GPIO mode one quick scan checks it, since the debounced state
+        // is still empty before the first scan (a key held at start-up).
+        Some(r) if (none_down && (hw || rows_closed() == 0)) || matches!(r, Request::Gpio) => {
             critical_section::with(|cs| {
                 let mut m = MATRIX.borrow_ref_mut(cs);
                 m.request = None;

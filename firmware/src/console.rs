@@ -356,8 +356,8 @@ async fn cmd_efuse() {
     }
 }
 
-/// `scan [gpio|hw [vendor|up|none] [SECONDS]]`: the scan mode (RAM only, GPIO after a reset), its counters and the keys
-/// down.
+/// `scan [gpio|hw [vendor|up|none] [SECONDS]]`: the scan mode (RAM only; after a reset M3 asks for hw, RMK stays on
+/// GPIO), its counters and the keys down.
 async fn cmd_scan(args: [Option<&str>; 3]) {
     const USAGE: &str = "usage: scan [gpio|hw [vendor|up|none] [SECONDS (1-3600): then back to gpio]]";
     match args[0] {
@@ -458,7 +458,7 @@ async fn cmd_help<A: App>(app: &A) {
         out(b"\
   scan [gpio|hw [vendor|up|none] [S]] the scan mode, RAM only: hw = the kscan block (pad pulls as the vendor's or all\r\n\
                    up/none; starts once no key is down; with S, back to gpio after S seconds), gpio = back at once;\r\n\
-                   matrix statistics and keys down\r\n\
+                   after a reset M3 asks for hw, RMK scans by gpio; matrix statistics and keys down\r\n\
   log on|off       key event log (default off)\r\n")
             .await;
     }

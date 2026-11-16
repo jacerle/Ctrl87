@@ -1,6 +1,8 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-16, about 17:15. **Start with [Start here](#start-here-2026-11-15-midday)**. **This afternoon:**
+Last updated 2026-11-16, about 17:35. **Start with [Start here](#start-here-2026-11-15-midday)**. **Since 17:20
+(offline): M3 0.18 = 0.17 with the `kscan` block as the start-up scan, built and all emulator checks pass, not
+flashed** (`work/fwbuild/m3-0.18/`, `515b438c…0386`; plan item 2). **This afternoon:**
 after the PC's power-on (16:08) the keyboard (M3 0.15) was dead until a power loss; the kernel log and the console showed
 a cold start at 16:09:17 and nothing about the cause ([analysis-log.md](analysis-log.md)). **M3 0.17 runs on the
 keyboard since 17:12** and was tested there: a crash record in SRAM that survives soft and watchdog resets, the
@@ -49,9 +51,15 @@ clock) is still not flashed. The underlying evidence is in
    lines; name the code addresses with `work/fwbuild/m3-0.17/ctrl87-m3.nm`. A power-off (cable out *and* switch off)
    loses the record. Open: the morning's cause; whether a reset into the ROM loader with the watchdog running ever
    takes longer than its 89 s.
-2. **The `kscan` block as the start-up default** (new build, offline first): hardware mode after start-up, GPIO as
-   the fallback (`scan gpio`); keep the Esc loader check before it; emulator checks as for 0.12; then on the
-   keyboard a key test and a battery run to compare with A/B.
+2. **Built offline 17:20, not flashed: M3 0.18, the `kscan` block as the start-up default**
+   ([analysis-log.md](analysis-log.md)): `work/fwbuild/m3-0.18/ctrl87-m3-abin.bin`, SHA-256
+   `515b438caae112afa9093ad7d03d19c5260630c2574e32f7dbf30dc72d3e0386`, `0x2F000` bytes. Next, with approval and the
+   cable secured: `tools/c87-console.py loader`, `tools/xloader.py write 0x2000 work/fwbuild/m3-0.18/ctrl87-m3-abin.bin
+   --yes --reboot`; the start-up log must show `scan: hw, the kscan block scans`; `scan` shows `mode hw (kscan)`. Then
+   a key test (all columns, rollover, a held key, Fn layer, Fn+4/Fn+5), a key (not Esc) held across
+   `tools/c87-console.py reboot` (the switch must wait until it is let go), `scan gpio` and `scan hw` once each, and
+   later a battery run to compare with A/B. If keys stop while the console still answers: `tools/c87-console.py scan`
+   (counters), then `"scan gpio"`; the way back is 0.17 (`work/fwbuild/m3-0.17/`).
 3. **Text and images on the display** (fw 1.13's font at `0x13050BA8`, 24 bytes per image, `89 + 16 · row + column`).
 4. When the user opens the case: the order of LEDs 0–4 under the diffuser next to Esc (`led 0 0x10 0 0` … one at a
    time).

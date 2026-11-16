@@ -2471,6 +2471,28 @@ All with the user's approval, cable secured; five writes to bank A, each verifie
   when plugged in; Fn+Backspace held 2 s dismissed it (log: `crash alert dismissed with Fn+Backspace (3 automatic
   restart(s))`, alert 0). The keyboard runs this image since 17:12.
 
+## 2026-11-16 17:20 (offline) – M3 0.18: the `kscan` block as the start-up default (built, not flashed)
+
+Step 2 of the handover plan. Details in [firmware/README.md](../firmware/README.md#hardware-key-scan-kscan-m3-012).
+
+- **Change:** M3's `main` asks for `scan hw` (the vendor's pad pulls) after the watchdog start; the polling loop's
+  first scans switch to the block. The Esc check (`xip::early_start`) still scans by GPIO before that. `scan gpio`
+  goes back until the next reset. RMK still scans by GPIO after a reset.
+- **New guard in `matrix::scan`:** a switch from GPIO to the block also waits until a quick scan (`rows_closed`) finds
+  no key closed. Before the first scan the debounced state is empty, so without it a key held at start-up would be
+  closed when the block starts, and the block's toggle events would invert it until the next row words.
+- **Emulator:** the `kscan` check now requires the switch at start-up without a poke, the three scripted keys,
+  `scan gpio` (pads restored, GPIO scan running), then `scan hw` again (same pads as at start-up, no GPIO drive after
+  it, a fourth key). All checks pass, including `compare-kscan.py` against fw 1.13. The other emulated M3 runs now
+  model the block with no key changes: `emu-vendor.py --kscan ""`, and in `emu-firmware.py` its status registers
+  read 0. Without that, the plain-memory status word `+0x1010` (`0x3F` from the set-up) would read as full buffers
+  of zero bytes, i.e. Esc toggles (inferred from `kscan::poll`, not run).
+- **Image:** `work/fwbuild/m3-0.18/ctrl87-m3-abin.bin`, SHA-256
+  `515b438caae112afa9093ad7d03d19c5260630c2574e32f7dbf30dc72d3e0386`, `0x2F000` bytes (bank A `0x2000`–`0x31000`).
+- **Risk:** if the block stops reporting on silicon while the firmware keeps running, the keyboard types nothing, and
+  the watchdog does not see it. The way back is `tools/c87-console.py "scan gpio"` over USB, or Esc at start-up and
+  0.17 written back. 0.14 ran the block for about 9 minutes in all (06:06–06:15); it has not run for hours yet.
+
 ## Open questions
 
 Highest priority first:

@@ -20,6 +20,8 @@ has served), and repeats that --pokes times (M4 0.2/0.3 used it for keymap-store
 The SAR ADC (0xB0300000) and its result FIFO (0xA8000000) are modelled as far as src/battery.rs uses them (class
 Sar): --sar-battery CODE is the battery input's raw code, --sar-cal A,B the calibration input's codes with the first and
 the second reference switched on.
+The key-scan block's status registers (0xB0801010 DMA, 0xB080001C block) read 0: it reports no key change (M3 0.18
+starts it at start-up; tools/emu-vendor.py --kscan models it with key changes).
 --ram ADDR runs a raw RAM image (the probe, tools/xloader.py run) instead: it is stored at ADDR (the SRAM data view)
 and entered at ADDR - 0x10000000, like the loader's stage 1 does; the boot-mode register reads 3, as after the
 vendor's 0xF0. --allow-writes START-END,... fails the run if the firmware writes any peripheral register outside
@@ -55,6 +57,7 @@ SAR, SAR_FIFO = 0xB0300000, 0xA8000000
 GRSTCTL, GINTSTS, GHWCFG1, GHWCFG2, GHWCFG3, GHWCFG4 = (OTG + 0x10, OTG + 0x14, OTG + 0x44, OTG + 0x48, OTG + 0x4C,
                                                     OTG + 0x50)
 WDT_CCVR = 0xB0000008
+KSCAN_STATUS = (0xB0801010, 0xB080001C)
 NOINIT, NOINIT_SIZE = 0x20027F00, 0x100
 TH_DCACHE_CALL = 0x0010000B
 
@@ -168,6 +171,8 @@ def main():
             uc.mem_write(GINTSTS, struct.pack("<I", 0))  # device mode, nothing pending
         elif addr == WDT_CCVR:
             uc.mem_write(WDT_CCVR, struct.pack("<I", (0xFFFFFFFF - stats["insns"]) & 0xFFFFFFFF))
+        elif addr in KSCAN_STATUS:
+            uc.mem_write(addr, struct.pack("<I", 0))
 
     def on_code(uc, addr, size, _):
         stats["insns"] += 1
