@@ -315,7 +315,7 @@ iodma = {}
 for a, v in writes:
     if 0xB0D00000 <= a < 0xB0D02000:
         iodma[a - 0xB0D00000] = v
-want = {0x08: 8, 0x0C: 1, 0x10: 1, 0x14: 1686, 0x18: 2, 0x04: 1, 0x1004: 1, 0x1008: 0, 0x100C: 0x3F,
+want = {0x08: 8, 0x0C: 1, 0x10: 1, 0x14: 1686, 0x18: 3, 0x04: 1, 0x1004: 1, 0x1008: 0, 0x100C: 0x3F,
         0x1018: frame_addr & 0x0FFFFFFF, 0x101C: 1686, 0x1038: 0, 0x103C: 0x7FFF}
 bad = {hex(k): (hex(iodma.get(k, -1)), hex(v)) for k, v in want.items() if iodma.get(k) != v}
 high = [v for a, v in writes if a == 0xB0200018]
@@ -333,7 +333,7 @@ wrong = [i for i in range(281) if frames.get(i) != want_frame[i]]
 if bad or not pins or len(data) != 281 * 24 or wrong:
     sys.exit(f"LED: registers off from fw 1.13's start (got, want): {bad}; pins 4 and 17 high: {pins}; frame "
              f"{len(data)} bytes, LEDs with wrong bytes: {wrong[:10]}")
-print("LED: IODMA start as fw 1.13 (1686 words from the frame, delay 2), pins 4 and 17 high, frame G-R-B MSB first "
+print("LED: IODMA start as fw 1.13 (1686 words from the frame; delay 3, as silicon needs), pins 4 and 17 high, frame G-R-B MSB first "
       "with 0x0F/0x03 per bit (LEDs 5 and 280 set, the rest dark)")
 PY
   fi

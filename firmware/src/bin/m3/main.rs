@@ -45,7 +45,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.15";
+const VERSION: &str = "M3 0.16";
 
 /// One driver state per USB session: the first one, and a full-speed one if the host turns out to be full speed only.
 static OTG_STATES: [StateStorage<USB_ENDPOINTS>; 2] = [StateStorage::new(), StateStorage::new()];
@@ -680,9 +680,10 @@ impl App for M3 {
   battery          one battery reading now (mV, codes, vendor %), ADC calibration, charger pins 2/25, history state\r\n\
   battery history [clear] the battery history: one entry a minute since start-up (mean of 4 readings, power mode,\r\n\
                    time in wfi, USB state, key output, pins), the last 1024 kept (17 h); clear empties it\r\n\
-  led I[-J]|all|group|keys|display R G B   LEDs I..J (0-4 group, 5-88 keys, 89-280 display) to a colour (each\r\n\
-                   0 to 0x50) and send the chain; led pixel ROW COL R G B (display 12 x 16); led off: dark, enables\r\n\
-                   low; led delay N: IODMA clocks per sample - 1 (default 2); led: state. Off until asked, RAM only\r\n"
+  led I[-J]|all|group|keys|display R G B   LEDs I..J (0-4 next to Esc, 5-88 keys, 89-280 display) to a colour\r\n\
+                   (each 0 to 0x50) and send the chain; led pixel ROW COL R G B (display 12 x 16); led off: dark,\r\n\
+                   enables low; led delay N: IODMA clocks per sample - 1 (default 3); led: state. Off until asked,\r\n\
+                   RAM only\r\n"
     }
 }
 

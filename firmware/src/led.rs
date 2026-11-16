@@ -1,12 +1,14 @@
 //! The LED chain: per-key LEDs, the 16 × 12 display and five more lights on one WS2812-style chain on pin 3, streamed
 //! by the IODMA block at `0xB0D00000` the way fw 1.13 does it (docs/hardware.md, "LED chain and IODMA"; decoded
-//! statically, not yet run on silicon).
+//! statically, then run on silicon with M3 0.15 on 2026-11-16).
 //!
-//! - **Chain** (fw 1.13's tables): 0–4 a group of five (side or logo lights, hypothesis), 5–88 the 84 keys row by row,
-//!   89–280 the display, `89 + 16 · row + column` with row 0 at the top.
+//! - **Chain** (fw 1.13's tables, confirmed on silicon for Esc, Up, Space and three display corners): 0–4 five lights
+//!   under one diffuser next to Esc, 5–88 the 84 keys row by row, 89–280 the display, `89 + 16 · row + column` with
+//!   row 0 at the top.
 //! - **Frame:** 24 bytes per LED, G, R, B, most significant bit first, one byte per bit: `0x0F` for 1, `0x03` for 0
-//!   (`0x13023D36`). The block shifts each byte out as 8 samples of `delay + 1` IODMA clocks (24 MHz): with the
-//!   vendor's delay of 2, 125 ns per sample, so a bit lasts 1 µs and is high for 500 or 250 ns (inference).
+//!   (`0x13023D36`). The block shifts each byte out as 8 samples of `delay + 1` IODMA clocks (24 MHz). With delay 2
+//!   (125 ns per sample, a 1 high for 500 ns; our reading of the vendor's formula) only some LEDs lit on silicon, at
+//!   random; with delay 3 (167 ns per sample: a bit lasts 1.33 µs, high for 667 or 333 ns) all of them did.
 //! - **Power:** pin 17 (the LEDs' supply enable, hypothesis) and pin 4 (an enable the vendor sets only while it lights
 //!   them) are driven high from the first `show` until `off`, which sends a dark frame and drives both low again, the
 //!   state `soc::safe_pins` sets at start-up. Nothing lights the LEDs unless asked (console `led`).
@@ -41,11 +43,11 @@ const BIT_ONE: u8 = 0x0F;
 const BIT_ZERO: u8 = 0x03;
 /// The highest channel value `set` accepts.
 pub const MAX_LEVEL: u8 = 0x50;
-/// The vendor's per-sample delay at 24 MHz (3 clocks, register value 2; inference from `0x13028C02`).
-pub const DEFAULT_DELAY: u32 = 2;
+/// The per-sample delay at 24 MHz: 4 clocks (register value 3), the shortest that lit every LED on silicon.
+pub const DEFAULT_DELAY: u32 = 3;
 /// `IODMA_DELAY_MAX`.
 pub const MAX_DELAY: u32 = 0xF_FFFF;
-/// A frame takes 281 × 24 µs ≈ 6.7 ms at the default delay; give up waiting for the done bit after this.
+/// A frame takes 281 × 32 µs ≈ 9 ms at the default delay; give up waiting for the done bit after this.
 const DONE_TIMEOUT_US: u32 = 50_000;
 
 #[repr(align(32))]

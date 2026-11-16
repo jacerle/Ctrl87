@@ -75,7 +75,11 @@ flashed**: **M3 0.15** (0.14 + the LED driver) and
    (0.13 GPIO: 77–81 %). Next for daily use: hardware mode as the start-up default in a new build (GPIO the fallback);
    still open: the timing fields, the key latency, the block's current. The original step: as in "Next: silicon
    tests" under [The kscan step](#the-kscan-step-offline-from-2026-11-15).
-4b. **LEDs and the display (offline, from 2026-11-15 18:50):** steps 1–3 done
+4b. **Done 06:18–06:35: LEDs on silicon (M3 0.15)** ([analysis-log.md](analysis-log.md)): delay 2 lit only some LEDs,
+   **delay 3 lit all**; chain order confirmed (Esc, Up, Space, display corners); LEDs 0–4 sit under one diffuser next
+   to Esc. M3 0.16 = 0.15 with delay 3 as the default (built, not flashed: `work/fwbuild/m3-0.16/`, `1accb87f…b221`;
+   flash with approval, then `led keys 0 0 0x08` without `led delay`). Next: text and images on the display (the
+   vendor's font at `0x13050BA8`). The original step: **LEDs and the display (offline, from 2026-11-15 18:50):** steps 1–3 done
    ([hardware.md](hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15)): the IODMA set-up and start, the frame
    (WS2812, G-R-B, `0x0F`/`0x03` per bit), the chain order (0–4 a group, 5–88 the 84 keys, 89–280 the display, `89 +
    16 · row + column`), and **M3 0.15** = 0.14 + the driver (`firmware/src/led.rs`, console `led`; off until asked;

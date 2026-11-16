@@ -2372,6 +2372,27 @@ words come.
   at its 20 µs period vs a slower one; the key latency in hardware mode. Next step for daily use: hardware mode as the
   default at start-up (a new build), GPIO as the fallback.
 
+## 2026-11-16 06:18–06:35 – M3 0.15 on the keyboard: the LED chain lights with delay 3; M3 0.16 built
+
+**Flashed 06:18, with approval** (`45e44da0…7d70`, read-back verified); start-up as 0.14, 41 940 passes/s.
+
+- **Delay 2 (the default, our reading of fw 1.13's formula):** `led 5 0 0 0x10` (Esc dim blue): nothing lit, twice
+  (the second frame with the supply already on); the block finished every frame (`+0x1010` = `0x11`, done bit seen).
+  `led keys 0 0 0x08`: **only some keys lit** (F7, Insert and a few others). Reading: the first LED misdecodes some
+  of the 500 ns highs as 0 and forwards what it decoded, so a random subset downstream gets the single 1 bit of
+  `0x08` (inference).
+- **`led delay 3`** (167 ns per sample: a bit 1.33 µs, high 667 ns for 1 and 333 ns for 0): `led keys 0 0 0x08` lit
+  **all keys**. So the frame format and the bit order are right; delay 2 is marginal on this board.
+- **Chain order confirmed (the user, by eye):** LED 5 = Esc (blue), 77 = Up (red), 81 = Space (green); display pixel
+  (0,0) top left red, (0,15) top right green, (11,0) bottom left blue: rows from the top, columns from the left, as
+  the tables said. LEDs 0–4 are under one diffuser next to Esc (red, green, blue, yellow, purple blend into one
+  light; their order needs the case open). `led off` at the end.
+- **M3 0.16 (built 06:40, not flashed):** `led.rs` `DEFAULT_DELAY` = 3, the console help and README, the build check
+  expects `+0x18` = 3. `tools/build-firmware.sh m3` passes (radio link and comparison, kscan and its comparison, flash
+  clock, LED); image `work/fwbuild/m3-0.16/ctrl87-m3-abin.bin`, `0x2E000` bytes, SHA-256
+  `1accb87f05a6b04ac7bf37730479c2313a9e369c6fd982c892afef4e920db221`. Whether fw 1.13 itself writes 3 (the
+  undecoded rounding instruction in its delay formula) stays open.
+
 ## Open questions
 
 Highest priority first:
