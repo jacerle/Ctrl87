@@ -2393,6 +2393,30 @@ words come.
   `1accb87f05a6b04ac7bf37730479c2313a9e369c6fd982c892afef4e920db221`. Whether fw 1.13 itself writes 3 (the
   undecoded rounding instruction in its delay formula) stays open.
 
+## 2026-11-16 16:08–16:14 – after the PC's power-on the keyboard was dead until a power loss (M3 0.15)
+
+The PC was off from 06:40 to 16:08 with the keyboard on M3 0.15 (since 06:18, cable in at shutdown). At the login
+screen the keyboard typed neither through the dongle nor over USB. The user replugged the cable and toggled the power
+switch several times; one of the attempts brought it back.
+
+- **Host side (kernel log, confirmed):** boot 16:08:35; the dongle (3-2) enumerated after 2 s. For 3-3 there is
+  **nothing** until 16:09:19: no connect, no enumeration errors. So during the failed attempts the keyboard never
+  pulled up D+. Then `1209:0001` enumerated normally (high speed). At 16:11:55 the user pulled the cable, and at 16:13:49
+  plugged it in again.
+- **Keyboard side (console 16:14:00, read-only `info`, `battery history`, `radio`, `power`, with approval):** up
+  283 s, so the firmware started at about 16:09:17. The battery history has 5 entries (the night's history is gone).
+  AON `+04`/`+78`/`+88` = `0x1`/`0x2`/`0x17F`: the values seen after a power loss on 2026-11-13, not those of a soft
+  reset (`0x0`/`0x0`/`0x40`). **So the recovery was a cold start.** The replug at 16:13:49 did not restart the chip
+  (the switch was on, so the battery kept it running). Radio: 1 connect, 0 link losses.
+- **Reading (inference):** M3 0.15 had stopped sometime between 06:40 and 16:08: the radio and USB are served by the
+  same polling loop, and both were silent. M3 has no watchdog. The panic handler sleeps in `wfi` forever, and any
+  trap outside `probe_read` spins forever (`src/rt.rs`). So one fault would look like this, and only a power loss
+  (cable out *and* switch off) clears it. Why D+ stayed low, rather than a connected but unresponsive device, is not
+  known. The cause is open, and 0.14/0.15 never ran overnight. Candidates: the 160 MHz flash clock (0.14) on battery
+  over hours, the LED/IODMA code (0.15), and the PC's power-off and power-on as seen on the bus. Next time, look for a
+  fault record that survives the reset (e.g. `mcause`/`mepc` in RAM that is not cleared at start-up, plus a watchdog
+  reset).
+
 ## Open questions
 
 Highest priority first:
