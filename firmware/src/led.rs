@@ -3,8 +3,8 @@
 //! statically, then run on silicon with M3 0.15 on 2026-11-16).
 //!
 //! - **Chain** (fw 1.13's tables, confirmed on silicon for Esc, Up, Space and three display corners): 0–4 five lights
-//!   under one diffuser next to Esc, 5–88 the 84 keys row by row, 89–280 the display, `89 + 16 · row + column` with
-//!   row 0 at the top.
+//!   under one diffuser next to Esc, 0 at the top to 4 at the bottom, 5–88 the 84 keys row by row, 89–280 the display,
+//!   `89 + 16 · row + column` with row 0 at the top.
 //! - **Frame:** 24 bytes per LED, G, R, B, most significant bit first, one byte per bit: `0x0F` for 1, `0x03` for 0
 //!   (`0x13023D36`). The block shifts each byte out as 8 samples of `delay + 1` IODMA clocks (24 MHz). With delay 2
 //!   (125 ns per sample, a 1 high for 500 ns; our reading of the vendor's formula) only some LEDs lit on silicon, at

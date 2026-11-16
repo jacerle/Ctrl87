@@ -518,8 +518,8 @@ Decompiled into `work/out/led-init.c`, `led-update.c`, `iodma-setup.c` (`tools/r
 - **On silicon (2026-11-16, [analysis-log.md](analysis-log.md)):** with delay 2 (125 ns per sample) only some LEDs lit,
   at random; **with delay 3 (167 ns per sample, a 1 high for 667 ns) all of them did**, so 0.16 uses 3. Confirmed
   positions: 5 = Esc, 77 = Up, 81 = Space; display (0,0) top left, (0,15) top right, (11,0) bottom left. **LEDs 0–4
-  are under one diffuser next to Esc** (their order under it: open). The block's done bit (`+0x1010` = `0x11`) came
-  for every frame.
+  are under one diffuser next to Esc, 0 at the top to 4 at the bottom** (user, by eye, 18:38). The block's done bit
+  (`+0x1010` = `0x11`) came for every frame.
 
 ## USB controller: Synopsys DWC2 (confirmed)
 

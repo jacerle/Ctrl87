@@ -67,8 +67,8 @@ clock) is still not flashed. The underlying evidence is in
    - whether the block holds an event back after the contact closes: needs a reference; the GPIO input registers
      read all matrix pins 0 while the block scans (18:16), so a logic analyser on a row and a column line.
 3. **Text and images on the display** (fw 1.13's font at `0x13050BA8`, 24 bytes per image, `89 + 16 · row + column`).
-4. When the user opens the case: the order of LEDs 0–4 under the diffuser next to Esc (`led 0 0x10 0 0` … one at a
-   time).
+4. **Done 18:38: the order of LEDs 0–4** next to Esc: 0 at the top, 4 at the bottom (keys 1–5 lit them through the
+   console's key log, no flash write; [analysis-log.md](analysis-log.md)).
 5. Open, not urgent: the one-off USB typing stop at 05:23 after `radio off` (not reproduced); the `kscan` timing
    fields `+0x08`–`+0x14` (constants in fw 1.13, meaning only by experiment); channel 16's failed radio events.
 

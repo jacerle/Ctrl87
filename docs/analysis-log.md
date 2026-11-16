@@ -2571,6 +2571,13 @@ figure turned out to measure hold times. It cost `.data` +1264 bytes and stack m
 `d1ca053f7fb51888bc2ea17a96732f93beb58b317060c476ef2cc05c1b21b247`, `0x2F000` bytes. The keyboard keeps 0.18 until
 the next flash; it behaves the same as long as `scan latency` is not used.
 
+## 2026-11-16 18:30–18:38 – the order of LEDs 0–4 next to Esc: 0 at the top, 4 at the bottom
+
+No flash write: a throwaway host script followed the console's key log (`log on`) and sent `led N 0x10 0x10 0x10`
+on `key (1,N+1) down` and `led N 0 0 0` on its release, so keys 1–5 lit LEDs 0–4 while held; `led off` and `log off`
+at the end. **The user, by eye: keys 1–5 light the five lights next to Esc from top to bottom**, so LED 0 is the top
+one and LED 4 the bottom one. The case did not have to be opened.
+
 ## Open questions
 
 Highest priority first:
