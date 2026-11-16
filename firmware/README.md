@@ -355,6 +355,44 @@ block), `src/matrix.rs` (the modes and the shared debounce), `src/rt.rs` (`sleep
   filter time `+0x38` may be that: 10 ms would delay every key by 10 ms); whether interrupt 45 ends `wfi` without a
   handler; the pulls the block needs; the block's current at a 20 µs scan.
 
+### Crash record, watchdog and alert (M3 0.17)
+
+Before 0.17 a trap or panic halted the firmware for good: no keys over the radio or USB, until the SoC lost power
+(cable out *and* power switch off). That is how the keyboard was found after the PC's power-on on 2026-11-16
+([docs/analysis-log.md](../docs/analysis-log.md)). `src/crash.rs`, `src/wdt.rs`, `src/bin/m3/alert.rs`:
+
+- **Crash record** (all applications): 104 bytes in `.noinit`, the 256 bytes of SRAM above the initial stack pointer
+  (`0x20027F00`; nothing clears them: link.x), with a magic and a checksum. `crash::start`, the first call in `main`,
+  reads how the previous run ended: a reset it asked for (`reboot`, `loader`, the Esc check), a **trap** (`mcause`,
+  `mepc`, `mtval`, `ra`, `sp`), a **panic** (`sp`), or **no recorded end** (the watchdog, or a power loss that SRAM
+  survived: the record still said "running"; its last heartbeat says when the firmware was last alive). Traps and
+  panics also keep the first 8 code addresses found on the stack above `sp`: `work/fwbuild/*.nm` names them. The
+  first ones are the call chain; later ones may be stale words from dead frames, and a call to a function that never
+  returns leaves the address just past the caller's end (the next symbol). In the emulated panic test: the panicking
+  function, then the polling loop's poll, then stale words. No record means a power-on. The panic's source location and
+  message are not kept: they would cost about 11 KB of SRAM, more than the RMK build has. The first console lines say
+  what the record found.
+- **Trap and panic:** recorded, then `soc::system_reset`. `_trap` uses no stack (`t0` in `mscratch`) and calls the
+  crash path on a fresh stack; a trap on the crash path resets without recording. All of it stays in SRAM
+  (`tools/check-xip.py`).
+- **Watchdog** (M3): the DW_apb_wdt at `0xB0000000` ([docs/hardware.md](../docs/hardware.md#watchdog-stage-2-static-2026-11-16)),
+  a system reset at the first timeout. At start-up its clock rate is measured against `mtime` and the shortest timeout
+  of at least 4 s is chosen (`2^(16 + TOP)` cycles). The polling loop feeds it every 250 ms, with the record's
+  heartbeat. A reset into the ROM loader stops it first; the start-up stops one that a reset left running (whether a
+  soft reset stops it is open).
+- **Alert** (M3): each automatic restart (trap, panic, no recorded end) counts up the record's alert; while it is not
+  zero, the display's **top-left pixel** lights red (`0x20 0 0`). Lighting it powers the whole LED chain, so on battery
+  it shows only for the first 5 s after start-up; with USB power (charger pin 2) it stays on. **Dismiss** with
+  **Fn+Backspace held 2 s** (the vendor's undecoded `v09`) or the console's `crash clear`. The alert lives in SRAM: a
+  power-off clears it too.
+- **Emulator check** (`tools/build-firmware.sh m3`): three runs of `tools/emu-firmware.py` with `.noinit` carried
+  over: a trap on purpose (its `mepc` must lie in `crash::test_trap`), a panic on purpose, each ending in a reset
+  request; the third run must report the panic and an alert of 2, start the watchdog against the model's counter and
+  send the alert pixel.
+- **Open on silicon:** whether SRAM keeps the record across a watchdog reset and a soft reset (the data cache is
+  cleaned after every write), the watchdog clock's rate, whether a soft reset stops it, and what the AON registers say
+  after a watchdog reset.
+
 ### Console commands
 
 `tools/c87-console.py` finds the `ttyACM` device of `1209:0001`. Any serial terminal also works; the firmware echoes input.
@@ -370,6 +408,9 @@ block), `src/matrix.rs` (the modes and the shared debounce), `src/rt.rs` (`sleep
 | `scan` | idle row levels, scan and press counts, keys down; since M3 0.11 also the quick scans (no key closed with all columns driven, so the per-column pass was skipped); since 0.12 the mode and the `kscan` counters | no |
 | `scan hw [vendor\|up\|none] [S]`, `scan gpio` | (0.12) the scan by the `kscan` block (for S seconds, or until `scan gpio`) or by GPIO ([above](#hardware-key-scan-kscan-m3-012)) | the scan mode, the 23 matrix pads and pin functions, the `kscan` block and its clock (RAM only) |
 | `log on/off` | key event log (default off) | no |
+| `crash` | the crash record: this start's number, the automatic restarts since the record began, the alert, the latest restart (trap registers, code addresses on the stack, or no recorded end), the AON registers at this start, the watchdog's state and registers ([above](#crash-record-watchdog-and-alert-m3-017)) | no |
+| `crash clear` | dismiss the alert (as Fn+Backspace held 2 s) | the record's alert (SRAM) |
+| `crash test trap\|panic\|hang` | crash on purpose: an illegal instruction, a panic, or interrupts off for ever (`hang` only while the watchdog runs); recorded, then the chip restarts | **yes** (restart) |
 | `hid on/off`, `nkro on/off` | M3 only: HID reports, NKRO bitmap vs. the 6-key boot report | no |
 | `power [auto\|off]`, `power test N`, `power cost` | M3 only (0.9, 2026-11-15): the idle sleep in `wfi` ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); `off` busy-polls as before, `test N` sleeps for N s even with USB active; without an argument the mode and counters. `cost` (0.13): cycles per call (mean of 1000, from the console task, so the loop stands still for a few ms) of an `mtime` read, a critical section, an atomic load, a 32-bit division, `battery::poll` and the idle sleep's decision without the sleep | the sleep mode (RAM only) |
 | `battery` | M3 only (0.10): one battery reading through the SAR ADC with the vendor's percentage, the ADC's reference, trim and calibration, charger pins 2/25, the history's state ([above](#battery-voltage-and-its-history-m3-010)) | no (the ADC and pins 2/25 are set up at start-up by the history's first entry, as fw 1.13 does: clock ID `0x19`, `0xB5000038`–`0x44`, calibration in `0xB030000C`, pins 2/25 GPIO inputs) |

@@ -1,14 +1,19 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-16, about 06:45. **Start with [Start here](#start-here-2026-11-15-midday)**. This morning, all
+Last updated 2026-11-16, about 17:30. **Start with [Start here](#start-here-2026-11-15-midday)**. **This afternoon:**
+after the PC's power-on (16:08) the keyboard (M3 0.15) was dead until a power loss; the kernel log and the console showed
+a cold start at 16:09:17 and nothing about the cause ([analysis-log.md](analysis-log.md)). **M3 0.17** (built and
+checked in the emulator, not flashed) adds a crash record in SRAM that survives resets, the watchdog (DW_apb_wdt at
+`0xB0000000`, found in NationalChip's stage 2), a restart instead of a halt on traps and panics, and a red top-left
+display pixel after an automatic restart (dismiss: Fn+Backspace held 2 s or `crash clear`). This morning, all
 with approval and in [analysis-log.md](analysis-log.md): **battery runs A and B done** (A `power off` −7.1 mV/h, B
 `power auto` −5.3 mV/h over 4087–4122 mV; B idle −3.8 mV/h); **suspend aborts are not the keyboard** (S3 held with
 the radio connected; 20:40 most likely the mouse); **M3 0.13** flashed and tested (USB reports, 91.5 % in `wfi` idle
 on battery, 0.10: 65 %); **M3 0.14** (flash clock 160 MHz, XIP miss about 188 cycles per line, was 1190); **the
 `kscan` block works on silicon** (`scan hw`: keys correct, 98.6–99.0 % in `wfi` on battery while typing); **M3 0.15
 on the keyboard since 06:18: the LED chain lights** with sample delay 3 (2 lit only some LEDs), chain order confirmed.
-**M3 0.16** (delay 3 as the default) is built and checked, not flashed. **M4 0.5** (RMK + the flash clock) is still
-not flashed. The underlying evidence is in
+**M3 0.16** (delay 3 as the default) is built and checked, not flashed; 0.17 includes it. **M4 0.5** (RMK + the flash
+clock) is still not flashed. The underlying evidence is in
 [analysis-log.md](analysis-log.md) and [hardware.md](hardware.md), and the rules are in [safety.md](safety.md).
 
 ## Start here (2026-11-15 midday)
@@ -39,9 +44,23 @@ not flashed. The underlying evidence is in
 
 ### Plan, in order
 
-**Next (2026-11-16 afternoon, with the user), each with approval and the cable secured:**
-1. **Flash M3 0.16** (`work/fwbuild/m3-0.16/ctrl87-m3-abin.bin`, `1accb87f05a6b04ac7bf37730479c2313a9e369c6fd982c892afef4e920db221`)
-   as in step 3 below; `info`; `led keys 0 0 0x08` without `led delay`: all keys dim blue; `led off`.
+**Next (with the user), each with approval and the cable secured:**
+1. **Flash M3 0.17** (`work/fwbuild/m3-0.17/ctrl87-m3-abin.bin`, `694faae51a7319cbf8922d906bd53b6a1c987df03b275f803691d1e4db5f0887`;
+   `tools/c87-console.py loader`, `tools/xloader.py write 0x2000 work/fwbuild/m3-0.17/ctrl87-m3-abin.bin --yes
+   --reboot`), then on the keyboard, cable in:
+   - `tools/c87-console.py crash info`: the start-up lines say the previous run asked for the ROM loader (or "power-on"
+     if SRAM was lost), the watchdog's measured clock and timeout; note them.
+   - `crash test trap`: the keyboard re-enumerates; `crash` must show the trap (mepc in `crash::test_trap` of
+     `work/fwbuild/m3-0.17/ctrl87-m3.nm`) — this shows whether SRAM survives the soft reset — and the top-left pixel
+     must be red. Hold Fn+Backspace 2 s: the pixel goes off, `crash` shows alert 0.
+   - `crash test panic`: the same, with the code addresses on the stack.
+   - `crash test hang`: the watchdog must reset after its timeout (about 4–8 s); `crash` must show "no recorded end"
+     with the AON values (the watchdog's reset cause, new) and whether the start-up found the watchdog running.
+   - `reboot`: does the start-up find the watchdog running after a soft reset? Then `led keys 0 0 0x08` (0.16's
+     default delay), `led off`, and typing as usual.
+   - Cable out with the alert set: the pixel shows for 5 s after a start, then stays dark on battery.
+   If 0.17 misbehaves: unplug, hold Esc, plug in (the Esc check runs before the watchdog), write 0.15 back
+   (`work/fwbuild/m3-0.15/`).
 2. **The `kscan` block as the start-up default** (new build, offline first): hardware mode after start-up, GPIO as
    the fallback (`scan gpio`); keep the Esc loader check before it; emulator checks as for 0.12; then on the
    keyboard a key test and a battery run to compare with A/B.

@@ -249,7 +249,8 @@ match exactly in shape, and 68 more by similarity.
 | `0x30002000`+ | Where the SRAM-resident code runs (vector entries, e.g. `0x300023C0`; the reset handler's jump). | Strongly supported: the two banks differ from offset `0x4C`, and this code runs before any flash remap, so it cannot be fetched from raw flash |
 | `0x13000000`+ | Flash XIP window, raw flash offsets (the bootloader reads `0x13000000` + bank offset). The app's flash-resident code and read-only data live at `0x13002000` + image offset. | Confirmed |
 | `0xF0200000` | Address remap unit: an enable mask at `+0`, then 8 entries of 12 bytes (virtual base, physical base, size). Early init (`0x3000275C`) maps virtual `0x13002000`, size `0x76000`, to bank index (`hdr[0x38]` / `0x76000`) × `0x76000` above it, so bank B (`0x78000`) appears at `0x13002000`. | Confirmed (disassembly); register meaning inferred from use |
-| `0x20000000`–`0x20028000` | SRAM, 160 KiB. `gp = 0x2000E1E0` (= end of the copy), initial `sp = 0x20027F00` (fw 1.13). The bootloader runs from the first 8 KiB (its stack ends just below `0x20002000`) and leaves them unused after the jump; our firmware puts its log ring there. | Confirmed (reset code; the end by reading with our console, 2026-11-14: `0x20027F00`–`0x20027FFF` holds random RAM contents, `0x20028000`+ repeats one word, `0x2002FFF0` faults) |
+| `0xB0000000` | **Watchdog**, a Synopsys DW_apb_wdt: `CR` `+0x00`, `TORR` `+0x04`, `CCVR` `+0x08`, `CRR` `+0x0C` (restart key `0x76`), `STAT` `+0x10`, `EOI` `+0x14`. Clock ID `0x0B`, interrupt 40. See [Watchdog](#watchdog-stage-2-static-2026-11-16). | Supported (NationalChip's stage 2, 2026-11-16) |
+| `0x20000000`–`0x20028000` | SRAM, 160 KiB. `gp = 0x2000E1E0` (= end of the copy), initial `sp = 0x20027F00` (fw 1.13). The bootloader runs from the first 8 KiB (its stack ends just below `0x20002000`) and leaves them unused after the jump; our firmware puts its log ring there. The mask ROM's stack starts at `0x20022D80` (ROM `0x160`). Our crash record (M3 0.17) sits in `0x20027F00`–`0x20028000`, which nothing else uses. | Confirmed (reset code; the end by reading with our console, 2026-11-14: `0x20027F00`–`0x20027FFF` holds random RAM contents, `0x20028000`+ repeats one word, `0x2002FFF0` faults) |
 | `0xE0004000`, `0xE000BFF8` | CLINT `mtimecmp` / `mtime` | Strongly supported |
 | `0xE0800000` | CLIC: `cliccfg` at `+0`, then 4 bytes per interrupt from `+0x1000`: pending (`+0`), enable (`+1`), attributes (`+2`). The reset code sets attributes 1 on all 64 interrupts and enables interrupt 3. Interrupt 7 = machine timer, 11 = PMU regulator done. | Supported (reset code `0x3000269A`, enable/disable `0x300032DA`/`0x300032F8`) |
 | `0xA1000000`, `0xA1000100`, `0xA1001080` | **SPI flash controller**, a DesignWare DWC_ssi: manual registers, its XIP configuration at `+0x100`, and a chip-select control word at `+0x1080`. See [SPI flash controller](#spi-flash-controller-dwc_ssi-2026-11-14). | Confirmed (bootloader); details supported (vendor app) |
@@ -662,6 +663,7 @@ A 37-entry table at RAM `0x2000D5C4` (image offset `0xB5C4`) gives, per ID, the 
 | `0x06`, `0x07` | switched to the PLL with the system clock (`0x300040F4`); ID 6 also feeds the flash controller timing (`0x30003430`) | Supported for 6; 7 unknown |
 | `0x08`, `0x09` | two instances configured with a baud-rate divisor (`0x13010DF4`), probably UARTs | Hypothesis |
 | `0x0A` | input clock of the PWM channels | Supported |
+| `0x0B` | watchdog at `0xB0000000`: register `+0xA4`, descriptor `0x3F0_A40B` in stage 2's table (`0x10010BE0`); stage 2 turns it on before its `reboot` | Supported (2026-11-16, [Watchdog](#watchdog-stage-2-static-2026-11-16)) |
 | `0x0C` | eFuse/OTP reader at `0xB0C00000` (`0x3000B1FA`, `0x3000B308`) | Supported |
 | `0x0D` | GPIO | Confirmed |
 | `0x0E` | block at `0xB0720000` (switched off in `0x130286EE`) | Unknown block |
@@ -806,6 +808,26 @@ the soft reset re-enumerates within 1 s, and boot mode 3 starts the ROM USB load
 - **`0xF0` confirmed from the host (2026-11-13 22:55):** a 64-byte output report `F0 00 …` on interface 1 (hidraw, no report
   ID) made fw 1.13 reset into the ROM USB loader (`a700:0002`) within a second. Before the reset the handler sends a 1-byte
   input report `0x80` and waits 10 ms (disassembly at `0x130273F8`). Tool: `tools/vendor-loader.py`.
+
+### Watchdog (stage 2, static, 2026-11-16)
+
+From NationalChip's stage-2 loader (`work/nationalchip/v1139/sagitta_stage2.bin` at `0x10002800`, disassembly
+`work/out/s2.asm`). fw 1.13 has no `lui` of `0xB0000` and was not searched further.
+
+- **Base and driver state:** the driver's state at `0x20011BC4` holds the base `0xB0000000` as initialised data (image
+  offset `0xF3C4`; the data view `0x2001xxxx` equals the load address `0x1001xxxx`, as `0x20011CBC` = `0xB0710000`
+  shows). Clock ID `0x0B` (`0x100052F2(11, 1)`, the generic gate of `0x100033DA`), interrupt 40 (`0x10005866(40, …)`).
+- **Registers** (the layout and the restart key `0x76` are DW_apb_wdt's): `0x10004AC8` (set-up) clears or sets `CR` bit 1
+  (response mode) by its argument, picks the smallest `i` with `2^(16+i) / rate` above the timeout in ms / 1000, writes
+  `TORR` = `i | i << 4` (or `0xFF`), then `CRR` = `0x76`; `0x10004B36` sets `CR` bit 0 (enable), `0x10004B44` clears it
+  (stop), `0x10004B50` writes the restart key.
+- **`reboot` command** (`0x1000AB28` → `0x10005DFE` → `0x10004B6A`): clock ID `0x0B` on, `CR` bit 0 and bit 1 cleared,
+  `TORR` = 0 (`2^16` cycles), `CRR` = `0x76`, `CR` bit 0 set, then a spin. So a timeout in mode 0 resets the chip
+  (inference: NationalChip's own reboot relies on it), and the enable can be cleared again (the driver does it).
+- **Our use (M3 0.17, `src/wdt.rs`):** mode 0, the rate measured against `mtime` at start-up, a timeout of at least 4 s,
+  fed every 250 ms ([firmware/README.md](../firmware/README.md#crash-record-watchdog-and-alert-m3-017)). Open on silicon:
+  the clock's rate (source and divider of `+0xA4` not decoded), whether a soft reset or a watchdog reset clears the
+  block, whether SRAM keeps its contents across a watchdog reset, and the AON reset-cause values after one.
 
 ## Battery voltage ADC (fw 1.13, static, 2026-11-15)
 

@@ -62,6 +62,13 @@ SECTIONS
     __lowram_end = .;
   } :NONE
 
+  /* The crash record (src/crash.rs), as in link.x: above the initial stack pointer, not loaded and not zeroed. */
+  .noinit _stack_top (NOLOAD) :
+  {
+    *(.noinit .noinit.*)
+    __noinit_end = .;
+  } :NONE
+
   /* An empty XIP range for src/xip.rs. */
   __xip_start = 0;
   __xip_end = 0;
@@ -71,4 +78,5 @@ SECTIONS
 
 ASSERT(__bss_end < _stack_top - 0x4000, "RAM full: less than 16 KiB left for the stack")
 ASSERT(__lowram_end <= 0x20002800, ".lowram is larger than stage 1's 10 KiB")
+ASSERT(__noinit_end <= 0x20028000, ".noinit runs past the end of SRAM")
 ASSERT(_image_end_load <= RAM_LOAD_END, "the image runs past 0x20011DB0, beyond what stage 1 is known to load safely")

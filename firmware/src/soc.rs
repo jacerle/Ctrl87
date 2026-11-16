@@ -120,6 +120,8 @@ pub const CLK_KSCAN: Clock = Clock { offset: 0xE8, bit30: true, bit31: true };
 /// Clock ID 0x16, the IODMA block that streams the LED data (descriptor `0x7F0_E416`; `clock::iodma_clock_on` also
 /// selects the crystal).
 pub const CLK_IODMA: Clock = Clock { offset: 0xE4, bit30: true, bit31: true };
+/// Clock ID 0x0B, the watchdog at `0xB0000000` (descriptor `0x3F0_A40B` in NationalChip's stage 2; `wdt.rs`).
+pub const CLK_WDT: Clock = Clock { offset: 0xA4, bit30: true, bit31: false };
 
 /// Gate a clock on, the way the vendor's `0x30003CCE(id, 1)` does: bit 28 or 29 by the source in bit 0, then bits 30
 /// and 31 from the clock's descriptor, one read-modify-write each.
@@ -325,12 +327,19 @@ pub fn usb_fifo_words() -> u16 {
 
 /// Reset the whole chip like the vendor firmware (`0x130273F8`): optionally write the boot-mode register, clean the
 /// data cache (`th.dcache.call`), then request a reset through the T-Head CSR `0x7E1` (bits 1:0 = 2; presumably
-/// MEXSTATUS.RSTMD = system reset). Not inlined: it stays in SRAM (`tools/check-xip.py`).
+/// MEXSTATUS.RSTMD = system reset). Before that, the crash record notes why this run ends (unless a trap or panic did
+/// already), and a reset into the ROM loader (boot mode 3) stops the watchdog. Not inlined: it stays in SRAM
+/// (`tools/check-xip.py`).
 #[inline(never)]
 pub fn system_reset(boot_mode: Option<u32>) -> ! {
-    // SAFETY: interrupts off; the remaining instructions only touch the boot-mode register and CSRs.
+    // SAFETY: masks interrupts.
+    unsafe { core::arch::asm!("csrci mstatus, 8") };
+    crate::crash::note_reset(boot_mode == Some(3));
+    if boot_mode == Some(3) {
+        crate::wdt::stop_for_loader();
+    }
+    // SAFETY: the remaining instructions only touch the boot-mode register and CSRs.
     unsafe {
-        core::arch::asm!("csrci mstatus, 8");
         if let Some(mode) = boot_mode {
             write(BOOT_MODE, mode);
         }

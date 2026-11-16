@@ -13,10 +13,14 @@
 //! into the firmware or the ROM loader. With the radio as the key output and no active USB host (on battery), the loop
 //! sleeps in `wfi` between its passes until the next matrix scan or the radio's next deadline (`power.rs`). The
 //! battery voltage is recorded once a minute into a history in RAM (`battery.rs`).
+//! - Crashes (0.17): a trap or panic is recorded (`ctrl87_fw::crash`) and restarts the chip; the watchdog
+//!   (`ctrl87_fw::wdt`, fed by the polling loop) restarts it if the loop stops. After such a restart the display's
+//!   top-left pixel lights red until dismissed (`alert.rs`).
 
 #![no_std]
 #![no_main]
 
+mod alert;
 mod battery;
 mod keyboard;
 mod power;
@@ -30,7 +34,7 @@ use core::task::Poll;
 use critical_section::Mutex;
 use ctrl87_fw::console::{self, App, Line, Request};
 use ctrl87_fw::radio::{self, Board};
-use ctrl87_fw::{USB_ENDPOINTS, clock, kscan, matrix, outln, rt, soc, srf, usb, xip};
+use ctrl87_fw::{USB_ENDPOINTS, clock, crash, kscan, matrix, outln, rt, soc, srf, usb, wdt, xip};
 use embassy_futures::block_on;
 use embassy_futures::join::{join, join5};
 use embassy_futures::select::{Either, select};
@@ -45,7 +49,12 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.16";
+const VERSION: &str = "M3 0.17";
+
+/// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
+const WATCHDOG_MS: u32 = 4000;
+/// The heartbeat, the watchdog feed and the alert run this often from the polling loop.
+const BEAT_MS: u64 = 250;
 
 /// One driver state per USB session: the first one, and a full-speed one if the host turns out to be full speed only.
 static OTG_STATES: [StateStorage<USB_ENDPOINTS>; 2] = [StateStorage::new(), StateStorage::new()];
@@ -118,6 +127,11 @@ static SCAN_SELFTEST: AtomicU8 = AtomicU8::new(0);
 /// display's last pixel) to `1 2 3` and sends the frame, as `led 5 16 32 48` and `led 280 1 2 3` would; M3 sets 2.
 #[unsafe(no_mangle)]
 static LED_SELFTEST: AtomicU8 = AtomicU8::new(0);
+
+/// For the emulator (tools/build-firmware.sh): writing 1 here makes the polling loop trap (`crash::test_trap`), 2
+/// panic (`crash::test_panic`); both are recorded and reset the chip.
+#[unsafe(no_mangle)]
+static CRASH_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
 /// `radio on`: the keyboard's radio start as the vendor runs it (fw 1.13: the early step once, then the PHY start at
 /// 2 Mbit/s and at 4 Mbit/s, both on channel 24 in the transmit direction), then connect requests with the pairing
@@ -824,6 +838,7 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                 match a {
                     Action::Vendor(keymap::VENDOR_OUTPUT_RADIO, _) if e.down => request = Some(true),
                     Action::Vendor(keymap::VENDOR_OUTPUT_USB, _) if e.down => request = Some(false),
+                    Action::Vendor(keymap::VENDOR_ALERT_DISMISS, _) => alert::key(e.down),
                     _ => {}
                 }
                 pressed |= e.down;
@@ -986,11 +1001,25 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
         }
     };
 
-    // Last in each pass, after every task has run: a battery history entry when one is due and the radio is clear,
-    // then the idle sleep, up to the next matrix scan at most.
+    // Last in each pass, after every task has run: a battery history entry when one is due and the radio is clear;
+    // every `BEAT_MS` the crash record's heartbeat, the watchdog and the alert; then the idle sleep, up to the next
+    // matrix scan at most.
     let idle = async {
+        let mut next_beat = 0u64;
         loop {
             battery::poll();
+            let now = rt::mtime();
+            if now >= next_beat {
+                next_beat = now + BEAT_MS * rt::mtime_hz() as u64 / 1000;
+                crash::heartbeat();
+                wdt::feed();
+                alert::poll();
+                match CRASH_SELFTEST.load(Ordering::Relaxed) {
+                    1 => crash::test_trap(),
+                    2 => crash::test_panic(),
+                    _ => {}
+                }
+            }
             power::idle(next_scan.get());
             yield_now().await;
         }
@@ -1006,11 +1035,14 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
 
 #[unsafe(no_mangle)]
 extern "C" fn main() -> ! {
+    // First: how the previous run ended (the crash record), and a watchdog that the reset left running stopped.
+    crash::start();
     xip::early_start();
     let mut l = Line::new();
     let _ = write!(l, "{VERSION}: ");
     matrix::describe(&mut l);
     console::log_line(&l);
+    crash::report(console::log_line);
 
     // The vendor's early init clears the USB clock register before anything else; the switch refuses to run while a
     // clock it does not handle runs from the PLL.
@@ -1029,6 +1061,13 @@ extern "C" fn main() -> ! {
     if let Some(l) = switch_output(true, Why::Startup) {
         console::log_line(&l);
     }
+
+    let mut l = Line::new();
+    let _ = match wdt::start(WATCHDOG_MS) {
+        Ok(s) => write!(l, "watchdog: on, timeout {} ms (top {}, clock {} Hz as measured)", s.timeout_ms, s.top, s.rate_hz),
+        Err(e) => write!(l, "watchdog: off ({e:?})"),
+    };
+    console::log_line(&l);
 
     let mut session = 0;
     loop {

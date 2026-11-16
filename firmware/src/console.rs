@@ -200,12 +200,17 @@ pub async fn wait_request() -> Request {
     .await
 }
 
-/// Let the CDC writer send what is queued (up to about 1 s), then ask the main loop to end the session.
-pub async fn finish_and_request(r: Request) {
+/// Let the CDC writer send what is queued (up to about 1 s).
+async fn drain() {
     let start = rt::mcycle();
     while pending() > 0 && rt::mcycle().wrapping_sub(start) < rt::sysclk_hz() {
         yield_now().await;
     }
+}
+
+/// Let the CDC writer send what is queued (up to about 1 s), then ask the main loop to end the session.
+pub async fn finish_and_request(r: Request) {
+    drain().await;
     let start = rt::mcycle();
     while rt::mcycle().wrapping_sub(start) < rt::sysclk_hz() / 20 {
         yield_now().await;
@@ -459,9 +464,65 @@ async fn cmd_help<A: App>(app: &A) {
     }
     out(app.help()).await;
     out(b"\
+  crash [clear]    the crash record: how the previous run ended, the latest automatic restart (trap, panic, or no\r\n\
+                   recorded end: the watchdog), the alert (clear: dismiss it), the watchdog's state\r\n\
+  crash test trap|panic|hang  crash on purpose (hang: interrupts off for ever; only with the watchdog running)\r\n\
   reboot           soft reset (CSR 0x7e1), boot-mode register unchanged\r\n\
   loader           boot-mode register = 3, then soft reset: the ROM USB loader\r\n")
         .await;
+}
+
+/// `crash [clear | test trap|panic|hang]`: the crash record (`crash.rs`) and the watchdog (`wdt.rs`).
+async fn cmd_crash(a1: Option<&str>, a2: Option<&str>) {
+    use crate::{crash, wdt};
+    match (a1, a2) {
+        (None, None) => {}
+        (Some("clear"), None) => {
+            let n = crash::dismiss();
+            outln!("crash alert dismissed ({n} automatic restart(s))");
+        }
+        (Some("test"), Some(kind @ ("trap" | "panic" | "hang"))) => {
+            if kind == "hang" && !wdt::running() {
+                return outln!("crash test hang: the watchdog is not running, so only a power-off would end it; refused");
+            }
+            outln!("crash test {kind}: the keyboard restarts now");
+            drain().await;
+            match kind {
+                "trap" => crash::test_trap(),
+                "panic" => crash::test_panic(),
+                _ => crash::test_hang(),
+            }
+        }
+        _ => return outln!("usage: crash [clear | test trap|panic|hang]"),
+    }
+    let i = crash::info();
+    outln!(
+        "crash record: start {}{}, {} automatic restart(s) since it began, alert {}",
+        i.boot,
+        if i.fresh { " (began at this start: power-on)" } else { "" },
+        i.crashes,
+        i.alert
+    );
+    let mut l = Line::new();
+    let _ = write!(l, "latest: ");
+    crash::describe(&mut l, &i.last);
+    out_line(&l).await;
+    let a = crash::aon_at_start();
+    outln!("this start: AON +04 {:#x} +78 {:#x} +88 {:#x}; up {} ms", a[0], a[1], a[2], crash::uptime_ms());
+    let w = wdt::status();
+    let [cr, torr, ccvr, stat] = w.regs;
+    if w.rate_hz != 0 {
+        outln!(
+            "watchdog: on, timeout {} ms (top {}, clock {} Hz as measured), {} feeds; CR {cr:#x} TORR {torr:#x} CCVR \
+             {ccvr:#x} STAT {stat:#x}",
+            w.timeout_ms,
+            w.top,
+            w.rate_hz,
+            w.feeds
+        );
+    } else {
+        outln!("watchdog: off; CR {cr:#x} TORR {torr:#x} CCVR {ccvr:#x} STAT {stat:#x}");
+    }
 }
 
 pub async fn run_command<A: App>(line: &str, app: &A) {
@@ -508,6 +569,7 @@ pub async fn run_command<A: App>(line: &str, app: &A) {
             outln!("boot mode 3, rebooting");
             finish_and_request(Request::Loader).await;
         }
+        "crash" => crate::xip::cold(cmd_crash(a1, a2)).await,
         _ => {
             let args = line.trim_start()[cmd.len()..].trim();
             if !app.command_args(cmd, args).await {

@@ -138,6 +138,46 @@ if [[ -x "$root/work/venv/bin/python" ]] && "$root/work/venv/bin/python" -c 'imp
     grep -E "^sar:|log: battery" "$out/emu-$app.txt"
     grep -qF "$want" "$out/emu-$app.txt" || { echo "battery reading check FAILED" >&2; exit 1; }
   fi
+  if [[ "$app" == m3 ]]; then
+    # The crash record (src/crash.rs) across emulated resets, the SRAM's `.noinit` carried from one run to the next:
+    # run 1 (no record: power-on) traps on purpose (CRASH_SELFTEST = 1, the illegal instruction in crash::test_trap);
+    # the trap handler must record it and request a reset. Run 2 must report the trap with its mepc inside
+    # crash::test_trap, then panics on purpose (CRASH_SELFTEST = 2) and must request a reset too. Run 3 must report the
+    # panic and an alert of 2, start the watchdog (the model's counter runs), and light the alert pixel through the
+    # IODMA block (the emulator's GPIO inputs read high, so charger pin 2 says USB power).
+    emu() { "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" \
+      --trap "0x$(cat "$out/$name.trap")" --max-insns 400000000 --log "$@"; }
+    sym=$(awk '$4 == "CRASH_SELFTEST" { print $1 }' "$out/$name.nm")
+    emu --allow-trap --expect-reset --poke "0x$sym=1" --noinit-out "$out/emu-crash-1.bin" > "$out/emu-$app-crash-1.txt" ||
+      { tail -20 "$out/emu-$app-crash-1.txt"; echo "crash check FAILED: no reset after the trap" >&2; exit 1; }
+    emu --allow-trap --expect-reset --poke "0x$sym=2" --noinit-in "$out/emu-crash-1.bin" \
+      --noinit-out "$out/emu-crash-2.bin" > "$out/emu-$app-crash-2.txt" ||
+      { tail -20 "$out/emu-$app-crash-2.txt"; echo "crash check FAILED: no reset after the panic" >&2; exit 1; }
+    emu --noinit-in "$out/emu-crash-2.bin" > "$out/emu-$app-crash-3.txt" ||
+      { tail -20 "$out/emu-$app-crash-3.txt"; echo "crash check FAILED: the run after the panic did not settle" >&2; exit 1; }
+    python3 - "$out" "$app" "$out/$name.nm" <<'PY' || { echo "crash check FAILED" >&2; exit 1; }
+import re
+import sys
+
+out, app, nm = sys.argv[1:]
+text = lambda n: open(f"{out}/emu-{app}-crash-{n}.txt").read()
+fn = next(l.split() for l in open(nm) if l.rstrip().endswith(" ctrl87_fw::crash::test_trap"))
+lo, hi = int(fn[0], 16), int(fn[0], 16) + int(fn[1], 16)
+one, two, three = text(1), text(2), text(3)
+m = re.search(r"log: crash record: start 2, the previous run ended by trap: mcause 0x2 \(illegal instruction\) at mepc "
+              r"0x([0-9a-f]+)", two)
+if "log: crash record: start 1, none in SRAM before (power-on)" not in one or not m or not lo <= int(m.group(1), 16) < hi:
+    sys.exit(f"crash: run 1/2 start lines wrong or mepc outside crash::test_trap ({lo:#x}-{hi:#x}): "
+             f"{re.findall(r'log: crash.*', one + two)}")
+want = ["log: crash record: start 3, the previous run ended by panic: sp 0x",
+        "log: crash alert: 2 automatic restart(s) not dismissed (2 since the record began)", "log: watchdog: on, timeout"]
+missing = [w for w in want if w not in three]
+if missing or not re.search(r"write 0xb0d00004 = 0x00000001", three):
+    sys.exit(f"crash: run 3 is missing {missing} or the LED frame start: {re.findall(r'log: (?:crash|watchdog).*', three)}")
+print("crash record: trap recorded (mepc in crash::test_trap) and reset, panic recorded and reset, alert 2 reported, "
+      "the watchdog started, the alert pixel sent")
+PY
+  fi
   if [[ "$app" == m3 && -f "$root/work/xloader/flash-1.bin" ]]; then
     # The SmartRF device role against the modelled dongle (emu-vendor.py --srf-host): M3 in bank A of a copy of the
     # keyboard's flash dump (the vendor's KV store there holds the pairing record), so M3 starts the radio as its key

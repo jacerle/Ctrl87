@@ -3,7 +3,8 @@
 
 While the flash is busy (erase, program) or the SPI controller is reconfigured for a command, an instruction fetch
 from XIP fails. So the flash commands, and everything they call, must be in SRAM; so must the start-up up to the Esc
-check, the trap handler and the clock switch. This script reads the disassembly and the symbol table of a firmware
+check (with the crash record's start), the trap handler and its crash path, the panic handler and the clock switch.
+This script reads the disassembly and the symbol table of a firmware
 ELF, builds the static call graph (direct jumps and calls, `auipc` or `lui` + `addi` followed by `jalr`; calls through
 the SRAM's 0x1000 instruction view count as calls to the 0x3000 view), and fails if a root:
 
@@ -34,6 +35,9 @@ ROOTS = [
     (r"ctrl87_fw::flash::erase_sector", False),
     (r"ctrl87_fw::flash::program", False),
     (r"ctrl87_fw::clock::switch_to_160mhz", True),
+    (r"c87_crash_trap", False),
+    (r"__rustc::rust_begin_unwind", False),
+    (r"ctrl87_fw::crash::start", False),
 ]
 # Must be in SRAM, but may call into XIP once the start-up checks are done (`main` calls `xip::early_start` first), or
 # because they run on every pass of the polling loop (`xip::Hot`).
@@ -49,7 +53,8 @@ def load_functions(nm_path):
     syms = []
     for line in open(nm_path):
         m = re.match(r"([0-9a-f]{8}) (?:([0-9a-f]{8}) )?([tTW]) (.*)$", line.rstrip("\n"))
-        if not m or m.group(4).startswith((".L", "$", "__")):
+        if not m or m.group(4).startswith((".L", "$")) or m.group(4).startswith("__") and \
+                not m.group(4).startswith("__rustc::"):
             continue
         syms.append((int(m.group(1), 16), int(m.group(2), 16) if m.group(2) else 0, m.group(4)))
     syms.sort()

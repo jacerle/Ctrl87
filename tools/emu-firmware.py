@@ -10,7 +10,8 @@ reaches the trap handler, runs into an unmapped address, or never settles into i
 The SPI flash is modelled too: the XIP window 0x13000000 holds a 1 MiB flash image (--flash, default all 0xFF), and
 the DWC_ssi controller at 0xA1000000 answers the commands our driver sends (JEDEC ID, status, write enable/disable,
 4 KiB erase, page program), with chip select held by 0xA1001080 or ending with each read command. Erase and program
-change the flash image and the XIP window. `th.dcache.ipa`, which Unicorn does not know, is replaced by a nop.
+change the flash image and the XIP window. The T-Head data-cache operations by address (`th.dcache.cpa`, `ipa`,
+`cipa`), which Unicorn does not know, are replaced by nops.
 `mtime` advances by one tick per instruction, so tasks that wait for time run.
 
 --poke ADDR=VALUE writes a byte once the firmware has settled, waits until the firmware changes it (a request it
@@ -24,6 +25,13 @@ and entered at ADDR - 0x10000000, like the loader's stage 1 does; the boot-mode 
 vendor's 0xF0. --allow-writes START-END,... fails the run if the firmware writes any peripheral register outside
 these ranges (END exclusive), the SPI flash controller included.
 
+Crash record and watchdog (src/crash.rs, src/wdt.rs): the watchdog's counter (0xB0000008) counts down one per
+instruction. --allow-trap lets a trap run its handler (Unicorn's exception is turned into the trap entry: mcause,
+mepc, mtval, pc = mtvec) instead of stopping at it; with it, `soc::system_reset` (its `th.dcache.call`) ends the run as
+"reset requested", which --expect-reset makes a success. --noinit-out FILE saves the 256 bytes of `.noinit` (0x20027F00,
+the crash record) at the end, --noinit-in FILE loads them before the start: a second run then starts as after a reset
+that kept SRAM.
+
   work/venv/bin/python tools/emu-firmware.py work/fwbuild/ctrl87-m3-abin.bin --trap 0x300020a4
 Needs `pip install unicorn` (use a venv, e.g. work/venv).
 """
@@ -33,9 +41,10 @@ import re
 import struct
 import sys
 
-from unicorn import (UC_ARCH_RISCV, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_WRITE,
-                     UC_MODE_RISCV32, UC_PROT_ALL, Uc, UcError)
-from unicorn.riscv_const import UC_RISCV_REG_MCYCLE, UC_RISCV_REG_PC, UC_RISCV_REG_SP
+from unicorn import (UC_ARCH_RISCV, UC_HOOK_CODE, UC_HOOK_INTR, UC_HOOK_MEM_READ, UC_HOOK_MEM_UNMAPPED,
+                     UC_HOOK_MEM_WRITE, UC_MODE_RISCV32, UC_PROT_ALL, Uc, UcError)
+from unicorn.riscv_const import (UC_RISCV_REG_MCAUSE, UC_RISCV_REG_MCYCLE, UC_RISCV_REG_MEPC, UC_RISCV_REG_MTVAL,
+                                 UC_RISCV_REG_MTVEC, UC_RISCV_REG_PC, UC_RISCV_REG_SP)
 
 SRAM_SIZE = 0x40000
 PERIPH = [(0xA0000000, 0x01000000), (0xB0000000, 0x06000000), (0xE0000000, 0x01000000)]
@@ -45,6 +54,9 @@ OTG = 0xB2000000
 SAR, SAR_FIFO = 0xB0300000, 0xA8000000
 GRSTCTL, GINTSTS, GHWCFG1, GHWCFG2, GHWCFG3, GHWCFG4 = (OTG + 0x10, OTG + 0x14, OTG + 0x44, OTG + 0x48, OTG + 0x4C,
                                                     OTG + 0x50)
+WDT_CCVR = 0xB0000008
+NOINIT, NOINIT_SIZE = 0x20027F00, 0x100
+TH_DCACHE_CALL = 0x0010000B
 
 
 def main():
@@ -72,6 +84,11 @@ def main():
                     help="raw code of the SAR ADC's battery input (default 2230)")
     ap.add_argument("--sar-cal", type=lambda v: [int(x, 0) for x in v.split(",")], default=[3900, 200],
                     help="A,B: raw codes of the calibration input with reference 1 or 2 switched on (default 3900,200)")
+    ap.add_argument("--allow-trap", action="store_true",
+                    help="run the trap handler instead of stopping at it; soc::system_reset ends the run")
+    ap.add_argument("--expect-reset", action="store_true", help="succeed only if the firmware requests a reset")
+    ap.add_argument("--noinit-in", help="load the 256 bytes of .noinit (the crash record) from this file first")
+    ap.add_argument("--noinit-out", help="save the 256 bytes of .noinit at the end")
     args = ap.parse_args()
 
     img = open(args.image, "rb").read()
@@ -93,9 +110,10 @@ def main():
     flash = bytearray(open(args.flash, "rb").read() if args.flash else b"\xff" * FLASH_SIZE)
     assert len(flash) == FLASH_SIZE, "the flash image must be 1 MiB"
     code = bytearray(img)
-    # th.dcache.ipa rs1 (0x02A0000B | rs1 << 15) -> nop; code is 2-byte aligned (compressed instructions).
+    # th.dcache.cpa/ipa/cipa rs1 (0x0290000B/0x02A0000B/0x02B0000B | rs1 << 15) -> nop; code is 2-byte aligned
+    # (compressed instructions).
     for i in range(patch_from, len(code) - 3, 2):
-        if struct.unpack_from("<I", code, i)[0] & 0xFFF07FFF == 0x02A0000B:
+        if struct.unpack_from("<I", code, i)[0] & 0xFFF07FFF in (0x0290000B, 0x02A0000B, 0x02B0000B):
             struct.pack_into("<I", code, i, 0x00000013)
     uc.mem_map(XIP, FLASH_SIZE)
     if args.ram is None:
@@ -106,6 +124,8 @@ def main():
         uc.mem_write(0xB0700008, struct.pack("<I", 3))
     uc.mem_write(XIP, bytes(flash))
     uc.mem_write(load, bytes(code))
+    if args.noinit_in:
+        uc.mem_write(NOINIT, open(args.noinit_in, "rb").read()[:NOINIT_SIZE])
     spi = SpiFlash(uc, flash)
     sar = Sar(uc, args.sar_battery, *args.sar_cal)
     # GPIO inputs: every line idles high (pulled up), so the matrix sees no key.
@@ -117,7 +137,8 @@ def main():
     uc.mem_write(GHWCFG3, struct.pack("<I", 0x09C806E8))
     uc.mem_write(GHWCFG4, struct.pack("<I", 0xDA10BA20))
 
-    writes, stats = [], {"gintsts_reads": 0, "insns": 0, "min_sp": 0xFFFFFFFF, "pokes": 0, "answers": []}
+    writes, stats = [], {"gintsts_reads": 0, "insns": 0, "min_sp": 0xFFFFFFFF, "pokes": 0, "answers": [],
+                         "reset": None, "traps": []}
     forbidden = []
     poke = tuple(int(v, 0) for v in args.poke.split("=")) if args.poke else None
 
@@ -145,6 +166,8 @@ def main():
         elif addr == GINTSTS:
             stats["gintsts_reads"] += 1
             uc.mem_write(GINTSTS, struct.pack("<I", 0))  # device mode, nothing pending
+        elif addr == WDT_CCVR:
+            uc.mem_write(WDT_CCVR, struct.pack("<I", (0xFFFFFFFF - stats["insns"]) & 0xFFFFFFFF))
 
     def on_code(uc, addr, size, _):
         stats["insns"] += 1
@@ -155,7 +178,7 @@ def main():
             uc.reg_write(UC_RISCV_REG_MCYCLE, uc.reg_read(UC_RISCV_REG_MCYCLE) + 64 * 50)
             mtime = struct.unpack("<Q", uc.mem_read(0xE000BFF8, 8))[0] + 64
             uc.mem_write(0xE000BFF8, struct.pack("<Q", mtime))
-        if addr == args.trap:
+        if addr == args.trap and not args.allow_trap:
             print(f"TRAP reached after {stats['insns']} instructions")
             uc.emu_stop()
         if stats["gintsts_reads"] > 2000:
@@ -176,10 +199,31 @@ def main():
         print(f"UNMAPPED access {addr:#010x} at pc {uc.reg_read(UC_RISCV_REG_PC):#010x}")
         return False
 
+    def on_intr(uc, intno, _):
+        """With --allow-trap: `soc::system_reset` ends the run; any other exception enters the trap handler. Unicorn
+        reports the pc after the faulting instruction; every instruction this handles is 4 bytes long."""
+        pc = uc.reg_read(UC_RISCV_REG_PC) - 4
+        word = struct.unpack("<I", uc.mem_read(pc, 4))[0]
+        if word == TH_DCACHE_CALL:
+            modes = [v for _, a, v in writes if a == 0xB0700008]
+            stats["reset"] = (pc, modes[-1] if modes else None)
+            uc.emu_stop()
+            return
+        stats["traps"].append((intno, pc, word))
+        if len(stats["traps"]) > 4:
+            uc.emu_stop()
+            return
+        uc.reg_write(UC_RISCV_REG_MCAUSE, intno)
+        uc.reg_write(UC_RISCV_REG_MEPC, pc)
+        uc.reg_write(UC_RISCV_REG_MTVAL, word if intno == 2 else 0)
+        uc.reg_write(UC_RISCV_REG_PC, uc.reg_read(UC_RISCV_REG_MTVEC) & ~3)
+
     uc.hook_add(UC_HOOK_MEM_WRITE, on_write)
     uc.hook_add(UC_HOOK_MEM_READ, on_read)
     uc.hook_add(UC_HOOK_CODE, on_code)
     uc.hook_add(UC_HOOK_MEM_UNMAPPED, on_unmapped)
+    if args.allow_trap:
+        uc.hook_add(UC_HOOK_INTR, on_intr)
 
     # Unicorn does not know the T-Head th.icache.iall at the entry point; start right after it.
     start = entry + 4
@@ -191,6 +235,22 @@ def main():
             print(f"reset requested with boot mode {modes[-1]} (3 = ROM USB loader) at pc {uc.reg_read(UC_RISCV_REG_PC):#010x}")
         else:
             print(f"emulation error: {e} at pc {uc.reg_read(UC_RISCV_REG_PC):#010x}")
+        sys.exit(1)
+    finally:
+        if args.noinit_out:
+            open(args.noinit_out, "wb").write(bytes(uc.mem_read(NOINIT, NOINIT_SIZE)))
+    for intno, pc, word in stats["traps"]:
+        print(f"trap: exception {intno} at pc {pc:#010x} (instruction word {word:#010x})")
+    if stats["reset"] is not None:
+        pc, mode = stats["reset"]
+        print(f"reset requested ({'boot mode unchanged' if mode is None else f'boot mode {mode}'}) at pc {pc:#010x}")
+        if args.log:
+            ring = bytes(uc.mem_read(0x20000000, 0x2000))
+            for text in re.findall(rb"[\x20-\x7e]{8,}", ring):
+                print(f"  log: {text.decode()}")
+        sys.exit(0 if args.expect_reset else 1)
+    if args.expect_reset:
+        print("no reset requested")
         sys.exit(1)
 
     last = None

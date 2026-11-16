@@ -21,6 +21,9 @@ pub enum Action {
 /// (`0x13025484(0x10/0x11)` → `User_Switch_Mode_Change` `0x13029DFC`). M3 switches its key output with them.
 pub const VENDOR_OUTPUT_RADIO: u8 = 0x37;
 pub const VENDOR_OUTPUT_USB: u8 = 0x38;
+/// The vendor function on Fn+Backspace (`v09`, not decoded; lighting, by its neighbours). M3 dismisses the crash alert
+/// when it is held for 2 s.
+pub const VENDOR_ALERT_DISMISS: u8 = 0x09;
 
 const NO: Action = Action::None;
 const FN: Action = Action::Fn;

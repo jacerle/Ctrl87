@@ -2417,6 +2417,32 @@ switch several times; one of the attempts brought it back.
   fault record that survives the reset (e.g. `mcause`/`mepc` in RAM that is not cleared at start-up, plus a watchdog
   reset).
 
+## 2026-11-16 afternoon (offline) – M3 0.17: crash record, watchdog, crash alert
+
+The user's request after the morning's hang: a record of crashes that survives the restart, a watchdog, and a visible
+sign that one happened (always built in, no switch: it costs little, and the sign needs the record). Details in
+[firmware/README.md](../firmware/README.md#crash-record-watchdog-and-alert-m3-017).
+
+- **Watchdog found (static, supported):** NationalChip's stage 2 resets the chip in its `reboot` command through a
+  DW_apb_wdt at `0xB0000000` on clock ID `0x0B` (register `+0xA4`, descriptor `0x3F0_A40B`), interrupt 40
+  ([hardware.md](hardware.md#watchdog-stage-2-static-2026-11-16)). The base sits in the driver's initialised data
+  (`0x20011BC4`; the data view equals the load address, checked with `0x20011CBC` = `0xB0710000`).
+- **SRAM for the record:** `0x20027F00`–`0x20028000`, above the initial `sp`. The mask ROM's stack starts at
+  `0x20022D80` (ROM `0x160`), BINH's ends below `0x20002000`, and this range held random contents after a power-on
+  (2026-11-14). Whether a soft reset or a watchdog reset keeps it is to be seen on silicon.
+- **Size:** the panic's location and message would add about 11 KB to the SRAM part (M3: `.text` +3.7 KB, `.rodata`
+  +7.2 KB, as soon as the handler reads `info`), and RMK then no longer links ("RAM full"). So a panic keeps `sp` and
+  the code addresses on the stack, as a trap does. M3 0.17 against 0.16: `.text` +4.7 KB, `.rodata` +2 KB, `.bss` +128
+  bytes; RMK links with 13.7 KB of stack to spare in its emulator run. The RAM probe does not link, with or without
+  this change (`_image_end_load` past `0x20011DB0` already at `97c3f69`): open.
+- **Emulator (`tools/build-firmware.sh m3`, all checks pass):** a trap on purpose (mepc in `crash::test_trap`, `mtval`
+  `0xC0001073`), then a panic, each recorded and ending in a reset request; the third run reports the panic, an alert
+  of 2, starts the watchdog (model: 23.98 MHz measured, top 11, 5596 ms) and sends the alert pixel. The panic's stack
+  addresses: `crash::test_panic` (shown as the next symbol, a call that never returns), the polling loop's poll, then
+  stale words.
+- **Image:** `work/fwbuild/m3-0.17/ctrl87-m3-abin.bin`, `0x2F000` bytes, SHA-256
+  `694faae51a7319cbf8922d906bd53b6a1c987df03b275f803691d1e4db5f0887` (with its `.nm` and `.asm`). Not flashed.
+
 ## Open questions
 
 Highest priority first:
