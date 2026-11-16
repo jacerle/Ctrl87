@@ -1,9 +1,10 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-16, about 18:35. **Start with [Start here](#start-here-2026-11-15-midday)**. **Since 18:30
-(offline): M3 0.18 = 0.17 with the `kscan` block as the start-up scan and a latency probe for `+0x38` (`scan latency
-TICKS`), built and all emulator checks pass, not flashed** (`work/fwbuild/m3-0.18/`, `67cc2d10…70d9`; plan item 2).
-**This afternoon:**
+Last updated 2026-11-16, about 18:20. **Start with [Start here](#start-here-2026-11-15-midday)**. **Since 17:58: M3
+0.18 on the keyboard: the `kscan` block is the start-up scan** (3-minute key test right), with the latency probe
+`scan latency TICKS`, which settled **`+0x38`: the row-word report period, not an event delay** (event bytes are
+reported within one polling pass at 1, 10 and 100 ms; row words every `+0x38` / 8 MHz)
+([analysis-log.md](analysis-log.md)). **This afternoon:**
 after the PC's power-on (16:08) the keyboard (M3 0.15) was dead until a power loss; the kernel log and the console showed
 a cold start at 16:09:17 and nothing about the cause ([analysis-log.md](analysis-log.md)). **M3 0.17 runs on the
 keyboard since 17:12** and was tested there: a crash record in SRAM that survives soft and watchdog resets, the
@@ -24,14 +25,15 @@ clock) is still not flashed. The underlying evidence is in
 
 ### Where the keyboard and dongle are
 
-- **Keyboard: M3 0.17 in bank A** (`0x2000`–`0x31000`, SHA-256
-  `65cac7d08a5037ae32aa1af121e3ebd8473157b27d15b007d6337ad730153fd3`, flashed 2026-11-16 17:12, with its `.nm`/`.asm`
-  in `work/fwbuild/m3-0.17/`; copies of 0.13–0.16 in `work/fwbuild/m3-0.1x/`). Radio (vendor dongle) is the key
-  output; GPIO scan with the quick check (the `kscan` block only after `scan hw`, RAM only); idle sleep; battery
-  history in RAM; LEDs off unless the crash alert is set (default delay 3); watchdog on (5592 ms); crash record at
-  start 11, 6 automatic restarts recorded (all tests), alert 0. Bank B: vendor 1.13. RMK's storage
-  `0x70000`–`0x78000` untouched. Ways back: "Where the keyboard is now" in [Next session: plan](#next-session-plan)
-  (unchanged); the Esc check still runs before the watchdog starts.
+- **Keyboard: M3 0.18 in bank A** (`0x2000`–`0x31000`, SHA-256
+  `67cc2d10989e4b37da75c5ddf50daf7cf5d7ab77450509f8d96a08b6d20d70d9`, flashed 2026-11-16 17:58, with its `.nm`/`.asm`
+  in `work/fwbuild/m3-0.18/`; copies of 0.13–0.17 in `work/fwbuild/m3-0.1x/`). Radio (vendor dongle) is the key
+  output; the `kscan` block scans from start-up (`scan gpio` goes back to the GPIO scan until a reset); idle sleep;
+  battery history in RAM; LEDs off unless the crash alert is set (default delay 3); watchdog on (5592 ms); crash
+  record at start 13, 6 automatic restarts recorded (all tests, none since 0.17), alert 0. Bank B: vendor 1.13. RMK's
+  storage `0x70000`–`0x78000` untouched. Ways back: "Where the keyboard is now" in [Next session: plan](#next-session-plan)
+  (unchanged); the Esc check still scans by GPIO before the block and the watchdog start; 0.17 in
+  `work/fwbuild/m3-0.17/`.
 - **Battery run A (`power off`) is done:** 11:48–16:31 on battery, no reset; 282 entries, 4129 → 4087 mV, slope
   −7.3 ± 0.1 mV/h, 0 % in `wfi`; about 5400 key reports over the radio (light use); copy in
   `work/console/run-a-power-off-20261115.txt`.
@@ -52,25 +54,21 @@ clock) is still not flashed. The underlying evidence is in
    lines; name the code addresses with `work/fwbuild/m3-0.17/ctrl87-m3.nm`. A power-off (cable out *and* switch off)
    loses the record. Open: the morning's cause; whether a reset into the ROM loader with the watchdog running ever
    takes longer than its 89 s.
-2. **Built offline 17:20–18:30, not flashed: M3 0.18, the `kscan` block as the start-up default, with the latency
-   probe** ([analysis-log.md](analysis-log.md)): `work/fwbuild/m3-0.18/ctrl87-m3-abin.bin`, SHA-256
-   `67cc2d10989e4b37da75c5ddf50daf7cf5d7ab77450509f8d96a08b6d20d70d9`, `0x2F000` bytes. Next, with approval and the
-   cable secured: `tools/c87-console.py loader`, `tools/xloader.py write 0x2000 work/fwbuild/m3-0.18/ctrl87-m3-abin.bin
-   --yes --reboot`; the start-up log must show `scan: hw, the kscan block scans`; `scan` shows `mode hw (kscan)`. Then
-   a key test (all columns, rollover, a held key, Fn layer, Fn+4/Fn+5), a key (not Esc) held across
-   `tools/c87-console.py reboot` (the switch must wait until it is let go), `scan gpio` and `scan hw` once each.
-   **Then the latency probe, cable in** (it keeps the CPU awake): for TICKS = 80000, 8000 and 800000 in turn,
-   `tools/c87-console.py "scan latency TICKS"`, about 30 single taps spread over the keyboard, then `"scan latency"`
-   (the results line). Reading: if byte landed → reported follows TICKS (about 10 ms, 1 ms, 100 ms), `+0x38` is the
-   wait of a partly filled buffer and adds to every key's latency (then try a smaller value for daily use); if level
-   change → byte landed follows it, it is a filter before the event; if neither, something else. Then `"scan latency
-   off"` (results to the log). Later a battery run to compare with A/B. If keys stop while the console still answers:
-   `tools/c87-console.py scan` (counters), then `"scan gpio"`; the way back is 0.17 (`work/fwbuild/m3-0.17/`).
+2. **Done 17:58–18:15: M3 0.18 on the keyboard, the `kscan` block as the start-up default**
+   ([analysis-log.md](analysis-log.md)): key test right (521 presses, all rows and columns, Fn layer, Fn+4/Fn+5);
+   `scan gpio`/`scan hw` switch; the latency probe settled `+0x38` (the row-word report period; event bytes are
+   reported within one pass). Left from this step:
+   - **a key held across a restart:** repeat with approval: hold Left Shift, `tools/c87-console.py reboot`, keep it
+     held until `tools/c87-console.py scan` shows `mode gpio` and "a mode change is waiting", then let go: `scan`
+     must show `mode hw`. The 18:06 try was inconclusive (Shift was let go during the restart).
+   - **a battery run on 0.18** (`power auto`, cable out, as B) to compare with A/B.
+   - whether the block holds an event back after the contact closes: needs a reference; the GPIO input registers
+     read all matrix pins 0 while the block scans (18:16), so a logic analyser on a row and a column line.
 3. **Text and images on the display** (fw 1.13's font at `0x13050BA8`, 24 bytes per image, `89 + 16 · row + column`).
 4. When the user opens the case: the order of LEDs 0–4 under the diffuser next to Esc (`led 0 0x10 0 0` … one at a
    time).
 5. Open, not urgent: the one-off USB typing stop at 05:23 after `radio off` (not reproduced); the `kscan` timing
-   fields and key latency; channel 16's failed radio events.
+   fields `+0x08`–`+0x14` (constants in fw 1.13, meaning only by experiment); channel 16's failed radio events.
 
 **History of this list (steps done this morning):**
 

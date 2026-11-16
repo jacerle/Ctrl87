@@ -2515,6 +2515,49 @@ Step 2 of the handover plan. Details in [firmware/README.md](../firmware/README.
   slots and level times for 112 keys, moved to `.data`: its `filter` starts non-zero); `.text` +2.4 KB. Stack margin
   in the emulator: M3 21.7 KB (was 26.3 KB), RMK 9.4 KB (was 13.7 KB).
 
+## 2026-11-16 17:57–18:15 – M3 0.18 on the keyboard: `kscan` at start-up; `+0x38` is the row-word report period
+
+With approval, cable secured. 0.17 had run 2742 s without a new automatic restart (`crash`: start 11, alert 0).
+
+- **17:58 flashed** (`c87-console.py loader`, `xloader.py write 0x2000 work/fwbuild/m3-0.18/ctrl87-m3-abin.bin --yes
+  --reboot`): read-back verified, SHA-256 `67cc2d10…70d9`. Start-up: `scan: hw, the kscan block scans` with 0 GPIO
+  scans before it, radio connected, watchdog 5592 ms. One partial DMA report with 0 events right after the start.
+- **Key test (3 min, `log on`, `work/console/m3-0.18-keytest.txt`):** 521 presses and 521 releases, none left down;
+  rows 0–5 and key-index columns 0–15 (58 keys); up to 10 keys down at once; 23 consumer keys (volume, play), Fn+5
+  and Fn+4 twice each (radio closed and reconnected). `scan`: 1164 events for 1042 changes, 0 bad bytes, 0 keys
+  corrected by the row words; the 122 extra events were filtered by our debounce (bounces, inference: the block passes
+  them on). `scan gpio` then `scan hw`: both switched and were logged.
+- **A key held across `reboot` (18:06:35, inconclusive):** the script saw Left Shift `(4,14)` held for 2 s and sent
+  `reboot`; after the start, 0 GPIO scans had run before the switch to the block, so at the first scan no key was
+  closed: Shift was let go during the restart. To repeat with Shift held until the start-up log is read.
+- **Latency probe** (`scan latency 80000`, `8000`, `800000`; the user typed text, `work/console/m3-0.18-latency-session.txt`):
+  - **byte landed → reported: 0 µs every time** (68, 72 and 40 bytes; none reported before the probe saw it land;
+    `+0x1014` moved between reports once in all). The partial-buffer report comes within one pass of the byte
+    (≤ about 25 µs) whatever `+0x38` is: **`+0x38` does not delay key events.**
+  - level change → byte landed: matched only for about 60 % of the bytes, at 30–680 ms, and not at all with
+    800 000: the row words change *after* the byte, so the probe matched each level change with the key's next byte
+    (the release): those are hold times, not latencies.
+- **Row-word reports per second with `+0x38` = TICKS** (probe on, `+0x18` bit 16 left on, no key pressed, 10.84 s
+  each):
+
+  | `+0x38` | at 8 MHz | reports/s | period |
+  |---|---|---|---|
+  | 8 000 | 1 ms | 992.7 | 1.01 ms |
+  | 16 000 | 2 ms | 494.2 | 2.02 ms |
+  | 40 000 | 5 ms | 196.8 | 5.08 ms |
+  | 80 000 | 10 ms | 99.9 | 10.01 ms |
+  | 800 000 | 100 ms | 10.0 | 100.39 ms |
+
+  **So `+0x38` is the period (in 8 MHz ticks, which confirms the block clock) at which the block raises `+0x1C` bit
+  16 with the row words while `+0x18` bit 16 is on.** fw 1.13 (and M3 outside the probe) asks for the row words after
+  each batch of events, so they come up to 10 ms later; only the resync waits for them, not the key events.
+- Still open: whether the block delays an event byte after the contact closes (a debounce inside the scan). The row
+  words cannot tell (they come later). The GPIO input registers are no reference either: read while the block scans
+  with no key down (18:16), `0xB0200020` = `0x00000004` and `0xB0201020` = `0x00000000`, i.e. all 23 matrix pins
+  read 0 (only pin 2, USB power, reads 1), where the GPIO scan reads them high: with the block's pin functions the
+  GPIO input path does not see the pads, or the lines sit low (inference). That leaves a logic analyser on a row and a
+  column line. The 122 extra events suggest that the block does not hold back bounces.
+
 ## Open questions
 
 Highest priority first:

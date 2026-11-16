@@ -349,9 +349,9 @@ the CPU with interrupt 45 when a key changes
   cleared and the block's status checked before each `wfi`). `power` counts the sleeps that interrupt 45 ended.
 - **`scan`** shows the mode, the GPIO counters, and for the block: events, bad bytes, DMA reports (full, partial),
   row-word reports, keys the row words corrected, other status bits, the last row words.
-- **Latency probe** (0.18, `scan latency TICKS`, a test, RAM only): what `+0x38` (fw 1.13: 80 000 ticks = 10 ms,
-  its "filter time") does is open, and fw 1.13 also drops a key's events for the same 10 ms after its last accepted
-  change in software (`0x3000B4FA`, `0x2000E66C` = 10 000 µs). The probe restarts the block with `+0x38` = TICKS,
+- **Latency probe** (0.18, `scan latency TICKS`, a test, RAM only): built to find what `+0x38` (fw 1.13: 80 000
+  ticks = 10 ms, its "filter time") does; fw 1.13 also drops a key's events for the same 10 ms after its last
+  accepted change in software (`0x3000B4FA`, `0x2000E66C` = 10 000 µs). The probe restarts the block with `+0x38` = TICKS,
   fills the DMA buffers with `0xFF` (no valid event; a buffer again after it was reported full) and measures from the
   polling loop: **byte landed → reported** (from the pass that first sees an event byte in its buffer to the status
   report that covers it: the wait of a partly filled buffer) and **level change → byte landed** (the row words are
@@ -360,7 +360,11 @@ the CPU with interrupt 45 when a key changes
   only feed the probe (no key corrections), and the idle sleep does not start (`kscan::pending`), so that the probe
   sees every pass. `scan latency` shows the results; `scan latency off`, `scan hw` and `scan gpio` end
   it (`off` logs them), and the block restarts with 80 000. A pass of the loop takes about 17–25 µs (M3 0.13: 41 580
-  passes/s with the radio as the key output, 60 150 with USB), which is the resolution.
+  passes/s with the radio as the key output, 60 150 with USB), which is the resolution. **On silicon (2026-11-16,
+  [docs/analysis-log.md](../docs/analysis-log.md)):** byte landed → reported 0 µs at 80 000, 8 000 and 800 000, so
+  `+0x38` does not delay key events; the row words come at the period `+0x38` / 8 MHz (1, 2, 5, 10, 100 ms measured),
+  after the byte, so "level change → byte landed" pairs a level change with the key's next byte (hold times, not a
+  latency).
 - **Emulator check** (`tools/build-firmware.sh m3`): `tools/emu-vendor.py --kscan` models the block (DMA buffers, status,
   row words, interrupt 45, a partial buffer reported `--kscan-timeout` µs after its last event, 1000 in this check;
   validated against fw 1.13's own driver, which gets its key states from it). Since 0.18 M3 must switch to the block
@@ -375,9 +379,9 @@ the CPU with interrupt 45 when a key changes
   `tools/emu-firmware.py` reads its status registers as 0).
 - **On silicon (2026-11-16 06:06–06:15, M3 0.14 with `scan hw`):** events arrive and toggle as fw 1.13's driver reads
   them, the row words come (1297 reports, 0 keys corrected), interrupt 45 ends `wfi` without a handler (1797 sleeps).
-  Still open: how long a partly filled buffer waits (the filter time `+0x38` may be that: 10 ms would delay every key
-  by 10 ms; the user noticed no delay), the timing fields `+0x08`–`+0x14` and `+0x18`, the pulls the block needs, and
-  the block's current at a 20 µs scan.
+  Since 17:58 the default (M3 0.18): 521 presses in a 3-minute key test, all right. `+0x38` is the row-word report
+  period (above). Still open: whether the block holds an event back after the contact closes (no reference yet), the
+  timing fields `+0x08`–`+0x14` and `+0x18`, the pulls the block needs, and the block's current at a 20 µs scan.
 
 ### Crash record, watchdog and alert (M3 0.17)
 

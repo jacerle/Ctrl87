@@ -357,7 +357,7 @@ accepted change (1 MHz timer `0x30006EF4`, which reads `0xB0101014`). `0x2000E66
 | `+0x18` | `0x11000`, then bit 16 cleared | interrupt enables (DMA mode; `0x11111` without DMA) |
 | `+0x24` | `0x00FFFF7F` | line masks: bits 6:0 the 7 rows, bits 23:8 the 16 columns (confirmed from the code) |
 | `+0x28` | mode << 4 \| (no DMA) << 8, then bit 0 = enable | mode 0 = matrix (confirmed from the code) |
-| `+0x38` | 80 000 | filter time 10 ms in 8 MHz ticks (a hardware debounce or event timeout, unknown) |
+| `+0x38` | 80 000 | fw 1.13's "filter time" 10 ms in 8 MHz ticks. **On silicon (2026-11-16, M3 0.18 `scan latency`): the period of the row-word report** (`+0x1C` bit 16 while `+0x18` bit 16 is on: 1.01 ms at 8 000, 10.01 ms at 80 000, 100.4 ms at 800 000); event bytes are reported within one polling pass whatever its value |
 | `+0x1004` | 1 | DMA on |
 | `+0x1008` | 3 | |
 | `+0x100C` | `0x3F` | (1 << buffers) − 1 \| `0x30` |
@@ -414,8 +414,8 @@ computed field) << 16 | `0x10`; `+0x08` = 8 << 20 | 8 << 8 | 8; `+0x0C` = 8 << 1
 time, with the latency probe or a logic analyser on a row and a column line) or another firmware built on the same
 SDK can tell more. The one "filter time" (10.0 ms, `0x13045290`) gives both `+0x38` (× 8000.0 at `0x1304539C` =
 80 000 ticks) and the software lock-out (× 1000.0 at `0x13045398` = 10 000 µs); with 0.0 the driver takes 5.0 ms
-(`0x13045394`). M3 0.18 measures `+0x38` on silicon with `scan latency`
-([firmware/README.md](../firmware/README.md#hardware-key-scan-kscan-m3-012)).
+(`0x13045394`). On silicon `+0x38` turned out to be the row-word report period, not an event delay (M3 0.18
+`scan latency`, [analysis-log.md](analysis-log.md); table above).
 
 ### GPIO and board pins (fw 1.13, 2026-11-13)
 
