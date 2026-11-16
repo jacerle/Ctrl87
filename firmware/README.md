@@ -376,22 +376,26 @@ Before 0.17 a trap or panic halted the firmware for good: no keys over the radio
   crash path on a fresh stack; a trap on the crash path resets without recording. All of it stays in SRAM
   (`tools/check-xip.py`).
 - **Watchdog** (M3): the DW_apb_wdt at `0xB0000000` ([docs/hardware.md](../docs/hardware.md#watchdog-stage-2-static-2026-11-16)),
-  a system reset at the first timeout. At start-up its clock rate is measured against `mtime` and the shortest timeout
-  of at least 4 s is chosen (`2^(16 + TOP)` cycles). The polling loop feeds it every 250 ms, with the record's
-  heartbeat. A reset into the ROM loader stops it first; the start-up stops one that a reset left running (whether a
-  soft reset stops it is open).
+  a system reset at the first timeout. At start-up its clock rate is measured against `mtime` (once the counter reads
+  a loaded value: right after the enable it may not) and the shortest timeout of at least 4 s is chosen (`2^(16 +
+  TOP)` cycles; on the keyboard 24.0 MHz, top 11, 5592 ms). The polling loop feeds it every 250 ms, with the record's
+  heartbeat. Its enable does not clear on the keyboard, so a reset into the ROM loader can only set the longest
+  timeout (89 s) and restart it; the start-up does the same for one a reset left running (none so far).
 - **Alert** (M3): each automatic restart (trap, panic, no recorded end) counts up the record's alert; while it is not
   zero, the display's **top-left pixel** lights red (`0x20 0 0`). Lighting it powers the whole LED chain, so on battery
   it shows only for the first 5 s after start-up; with USB power (charger pin 2) it stays on. **Dismiss** with
   **Fn+Backspace held 2 s** (the vendor's undecoded `v09`) or the console's `crash clear`. The alert lives in SRAM: a
-  power-off clears it too.
+  power-off clears it too. The first frame after the LED chain is powered is misread (the red pixel showed green), so
+  `led::show` waits 10 ms after the enables and sends the first frame twice, 1 ms apart.
 - **Emulator check** (`tools/build-firmware.sh m3`): three runs of `tools/emu-firmware.py` with `.noinit` carried
   over: a trap on purpose (its `mepc` must lie in `crash::test_trap`), a panic on purpose, each ending in a reset
   request; the third run must report the panic and an alert of 2, start the watchdog against the model's counter and
   send the alert pixel.
-- **Open on silicon:** whether SRAM keeps the record across a watchdog reset and a soft reset (the data cache is
-  cleaned after every write), the watchdog clock's rate, whether a soft reset stops it, and what the AON registers say
-  after a watchdog reset.
+- **On silicon (2026-11-16, [docs/analysis-log.md](../docs/analysis-log.md)):** `crash test trap` (mepc in
+  `crash::test_trap`, `mtval` `0xC0001073`), `crash test panic` and `crash test hang` (reset 5.6 s later) all restart
+  the keyboard and are recorded; the record survives soft resets, watchdog resets and a ROM-loader session; the pixel
+  shows red and Fn+Backspace dismisses it. AON `+04`/`+78`/`+88` after a watchdog reset: `0x0`/`0x2`/`0x41`. The
+  T-Head core's `mcause` carries CLIC state in bits 27–29 (`0x30000002`), so the cause is bits 11:0.
 
 ### Console commands
 

@@ -1,11 +1,12 @@
 # Handover: where we are and the options for the next step
 
-Last updated 2026-11-16, about 17:30. **Start with [Start here](#start-here-2026-11-15-midday)**. **This afternoon:**
+Last updated 2026-11-16, about 17:15. **Start with [Start here](#start-here-2026-11-15-midday)**. **This afternoon:**
 after the PC's power-on (16:08) the keyboard (M3 0.15) was dead until a power loss; the kernel log and the console showed
-a cold start at 16:09:17 and nothing about the cause ([analysis-log.md](analysis-log.md)). **M3 0.17** (built and
-checked in the emulator, not flashed) adds a crash record in SRAM that survives resets, the watchdog (DW_apb_wdt at
-`0xB0000000`, found in NationalChip's stage 2), a restart instead of a halt on traps and panics, and a red top-left
-display pixel after an automatic restart (dismiss: Fn+Backspace held 2 s or `crash clear`). This morning, all
+a cold start at 16:09:17 and nothing about the cause ([analysis-log.md](analysis-log.md)). **M3 0.17 runs on the
+keyboard since 17:12** and was tested there: a crash record in SRAM that survives soft and watchdog resets, the
+watchdog (DW_apb_wdt at `0xB0000000`, 24 MHz, 5.6 s; its enable cannot be cleared), a restart instead of a halt on
+traps and panics, and a red top-left display pixel after an automatic restart (dismiss: Fn+Backspace held 2 s or
+`crash clear`). If the morning's hang comes back, the record will say how the run ended. This morning, all
 with approval and in [analysis-log.md](analysis-log.md): **battery runs A and B done** (A `power off` −7.1 mV/h, B
 `power auto` −5.3 mV/h over 4087–4122 mV; B idle −3.8 mV/h); **suspend aborts are not the keyboard** (S3 held with
 the radio connected; 20:40 most likely the mouse); **M3 0.13** flashed and tested (USB reports, 91.5 % in `wfi` idle
@@ -20,16 +21,14 @@ clock) is still not flashed. The underlying evidence is in
 
 ### Where the keyboard and dongle are
 
-- **Keyboard: M3 0.15 in bank A** (`0x2000`–`0x30000`, SHA-256
-  `45e44da00b041ec93dae1ea99738ad672d537353e92a518244c7d43011ba7d70`, flashed 2026-11-16 06:18, log in
-  `work/xloader/`; copies of 0.13–0.16 in `work/fwbuild/m3-0.1x/`). Radio (vendor dongle) is the key output; GPIO
-  scan with the quick check (the `kscan` block only after `scan hw`, RAM only); idle sleep; battery history in RAM;
-  LEDs off (`led` uses delay 2 by default in 0.15: give `led delay 3` first). Bank B: vendor 1.13. RMK's storage
+- **Keyboard: M3 0.17 in bank A** (`0x2000`–`0x31000`, SHA-256
+  `65cac7d08a5037ae32aa1af121e3ebd8473157b27d15b007d6337ad730153fd3`, flashed 2026-11-16 17:12, with its `.nm`/`.asm`
+  in `work/fwbuild/m3-0.17/`; copies of 0.13–0.16 in `work/fwbuild/m3-0.1x/`). Radio (vendor dongle) is the key
+  output; GPIO scan with the quick check (the `kscan` block only after `scan hw`, RAM only); idle sleep; battery
+  history in RAM; LEDs off unless the crash alert is set (default delay 3); watchdog on (5592 ms); crash record at
+  start 11, 6 automatic restarts recorded (all tests), alert 0. Bank B: vendor 1.13. RMK's storage
   `0x70000`–`0x78000` untouched. Ways back: "Where the keyboard is now" in [Next session: plan](#next-session-plan)
-  (unchanged).
-- **On the PC until a reboot or replug** (test settings from the suspend check): `usbhid.ignoreled` = 1, the dongle
-  (3-2) `power/control` = `auto`. Harmless; `echo 0 | sudo tee /sys/module/usbhid/parameters/ignoreled` and `echo on
-  | sudo tee /sys/bus/usb/devices/3-2/power/control` restore them.
+  (unchanged); the Esc check still runs before the watchdog starts.
 - **Battery run A (`power off`) is done:** 11:48–16:31 on battery, no reset; 282 entries, 4129 → 4087 mV, slope
   −7.3 ± 0.1 mV/h, 0 % in `wfi`; about 5400 key reports over the radio (light use); copy in
   `work/console/run-a-power-off-20261115.txt`.
@@ -45,22 +44,11 @@ clock) is still not flashed. The underlying evidence is in
 ### Plan, in order
 
 **Next (with the user), each with approval and the cable secured:**
-1. **Flash M3 0.17** (`work/fwbuild/m3-0.17/ctrl87-m3-abin.bin`, `694faae51a7319cbf8922d906bd53b6a1c987df03b275f803691d1e4db5f0887`;
-   `tools/c87-console.py loader`, `tools/xloader.py write 0x2000 work/fwbuild/m3-0.17/ctrl87-m3-abin.bin --yes
-   --reboot`), then on the keyboard, cable in:
-   - `tools/c87-console.py crash info`: the start-up lines say the previous run asked for the ROM loader (or "power-on"
-     if SRAM was lost), the watchdog's measured clock and timeout; note them.
-   - `crash test trap`: the keyboard re-enumerates; `crash` must show the trap (mepc in `crash::test_trap` of
-     `work/fwbuild/m3-0.17/ctrl87-m3.nm`) — this shows whether SRAM survives the soft reset — and the top-left pixel
-     must be red. Hold Fn+Backspace 2 s: the pixel goes off, `crash` shows alert 0.
-   - `crash test panic`: the same, with the code addresses on the stack.
-   - `crash test hang`: the watchdog must reset after its timeout (about 4–8 s); `crash` must show "no recorded end"
-     with the AON values (the watchdog's reset cause, new) and whether the start-up found the watchdog running.
-   - `reboot`: does the start-up find the watchdog running after a soft reset? Then `led keys 0 0 0x08` (0.16's
-     default delay), `led off`, and typing as usual.
-   - Cable out with the alert set: the pixel shows for 5 s after a start, then stays dark on battery.
-   If 0.17 misbehaves: unplug, hold Esc, plug in (the Esc check runs before the watchdog), write 0.15 back
-   (`work/fwbuild/m3-0.15/`).
+1. **Done 16:53–17:15: M3 0.17 on the keyboard** ([analysis-log.md](analysis-log.md)). If the keyboard stops again:
+   once it is back (by itself after 5.6 s, or after a power cycle), `tools/c87-console.py crash` and the first console
+   lines; name the code addresses with `work/fwbuild/m3-0.17/ctrl87-m3.nm`. A power-off (cable out *and* switch off)
+   loses the record. Open: the morning's cause; whether a reset into the ROM loader with the watchdog running ever
+   takes longer than its 89 s.
 2. **The `kscan` block as the start-up default** (new build, offline first): hardware mode after start-up, GPIO as
    the fallback (`scan gpio`); keep the Esc loader check before it; emulator checks as for 0.12; then on the
    keyboard a key test and a battery run to compare with A/B.

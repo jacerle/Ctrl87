@@ -327,11 +327,13 @@ pub fn info() -> Info {
     }
 }
 
+/// The exception code is `mcause` bits 11:0: in CLIC mode the T-Head core keeps the previous privilege and interrupt
+/// state in bits 27–29 (`0x30000002` on the keyboard for an illegal instruction, 2026-11-16).
 fn cause_name(mcause: u32) -> &'static str {
     if mcause & 1 << 31 != 0 {
         return "interrupt";
     }
-    match mcause {
+    match mcause & 0xFFF {
         0 => "instruction address misaligned",
         1 => "instruction access fault",
         2 => "illegal instruction",
@@ -408,7 +410,7 @@ pub fn report(mut log: impl FnMut(&Line)) {
             write_ms(&mut l, prev_ms);
         }
         _ => {
-            let _ = write!(l, "the previous run ended by ");
+            let _ = write!(l, "previous run: ");
             describe(&mut l, &i.last);
         }
     }

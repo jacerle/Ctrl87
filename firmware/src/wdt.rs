@@ -10,7 +10,7 @@
 //!   running (`stop_if_running`, before the Esc check that may enter the ROM loader), and `soc::system_reset` stops it
 //!   before entering the ROM loader, which must not be reset in the middle of a flash write.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::rt;
 use crate::soc::{self, modify, read, write};
@@ -30,14 +30,17 @@ const TOP_MAX: u32 = 15;
 /// The clock register of clock ID `0x0B`; bits 28/29 are its gates.
 const CLOCK_REG: usize = soc::CLOCK_BASE + 0xA4;
 
-/// The measured clock rate in Hz while we run the watchdog, else 0.
+/// We enabled the watchdog (it is fed from then on, even if its rate could not be measured).
+static ARMED: AtomicBool = AtomicBool::new(false);
+/// The measured clock rate in Hz, else 0.
 static RATE_HZ: AtomicU32 = AtomicU32::new(0);
 static TOP: AtomicU32 = AtomicU32::new(0);
 static FEEDS: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Clone, Copy, Debug)]
 pub enum Error {
-    /// The counter did not move while enabled: the watchdog stays off.
+    /// The counter did not move while enabled: stopped again, or, if the enable does not clear (as on the keyboard,
+    /// 2026-11-16), left at the longest timeout and fed.
     NotCounting,
 }
 
@@ -61,8 +64,8 @@ fn timeout_ms(rate_hz: u32, top: u32) -> u32 {
 }
 
 /// At start-up: stop a watchdog that the reset left running. Returns `CR` as found, or `None` with the block's clock
-/// gated off (then it cannot run, and its registers are not touched). If the enable does not clear, the longest
-/// timeout is set and the counter restarted instead.
+/// gated off (then it cannot run, and its registers are not touched). The enable does not clear on the keyboard
+/// (2026-11-16): then the longest timeout is set and the counter restarted instead, which leaves at least 89 s.
 #[inline(never)]
 pub fn stop_if_running() -> Option<u32> {
     if !clock_on() {
@@ -75,29 +78,36 @@ pub fn stop_if_running() -> Option<u32> {
     Some(cr)
 }
 
-fn disable() {
+/// Clear the enable; if it stays set, the longest timeout and a restart. Returns whether the watchdog still runs.
+fn disable() -> bool {
     modify(CR, |v| v & !1);
-    if read(CR) & 1 != 0 {
-        write(TORR, TOP_MAX | TOP_MAX << 4);
-        write(CRR, RESTART);
+    if read(CR) & 1 == 0 {
+        return false;
     }
+    write(TORR, TOP_MAX | TOP_MAX << 4);
+    write(CRR, RESTART);
+    true
 }
 
 /// Start the watchdog with a timeout of at least `min_ms`: clock on, reset mode, the longest timeout while the rate is
-/// measured over about 2 ms of `mtime`, then the chosen timeout.
+/// measured over about 2 ms of `mtime`, then the chosen timeout. The counter loads its period in its own clock domain
+/// after the enable and the restart (on the keyboard a read right after them gave no usable value), so the
+/// measurement starts once it reads a value of the longest period.
 pub fn start(min_ms: u32) -> Result<Status, Error> {
     soc::clock_on(soc::CLK_WDT);
     modify(CR, |v| v & !3);
     write(TORR, TOP_MAX | TOP_MAX << 4);
     modify(CR, |v| v | 1);
     write(CRR, RESTART);
+    ARMED.store(true, Ordering::Relaxed);
+    soc::wait_until(10_000, || read(CCVR) >= 1 << 30);
     let (t0, c0) = (rt::mtime(), read(CCVR));
     let span = (rt::mtime_hz() / 500) as u64;
     while rt::mtime() - t0 < span {}
     let (t1, c1) = (rt::mtime(), read(CCVR));
     let ticks = c0.wrapping_sub(c1);
-    if ticks == 0 || ticks >= 1 << 31 {
-        disable();
+    if ticks == 0 || ticks >= 1 << 30 {
+        ARMED.store(disable(), Ordering::Relaxed);
         return Err(Error::NotCounting);
     }
     let rate_hz = (ticks as u64 * rt::mtime_hz() as u64 / (t1 - t0).max(1)) as u32;
@@ -109,22 +119,23 @@ pub fn start(min_ms: u32) -> Result<Status, Error> {
     Ok(status())
 }
 
-/// Restart the counter (a no-op unless `start` succeeded).
+/// Restart the counter (a no-op unless `start` enabled it).
 pub fn feed() {
-    if RATE_HZ.load(Ordering::Relaxed) != 0 {
+    if ARMED.load(Ordering::Relaxed) {
         write(CRR, RESTART);
         FEEDS.store(FEEDS.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
     }
 }
 
 pub fn running() -> bool {
-    RATE_HZ.load(Ordering::Relaxed) != 0
+    ARMED.load(Ordering::Relaxed)
 }
 
-/// Before a reset into the ROM loader (`soc::system_reset`): stop the watchdog if we started it.
+/// Before a reset into the ROM loader (`soc::system_reset`): stop the watchdog if we started it. Its enable does not
+/// clear on the keyboard, so this leaves the longest timeout (at least 89 s) for the loader session.
 #[inline(never)]
 pub fn stop_for_loader() {
-    if RATE_HZ.swap(0, Ordering::Relaxed) != 0 {
+    if ARMED.swap(false, Ordering::Relaxed) {
         disable();
     }
 }

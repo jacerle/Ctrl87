@@ -178,7 +178,10 @@ fn wait_done() -> bool {
 
 /// Send the frame: on first use the clock, the block reset, the data pin and both enables (as `0x13028C02`), then the
 /// vendor's start sequence (`0x13029A98`, mode 0, one block). Waits for the previous frame first (at most
-/// `DONE_TIMEOUT_US`, counted in `timeouts`), so the frame is never changed under the block.
+/// `DONE_TIMEOUT_US`, counted in `timeouts`), so the frame is never changed under the block. The first frame after
+/// the enables go high is misread (2026-11-16: a red pixel `0x20 0 0` showed green; the same frame sent again seconds
+/// later showed red, but not when sent again right after the first). So on first use the chain gets 10 ms to power
+/// up, the frame goes out, and after a 1 ms pause (well over the chain's latch time) it goes out again.
 pub fn show() {
     critical_section::with(|cs| {
         let mut s = STATE.borrow_ref_mut(cs);
@@ -193,6 +196,15 @@ pub fn show() {
                 soc::pinmux(pin, 3);
             }
             s.status.on = true;
+            crate::rt::delay_us(10_000);
+            start(s.status.delay);
+            s.running = true;
+            s.status.frames = s.status.frames.wrapping_add(1);
+            if !wait_done() {
+                s.status.timeouts = s.status.timeouts.wrapping_add(1);
+            }
+            s.running = false;
+            crate::rt::delay_us(1000);
         }
         if s.running && !wait_done() {
             s.status.timeouts = s.status.timeouts.wrapping_add(1);

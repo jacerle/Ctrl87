@@ -823,11 +823,22 @@ From NationalChip's stage-2 loader (`work/nationalchip/v1139/sagitta_stage2.bin`
   (stop), `0x10004B50` writes the restart key.
 - **`reboot` command** (`0x1000AB28` → `0x10005DFE` → `0x10004B6A`): clock ID `0x0B` on, `CR` bit 0 and bit 1 cleared,
   `TORR` = 0 (`2^16` cycles), `CRR` = `0x76`, `CR` bit 0 set, then a spin. So a timeout in mode 0 resets the chip
-  (inference: NationalChip's own reboot relies on it), and the enable can be cleared again (the driver does it).
+  (inference: NationalChip's own reboot relies on it). The driver also clears the enable, which has no effect on the
+  keyboard (below).
 - **Our use (M3 0.17, `src/wdt.rs`):** mode 0, the rate measured against `mtime` at start-up, a timeout of at least 4 s,
-  fed every 250 ms ([firmware/README.md](../firmware/README.md#crash-record-watchdog-and-alert-m3-017)). Open on silicon:
-  the clock's rate (source and divider of `+0xA4` not decoded), whether a soft reset or a watchdog reset clears the
-  block, whether SRAM keeps its contents across a watchdog reset, and the AON reset-cause values after one.
+  fed every 250 ms ([firmware/README.md](../firmware/README.md#crash-record-watchdog-and-alert-m3-017)).
+- **On silicon (2026-11-16, M3 0.17):**
+  - **Clock 24.0 MHz** (measured 23 999 969–24 000 469 Hz: the crystal): top 11 = 5592 ms, top 15 = 89.5 s.
+  - **The enable does not clear:** `CR` still read `0x1` after our write of bit 0 = 0 (stage 2 clears it too, without
+    effect here). So once enabled it runs until a reset.
+  - **`CCVR` right after the enable and the restart** gave no usable value in 3 of 4 starts of the first 0.17 build
+    (the rate came out as "not counting"); the watchdog then ran unfed at top 15 and reset the chip after 89.44 s,
+    three times. Waiting until `CCVR` reads a loaded value before measuring fixed it.
+  - **A watchdog reset keeps SRAM** (our crash record survived ours and stage 2's `reboot`). The start-up after it did
+    not find the watchdog running (its clock gated again or `CR` bit 0 clear; not told apart). AON `+04`/`+78`/`+88`
+    read `0x0`/`0x2`/`0x41` after a watchdog reset (soft reset `0x0`/`0x0`/`0x40`, power-on `0x1`/`0x2`/`0x17F`).
+  - A soft reset (CSR `0x7E1`) did not leave it running either (no "found running" at the starts after `crash test
+    trap`/`panic`).
 
 ## Battery voltage ADC (fw 1.13, static, 2026-11-15)
 

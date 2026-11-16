@@ -164,12 +164,12 @@ text = lambda n: open(f"{out}/emu-{app}-crash-{n}.txt").read()
 fn = next(l.split() for l in open(nm) if l.rstrip().endswith(" ctrl87_fw::crash::test_trap"))
 lo, hi = int(fn[0], 16), int(fn[0], 16) + int(fn[1], 16)
 one, two, three = text(1), text(2), text(3)
-m = re.search(r"log: crash record: start 2, the previous run ended by trap: mcause 0x2 \(illegal instruction\) at mepc "
+m = re.search(r"log: crash record: start 2, previous run: trap: mcause 0x2 \(illegal instruction\) at mepc "
               r"0x([0-9a-f]+)", two)
 if "log: crash record: start 1, none in SRAM before (power-on)" not in one or not m or not lo <= int(m.group(1), 16) < hi:
     sys.exit(f"crash: run 1/2 start lines wrong or mepc outside crash::test_trap ({lo:#x}-{hi:#x}): "
              f"{re.findall(r'log: crash.*', one + two)}")
-want = ["log: crash record: start 3, the previous run ended by panic: sp 0x",
+want = ["log: crash record: start 3, previous run: panic: sp 0x",
         "log: crash alert: 2 automatic restart(s) not dismissed (2 since the record began)", "log: watchdog: on, timeout"]
 missing = [w for w in want if w not in three]
 if missing or not re.search(r"write 0xb0d00004 = 0x00000001", three):

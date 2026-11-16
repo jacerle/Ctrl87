@@ -2440,8 +2440,36 @@ sign that one happened (always built in, no switch: it costs little, and the sig
   of 2, starts the watchdog (model: 23.98 MHz measured, top 11, 5596 ms) and sends the alert pixel. The panic's stack
   addresses: `crash::test_panic` (shown as the next symbol, a call that never returns), the polling loop's poll, then
   stale words.
-- **Image:** `work/fwbuild/m3-0.17/ctrl87-m3-abin.bin`, `0x2F000` bytes, SHA-256
-  `694faae51a7319cbf8922d906bd53b6a1c987df03b275f803691d1e4db5f0887` (with its `.nm` and `.asm`). Not flashed.
+- **First image:** `694faae5…0887`; flashed and replaced the same afternoon (below).
+
+## 2026-11-16 16:53–17:15 – M3 0.17 on the keyboard: watchdog, crash record and alert on silicon
+
+All with the user's approval, cable secured; five writes to bank A, each verified (`c87-console.py loader`,
+`xloader.py write 0x2000 … --yes --reboot`).
+
+- **16:53, first image (`694faae5…`):** start-up `watchdog: off (NotCounting)`, yet `CR` read `0x1`, `TORR` `0xF` and
+  `CCVR` counted down: our "stop" did not clear the enable, and nothing fed the watchdog. It reset the chip after
+  **89.435 s** (2^31 / 24 MHz = 89.48 s), at 16:55:16 and twice more. The record survived each watchdog reset (start 2
+  reported "no recorded end … after 89.435 s"), and also stage 2's `reboot` and a ROM-loader session. One of four
+  starts measured the rate (24 000 039 Hz) and ran normally. So: `CCVR` read right after the enable and the restart
+  is not yet the loaded value (sometimes), and the enable cannot be cleared on this chip
+  ([hardware.md](hardware.md#watchdog-stage-2-static-2026-11-16)). Fix: measure once `CCVR` reads a loaded value, and
+  feed whenever we enabled it.
+- **17:00, second image (`c35d06a4…`):** `watchdog: on, timeout 5592 ms (top 11, clock 23999969 Hz as measured)`. The
+  alert pixel (first frame after the LED enables) showed **green**; the same pixel sent again with `led pixel 0 0 0x20
+  0 0` (frame 2, seconds later) showed **red**. **17:04 (`de1feb2c…`)**, the first frame sent twice back to back: still
+  green. **17:08 (`a81d42c1…`)**, 10 ms after the enables, then the frame, 1 ms, the frame again: **red**.
+- **Tests on `a81d42c1…`:** `crash test trap` → restart; recorded `mcause 0x30000002` (the T-Head core's CLIC state in
+  bits 27–29; the cause is 2, illegal instruction), `mepc 0x3001230E` = `crash::test_trap`, `mtval 0xC0001073`.
+  `crash test panic` → restart; stack addresses: just past `crash::test_panic` (a call that never returns), the
+  console's `run_command`, then stale words. `crash test hang` at 17:09:09.4 → USB disconnect at 17:09:15.0 (5.6 s);
+  recorded as "no recorded end" with the last heartbeat 11.183 s into the run. AON `+04`/`+78`/`+88` after every
+  watchdog reset: `0x0`/`0x2`/`0x41`. No start found the watchdog running after a soft or a watchdog reset.
+- **17:12, final image** `work/fwbuild/m3-0.17/ctrl87-m3-abin.bin`, SHA-256
+  `65cac7d08a5037ae32aa1af121e3ebd8473157b27d15b007d6337ad730153fd3` (the cause shown from `mcause` bits 11:0). The
+  user: the pixel red with the cable in, dark within a moment of pulling the cable (switch on, no restart), red again
+  when plugged in; Fn+Backspace held 2 s dismissed it (log: `crash alert dismissed with Fn+Backspace (3 automatic
+  restart(s))`, alert 0). The keyboard runs this image since 17:12.
 
 ## Open questions
 
