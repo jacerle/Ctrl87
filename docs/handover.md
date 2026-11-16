@@ -58,9 +58,8 @@ clock) is still not flashed. The underlying evidence is in
    ([analysis-log.md](analysis-log.md)): key test right (521 presses, all rows and columns, Fn layer, Fn+4/Fn+5);
    `scan gpio`/`scan hw` switch; the latency probe settled `+0x38` (the row-word report period; event bytes are
    reported within one pass). Left from this step:
-   - **a key held across a restart:** repeat with approval: hold Left Shift, `tools/c87-console.py reboot`, keep it
-     held until `tools/c87-console.py scan` shows `mode gpio` and "a mode change is waiting", then let go: `scan`
-     must show `mode hw`. The 18:06 try was inconclusive (Shift was let go during the restart).
+   - **Done 18:19: a key held across a restart:** Left Shift `(4,0)` held through `reboot`: GPIO scan with the
+     switch waiting, then `mode hw` after the release ([analysis-log.md](analysis-log.md)).
    - **a battery run on 0.18** (`power auto`, cable out, as B) to compare with A/B.
    - whether the block holds an event back after the contact closes: needs a reference; the GPIO input registers
      read all matrix pins 0 while the block scans (18:16), so a logic analyser on a row and a column line.

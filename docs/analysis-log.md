@@ -2527,9 +2527,11 @@ With approval, cable secured. 0.17 had run 2742 s without a new automatic restar
   and Fn+4 twice each (radio closed and reconnected). `scan`: 1164 events for 1042 changes, 0 bad bytes, 0 keys
   corrected by the row words; the 122 extra events were filtered by our debounce (bounces, inference: the block passes
   them on). `scan gpio` then `scan hw`: both switched and were logged.
-- **A key held across `reboot` (18:06:35, inconclusive):** the script saw Left Shift `(4,14)` held for 2 s and sent
-  `reboot`; after the start, 0 GPIO scans had run before the switch to the block, so at the first scan no key was
-  closed: Shift was let go during the restart. To repeat with Shift held until the start-up log is read.
+- **A key held across `reboot`:** the 18:06 try was inconclusive (Left Shift is `(4,0)`; the key seen was `(4,14)`, and
+  it was let go during the restart). **Repeated 18:18:59, passed** (`work/console/m3-0.18-shift-reboot.txt`): Left
+  Shift `(4,0)` held 2 s, `reboot`; 3 s later `mode gpio`, "a mode change is waiting until no key is down", down
+  `(4,0)`, 1144 GPIO scans, 0 of them quick (the quick check saw the key closed); after the release (18:19:27) `mode
+  hw`, nothing down, `scan: hw` logged once. The guard in `matrix::scan` works on silicon.
 - **Latency probe** (`scan latency 80000`, `8000`, `800000`; the user typed text, `work/console/m3-0.18-latency-session.txt`):
   - **byte landed → reported: 0 µs every time** (68, 72 and 40 bytes; none reported before the probe saw it land;
     `+0x1014` moved between reports once in all). The partial-buffer report comes within one pass of the byte
