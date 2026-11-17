@@ -207,6 +207,20 @@ pub struct Sample {
     pub cell_mv: Option<u32>,
 }
 
+impl Sample {
+    /// The charge (%) as the display shows it: 100 when the charger reports full; with USB power an estimate, at most
+    /// 99; `None` without a cell voltage.
+    pub fn percent(&self) -> Option<u32> {
+        if self.full {
+            return Some(100);
+        }
+        self.cell_mv.map(|mv| {
+            let p = battery::level(mv);
+            if self.power { p.min(99) } else { p }
+        })
+    }
+}
+
 /// The charger pins (pin 2 high = USB power, pin 25 low = full), once the first history entry has set them up.
 pub fn pins() -> Option<(bool, bool)> {
     with_state(|s| s.adc.is_some()).then(battery::charge_pins)
@@ -216,6 +230,21 @@ pub fn pins() -> Option<(bool, bool)> {
 /// power, estimated with it (`State::note`); `None` before the first, or with USB power since start-up.
 pub fn cell_now() -> Option<u32> {
     with_state(|s| s.cell_now)
+}
+
+/// The battery for the host's query (vendor command `0x30`, `main.rs`): the charge (%) as the display shows it and the
+/// charger state as fw 1.13 reports it (0 on battery, 1 charging, 2 full), from the last reading; `None` before it.
+pub fn status() -> Option<(u8, u8)> {
+    let (power, full_pin) = pins()?;
+    let sample = Sample { power, full: power && !full_pin, cell_mv: cell_now() };
+    let state = if sample.full {
+        2
+    } else if power {
+        1
+    } else {
+        0
+    };
+    Some((sample.percent()? as u8, state))
 }
 
 /// One mean reading now, if the radio is clear (`None`: try again on a later pass).

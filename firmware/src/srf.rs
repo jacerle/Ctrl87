@@ -33,7 +33,9 @@
 //!   with header bit 6 (an event's packet).
 //! - **Reports** (`Report`), as fw 1.13 sends them (`0x30007CB6`) and the dongle forwards them (dongle `0x1300BEDC`):
 //!   `12 0B` + the 8-byte boot report (to its interface 0), `12 0E` + one consumer usage, little-endian (to its
-//!   interface 2, report ID 4; 0 = released).
+//!   interface 2, report ID 4; 0 = released), `12 AA` + a vendor reply (from `AA` on, to its interface 1).
+//! - **Vendor requests:** an answer `12 02 AA ...` carries the host's output report on the dongle's interface 1
+//!   (`Device::take_vendor_request`); the application answers with `Report::Vendor`.
 //! - **Closing** (`Device::close`, the keyboard leaving 2.4 GHz mode): the queued reports go out first, then the
 //!   disconnect request `10 02 00 00 00` (fw 1.13 `0x13031532`), which the dongle answers with `10 03 00 00 00`
 //!   (dongle `0x3000A402` → `0x13011962`); then `poll` reports `Event::Closed` and the device is off.
@@ -126,9 +128,18 @@ const TYPE_CONTROL: u8 = 0x10;
 const TYPE_DATA: u8 = 0x12;
 const EVENT_START: u8 = 0x40;
 /// Byte 1 of a data packet with a report (fw 1.13 `0x30007CB6`, dongle `0x1300BEDC`): the boot keyboard report (as on
-/// air, 2026-11-14), or one consumer usage.
+/// air, 2026-11-14), one consumer usage, or a reply on the vendor channel (the dongle puts the packet from this byte on
+/// its interface 1, `0x1300BDD8`).
 const REPORT_KEYBOARD: u8 = 0x0B;
 const REPORT_CONSUMER: u8 = 0x0E;
+const REPORT_VENDOR: u8 = 0xAA;
+/// Byte 1 of an answer that carries the host's output report on the dongle's interface 1 (byte 2 on); fw 1.13's
+/// callback `0x30008E46` copies it to its vendor command buffer `0x2001B322` (docs/hardware.md, "Battery status to
+/// the host").
+const HOST_VENDOR: u8 = 2;
+/// Bytes of a vendor request or reply that we use: `AA`, the command, five bytes the reply repeats, the status, and
+/// two of data.
+pub const VENDOR_LEN: usize = 10;
 /// Opcodes of control packets (bytes 1–4).
 const OP_CONNECT_REQUEST: u32 = 0;
 const OP_CONNECT_RESPONSE: u32 = 1;
@@ -142,6 +153,8 @@ pub enum Report {
     Keyboard([u8; 8]),
     /// One consumer-control usage (page `0x0C`), 0 when none is held.
     Consumer(u16),
+    /// A reply on the vendor channel (`AA`, the command, ...), which the dongle sends on its interface 1.
+    Vendor([u8; VENDOR_LEN]),
 }
 
 impl Report {
@@ -566,6 +579,8 @@ pub struct Device {
     /// Log entries written since `start`; the next goes to `logged % LOG_ENTRIES`.
     logged: u32,
     channels: [ChannelCount; CHANNEL_INDICES],
+    /// The last vendor request from the host (`AA` ...) not yet taken (`take_vendor_request`).
+    vendor_request: Option<[u8; VENDOR_LEN]>,
 }
 
 impl Device {
@@ -609,6 +624,7 @@ impl Device {
             log: [LogEntry::EMPTY; LOG_ENTRIES],
             logged: 0,
             channels: [ChannelCount { ok: 0, failed: 0 }; CHANNEL_INDICES],
+            vendor_request: None,
         }
     }
 
@@ -671,6 +687,11 @@ impl Device {
     /// Data packet transmissions by result since `start`.
     pub fn try_stats(&self) -> &TryStats {
         &self.try_stats
+    }
+
+    /// The host's last vendor request on the dongle's interface 1 (`AA`, the command, ...), once.
+    pub fn take_vendor_request(&mut self) -> Option<[u8; VENDOR_LEN]> {
+        self.vendor_request.take()
     }
 
     /// Start connecting with `pair`. The radio must have run the keyboard's start (`Radio::start` with
@@ -1008,8 +1029,8 @@ impl Device {
         });
     }
 
-    /// Make the queue's head the packet in flight: `12 0B` + the boot report or `12 0E` + the consumer usage, with
-    /// header `flags`.
+    /// Make the queue's head the packet in flight: `12 0B` + the boot report, `12 0E` + the consumer usage, or `12 AA`
+    /// + the rest of a vendor reply, with header `flags`.
     fn load_report(&mut self, flags: u8) {
         self.tx[0] = TYPE_DATA | flags;
         let len = match self.queue[self.head].report {
@@ -1022,6 +1043,11 @@ impl Device {
                 self.tx[1] = REPORT_CONSUMER;
                 self.tx[2..4].copy_from_slice(&u.to_le_bytes());
                 4
+            }
+            Report::Vendor(r) => {
+                self.tx[1..1 + VENDOR_LEN].copy_from_slice(&r);
+                self.tx[1] = REPORT_VENDOR;
+                1 + VENDOR_LEN as u8
             }
         };
         self.inflight = Some(Inflight { len, kind: Packet::Report });
@@ -1089,6 +1115,12 @@ impl Device {
             self.stats.host_last[..n].copy_from_slice(&self.rx[1..1 + n]);
             self.stats.host_last_len = n as u8;
             self.stats.host_data += 1;
+            if info.len() > 2 && self.rx[1] == HOST_VENDOR && self.rx[2] == REPORT_VENDOR {
+                let mut request = [0; VENDOR_LEN];
+                let n = (info.len() - 2).min(VENDOR_LEN);
+                request[..n].copy_from_slice(&self.rx[2..2 + n]);
+                self.vendor_request = Some(request);
+            }
         }
         true
     }

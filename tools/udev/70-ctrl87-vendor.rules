@@ -1,0 +1,4 @@
+# CTRL87 vendor firmware (36b0:2009) and its 2.4 GHz dongle (36b0:2002): access to their hidraw nodes for the logged-in
+# desktop user, so tools/vendor-battery.py and tools/vendor-loader.py run without sudo (and the vendor web driver's
+# WebHID in a Chromium browser).
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="36b0", ATTRS{idProduct}=="2002|2009", TAG+="uaccess"

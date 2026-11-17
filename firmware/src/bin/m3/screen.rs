@@ -226,14 +226,7 @@ pub fn gauge_picture(sample: &battery::Sample, radio: bool) -> (Image, [u8; 3]) 
     } else {
         None
     };
-    let percent = if sample.full {
-        Some(100)
-    } else {
-        sample.cell_mv.map(|mv| {
-            let p = ctrl87_fw::battery::level(mv);
-            if sample.power { p.min(99) } else { p }
-        })
-    };
+    let percent = sample.percent();
     let mut digits = [0u8; 4];
     let label = match percent {
         _ if sample.full => "FULL",
