@@ -59,6 +59,7 @@
 
 struct rdm_device {
 	struct hid_device *hdev;
+	/* Registered once the keyboard first answers */
 	struct power_supply *battery;
 	struct power_supply_desc battery_desc;
 	struct delayed_work work;
@@ -163,6 +164,27 @@ out:
 	return ret;
 }
 
+/*
+ * Register the battery once the keyboard has answered: user space (UPower)
+ * ignores a device battery whose capacity cannot be read when it appears.
+ * Without an answer (the dongle with the keyboard on USB) there is none.
+ */
+static void rdm_battery_register(struct rdm_device *rdm)
+{
+	struct power_supply_config cfg = { .drv_data = rdm };
+	struct power_supply *battery;
+
+	battery = devm_power_supply_register(&rdm->hdev->dev,
+					     &rdm->battery_desc, &cfg);
+	if (IS_ERR(battery)) {
+		hid_err(rdm->hdev, "cannot register the battery: %ld\n",
+			PTR_ERR(battery));
+		return;
+	}
+	power_supply_powers(battery, &rdm->hdev->dev);
+	rdm->battery = battery;
+}
+
 static void rdm_battery_work(struct work_struct *work)
 {
 	struct rdm_device *rdm = container_of(to_delayed_work(work),
@@ -199,7 +221,9 @@ static void rdm_battery_work(struct work_struct *work)
 				      msecs_to_jiffies(RDM_POLL_MS));
 	spin_unlock_irqrestore(&rdm->lock, flags);
 
-	if (changed)
+	if (!ret && !rdm->battery)
+		rdm_battery_register(rdm);
+	else if (changed && rdm->battery)
 		power_supply_changed(rdm->battery);
 }
 
@@ -238,7 +262,6 @@ static bool rdm_is_vendor_interface(struct hid_device *hdev)
 
 static int rdm_probe(struct hid_device *hdev, const struct hid_device_id *id)
 {
-	struct power_supply_config cfg = {};
 	struct rdm_device *rdm;
 	struct hid_report *report;
 	int ret;
@@ -288,15 +311,6 @@ static int rdm_probe(struct hid_device *hdev, const struct hid_device_id *id)
 	rdm->battery_desc.properties = rdm_battery_props;
 	rdm->battery_desc.num_properties = ARRAY_SIZE(rdm_battery_props);
 	rdm->battery_desc.get_property = rdm_battery_get_property;
-	cfg.drv_data = rdm;
-	rdm->battery = devm_power_supply_register(&hdev->dev,
-						  &rdm->battery_desc, &cfg);
-	if (IS_ERR(rdm->battery)) {
-		ret = PTR_ERR(rdm->battery);
-		hid_err(hdev, "cannot register the battery: %d\n", ret);
-		goto err_stop;
-	}
-	power_supply_powers(rdm->battery, &hdev->dev);
 
 	/* Answers arrive as input reports, so keep the interface open */
 	ret = hid_hw_open(hdev);

@@ -4,12 +4,15 @@ A HID driver for the vendor ID `0x36B0` (USB manufacturer string `RDMCTMZT`): th
 keyboard's vendor firmware over USB, `36b0:2009`. On the interface with the raw-HID collection (usage page `0xFF60`,
 usage `0x61`) it asks the keyboard for its battery once a minute, with the vendor web driver's query `AA 10`, `AA 30`,
 `AA 11` ([docs/hardware.md](../docs/hardware.md#battery-status-to-the-host-vendor-command-aa-30-static-2026-11-17)),
-and registers a `power_supply` (`rdmctmzt-<hid device>-battery`: present, status, capacity, scope device, model name).
-UPower and the desktop pick it up from there. The other interfaces work as with `hid-generic`. A link change reported
-by the dongle (`AA D0`) triggers a query at once.
+and, once the keyboard has answered, registers a `power_supply` (`rdmctmzt-<hid device>-battery`: present, status,
+capacity, scope device, model name). UPower and the desktop pick it up from there: UPower 1.91 ignores a device-scope
+battery whose `capacity` cannot be read when it appears, hence the registration after the first answer (as
+`hid-logitech-hidpp`). The other interfaces work as with `hid-generic`. A link change reported by the dongle (`AA D0`)
+triggers a query at once.
 
-It works with vendor fw 1.13 and with our firmware from M3 0.24 on, which answers the same query over the radio. The
-goal is to submit it upstream (linux-input), so that owners of the keyboard need no extra software.
+It works with vendor fw 1.13 over USB (in 2.4 GHz mode 1.13 did not answer through the dongle, 2026-11-17) and with
+our firmware from M3 0.24 on, which answers the same query over the radio. The goal is to submit it upstream
+(linux-input), so that owners of the keyboard need no extra software.
 
 ## Build and load (out of tree)
 
