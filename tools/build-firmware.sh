@@ -138,6 +138,56 @@ if [[ -x "$root/work/venv/bin/python" ]] && "$root/work/venv/bin/python" -c 'imp
     grep -E "^sar:|log: battery" "$out/emu-$app.txt"
     grep -qF "$want" "$out/emu-$app.txt" || { echo "battery reading check FAILED" >&2; exit 1; }
   fi
+  if [[ "$app" == m3 ]]; then
+    # The crash record (src/crash.rs) across emulated resets, the SRAM's `.noinit` carried from one run to the next:
+    # run 1 (no record: power-on) traps on purpose (CRASH_SELFTEST = 1, the illegal instruction in crash::test_trap);
+    # the trap handler must record it and request a reset. Run 2 must report the trap with its mepc inside
+    # crash::test_trap, then panics on purpose (CRASH_SELFTEST = 2) and must request a reset too. Run 3 must report the
+    # panic and an alert of 2, start the watchdog (the model's counter runs), and start an LED frame: the restart
+    # picture (`RST` / `PANC`, M3 0.23's screen.rs) through the IODMA block.
+    emu() { "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" \
+      --trap "0x$(cat "$out/$name.trap")" --max-insns 400000000 --log "$@"; }
+    sym=$(awk '$4 == "CRASH_SELFTEST" { print $1 }' "$out/$name.nm")
+    emu --allow-trap --expect-reset --poke "0x$sym=1" --noinit-out "$out/emu-crash-1.bin" > "$out/emu-$app-crash-1.txt" ||
+      { tail -20 "$out/emu-$app-crash-1.txt"; echo "crash check FAILED: no reset after the trap" >&2; exit 1; }
+    emu --allow-trap --expect-reset --poke "0x$sym=2" --noinit-in "$out/emu-crash-1.bin" \
+      --noinit-out "$out/emu-crash-2.bin" > "$out/emu-$app-crash-2.txt" ||
+      { tail -20 "$out/emu-$app-crash-2.txt"; echo "crash check FAILED: no reset after the panic" >&2; exit 1; }
+    emu --noinit-in "$out/emu-crash-2.bin" > "$out/emu-$app-crash-3.txt" ||
+      { tail -20 "$out/emu-$app-crash-3.txt"; echo "crash check FAILED: the run after the panic did not settle" >&2; exit 1; }
+    python3 - "$out" "$app" "$out/$name.nm" <<'PY' || { echo "crash check FAILED" >&2; exit 1; }
+import re
+import sys
+
+out, app, nm = sys.argv[1:]
+text = lambda n: open(f"{out}/emu-{app}-crash-{n}.txt").read()
+fn = next(l.split() for l in open(nm) if l.rstrip().endswith(" ctrl87_fw::crash::test_trap"))
+lo, hi = int(fn[0], 16), int(fn[0], 16) + int(fn[1], 16)
+one, two, three = text(1), text(2), text(3)
+m = re.search(r"log: crash record: start 2, previous run: trap: mcause 0x2 \(illegal instruction\) at mepc "
+              r"0x([0-9a-f]+)", two)
+if "log: crash record: start 1, none in SRAM before (power-on)" not in one or not m or not lo <= int(m.group(1), 16) < hi:
+    sys.exit(f"crash: run 1/2 start lines wrong or mepc outside crash::test_trap ({lo:#x}-{hi:#x}): "
+             f"{re.findall(r'log: crash.*', one + two)}")
+want = ["log: crash record: start 3, previous run: panic: sp 0x",
+        "log: crash alert: 2 automatic restart(s) not dismissed (2 since the record began)", "log: watchdog: on, timeout"]
+missing = [w for w in want if w not in three]
+if missing or not re.search(r"write 0xb0d00004 = 0x00000001", three):
+    sys.exit(f"crash: run 3 is missing {missing} or the LED frame start: {re.findall(r'log: (?:crash|watchdog).*', three)}")
+print("crash record: trap recorded (mepc in crash::test_trap) and reset, panic recorded and reset, alert 2 reported, "
+      "the watchdog started, the restart picture sent")
+PY
+    # Low battery (M3 0.23's screen.rs): on battery (charger pin 2 reads low) with a battery code of 2050 (about 3600
+    # mV, 6 %), the first history entry must switch the red low gauge on (its log line) and an LED frame must start;
+    # with the default code (about 3920 mV, 76 %) and USB power neither.
+    emu --gpio-low 2 --sar-battery 2050 > "$out/emu-$app-low.txt" ||
+      { tail -20 "$out/emu-$app-low.txt"; echo "low battery check FAILED: the run did not settle" >&2; exit 1; }
+    grep -q "log: battery low ([0-9]* %): the red gauge stays on the display" "$out/emu-$app-low.txt" &&
+      grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app-low.txt" &&
+      ! grep -q "log: battery low" "$out/emu-$app.txt" ||
+      { grep "log: battery" "$out/emu-$app-low.txt"; echo "low battery check FAILED" >&2; exit 1; }
+    echo "low battery: the red gauge goes on at $(grep -o 'battery low ([0-9]* %)' "$out/emu-$app-low.txt") on battery"
+  fi
   if [[ "$app" == m3 && -f "$root/work/xloader/flash-1.bin" ]]; then
     # The SmartRF device role against the modelled dongle (emu-vendor.py --srf-host): M3 in bank A of a copy of the
     # keyboard's flash dump (the vendor's KV store there holds the pairing record), so M3 starts the radio as its key
@@ -167,7 +217,7 @@ PY
       --no-answer b0200000-b0202000,b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0210000,b0700028-b0700030 \
       --read-seq b40400a0:9:0xda8 --read-seq b40400cc:3:0x8 --read-seq b4040264:5:0x3 --time-scale 1 \
       --srf-time-scale 0.05 --srf-host --srf-host-off 1500000-3500000 --poke "0x$sym=1@1000000" \
-      --poke "0x$sym=3@95000000" --trace "$radio" --log --max-insns 100000000 > "$out/emu-$app-srf.txt"
+      --poke "0x$sym=3@95000000" --kscan "" --trace "$radio" --log --max-insns 100000000 > "$out/emu-$app-srf.txt"
     # M3's own counters (console log ring): connected; before the dongle went deaf at least 8 events answered and at
     # least 4 test reports answered between events (the counters in the link-lost line); the link lost and connected
     # again; events answered after that; at least 2 consumer reports (`12 0E`, press and release) accepted by the
@@ -211,14 +261,17 @@ PY
       "$root/work/venv/bin/python" "$root/tools/compare-radio.py" keyboard "$out/emu-$app-radio.txt" \
         "$root/work/emu-vendor/kbd-113-bankA.bin"
     fi
-    # The key-scan block (src/kscan.rs, M3's `scan hw`) against emu-vendor.py's model of it (--kscan; the radio
-    # connected to the modelled dongle as above, so the idle sleep runs): SCAN_SELFTEST = 1 asks for the block and
-    # turns the key event log on. After the block's enable (times in us of the engine timer, 20 instructions each),
-    # three keys in kscan columns 2, 11 and 8 (key-index columns 2, 12 and 15: the vendor's column table), the second
-    # with a 1 ms bounce on its release. M3's log must show each key down and up once, in order, and at least one idle
-    # sleep must have been ended by interrupt 45. No column may be driven by GPIO while the block scans. SCAN_SELFTEST
-    # = 3 then asks for the GPIO scan again: logged, the 23 pad registers back to their values before the block, and
-    # the GPIO scan running again. Then the block's set-up is compared with fw 1.13's.
+    # The key-scan block (src/kscan.rs; M3's scan mode after a reset since 0.18) against emu-vendor.py's model of it
+    # (--kscan; the radio connected to the modelled dongle as above, so the idle sleep runs). M3 must switch to the
+    # block at start-up by itself; SCAN_SELFTEST = 1 then turns the key event log on. After the block's first enable
+    # (times in us of the engine timer, 20 instructions each; the enable comes at about 69 ms, the log at 100 ms), three
+    # keys in kscan columns 2, 11 and 8 (key-index columns 2, 12 and 15: the vendor's column table), the second with a
+    # 1 ms bounce on its release. M3's log must show each key down and up once, in order, and at least one idle sleep
+    # must have been ended by interrupt 45. No column may be driven by GPIO while the block scans. SCAN_SELFTEST = 3
+    # then asks for the GPIO scan (`scan gpio`): logged, the 23 pad registers back to their values before the block,
+    # and the GPIO scan running again. SCAN_SELFTEST = 5 asks for the block again (`scan hw`): enabled again with the
+    # same pads as the first time, no GPIO scan after it, and a fourth key (kscan column 3 in row 2) down and up. Then
+    # the block's set-up at start-up is compared with fw 1.13's.
     sym=$(awk '$4 == "SCAN_SELFTEST" { print $1 }' "$out/$name.nm")
     "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
       --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
@@ -226,10 +279,10 @@ PY
       --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
       --no-answer b0200000-b0202000,b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0210000,b0700028-b0700030 \
       --read-seq b40400a0:9:0xda8 --read-seq b40400cc:3:0x8 --read-seq b4040264:5:0x3 --time-scale 1 \
-      --srf-time-scale 0.05 --srf-host --poke "0x$sym=1@2000000" --poke "0x$sym=3@10000000" \
-      --kscan 20000:+0x12,80000:-0x12,120000:+0x1C,125000:-0x1C,126000:+0x1C,200000:-0x1C,250000:+0x1F,300000:-0x1F \
+      --srf-time-scale 0.05 --srf-host --poke "0x$sym=1@2000000" --poke "0x$sym=3@10000000" --poke "0x$sym=5@11000000" \
+      --kscan 120000:+0x12,180000:-0x12,220000:+0x1C,225000:-0x1C,226000:+0x1C,300000:-0x1C,350000:+0x1F,400000:-0x1F,560000:+0x23,600000:-0x23 \
       --trace b0800000-b0802000,b0730100-b07301b4,b0900000-b09000b4,b0910000-b09100b4,b0700010-b0700014,b06000e8-b06000ec,b020000c-b0200010 \
-      --log --max-insns 12000000 > "$out/emu-$app-kscan.txt"
+      --log --max-insns 14000000 > "$out/emu-$app-kscan.txt"
     python3 - "$out/emu-$app-kscan.txt" <<'PY' || { echo "kscan check FAILED (see $out/emu-$app-kscan.txt)" >&2; exit 1; }
 import re
 import sys
@@ -237,25 +290,36 @@ import sys
 text = open(sys.argv[1]).read()
 keys = re.findall(r"log: key \((\d+),(\d+)\) (down|up)", text)
 want = [("1", "2", "down"), ("1", "2", "up"), ("1", "12", "down"), ("1", "12", "up"), ("1", "15", "down"),
-        ("1", "15", "up")]
+        ("1", "15", "up"), ("2", "3", "down"), ("2", "3", "up")]
 m = re.search(r"kscan: (\d+) events delivered, (\d+) key changes while the block was off, (\d+) not reached; (\d+) idle "
               r"sleeps ended by interrupt 45", text)
-if keys != want or not m or m.group(2, 3) != ("0", "0") or int(m.group(4)) < 1 or "log: scan: hw" not in text:
+if keys != want or not m or m.group(2, 3) != ("0", "0") or int(m.group(4)) < 1:
     sys.exit(f"kscan: key events {keys}, expected {want}; model: {m.group(0) if m else 'no summary'}")
 writes = [(int(t), int(a, 16), int(v, 16)) for t, a, v in
           re.findall(r"^\s*(\d+)  pc 0x[0-9a-f]+  W (0x[0-9a-f]+) = (0x[0-9a-f]+)", text, re.M)]
-enable = next(t for t, a, v in writes if a == 0xB0800028 and v & 1)
 pokes = {int(v, 16): int(t) for t, v in re.findall(r"^\s*(\d+)  poke 0x[0-9a-f]+ = (0x[0-9a-f]+)$", text, re.M)}
-back = pokes[3]
+enables = [t for t, a, v in writes if a == 0xB0800028 and v & 1]
+back, again = pokes[3], pokes[5]
+switches = re.findall(r"log: scan: (hw|gpio)", text)
+if not enables or enables[0] >= pokes[1] or switches != ["hw", "gpio", "hw"]:
+    sys.exit(f"kscan: block enables at {enables} (the first must come before the log poke at {pokes[1]}, by itself); "
+             f"logged switches {switches}, expected hw, gpio, hw")
+enable, enable2 = enables[0], next((t for t in enables if t > again), None)
 pads = lambda upto: {a: v for t, a, v in writes if 0xB0730100 <= a < 0xB07301B4 and t < upto}
 gpio = lambda lo, hi: sum(1 for t, a, v in writes if a == 0xB020000C and lo < t < hi)
-before, after = pads(pokes[1]), pads(1 << 62)
-if "log: scan: gpio" not in text or before != after or gpio(enable, back) or not gpio(back, 1 << 62):
-    sys.exit(f"kscan: way back to GPIO: logged {'log: scan: gpio' in text}, pads restored {before == after}, column "
-             f"drives while the block scanned {gpio(enable, back)}, after {gpio(back, 1 << 62)}")
-print(f"kscan: {len(keys)} key events as scripted (a bounce filtered); {m.group(1)} events delivered, "
-      f"{m.group(4)} idle sleeps ended by interrupt 45; no GPIO scan while the block scanned; back to GPIO with the "
-      f"pads restored")
+# The pads as the GPIO scan had them: at its last column drive before the block's start-up.
+last_scan = max(t for t, a, v in writes if a == 0xB020000C and t < enable)
+before, restored = pads(last_scan + 1), pads(again)
+if before != restored or gpio(enable, back) or not gpio(back, again):
+    sys.exit(f"kscan: way back to GPIO: pads restored {before == restored}, column drives while the block scanned "
+             f"{gpio(enable, back)}, after {gpio(back, again)}")
+if enable2 is None or pads(enable + 1) != pads(enable2 + 1) or gpio(enable2, 1 << 62):
+    sys.exit(f"kscan: block again: enabled {enable2 is not None}, pads as at start-up "
+             f"{enable2 is not None and pads(enable + 1) == pads(enable2 + 1)}, column drives after it "
+             f"{gpio(enable2 or 0, 1 << 62)}")
+print(f"kscan: the block at start-up; {len(keys)} key events as scripted (a bounce filtered); {m.group(1)} events "
+      f"delivered, {m.group(4)} idle sleeps ended by interrupt 45; no GPIO scan while the block scanned; back to GPIO "
+      f"with the pads restored; the block again with the same pads")
 PY
     if [[ -f "$root/work/emu-vendor/kbd-113-bankA.bin" ]]; then
       "$root/work/venv/bin/python" "$root/tools/compare-kscan.py" "$out/emu-$app-kscan.txt" \
@@ -273,7 +337,7 @@ PY
       --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
       --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
       --trace b0600080-b0600084,a1000008-a100000c,a1000014-a1000018,a10000f0-a10000f4 \
-      --log --max-insns 3000000 > "$out/emu-$app-clock.txt"
+      --kscan "" --log --max-insns 3000000 > "$out/emu-$app-clock.txt"
     python3 - "$out/emu-$app-clock.txt" <<'PY' || { echo "flash clock check FAILED (see $out/emu-$app-clock.txt)" >&2; exit 1; }
 import re
 import sys
@@ -291,6 +355,122 @@ if state != want or not log or "flash clock 160 MHz, rx delay 0x2" not in log.gr
     sys.exit(f"flash clock: end state { {hex(a): hex(v) for a, v in state.items()} }, expected "
              f"{ {hex(a): hex(v) for a, v in want.items()} }; {log.group(0) if log else 'no 160 MHz log line'}")
 print("flash clock: clock ID 6 on the PLL (0x90c0c001) with the controller disabled, RX_SAMPLE_DLY 2, BAUDR 2, as fw 1.13")
+PY
+    # The LED chain (src/led.rs, docs/hardware.md "LED chain and IODMA"): LED_SELFTEST = 1 sets LED 5 to 0x10 0x20
+    # 0x30 and LED 280 to 1 2 3 and sends the frame. The IODMA registers must end as fw 1.13's start (`0x13029A98`)
+    # leaves them, with our frame's SRAM offset and 1686 words, after the block reset (`0x13026B30`); pins 4 and 17
+    # driven high; and the frame must hold 24 bytes per LED, G R B, MSB first, 0x0F for 1 and 0x03 for 0.
+    sym=$(awk '$4 == "LED_SELFTEST" { print $1 }' "$out/$name.nm")
+    frame=$(awk '$4 == "LED_FRAME" { print $1 }' "$out/$name.nm")
+    "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
+      --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
+      --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
+      --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
+      --poke "0x$sym=1@2000000" --trace b0d00000-b0d02000,b0200018-b020001c \
+      --kscan "" --dump "$frame:$(printf '%x' $((281 * 24)))" --log --max-insns 4000000 > "$out/emu-$app-led.txt"
+    python3 - "$out/emu-$app-led.txt" "$frame" <<'PY' || { echo "LED check FAILED (see $out/emu-$app-led.txt)" >&2; exit 1; }
+import re
+import sys
+
+text = open(sys.argv[1]).read()
+frame_addr = int(sys.argv[2], 16)
+writes = [(int(a, 16), int(v, 16)) for a, v in re.findall(r"^\s*\d+  pc 0x[0-9a-f]+  W (0x[0-9a-f]+) = (0x[0-9a-f]+)", text, re.M)]
+iodma = {}
+for a, v in writes:
+    if 0xB0D00000 <= a < 0xB0D02000:
+        iodma[a - 0xB0D00000] = v
+want = {0x08: 8, 0x0C: 1, 0x10: 1, 0x14: 1686, 0x18: 3, 0x04: 1, 0x1004: 1, 0x1008: 0, 0x100C: 0x3F,
+        0x1018: frame_addr & 0x0FFFFFFF, 0x101C: 1686, 0x1038: 0, 0x103C: 0x7FFF}
+bad = {hex(k): (hex(iodma.get(k, -1)), hex(v)) for k, v in want.items() if iodma.get(k) != v}
+high = [v for a, v in writes if a == 0xB0200018]
+pins = all(any(v & 1 << p for v in high) for p in (4, 17))
+m = re.search(r"^dump 0x[0-9a-f]+: (.*)$", text, re.M)
+data = bytes.fromhex(m.group(1).replace(" ", "")) if m else b""
+
+def led(rgb):
+    r, g, b = rgb
+    return bytes(0x0F if c & 0x80 >> i else 0x03 for c in (g, r, b) for i in range(8))
+
+frames = {i: data[24 * i:24 * i + 24] for i in range(281)}
+want_frame = {i: led((0, 0, 0)) for i in range(281)} | {5: led((0x10, 0x20, 0x30)), 280: led((1, 2, 3))}
+wrong = [i for i in range(281) if frames.get(i) != want_frame[i]]
+if bad or not pins or len(data) != 281 * 24 or wrong:
+    sys.exit(f"LED: registers off from fw 1.13's start (got, want): {bad}; pins 4 and 17 high: {pins}; frame "
+             f"{len(data)} bytes, LEDs with wrong bytes: {wrong[:10]}")
+print("LED: IODMA start as fw 1.13 (1686 words from the frame; delay 3, as silicon needs), pins 4 and 17 high, frame G-R-B MSB first "
+      "with 0x0F/0x03 per bit (LEDs 5 and 280 set, the rest dark)")
+PY
+    # The display's pictures (src/display.rs): LED_SELFTEST = 3 draws the text `M3` / `0.20` in 0x10 0 0, 5 fw 1.13's
+    # image 17 in 0 0x10 0, read from bank B of the emulated flash (flash-1.bin's 1.13), 7 the battery gauge (M3's
+    # gauge.rs) for a cell of 3990 mV on battery with the radio as the key output: 83 % by the Li-ion curve stretched
+    # to 4115 mV = 100 %, 6 of 7 columns filled, green. Each frame must hold the picture on LEDs 89-280 (pixel (r, c)
+    # = 89 + 16 r + c, bit c of the row word) and nothing else lit.
+    for sel in 3 5 7; do
+      "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
+        --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
+        --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
+        --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
+        --poke "0x$sym=$sel@2000000" --kscan "" --dump "$frame:$(printf '%x' $((281 * 24)))" --log \
+        --max-insns 4000000 > "$out/emu-$app-display-$sel.txt"
+    done
+    python3 - "$out" "$app" "$root/work/fw/c87_keyboard_0113.bin" <<'PY' || { echo "display check FAILED (see $out/emu-$app-display-*.txt)" >&2; exit 1; }
+import re
+import sys
+
+out, app, vendor = sys.argv[1:4]
+
+def led(rgb):
+    r, g, b = rgb
+    return bytes(0x0F if c & 0x80 >> i else 0x03 for c in (g, r, b) for i in range(8))
+
+# The 3 x 5 font drawn by hand: `M3` centred on rows 0-4, `0.20` on rows 6-10.
+art = """
+....#.#.###.....
+....###...#.....
+....###.###.....
+....#.#...#.....
+....#.#.###.....
+................
+###.....###.###.
+#.#.......#.#.#.
+#.#.....###.#.#.
+#.#.....#...#.#.
+###..#..###.###.
+................
+""".split()
+text_rows = [sum(1 << c for c, ch in enumerate(row) if ch == "#") for row in art]
+# The gauge drawn by hand: the antenna in columns 0-4, the battery in 6-15 with 6 columns filled, `83%` on rows 7-11.
+art = """
+#.#.#.#########.
+.###..#######.##
+..#...#######.##
+..#...#######.##
+..#...#########.
+................
+................
+..###.###.#.#...
+..#.#...#...#...
+..###.###..#....
+..#.#...#.#.....
+..###.###.#.#...
+""".split()
+gauge_rows = [sum(1 << c for c, ch in enumerate(row) if ch == "#") for row in art]
+v = open(vendor, "rb").read()[0x4EBA8 + 17 * 24:0x4EBA8 + 18 * 24]
+image_rows = [v[2 * r] | v[2 * r + 1] << 8 for r in range(12)]
+for sel, rows, rgb, what in ((3, text_rows, (0x10, 0, 0), "text M3 / 0.20"), (5, image_rows, (0, 0x10, 0), "fw 1.13 image 17"),
+                             (7, gauge_rows, (0, 0x10, 0), "battery gauge 83 %")):
+    text = open(f"{out}/emu-{app}-display-{sel}.txt").read()
+    m = re.search(r"^dump 0x[0-9a-f]+: (.*)$", text, re.M)
+    data = bytes.fromhex(m.group(1).replace(" ", "")) if m else b""
+    want = {i: led((0, 0, 0)) for i in range(281)}
+    for r, bits in enumerate(rows):
+        for c in range(16):
+            if bits >> c & 1:
+                want[89 + 16 * r + c] = led(rgb)
+    wrong = [i for i in range(281) if data[24 * i:24 * i + 24] != want[i]]
+    if len(data) != 281 * 24 or wrong or not any(rows):
+        sys.exit(f"display: {what}: frame {len(data)} bytes, LEDs with wrong bytes: {wrong[:10]}")
+    print(f"display: {what} on LEDs 89-280 as drawn, the rest dark")
 PY
   fi
   if [[ "$app" == rmk ]]; then

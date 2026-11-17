@@ -80,10 +80,20 @@ SECTIONS
     __lowram_end = .;
   } :NONE
 
+  /* The crash record (src/crash.rs): the 256 bytes above the initial stack pointer, which neither the mask ROM nor the
+   * bootloader touches (they held random contents after a power-on, docs/hardware.md "Memory map"). Not loaded and
+   * not zeroed, so the record survives a reset that keeps SRAM powered. */
+  .noinit _stack_top (NOLOAD) :
+  {
+    *(.noinit .noinit.*)
+    __noinit_end = .;
+  } :NONE
+
   /DISCARD/ : { *(.eh_frame .eh_frame_hdr .riscv.attributes) }
 }
 
 ASSERT(__bss_end < _stack_top - 0x4000, "RAM full: less than 16 KiB left for the stack")
 ASSERT(__lowram_end <= 0x20002000, ".lowram is larger than the bootloader's 8 KiB")
+ASSERT(__noinit_end <= 0x20028000, ".noinit runs past the end of SRAM")
 ASSERT(_image_end_load <= 0x10002000 + XIP_IMAGE_OFFSET, "the SRAM part runs into the XIP part")
 ASSERT(__xip_end <= XIP_END_LIMIT, "the XIP part runs into the keymap partition")

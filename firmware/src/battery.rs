@@ -291,3 +291,49 @@ const BANDS: [(u32, u32, u32, u32); 29] = [
 pub fn percent(mv: u32) -> u32 {
     BANDS.iter().find(|b| mv >= b.0).map_or(0, |&(lo, base, num, den)| base + (mv - lo) * num / den)
 }
+
+/// A typical Li-ion open-circuit curve (mV, %), from 4.20 V = 100 % down to 3.30 V = 0 %, linear between the points.
+/// For the display: the vendor's table (`percent`) says 100 % for anything above 3934 mV, and every reading of the
+/// battery runs so far was above 4066 mV. `level` stretches it to `FULL_MV`.
+const CURVE: [(u32, u32); 21] = [
+    (4200, 100),
+    (4150, 95),
+    (4110, 90),
+    (4080, 85),
+    (4020, 80),
+    (3980, 75),
+    (3950, 70),
+    (3910, 65),
+    (3870, 60),
+    (3850, 55),
+    (3840, 50),
+    (3820, 45),
+    (3800, 40),
+    (3790, 35),
+    (3770, 30),
+    (3750, 25),
+    (3730, 20),
+    (3710, 15),
+    (3690, 10),
+    (3610, 5),
+    (3300, 0),
+];
+
+/// What this keyboard reads for a full cell (mV): 4118–4129 just off the charger after four full charges (2026-11-15
+/// to 2026-11-17), so 4115 reads 100 %. Whether the charger stops below 4.20 V or the ADC reads low is not known (the
+/// scale is not checked against a voltmeter); 0 % stays at 3.30 V, which no run has come near.
+const FULL_MV: u32 = 4115;
+
+/// The charge (%) for a cell voltage (mV): `CURVE`, stretched linearly so that `FULL_MV` is its 4.20 V (the user's
+/// choice, 2026-11-17: a cell just off the charger read 91 % on the plain curve).
+pub fn level(mv: u32) -> u32 {
+    let (empty, top) = (CURVE[CURVE.len() - 1].0, CURVE[0].0);
+    let mv = empty + mv.saturating_sub(empty) * (top - empty) / (FULL_MV - empty);
+    if mv >= top {
+        return 100;
+    }
+    CURVE.windows(2).find(|w| mv >= w[1].0).map_or(0, |w| {
+        let ((hi_mv, hi), (lo_mv, lo)) = (w[0], w[1]);
+        lo + (mv - lo_mv) * (hi - lo) / (hi_mv - lo_mv)
+    })
+}

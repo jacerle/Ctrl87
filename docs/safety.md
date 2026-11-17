@@ -61,15 +61,15 @@ The driver (`firmware/src/flash.rs`) limits the risk:
   parts of its old storage), so run `keymap reset` on 0.4 after such a round trip. Nothing outside the partition is
   affected either way.
 
-### The radio in our keyboard firmware (M3 0.7, offline so far)
+### The radio in our keyboard firmware (M3 0.7 on)
 
 M3 0.7's `radio on` ([firmware/README.md](../firmware/README.md#24-ghz-through-the-vendor-dongle-m3-08-09)) transmits with
 the vendor keyboard's own settings: +9 dBm per its table, with `0xB0700028` written as the vendor writes it (checked
 write for write in the emulator, `tools/compare-radio.py keyboard`). It sends only connect requests and data packets to
 the paired dongle. It only reads the vendor's KV store (the pairing record at `0xEE000`+); there is no flash write in
 the radio code. USB stays the way back: the console and `loader` keep working while the radio is on, and `radio off`
-stops the engine and the radio clock. It has not run on the keyboard yet; the first test needs the user's approval
-([handover.md](handover.md#next-session-plan)).
+stops the engine and the radio clock. It has run on the keyboard since 2026-11-14 15:29 (M3 0.7) and is in daily use
+since M3 0.8 (2026-11-15; [analysis-log.md](analysis-log.md), [handover.md](handover.md#where-things-are-now)).
 
 ### What we know
 

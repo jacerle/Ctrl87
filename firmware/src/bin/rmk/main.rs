@@ -21,7 +21,7 @@ use core::task::Poll;
 
 use ctrl87_fw::console::{self, App, Line, Request};
 use ctrl87_fw::keymap::{self as vendor, Action as VendorAction};
-use ctrl87_fw::{USB_ENDPOINTS, clock, matrix, rt, soc, usb, xip};
+use ctrl87_fw::{USB_ENDPOINTS, clock, crash, matrix, rt, soc, usb, xip};
 use embassy_futures::block_on;
 use embassy_futures::join::join3;
 use embassy_futures::select::{Either, select};
@@ -119,7 +119,7 @@ async fn keymap_reset() {
 
 /// The vendor's action as an RMK key action. Vendor functions (lighting, wireless and the like) do nothing, like in
 /// M3. RMK has no consumer usage 0x183 (AL Consumer Control Configuration, the vendor's Fn+F6), so that key does
-/// nothing either.
+/// nothing either. M3's battery gauge (Fn+B) needs the display, which RMK does not drive: layer 0's B shows through.
 fn key_action(a: VendorAction) -> KeyAction {
     match a {
         VendorAction::None | VendorAction::Vendor(..) => KeyAction::No,
@@ -129,6 +129,7 @@ fn key_action(a: VendorAction) -> KeyAction {
             key => KeyAction::Single(Action::Key(KeyCode::Consumer(key))),
         },
         VendorAction::Fn => KeyAction::Single(Action::LayerOn(1)),
+        VendorAction::Battery => KeyAction::Transparent,
     }
 }
 
@@ -268,6 +269,8 @@ async fn run(high_speed: bool) -> Request {
 
 #[unsafe(no_mangle)]
 extern "C" fn main() -> ! {
+    // As in M3: the crash record first (RMK has no watchdog yet; a trap or panic is recorded and resets).
+    crash::start();
     xip::early_start();
     main_xip()
 }
@@ -287,6 +290,7 @@ fn main_xip() -> ! {
     let _ = write!(l, "{VERSION}: ");
     matrix::describe(&mut l);
     console::log_line(&l);
+    crash::report(console::log_line);
 
     // As in M3: the vendor's early init clears the USB clock register before the switch to 160 MHz.
     soc::usb_clock_reset();

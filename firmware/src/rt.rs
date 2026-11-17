@@ -1,6 +1,6 @@
 //! Start-up code and the small runtime pieces that a bare-metal Rust program needs: entry, `.bss` zeroing, trap
-//! handler (with fault-tolerant probing for the console's memory reads), a stack watermark, critical sections, clock
-//! bookkeeping, an `embassy-time` driver and a panic handler.
+//! handler (with fault-tolerant probing for the console's memory reads; crashes go to `crash.rs`, which also has the
+//! panic handler), a stack watermark, critical sections, clock bookkeeping and an `embassy-time` driver.
 
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -10,8 +10,11 @@ use core::task::Waker;
 // cache like the vendor reset code does (`th.icache.iall`), then continue in the 0x3000 view the code is linked for.
 // `_start` uses PC-relative addressing, which is only right once we run at the linked address.
 //
-// The trap handler only recovers from synchronous exceptions raised while `PROBE_ARMED` is set (a load in
-// `probe_read`, always a 4-byte instruction): it records the fault and skips the load. Anything else halts.
+// The trap handler recovers from synchronous exceptions raised while `PROBE_ARMED` is set (a load in `probe_read`,
+// always a 4-byte instruction): it records the fault and skips the load. Anything else is a crash: it saves `ra`, `sp`,
+// `mcause`, `mepc` and `mtval` in `C87_TRAP_FRAME` and calls `crash::c87_crash_trap` on a fresh stack, which records
+// them and resets the chip. The handler touches no stack (`t0` waits in `mscratch`), so a bad `sp` cannot fault again;
+// a second trap on the crash path resets at once.
 global_asm!(
     r#"
     .section .text.entry, "ax"
@@ -64,26 +67,47 @@ _start:
     .balign 64
     .global _trap
 _trap:
-    addi sp, sp, -16
-    sw t0, 0(sp)
-    sw t1, 4(sp)
+    csrw mscratch, t0
     csrr t0, mcause
-    bltz t0, 9f
+    bltz t0, 8f
     la t0, PROBE_ARMED
-    lw t1, 0(t0)
-    beqz t1, 9f
+    lw t0, 0(t0)
+    beqz t0, 8f
+    la t0, PROBE_ARMED
     sw zero, 0(t0)
     la t0, PROBE_FAULTED
-    li t1, 1
-    sw t1, 0(t0)
+    sw t0, 0(t0)
     csrr t0, mepc
     addi t0, t0, 4
     csrw mepc, t0
-    lw t0, 0(sp)
-    lw t1, 4(sp)
-    addi sp, sp, 16
+    csrr t0, mscratch
     mret
-9:  j 9b
+8:  la t0, C87_TRAP_FRAME
+    sw ra, 0(t0)
+    sw sp, 4(t0)
+    csrr ra, mcause
+    sw ra, 8(t0)
+    csrr ra, mepc
+    sw ra, 12(t0)
+    csrr ra, mtval
+    sw ra, 16(t0)
+    lw ra, 20(t0)
+    addi ra, ra, 1
+    sw ra, 20(t0)
+    addi ra, ra, -1
+    bnez ra, 9f
+    la sp, _stack_top
+    call c87_crash_trap
+9:  fence
+    fence
+    .word 0x0010000b
+    fence
+    fence
+    csrr t0, 0x7e1
+    andi t0, t0, -4
+    ori t0, t0, 2
+    csrw 0x7e1, t0
+10: j 10b
 "#,
     stack_paint = const STACK_PAINT,
 );
@@ -309,10 +333,3 @@ impl embassy_time_driver::Driver for BusyTimeDriver {
 }
 
 embassy_time_driver::time_driver_impl!(static DRIVER: BusyTimeDriver = BusyTimeDriver);
-
-#[panic_handler]
-fn panic(_info: &core::panic::PanicInfo) -> ! {
-    loop {
-        unsafe { asm!("wfi") };
-    }
-}

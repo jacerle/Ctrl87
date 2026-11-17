@@ -84,17 +84,20 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
   switch and the radio, the firmware reboots into the ROM USB loader instead, like QMK's "bootmagic lite": a way to
   flash that does not need the console (tested with M4, 2026-11-14). A replug restarts the chip when it runs from USB
   power only (see Battery below).
-- **Scan:** every millisecond, each column in turn is driven low for 15 µs and the rows are read. Since 0.11 (and in
-  M4 builds from then on: `src/matrix.rs` is shared), while no key is down all 16 columns are first driven low together
-  for 15 µs and the rows read once; if no row follows, no key is closed and the per-column pass is skipped (see the
-  idle sleep below). A press counts at the first
-  scan that sees it; a release after 7 ms without contact (the vendor's `0x38` ticks, see
-  [docs/layout.md](../docs/layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)). Since 0.12 the console's
-  `scan hw` hands the scan to the vendor's `kscan` block instead (RAM only; [below](#hardware-key-scan-kscan-m3-012)).
+- **Scan:** (0.18) the vendor's `kscan` block scans the matrix by default: M3 asks for it at start-up, and the polling
+  loop's first scans switch to it once a GPIO scan finds no key closed ([below](#hardware-key-scan-kscan-m3-012)).
+  The console's `scan gpio` goes back to the GPIO scan until the next reset. The GPIO scan (before 0.18 the only one
+  after a reset): every millisecond, each column in turn is driven low for 15 µs and the rows are read. Since 0.11
+  (and in M4 builds from then on: `src/matrix.rs` is shared), while no key is down all 16 columns are first driven low
+  together for 15 µs and the rows read once; if no row follows, no key is closed and the per-column pass is skipped
+  (see the idle sleep below). In both modes a press counts as soon as it is seen; a release after 7 ms without contact
+  (the vendor's `0x38` ticks, see
+  [docs/layout.md](../docs/layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)).
 - **Keymap:** the vendor's default layers 0 and 1. Holding Fn selects layer 1; each key keeps the action it got when pressed.
   Fn+F1–F12 send consumer usages (brightness, home, mail, calculator, media player, previous/play/next, mute, volume);
-  Fn+`, . /` send PrtSc, ScrLk and Pause. Fn+4 and Fn+5 switch the key output to the radio or USB (0.9). The other
-  vendor functions (lighting, BLE and the like) do nothing.
+  Fn+`, . /` send PrtSc, ScrLk and Pause. Fn+4 and Fn+5 switch the key output to the radio or USB (0.9). Fn+B shows
+  the battery gauge (0.21, [below](#the-display-by-itself-m3-021-023); ours: the vendor's Fn+B is a plain B, and
+  RMK keeps that). The other vendor functions (lighting, BLE and the like) do nothing.
 - **USB (`1209:0001`, "CTRL87 M3 (test)"):**
 
   | Interface | Endpoint | Contents |
@@ -105,7 +108,7 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 
   Keys go to exactly one of the two keyboard reports; the other stays empty. A bus reset returns interface 0 to the report
   protocol. The interrupt endpoints have bInterval 1: the host polls every 125 µs at high speed and every 1 ms at full speed
-  (the matrix is scanned every 1 ms either way). Since 0.13 the report tasks rebuild a report only when the key state,
+  (the matrix is scanned every 1 ms in GPIO mode). Since 0.13 the report tasks rebuild a report only when the key state,
   the key output, `hid`, `nkro` or the protocol changed; before, they walked every key on every pass of the polling
   loop, which with USB as the key output cost about 2500 cycles per pass (19 450 instead of 28 100 passes/s, measured
   2026-11-15 on 0.10).
@@ -315,17 +318,21 @@ itself (no console without the cable). `src/battery.rs` (library) and `src/bin/m
 
 ### Hardware key scan, `kscan` (M3 0.12)
 
-Offline only so far: built and checked in the emulator, **not yet run on the keyboard**. The goal is the idle sleep
-without the millisecond scan: the vendor's key-scan block scans by itself and wakes the CPU with interrupt 45 when a key
-changes ([docs/hardware.md](../docs/hardware.md#the-kscan-controller-fw-113-static-2026-11-15)). `src/kscan.rs` (the
-block), `src/matrix.rs` (the modes and the shared debounce), `src/rt.rs` (`sleep_until` with a second interrupt).
+Built in 0.12, on silicon since 2026-11-16 06:06 (M3 0.14, `scan hw`: every key right, 98.6–99.0 % in `wfi` on
+battery while typing; [docs/analysis-log.md](../docs/analysis-log.md)); **M3's scan mode after every reset since
+0.18**. The goal is the idle sleep without the millisecond scan: the vendor's key-scan block scans by itself and wakes
+the CPU with interrupt 45 when a key changes
+([docs/hardware.md](../docs/hardware.md#the-kscan-controller-fw-113-static-2026-11-15)). `src/kscan.rs` (the block),
+`src/matrix.rs` (the modes and the shared debounce), `src/rt.rs` (`sleep_until` with a second interrupt).
 
-- **Modes:** `scan` (GPIO, as before) after every reset; `scan hw [vendor|up|none] [S]` switches to the block, with
+- **Modes:** M3 asks for `scan hw` (the vendor's pad pulls) at start-up, after the Esc check, which always scans by
+  GPIO; RMK scans by GPIO after a reset. `scan hw [vendor|up|none] [S]` switches to the block, with
   `S` (1–3600) only for S seconds, then back to GPIO by itself (the way back for a test if the block's keys do not
   work and no other keyboard is at hand); `scan gpio` goes back at once. RAM only. The switch to the block waits until
-  no key is down (its events are toggles from all keys open; and the Enter of the command is still held when it runs);
-  the way back releases every key down first (a key stuck under the block cannot hold it up; GPIO presses what is
-  really held again). Both are logged (`scan: hw, …`, `scan: gpio`). Esc at start-up is always checked by GPIO. The
+  no key is down (its events are toggles from all keys open; and the Enter of the command is still held when it runs),
+  and from GPIO mode until a quick scan finds no key closed (at start-up nothing is debounced yet, so a key held then
+  delays the switch until it is let go); the way back releases every key down first (a key stuck under the block
+  cannot hold it up; GPIO presses what is really held again). Both are logged (`scan: hw, …`, `scan: gpio`). The
   same commands work under M4 (RMK), which polls the block every millisecond.
 - **Set-up** as fw 1.13 (`0x13032176`): the 23 pad registers are saved; pull bits as fw 1.13 leaves them (`vendor`:
   none, pad 16 pull mode 4; or all `up`/`none` for experiments); pad bit 15 cleared and the block's pin functions;
@@ -343,17 +350,123 @@ block), `src/matrix.rs` (the modes and the shared debounce), `src/rt.rs` (`sleep
   cleared and the block's status checked before each `wfi`). `power` counts the sleeps that interrupt 45 ended.
 - **`scan`** shows the mode, the GPIO counters, and for the block: events, bad bytes, DMA reports (full, partial),
   row-word reports, keys the row words corrected, other status bits, the last row words.
+- **`+0x38` measured (M3 0.18's `scan latency`, a test removed again in 0.19;
+  [docs/analysis-log.md](../docs/analysis-log.md)):** fw 1.13 calls it its "filter time" (10 ms; the same 10 ms is its
+  software lock-out per key). On silicon it is the period of the row-word report while `+0x18` bit 16 is on (1, 2, 5,
+  10 and 100 ms measured at 8 000 … 800 000 ticks); event bytes were reported within one pass of the polling loop of
+  landing in their buffer at every value. So it does not delay key events.
 - **Emulator check** (`tools/build-firmware.sh m3`): `tools/emu-vendor.py --kscan` models the block (DMA buffers, status,
   row words, interrupt 45, a partial buffer reported 100 µs after its last event; validated against fw 1.13's own driver,
-  which gets its key states from it). M3 with `SCAN_SELFTEST` = 1 switches to the block; three scripted keys (kscan
-  columns 2, 11 and 8, one with a 1 ms bounce) must come out as three presses and three releases at key-index columns
-  2, 12 and 15, and interrupt 45 must end idle sleeps. `tools/compare-kscan.py` then checks the set-up against fw
-  1.13's in the same emulator: the block's register writes and clock ID `0x17`'s in order and value (buffer addresses
-  and the bus clock aside), the pads and pin functions equal at the enable.
-- **Open on silicon** (the test plan is in [docs/handover.md](../docs/handover.md)): whether events arrive at all and are
-  toggles; whether the block raises `+0x1C` bit 16 with the row words; how long a partly filled buffer waits (the
-  filter time `+0x38` may be that: 10 ms would delay every key by 10 ms); whether interrupt 45 ends `wfi` without a
-  handler; the pulls the block needs; the block's current at a 20 µs scan.
+  which gets its key states from it). Since 0.18 M3 must switch to the block at start-up by itself (`SCAN_SELFTEST` = 1
+  only turns the key log on); three scripted keys (kscan columns 2, 11 and 8, one with a 1 ms bounce) must come out as
+  three presses and three releases at key-index columns 2, 12 and 15, and interrupt 45 must end idle sleeps; then
+  `scan gpio` (3: pads restored, GPIO scan running) and `scan hw` again (5: the same pads as at start-up, a fourth key
+  down and up). `tools/compare-kscan.py` then checks the set-up against fw 1.13's in the same emulator: the block's
+  register writes and clock ID `0x17`'s in order and value (buffer addresses and the bus clock aside), the pads and pin
+  functions equal at the enable. The other emulated M3 runs model the block without key changes (`--kscan ""`;
+  `tools/emu-firmware.py` reads its status registers as 0).
+- **On silicon (2026-11-16 06:06–06:15, M3 0.14 with `scan hw`):** events arrive and toggle as fw 1.13's driver reads
+  them, the row words come (1297 reports, 0 keys corrected), interrupt 45 ends `wfi` without a handler (1797 sleeps).
+  Since 17:58 the default (M3 0.18): 521 presses in a 3-minute key test, all right. `+0x38` is the row-word report
+  period (above). Still open: whether the block holds an event back after the contact closes (no reference yet), the
+  timing fields `+0x08`–`+0x14` and `+0x18`, the pulls the block needs, and the block's current at a 20 µs scan.
+
+### Crash record, watchdog and alert (M3 0.17)
+
+Before 0.17 a trap or panic halted the firmware for good: no keys over the radio or USB, until the SoC lost power
+(cable out *and* power switch off). That is how the keyboard was found after the PC's power-on on 2026-11-16
+([docs/analysis-log.md](../docs/analysis-log.md)). `src/crash.rs`, `src/wdt.rs`, `src/bin/m3/alert.rs`:
+
+- **Crash record** (all applications): 104 bytes in `.noinit`, the 256 bytes of SRAM above the initial stack pointer
+  (`0x20027F00`; nothing clears them: link.x), with a magic and a checksum. `crash::start`, the first call in `main`,
+  reads how the previous run ended: a reset it asked for (`reboot`, `loader`, the Esc check), a **trap** (`mcause`,
+  `mepc`, `mtval`, `ra`, `sp`), a **panic** (`sp`), or **no recorded end** (the watchdog, or a power loss that SRAM
+  survived: the record still said "running"; its last heartbeat says when the firmware was last alive). Traps and
+  panics also keep the first 8 code addresses found on the stack above `sp`: `work/fwbuild/*.nm` names them. The
+  first ones are the call chain; later ones may be stale words from dead frames, and a call to a function that never
+  returns leaves the address just past the caller's end (the next symbol). In the emulated panic test: the panicking
+  function, then the polling loop's poll, then stale words. No record means a power-on. The panic's source location and
+  message are not kept: they would cost about 11 KB of SRAM, more than the RMK build has. The first console lines say
+  what the record found.
+- **Trap and panic:** recorded, then `soc::system_reset`. `_trap` uses no stack (`t0` in `mscratch`) and calls the
+  crash path on a fresh stack; a trap on the crash path resets without recording. All of it stays in SRAM
+  (`tools/check-xip.py`).
+- **Watchdog** (M3): the DW_apb_wdt at `0xB0000000` ([docs/hardware.md](../docs/hardware.md#watchdog-stage-2-static-2026-11-16)),
+  a system reset at the first timeout. At start-up its clock rate is measured against `mtime` (once the counter reads
+  a loaded value: right after the enable it may not) and the shortest timeout of at least 4 s is chosen (`2^(16 +
+  TOP)` cycles; on the keyboard 24.0 MHz, top 11, 5592 ms). The polling loop feeds it every 250 ms, with the record's
+  heartbeat. Its enable does not clear on the keyboard, so a reset into the ROM loader can only set the longest
+  timeout (89 s) and restart it; the start-up does the same for one a reset left running (none so far). The reset
+  itself stops it, and nothing in the ROM loader or NationalChip's stages restarts it, so a loader session has no
+  time limit ([docs/hardware.md](../docs/hardware.md#watchdog-stage-2-static-2026-11-16), static).
+- **Alert** (M3): each automatic restart (trap, panic, no recorded end) counts up the record's alert. While it is not
+  zero, the display shows **`RST` over the cause** (`TRAP`, `PANC` = panic, `WDT` = no recorded end) in red for 5 s
+  at start-up (0.23, [below](#the-display-by-itself-m3-021-023)), and afterwards, with USB power (charger pin 2), its
+  **top-left pixel** lights red (`0x20 0 0`) until dismissed. Lighting it powers the whole LED chain, so on battery
+  it stays dark after the text (0.17–0.22: the pixel for the first 5 s). **Dismiss** with **Fn+Backspace held 2 s**
+  (the vendor's undecoded `v09`) or the console's `crash clear`. The alert lives in SRAM: a power-off clears it too.
+  The first frame after the LED chain is powered is misread (the red pixel showed green), so `led::show` waits 10 ms
+  after the enables and sends the first frame twice, 1 ms apart.
+- **Emulator check** (`tools/build-firmware.sh m3`): three runs of `tools/emu-firmware.py` with `.noinit` carried
+  over: a trap on purpose (its `mepc` must lie in `crash::test_trap`), a panic on purpose, each ending in a reset
+  request; the third run must report the panic and an alert of 2, start the watchdog against the model's counter and
+  start an LED frame (the restart picture).
+- **On silicon (2026-11-16, [docs/analysis-log.md](../docs/analysis-log.md)):** `crash test trap` (mepc in
+  `crash::test_trap`, `mtval` `0xC0001073`), `crash test panic` and `crash test hang` (reset 5.6 s later) all restart
+  the keyboard and are recorded; the record survives soft resets, watchdog resets and a ROM-loader session; the pixel
+  shows red and Fn+Backspace dismisses it. AON `+04`/`+78`/`+88` after a watchdog reset: `0x0`/`0x2`/`0x41`. The
+  T-Head core's `mcause` carries CLIC state in bits 27–29 (`0x30000002`), so the cause is bits 11:0.
+
+### The display by itself (M3 0.21, 0.23)
+
+`src/bin/m3/screen.rs`. One picture at a time, most for a few seconds, then the LED chain goes off again
+(`led::off`). A request waits while a picture of a higher rank shows (restart, then key output, then gauge) and
+replaces one of the same or a lower rank. The crash alert's pixel waits meanwhile and is drawn again after.
+
+- **Restart** (0.23): `RST` over the cause in red for 5 s at start-up while the crash alert is set (above).
+- **Key output** (0.23): `2.4G` or `USB` in blue for 2 s after Fn+4 or Fn+5: the output in effect afterwards, also
+  when it did not change or the radio could not start (no pairing record).
+- **Battery gauge** (0.21), drawn by `display::gauge`, for 3 s:
+
+```
+#.#.#.#########.    rows 0-4: the antenna (key output = the 2.4 GHz radio) or a lightning bolt (USB power),
+.###..#######.##              and a battery whose 7 inner columns fill with the charge
+..#...#######.##
+..#...#######.##
+..#...#########.
+................
+................
+..###.###.#.#...    rows 7-11: the charge in %, or FULL, CHG, ERR
+..#.#...#...#...
+..###.###..#....
+..#.#...#.#.....
+..###.###.#.#...
+```
+
+- **When:** Fn+B; at start-up on battery; when USB power comes or goes (charger pin 2: the cable in or out); on
+  battery once when the charge falls below 20 % (0.23; again after USB power). The gauge waits for a pass on which
+  the radio is clear (a reading of 4 × 3 conversions, as the history's).
+- **Low battery** (0.23, the user's wish): at **10 % or less** the gauge **stays on**, red, with the bolt while
+  charging, until a charge takes the estimate above 10 % or the charger reports full. On battery it does not go off
+  by itself (a cell that recovers a little at rest would make it blink). It is redrawn when the cell's reading changes
+  (the history's, once a minute); other pictures show over it and it comes back after them. The console logs when it
+  goes on and off. It costs the LED chain's power for as long as it shows (not measured). With USB power since
+  start-up there is no estimate, so a keyboard started from an empty cell on the cable shows nothing of it.
+- **The charge:** `battery::level`, a typical Li-ion curve from 4.20 V = 100 % to 3.30 V = 0 %, stretched (0.22) so
+  that 4115 mV reads 100 %: this keyboard reads 4118–4129 mV just off the charger (on the plain curve 91 %, in 0.21).
+  Not the vendor's table (100 % above 3934 mV, so it would read 100 % for days). Neither the curve nor the ADC's
+  scale is calibrated; 0 % at 3.30 V is untested. Examples: 4068 mV 94 %, 3990 mV 83 %, 3900 mV 72 %.
+- **With USB power** the ADC reads the charger's power-path node, not the cell. Since 0.22 the firmware takes the
+  node's lead over the cell's last reading without USB power at the first reading 60 s after USB power came (in 0.21
+  at once, which read about 90 mV high), shows the cell's last reading until then, and afterwards the node minus the
+  lead as an estimate, at most 99 %, until the charger's pin 25 says full (`FULL`); with USB power since start-up
+  there is no estimate (`CHG`). The lead was 174–344 mV at four replugs (2026-11-15 to 2026-11-17); it probably falls
+  with the charge current near the end, so the estimate runs low there (inference).
+- **Colour:** green above 50 %, yellow 20–50 %, red below 20 %, each channel `0x10`.
+- **Emulator check** (`tools/build-firmware.sh m3`): `LED_SELFTEST` = 7 draws the gauge for 3990 mV on battery with
+  the radio: the frame must equal the picture above (83 %, 6 columns) in green, the rest of the chain dark. A run on
+  battery (`emu-firmware.py --gpio-low 2`) with a cell code of 2050 (about 3600 mV) must switch the low gauge on and
+  start a frame; the default run (USB power, about 3920 mV) must not.
 
 ### Console commands
 
@@ -368,12 +481,17 @@ block), `src/matrix.rs` (the modes and the shared debounce), `src/rt.rs` (`sleep
 | `peek ADDR [LEN]`, `rom` | hex dump below `0x40000000`, faults shown as `--------`; `rom` = `peek 0 10000` | no |
 | `reg ADDR` | one 32-bit read at any address (may have side effects on FIFO registers) | maybe |
 | `scan` | idle row levels, scan and press counts, keys down; since M3 0.11 also the quick scans (no key closed with all columns driven, so the per-column pass was skipped); since 0.12 the mode and the `kscan` counters | no |
-| `scan hw [vendor\|up\|none] [S]`, `scan gpio` | (0.12) the scan by the `kscan` block (for S seconds, or until `scan gpio`) or by GPIO ([above](#hardware-key-scan-kscan-m3-012)) | the scan mode, the 23 matrix pads and pin functions, the `kscan` block and its clock (RAM only) |
+| `scan hw [vendor\|up\|none] [S]`, `scan gpio` | (0.12) the scan by the `kscan` block (for S seconds, or until `scan gpio`) or by GPIO ([above](#hardware-key-scan-kscan-m3-012)); after a reset M3 (0.18 on) scans by the block, RMK by GPIO | the scan mode, the 23 matrix pads and pin functions, the `kscan` block and its clock (RAM only) |
 | `log on/off` | key event log (default off) | no |
+| `crash` | the crash record: this start's number, the automatic restarts since the record began, the alert, the latest restart (trap registers, code addresses on the stack, or no recorded end), the AON registers at this start, the watchdog's state and registers ([above](#crash-record-watchdog-and-alert-m3-017)) | no |
+| `crash clear` | dismiss the alert (as Fn+Backspace held 2 s) | the record's alert (SRAM) |
+| `crash test trap\|panic\|hang` | crash on purpose: an illegal instruction, a panic, or interrupts off for ever (`hang` only while the watchdog runs); recorded, then the chip restarts | **yes** (restart) |
 | `hid on/off`, `nkro on/off` | M3 only: HID reports, NKRO bitmap vs. the 6-key boot report | no |
 | `power [auto\|off]`, `power test N`, `power cost` | M3 only (0.9, 2026-11-15): the idle sleep in `wfi` ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); `off` busy-polls as before, `test N` sleeps for N s even with USB active; without an argument the mode and counters. `cost` (0.13): cycles per call (mean of 1000, from the console task, so the loop stands still for a few ms) of an `mtime` read, a critical section, an atomic load, a 32-bit division, `battery::poll` and the idle sleep's decision without the sleep | the sleep mode (RAM only) |
 | `battery` | M3 only (0.10): one battery reading through the SAR ADC with the vendor's percentage, the ADC's reference, trim and calibration, charger pins 2/25, the history's state ([above](#battery-voltage-and-its-history-m3-010)) | no (the ADC and pins 2/25 are set up at start-up by the history's first entry, as fw 1.13 does: clock ID `0x19`, `0xB5000038`–`0x44`, calibration in `0xB030000C`, pins 2/25 GPIO inputs) |
 | `battery history [clear]` | M3 only (0.10): the history, one entry a minute since start-up, oldest first; `clear` empties it | `clear`: the history (RAM) |
+| `led I[-J]\|all\|group\|keys\|display R G B`, `led pixel ROW COL R G B`, `led off`, `led delay N`, `led` | M3 only (since 0.15; on silicon 2026-11-16, default delay 3 since 0.16): the LED chain through IODMA (`src/led.rs`; [docs/hardware.md](../docs/hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15)): LEDs 0–4 five lights under one diffuser next to Esc, 5–88 the keys, 89–280 the display (`pixel`: row 0–11 from the top, column 0–15); each channel 0 to `0x50`; the first `led` sets the block up and drives pins 4 and 17 high; `off` sends a dark frame and drives them low again; `delay` = IODMA clocks per sample − 1 (24 MHz, default 3 = 167 ns; 2 lit only some LEDs on silicon); without an argument the state, frames sent and frames whose done bit (`+0x1010` bit 0) was not seen | pins 3, 4, 17, clock ID `0x16`, the IODMA block (RAM only; off after a reset) |
+| `led text R G B LINE [LINE]`, `led image N R G B` | M3 only (0.20; on silicon 2026-11-17): pictures on the display (`src/display.rs`), drawn in one colour (each channel 0 to `0x50`), the rest of the display dark, the keys unchanged. `text`: up to 2 lines of up to 4 characters in a 3 × 5 font of our own (A–Z, lower case drawn as upper case, 0–9, space and `. - : % / + ! ? = _ < >`), each line centred; a line is one console word. `image`: fw 1.13's display image N (0–95: key labels, large digits 1–0 as images 17–26, arrows and symbols), read from fw 1.13 in bank B at `0xC6BA8` (`0x13050BA8` in its own image) after checking bank B's `ABIN` header, so nothing of the vendor's is in our image | as `led` |
 | `radio [on\|off]`, `radio log`, `radio timer`, `radio delay [US]` | M3 only (0.7; `delay` 0.9; since 0.9 `on`/`off` switch the key output like Fn+4/Fn+5): the 2.4 GHz link through the vendor dongle ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); without an argument the output, the radio's state and counters | radio registers, radio clock, `0xB0700028`; reads the vendor's KV store; `delay` changes the event timing |
 | `keymap` | M4 only: the storage partition, a migration, flash operations at start-up and since, errors, the keymap's CRC | no |
 | `keymap reset` | M4 only: erase the storage partition (keymap and all Vial settings), then soft reset: the defaults | **yes** (flash) |

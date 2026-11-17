@@ -33,6 +33,9 @@ const ENTRIES: usize = 1024;
 const RADIO_GUARD_US: i32 = 5000;
 /// `battery` waits at most this long for the radio to be clear (ms), then reads anyway.
 const WAIT_MS: u64 = 1000;
+/// With USB power, the charger's power-path node is read this long after it came before its lead over the cell is
+/// taken (s): a reading at the replug itself can come before the charger starts (`State::note`).
+const LEAD_SETTLE_S: u64 = 60;
 
 const MODES: [&str; 3] = ["off", "auto", "test"];
 const USB_STATES: [&str; 3] = ["none", "active", "suspended"];
@@ -78,6 +81,14 @@ struct State {
     last_error: Option<Error>,
     /// The last entry had no successful reading (failures are logged once per change).
     failing: bool,
+    /// The last mean reading without USB power: the cell.
+    cell_mv: Option<u32>,
+    /// `mtime` of the first reading with USB power since the last one without.
+    powered_since: Option<u64>,
+    /// With USB power: how far the charger's power-path node read above `cell_mv` once settled (`note`).
+    charge_lead: Option<u32>,
+    /// What the last `note` returned: the cell voltage, measured or estimated.
+    cell_now: Option<u32>,
 }
 
 static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
@@ -92,6 +103,10 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     failed: 0,
     last_error: None,
     failing: false,
+    cell_mv: None,
+    powered_since: None,
+    charge_lead: None,
+    cell_now: None,
 }));
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -139,6 +154,82 @@ impl State {
         }
         r
     }
+
+    /// The mean of `READINGS` readings and how many succeeded.
+    fn mean(&mut self, adc: &Adc) -> (u32, u32) {
+        let (mut sum, mut ok) = (0, 0);
+        for _ in 0..READINGS {
+            if let Ok(r) = self.read(adc) {
+                sum += r.mv;
+                ok += 1;
+            }
+        }
+        (if ok > 0 { sum / ok } else { 0 }, ok)
+    }
+
+    /// Follow the cell through a charge; returns the cell voltage, measured or estimated. With USB power the ADC reads
+    /// the charger's power-path node, not the cell, but while the charger works the node runs 170–350 mV above the
+    /// cell's last reading without USB power and rises with the charge (analysis-log, 2026-11-17). So the first
+    /// reading `LEAD_SETTLE_S` after USB power came fixes that lead, and later readings minus the lead estimate the
+    /// cell; until then the estimate is the cell's last reading. A lead taken at the replug itself (0.21) read about
+    /// 90 mV high, near the node's level without charging (2026-11-17 06:5x: 91 % at the replug, 80 % 30 s later).
+    /// Inference: the lead falls with the charge current near the end, so the estimate runs low there, where the
+    /// charger's "full" pin takes over. No estimate with USB power since start-up.
+    fn note(&mut self, mv: u32, power: bool, now: u64) -> Option<u32> {
+        self.cell_now = if !power {
+            self.cell_mv = Some(mv);
+            self.powered_since = None;
+            self.charge_lead = None;
+            Some(mv)
+        } else {
+            let since = *self.powered_since.get_or_insert(now);
+            if self.charge_lead.is_none() && now - since >= LEAD_SETTLE_S * rt::mtime_hz() as u64 {
+                self.charge_lead = self.cell_mv.map(|cell| mv.saturating_sub(cell));
+            }
+            match self.charge_lead {
+                Some(lead) => Some(mv.saturating_sub(lead)),
+                None => self.cell_mv,
+            }
+        };
+        self.cell_now
+    }
+}
+
+/// One look at the battery for the display (`screen.rs`).
+#[derive(Clone, Copy)]
+pub struct Sample {
+    /// USB power (pin 2 high).
+    pub power: bool,
+    /// USB power and the charger reports the cell full (pin 25 low).
+    pub full: bool,
+    /// The cell voltage (mV): measured without USB power, estimated with it (`State::note`); `None` without an
+    /// estimate or if every reading failed.
+    pub cell_mv: Option<u32>,
+}
+
+/// The charger pins (pin 2 high = USB power, pin 25 low = full), once the first history entry has set them up.
+pub fn pins() -> Option<(bool, bool)> {
+    with_state(|s| s.adc.is_some()).then(battery::charge_pins)
+}
+
+/// The cell voltage (mV) at the last reading (the history's, once a minute, or the gauge's): measured without USB
+/// power, estimated with it (`State::note`); `None` before the first, or with USB power since start-up.
+pub fn cell_now() -> Option<u32> {
+    with_state(|s| s.cell_now)
+}
+
+/// One mean reading now, if the radio is clear (`None`: try again on a later pass).
+pub fn sample() -> Option<Sample> {
+    if !radio_clear() {
+        return None;
+    }
+    Some(with_state(|s| {
+        let adc = s.adc();
+        let (mv, ok) = s.mean(&adc);
+        let (power, full_pin) = battery::charge_pins();
+        let cell_mv = if ok > 0 { s.note(mv, power, rt::mtime()) } else { None };
+        Sample { power, full: power && !full_pin, cell_mv }
+    }))
 }
 
 /// Called on every pass of the polling loop, after the other tasks: record a history entry when one is due and the
@@ -165,19 +256,15 @@ pub fn poll() {
     with_state(|s| {
         let first = s.count == 0;
         let adc = s.adc();
-        let (mut sum, mut ok) = (0, 0);
-        for _ in 0..READINGS {
-            if let Ok(r) = s.read(&adc) {
-                sum += r.mv;
-                ok += 1;
-            }
-        }
+        let (mv, ok) = s.mean(&adc);
         let (power_pin, full_pin) = battery::charge_pins();
         flags |= if power_pin { F_PIN_POWER } else { 0 } | if full_pin { F_PIN_FULL } else { 0 };
+        if ok > 0 {
+            s.note(mv, power_pin, now);
+        }
         let start = s.start.unwrap_or(now);
         let (t0, slept0) = s.prev.unwrap_or((start, slept));
         let wfi = ((slept - slept0) * 1000 / (now - t0).max(1)) as u16;
-        let mv = if ok > 0 { sum / ok } else { 0 };
         let entry = Entry { t: ((now - start) / rt::mtime_hz() as u64) as u32, mv: mv as u16, wfi, flags, ok: ok as u8 };
         critical_section::with(|cs| RING.borrow_ref_mut(cs)[s.count as usize % ENTRIES] = entry);
         s.count = s.count.wrapping_add(1);

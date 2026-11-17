@@ -11,8 +11,10 @@
 //! - Events: byte = row << 5 | kscan column; fw 1.13 toggles the key on each one (so do we, `Report::Toggle`) and maps
 //!   kscan columns 8–15 to key-index columns 15, 14, 13, 12, 8, 9, 10, 11 (docs/layout.md). After a batch of events it
 //!   enables `+0x18` bit 16; the block then raises `+0x1C` bit 16, and the row words `+0x3C` + 4 · row (bit = kscan
-//!   column) give every key's level (`Report::Rows`), which corrects a lost or filtered event. All of this is read from
-//!   fw 1.13's driver; none of it has run on silicon yet.
+//!   column) give every key's level (`Report::Rows`), which corrects a lost or filtered event. Read from fw 1.13's
+//!   driver and confirmed on the keyboard (2026-11-16): the events and row words come as described; an event byte is
+//!   reported within one pass of the polling loop of landing in its buffer, and while `+0x18` bit 16 is on the row
+//!   words come once per `+0x38` period (10 ms).
 
 use core::cell::{RefCell, UnsafeCell};
 
@@ -201,7 +203,7 @@ fn configure() {
     write(BASE + 0x0C, 0x0008_0008);
     write(BASE + 0x10, 0x0000_2808);
     write(BASE + 0x14, 0x14);
-    // The filter time, 10 ms in 8 MHz ticks.
+    // fw 1.13's "filter time", 10 ms in 8 MHz ticks: the period of the row-word report (measured 2026-11-16).
     write(BASE + 0x38, 80_000);
     // Interrupt enables of the DMA mode (bit 16 is cleared again by `start`), mode 0 (matrix) with DMA.
     write(BASE + 0x18, 0x0001_1000);

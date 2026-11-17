@@ -1,7 +1,9 @@
 //! Open firmware for the Focus Lab CTRL87 (docs/firmware-plan.md), milestone M3 on the NationalChip Sagitta: a wired
 //! USB keyboard for daily use.
 //! - At start-up: safe pin states, matrix set-up, then 160 MHz and USB high speed (full speed if the switch is refused).
-//! - The matrix is scanned every millisecond (columns drive); layers 0 and Fn come from the vendor's defaults.
+//! - Keys: the vendor's key-scan block `kscan` scans the matrix and wakes the CPU on a change (0.18; `scan gpio` on
+//!   the console goes back to the millisecond GPIO scan until the next reset); layers 0 and Fn come from the vendor's
+//!   defaults.
 //! - USB: a boot keyboard, an NKRO keyboard with consumer control (media keys), and a CDC-ACM console that keeps the
 //!   `loader` command, so the next image can be flashed without `JP1`.
 //! - 2.4 GHz (0.7–0.9): the SmartRF device role (src/srf.rs) towards the unmodified vendor dongle, with the pairing
@@ -13,13 +15,21 @@
 //! into the firmware or the ROM loader. With the radio as the key output and no active USB host (on battery), the loop
 //! sleeps in `wfi` between its passes until the next matrix scan or the radio's next deadline (`power.rs`). The
 //! battery voltage is recorded once a minute into a history in RAM (`battery.rs`).
+//! - Crashes (0.17): a trap or panic is recorded (`ctrl87_fw::crash`) and restarts the chip; the watchdog
+//!   (`ctrl87_fw::wdt`, fed by the polling loop) restarts it if the loop stops. After such a restart the display shows
+//!   `RST` and the cause, then, with USB power, its top-left pixel lights red until dismissed (`alert.rs`).
+//! - The display by itself (`screen.rs`): the battery gauge (0.21) for 3 s on Fn+B, at start-up on battery, when the
+//!   cable goes in or out, and when the charge falls below 20, 10 and 5 % (0.23); the key output for 2 s after
+//!   Fn+4/Fn+5 (0.23); `RST` and the cause for 5 s at start-up after an automatic restart (0.23).
 
 #![no_std]
 #![no_main]
 
+mod alert;
 mod battery;
 mod keyboard;
 mod power;
+mod screen;
 
 use core::cell::{Cell, RefCell};
 use core::fmt::Write;
@@ -30,7 +40,7 @@ use core::task::Poll;
 use critical_section::Mutex;
 use ctrl87_fw::console::{self, App, Line, Request};
 use ctrl87_fw::radio::{self, Board};
-use ctrl87_fw::{USB_ENDPOINTS, clock, kscan, matrix, outln, rt, soc, srf, usb, xip};
+use ctrl87_fw::{USB_ENDPOINTS, clock, crash, kscan, matrix, outln, rt, soc, srf, usb, wdt, xip};
 use embassy_futures::block_on;
 use embassy_futures::join::{join, join5};
 use embassy_futures::select::{Either, select};
@@ -45,7 +55,12 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.14";
+const VERSION: &str = "M3 0.23";
+
+/// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
+const WATCHDOG_MS: u32 = 4000;
+/// The heartbeat, the watchdog feed and the alert run this often from the polling loop.
+const BEAT_MS: u64 = 250;
 
 /// One driver state per USB session: the first one, and a full-speed one if the host turns out to be full speed only.
 static OTG_STATES: [StateStorage<USB_ENDPOINTS>; 2] = [StateStorage::new(), StateStorage::new()];
@@ -108,11 +123,25 @@ fn with_link<R>(f: impl FnOnce(&mut Link) -> R) -> R {
 #[unsafe(no_mangle)]
 static SRF_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
-/// For the emulator (`tools/emu-vendor.py --kscan`, tools/build-firmware.sh): writing 1 here asks for the `kscan` scan
-/// (`scan hw`, the vendor's pad pulls) and turns the key event log on; M3 sets 2. Writing 3 asks for the GPIO scan
-/// again (`scan gpio`); M3 sets 4. Like `SRF_SELFTEST`, it also lifts the idle sleep's start-up wait.
+/// For the emulator (`tools/emu-vendor.py --kscan`, tools/build-firmware.sh): writing 1 here turns the key event log on
+/// (the `kscan` scan is already asked for at start-up); M3 sets 2. Writing 3 asks for the GPIO scan (`scan gpio`); M3
+/// sets 4. Writing 5 asks for the `kscan` scan again (`scan hw`); M3 sets 6. Like `SRF_SELFTEST`, it also lifts the
+/// idle sleep's start-up wait.
 #[unsafe(no_mangle)]
 static SCAN_SELFTEST: AtomicU8 = AtomicU8::new(0);
+
+/// For the emulator (tools/build-firmware.sh): writing 1 here sets LED 5 (Esc) to `0x10 0x20 0x30` and LED 280 (the
+/// display's last pixel) to `1 2 3` and sends the frame, as `led 5 16 32 48` and `led 280 1 2 3` would; M3 sets 2.
+/// Writing 3 draws the text `M3` / `0.20` in `0x10 0 0` (`led text 0x10 0 0 M3 0.20`), writing 5 fw 1.13's image 17
+/// in `0 0x10 0` (`led image 17 0 0x10 0`), writing 7 the battery gauge for a cell of 3990 mV on battery with the radio
+/// as the key output (`screen::gauge_picture`); M3 sets 4, 6 and 8.
+#[unsafe(no_mangle)]
+static LED_SELFTEST: AtomicU8 = AtomicU8::new(0);
+
+/// For the emulator (tools/build-firmware.sh): writing 1 here makes the polling loop trap (`crash::test_trap`), 2
+/// panic (`crash::test_panic`); both are recorded and reset the chip.
+#[unsafe(no_mangle)]
+static CRASH_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
 /// `radio on`: the keyboard's radio start as the vendor runs it (fw 1.13: the early step once, then the PHY start at
 /// 2 Mbit/s and at 4 Mbit/s, both on channel 24 in the transmit direction), then connect requests with the pairing
@@ -433,6 +462,108 @@ async fn radio_command(args: &str) {
     xip::cold(radio_status()).await;
 }
 
+/// A number in decimal or with `0x` in hex.
+fn number(s: &str) -> Option<u32> {
+    match s.strip_prefix("0x") {
+        Some(h) => u32::from_str_radix(h, 16).ok(),
+        None => s.parse().ok(),
+    }
+}
+
+const LED_USAGE: &str = "usage: led [INDEX[-INDEX]|all|group|keys|display R G B | pixel ROW COL R G B | text R G B LINE \
+                         [LINE] | image N R G B | off | delay N]";
+
+/// What a `led` command draws: LEDs `first..=last` in one colour, or a picture on the display.
+enum Draw {
+    Range(usize, usize),
+    Picture(ctrl87_fw::display::Image),
+}
+
+/// `led`: the LED chain (`ctrl87_fw::led`) and the display's pictures (`ctrl87_fw::display`). Off until asked; `led
+/// off` darkens it and drops its enables again.
+async fn led_command(args: &str) {
+    use ctrl87_fw::{display, led};
+    let mut words = [""; 6];
+    let mut n = 0;
+    for word in args.split_ascii_whitespace() {
+        if n == words.len() {
+            return outln!("{LED_USAGE}");
+        }
+        words[n] = word;
+        n += 1;
+    }
+    let w = &words[..n];
+    // What to draw and where its colour (three words) starts in `w`.
+    let draw = match w {
+        [] => None,
+        ["off"] => {
+            led::off();
+            None
+        }
+        ["delay", d] => match number(d) {
+            Some(d) if d <= led::MAX_DELAY => {
+                led::set_delay(d);
+                None
+            }
+            _ => return outln!("led delay: 0 to {:#x} (IODMA clocks per sample minus 1)", led::MAX_DELAY),
+        },
+        ["all", ..] => Some((Draw::Range(0, led::LEDS - 1), 1)),
+        ["group", ..] => Some((Draw::Range(0, led::FIRST_KEY - 1), 1)),
+        ["keys", ..] => Some((Draw::Range(led::FIRST_KEY, led::FIRST_PIXEL - 1), 1)),
+        ["display", ..] => Some((Draw::Range(led::FIRST_PIXEL, led::LEDS - 1), 1)),
+        ["pixel", r, c, ..] => match (number(r), number(c)) {
+            (Some(r), Some(c)) if (r as usize) < led::DISPLAY_ROWS && (c as usize) < led::DISPLAY_COLS => {
+                let i = led::FIRST_PIXEL + r as usize * led::DISPLAY_COLS + c as usize;
+                Some((Draw::Range(i, i), 3))
+            }
+            _ => return outln!("led pixel: row 0-11, column 0-15"),
+        },
+        ["text", _, _, _, lines @ ..] if !lines.is_empty() => match display::text(lines) {
+            Ok(image) => Some((Draw::Picture(image), 1)),
+            Err(e) => return outln!("led text: {e}"),
+        },
+        ["image", i, _, _, _] => match number(i).map(|i| display::vendor_image(i as usize)) {
+            Some(Ok(image)) => Some((Draw::Picture(image), 2)),
+            Some(Err(e)) => return outln!("led image: {e}"),
+            None => return outln!("{LED_USAGE}"),
+        },
+        &[spec, ..] => {
+            let (a, b) = spec.split_once('-').unwrap_or((spec, spec));
+            match (number(a), number(b)) {
+                (Some(a), Some(b)) => Some((Draw::Range(a as usize, b as usize), 1)),
+                _ => return outln!("{LED_USAGE}"),
+            }
+        }
+    };
+    if let Some((draw, at)) = draw {
+        let rgb = match w.get(at..at + 3) {
+            Some(&[r, g, b]) => match (number(r), number(g), number(b)) {
+                (Some(r), Some(g), Some(b)) if r <= 255 && g <= 255 && b <= 255 => [r as u8, g as u8, b as u8],
+                _ => return outln!("{LED_USAGE}"),
+            },
+            _ => return outln!("{LED_USAGE}"),
+        };
+        let set = match draw {
+            // A range takes exactly its colour; text has its lines after the colour.
+            Draw::Range(_, _) if w.len() != at + 3 => return outln!("{LED_USAGE}"),
+            Draw::Range(first, last) => led::set(first, last, rgb),
+            Draw::Picture(image) => led::set_display(&image, rgb),
+        };
+        if let Err(e) = set {
+            return outln!("led: {e}");
+        }
+        led::show();
+    }
+    let s = led::status();
+    outln!(
+        "led: {}; delay {} (+1 clocks of 24 MHz per sample); frames {}, done bit not seen {}",
+        if s.on { "on (pins 4 and 17 high)" } else { "off" },
+        s.delay,
+        s.frames,
+        s.timeouts
+    );
+}
+
 /// The emulator's self-test (`SRF_SELFTEST`): test reports on a fixed schedule from each connection.
 struct SelfTest {
     active: bool,
@@ -558,6 +689,7 @@ impl App for M3 {
             "radio" => radio_command(args).await,
             "power" => xip::cold(power::command(args)).await,
             "battery" => xip::cold(battery::command(args)).await,
+            "led" => xip::cold(led_command(args)).await,
             _ => return self.command(cmd, args.split_ascii_whitespace().next()).await,
         }
         true
@@ -594,7 +726,13 @@ impl App for M3 {
   power cost       cycles of the loop's per-pass pieces (mtime read, critical section, battery poll, power decision)\r\n\
   battery          one battery reading now (mV, codes, vendor %), ADC calibration, charger pins 2/25, history state\r\n\
   battery history [clear] the battery history: one entry a minute since start-up (mean of 4 readings, power mode,\r\n\
-                   time in wfi, USB state, key output, pins), the last 1024 kept (17 h); clear empties it\r\n"
+                   time in wfi, USB state, key output, pins), the last 1024 kept (17 h); clear empties it\r\n\
+  led I[-J]|all|group|keys|display R G B   LEDs I..J (0-4 next to Esc, 5-88 keys, 89-280 display) to a colour\r\n\
+                   (each 0 to 0x50) and send the chain; led pixel ROW COL R G B (display 12 x 16); led off: dark,\r\n\
+                   enables low; led delay N: IODMA clocks per sample - 1 (default 3); led: state. Off until asked,\r\n\
+                   RAM only\r\n\
+  led text R G B LINE [LINE] up to 2 lines of 4 characters on the display (A-Z, 0-9, . - : % / + ! ? = _ < >)\r\n\
+  led image N R G B fw 1.13's display image N (0 to 95), read from bank B\r\n"
     }
 }
 
@@ -698,13 +836,47 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
             console::LOOPS.fetch_add(1, Ordering::Relaxed);
             match SCAN_SELFTEST.load(Ordering::Relaxed) {
                 1 => {
-                    matrix::request_mode(Some(kscan::Pads::Vendor), None);
                     console::LOG_KEYS.store(true, Ordering::Relaxed);
                     SCAN_SELFTEST.store(2, Ordering::Relaxed);
                 }
                 3 => {
                     matrix::request_mode(None, None);
                     SCAN_SELFTEST.store(4, Ordering::Relaxed);
+                }
+                5 => {
+                    matrix::request_mode(Some(kscan::Pads::Vendor), None);
+                    SCAN_SELFTEST.store(6, Ordering::Relaxed);
+                }
+                _ => {}
+            }
+            match LED_SELFTEST.load(Ordering::Relaxed) {
+                1 => {
+                    use ctrl87_fw::led;
+                    let _ = led::set(5, 5, [0x10, 0x20, 0x30]);
+                    let _ = led::set(280, 280, [1, 2, 3]);
+                    led::show();
+                    LED_SELFTEST.store(2, Ordering::Relaxed);
+                }
+                v @ (3 | 5) => {
+                    use ctrl87_fw::{display, led};
+                    let (image, rgb) = if v == 3 {
+                        (display::text(&["M3", "0.20"]), [0x10, 0, 0])
+                    } else {
+                        (display::vendor_image(17), [0, 0x10, 0])
+                    };
+                    if let Ok(image) = image {
+                        let _ = led::set_display(&image, rgb);
+                        led::show();
+                    }
+                    LED_SELFTEST.store(v + 1, Ordering::Relaxed);
+                }
+                7 => {
+                    use ctrl87_fw::led;
+                    let sample = battery::Sample { power: false, full: false, cell_mv: Some(3990) };
+                    let (image, rgb) = screen::gauge_picture(&sample, true);
+                    let _ = led::set_display(&image, rgb);
+                    led::show();
+                    LED_SELFTEST.store(8, Ordering::Relaxed);
                 }
                 _ => {}
             }
@@ -728,6 +900,8 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                 match a {
                     Action::Vendor(keymap::VENDOR_OUTPUT_RADIO, _) if e.down => request = Some(true),
                     Action::Vendor(keymap::VENDOR_OUTPUT_USB, _) if e.down => request = Some(false),
+                    Action::Vendor(keymap::VENDOR_ALERT_DISMISS, _) => alert::key(e.down),
+                    Action::Battery if e.down => screen::gauge(),
                     _ => {}
                 }
                 pressed |= e.down;
@@ -768,6 +942,7 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                 if let Some(l) = switch_output(radio, if radio { Why::Fn4 } else { Why::Fn5 }) {
                     console::log_line(&l);
                 }
+                screen::output();
             }
             yield_now().await;
         }
@@ -890,11 +1065,26 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
         }
     };
 
-    // Last in each pass, after every task has run: a battery history entry when one is due and the radio is clear,
-    // then the idle sleep, up to the next matrix scan at most.
+    // Last in each pass, after every task has run: a battery history entry when one is due and the radio is clear;
+    // every `BEAT_MS` the crash record's heartbeat, the watchdog and the alert; then the idle sleep, up to the next
+    // matrix scan at most.
     let idle = async {
+        let mut next_beat = 0u64;
         loop {
             battery::poll();
+            screen::poll();
+            let now = rt::mtime();
+            if now >= next_beat {
+                next_beat = now + BEAT_MS * rt::mtime_hz() as u64 / 1000;
+                crash::heartbeat();
+                wdt::feed();
+                alert::poll();
+                match CRASH_SELFTEST.load(Ordering::Relaxed) {
+                    1 => crash::test_trap(),
+                    2 => crash::test_panic(),
+                    _ => {}
+                }
+            }
             power::idle(next_scan.get());
             yield_now().await;
         }
@@ -910,11 +1100,14 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
 
 #[unsafe(no_mangle)]
 extern "C" fn main() -> ! {
+    // First: how the previous run ended (the crash record), and a watchdog that the reset left running stopped.
+    crash::start();
     xip::early_start();
     let mut l = Line::new();
     let _ = write!(l, "{VERSION}: ");
     matrix::describe(&mut l);
     console::log_line(&l);
+    crash::report(console::log_line);
 
     // The vendor's early init clears the USB clock register before anything else; the switch refuses to run while a
     // clock it does not handle runs from the PLL.
@@ -933,6 +1126,17 @@ extern "C" fn main() -> ! {
     if let Some(l) = switch_output(true, Why::Startup) {
         console::log_line(&l);
     }
+
+    let mut l = Line::new();
+    let _ = match wdt::start(WATCHDOG_MS) {
+        Ok(s) => write!(l, "watchdog: on, timeout {} ms (top {}, clock {} Hz as measured)", s.timeout_ms, s.top, s.rate_hz),
+        Err(e) => write!(l, "watchdog: off ({e:?})"),
+    };
+    console::log_line(&l);
+
+    // The key scan: the `kscan` block, which the polling loop's first scans switch to once no key is closed (the Esc
+    // check in `xip::early_start` scanned by GPIO). `scan gpio` on the console goes back until the next reset.
+    matrix::request_mode(Some(kscan::Pads::Vendor), None);
 
     let mut session = 0;
     loop {

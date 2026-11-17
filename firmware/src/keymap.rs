@@ -1,5 +1,6 @@
 //! The vendor's default keymap layers 0 and 1 (Fn), by key index (row × 16 + column), transcribed from fw 1.13
-//! (docs/layout.md). Layers 2 and 3 of the vendor equal layer 0 without the Fn key and are not used.
+//! (docs/layout.md), with one key of our own: Fn+B (`Action::Battery`). Layers 2 and 3 of the vendor equal layer 0
+//! without the Fn key and are not used.
 
 use crate::matrix::{COLS, ROWS};
 
@@ -15,15 +16,22 @@ pub enum Action {
     /// A vendor function (entry type `0x50`: function, argument). Lighting, wireless modes and the like. M3 implements
     /// only `VENDOR_OUTPUT_RADIO` and `VENDOR_OUTPUT_USB`; the others do nothing.
     Vendor(u8, u8),
+    /// Ours, not the vendor's: show the battery gauge on the display (M3). On Fn+B, where fw 1.13's layer 1 sends a
+    /// plain B; RMK, without the display, keeps that B (its layer 1 is transparent there).
+    Battery,
 }
 
 /// The vendor functions on Fn+4 and Fn+5: fw 1.13's dispatcher `0x13020B40` requests the work mode 2.4 GHz or USB
 /// (`0x13025484(0x10/0x11)` → `User_Switch_Mode_Change` `0x13029DFC`). M3 switches its key output with them.
 pub const VENDOR_OUTPUT_RADIO: u8 = 0x37;
 pub const VENDOR_OUTPUT_USB: u8 = 0x38;
+/// The vendor function on Fn+Backspace (`v09`, not decoded; lighting, by its neighbours). M3 dismisses the crash alert
+/// when it is held for 2 s.
+pub const VENDOR_ALERT_DISMISS: u8 = 0x09;
 
 const NO: Action = Action::None;
 const FN: Action = Action::Fn;
+const BAT: Action = Action::Battery;
 
 const fn k(usage: u8) -> Action {
     Action::Key(usage)
@@ -63,8 +71,8 @@ pub const LAYERS: [[[Action; COLS]; ROWS]; 2] = [
         [k(0x35), v(0x34, 0), v(0x35, 0), v(0x36, 0), v(0x37, 0), v(0x38, 0), k(0x23), k(0x24), k(0x25), k(0x26), k(0x27), v(0x1E, 0), v(0x1D, 0), v(0x09, 0), v(0x30, 0), v(0x32, 0)],
         [k(0x2B), k(0x14), k(0x1A), k(0x08), k(0x15), k(0x17), k(0x1C), k(0x18), k(0x0C), k(0x12), k(0x13), v(0x20, 0), v(0x1F, 0), v(0x0A, 0), NO, v(0x2A, 0)],
         [k(0x39), v(0x3B, 0), v(0x3B, 1), k(0x07), k(0x09), k(0x0A), k(0x0B), k(0x0D), k(0x0E), k(0x0F), v(0x19, 0), v(0x1B, 0), v(0x51, 0), v(0x0C, 0), v(0x50, 0), v(0x4F, 0)],
-        // ..., PrtSc ScrLk Pause on , . /
-        [v(0x52, 0), k(0x64), k(0x1D), k(0x1B), k(0x06), k(0x19), k(0x05), k(0x11), k(0x10), k(0x46), k(0x47), k(0x48), k(0x87), v(0x18, 0), v(0x0E, 0), NO],
+        // ..., PrtSc ScrLk Pause on , . /; B: our battery gauge (the vendor's is a plain B)
+        [v(0x52, 0), k(0x64), k(0x1D), k(0x1B), k(0x06), k(0x19), BAT, k(0x11), k(0x10), k(0x46), k(0x47), k(0x48), k(0x87), v(0x18, 0), v(0x0E, 0), NO],
         [k(0xE0), v(0x3C, 0), k(0xE2), NO, NO, v(0x39, 0), NO, NO, NO, k(0xE6), NO, k(0x65), k(0xE4), v(0x11, 0), v(0x0F, 0), v(0x10, 0)],
         [NO; COLS],
     ],

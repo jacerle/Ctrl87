@@ -34,6 +34,8 @@ const ID_SAR: Id = Id { id: 0x19, offset: 0xF4, flags: 0x3F };
 /// The key-scan block `kscan` (docs/hardware.md, "The kscan controller"). For this ID bit 0 = 1 is the 24 MHz crystal and
 /// bit 0 = 0 a low-power clock of about 65 kHz; the vendor's `0x30003842(0x17, 0)` sets bit 0.
 const ID_KSCAN: Id = Id { id: 0x17, offset: 0xE8, flags: 0x7F };
+/// The IODMA block of the LEDs (`led.rs`).
+const ID_IODMA: Id = Id { id: 0x16, offset: 0xE4, flags: 0x7F };
 
 const F_SOURCE: u32 = 0x01;
 const F_DIV8: u32 = 0x02;
@@ -160,6 +162,13 @@ pub fn kscan_clock_on() {
     select_source(ID_KSCAN, true);
     set_divider_bit0_set(ID_KSCAN, 3);
     soc::clock_on(soc::CLK_KSCAN);
+}
+
+/// The IODMA clock as the vendor's LED set-up does it (`0x13028C02`): `0x30003842(0x16, 0)` (the 24 MHz crystal) and
+/// `0x30003CCE(0x16, 1)`; no divider is set, so it runs at 24 MHz (the vendor reads the rate back for its delay).
+pub fn iodma_clock_on() {
+    select_source(ID_IODMA, false);
+    soc::clock_on(soc::CLK_IODMA);
 }
 
 /// The bus clock (clock IDs 0x28/0x29) in MHz, as `0x30003F54(0x29)` computes it: the CPU clock divided by the field in
