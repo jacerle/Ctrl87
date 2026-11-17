@@ -2875,6 +2875,16 @@ program on the host? Details in [hardware.md](hardware.md#battery-status-to-the-
 - To check on the devices (needs approval): `AA 10`, `AA 30`, `AA 11` through the dongle with vendor 1.13 in 2.4 GHz
   mode; whether a session has side effects (flags `+130`/`+139` of `0x2001B320`).
 
+## 2026-11-17 08:17 – the dongle passes a host request to the keyboard (on silicon, M3 0.23)
+
+Approved by the user (the battery test sequence). Keyboard on M3 0.23, radio as the key output, connected; dongle
+`0x0102`. `tools/vendor-battery.py` (through the new udev rule, no sudo) sent `AA 10 00 00 20` + zeros as a 32-byte
+output report on the dongle's interface 1 (`/dev/hidraw1`); M3 0.23 does not answer vendor requests, so the tool timed
+out after 1 s as expected. M3's `radio` then showed `host data 6; last host data: 02 aa 10 00 00 20 00 00 00 00 00 00
+00 00 00 00` (before: `host data 5; last host data: 00 01`, the LED state). So **the dongle carries a host output report
+on interface 1 in its answer as type `02` followed by the report** (confirmed; the 16 bytes are M3's record limit),
+the framing M3 0.24 expects (`srf.rs`, `HOST_VENDOR`) and the emulator models (`--srf-host-data`).
+
 ## Open questions
 
 Highest priority first:

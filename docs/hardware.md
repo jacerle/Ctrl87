@@ -1045,6 +1045,9 @@ either device**.
   `0x30` (sent as `AA 30 00 00 <report size>`), `CMD_STOP_COMM` = `0x11`; it accepts the reply only with byte 1 = `0x30`
   and byte 7 = `0x55`, takes byte 8 (clamped to 100) as the percentage and byte 9 as the charge flag, retrying once after
   100 ms.
+- **On silicon (2026-11-17 08:17, M3 0.23):** a host report `AA 10 00 00 20` on the dongle's interface 1 reached the
+  keyboard in an answer as `02 AA 10 00 00 20 00 …` (M3's `radio`: last host data), so the dongle forwards it as the
+  static analysis says, prefixed by the type `02` that fw 1.13's callback checks.
 - Open: side effects of the session flags `+130`/`+139` (the settings-save path `0x13025484` checks `+139`), and what
   `0x11` clears.
 
