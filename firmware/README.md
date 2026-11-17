@@ -547,6 +547,8 @@ the hue wheel). **Off by default.** fw 1.13's lighting is described in [docs/lig
   The five lights start with their remainders spread over the step, so they do not step up in the same frame; the
   channels of one light step together (no hue flicker). Not while Caps Lock covers the logo, not in the static
   mode 4, not for the keys. `backlight logo dither on|off` switches it for a comparison (RAM only, on after a start).
+  **On silicon** (2026-11-17 16:57, the user): logo breathing at level 2, speed 4 is smooth, with no flicker; about
+  85 frames/s go out.
 - **Custom mode:** our per-key colours (0.25). On the console `backlight I[-J]|all R G B` (key LEDs 5–88) or
   `backlight paint R G B` (the custom mode comes on; every key pressed afterwards takes the colour and is not sent to the
   host, until Esc (not painted) or 60 s without a key; `backlight paint off` ends it). The key under a matrix position

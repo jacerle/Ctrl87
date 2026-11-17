@@ -1,14 +1,14 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-17, about 17:20. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-17, about 16:57. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **Keyboard: M3 0.28 in bank A** (`0x2000`–`0x35000`, SHA-256 `2a9e7d81…a98a`, flashed 2026-11-17 16:36; `.nm`/`.asm`
-  in `work/fwbuild/m3-0.28/`): 0.24 plus **the lighting** (below). 0.24 brought the full-speed fallback fix (emulator
+- **Keyboard: M3 0.29 in bank A** (`0x2000`–`0x35000`, SHA-256 `476238fd…0e74`, flashed 2026-11-17 16:55; `.nm`/`.asm`
+  in `work/fwbuild/m3-0.29/`): 0.24 plus **the lighting** (below). 0.24 brought the full-speed fallback fix (emulator
   check passes; not yet seen on silicon: needs a PC firmware/BIOS enumeration or a USB 1.1 hub) and **the answer to
   the vendor's battery query over the radio,
   which passed on silicon at 11:00**. The `kscan` block scans from start-up (`scan gpio` goes back to the GPIO scan
@@ -35,27 +35,26 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   mV/h; idle stretches B −3.8, C −4.1 mV/h at the same voltages. So 99 % `wfi` (B 65 %) did not lower the drain, but
   B (0.10) and C (0.18) also differ in the flash clock (PLL since 0.14), the `kscan` block's own clock, and the radio's
   retries (0.9 against 2.5 per event, environment): analysis-log.md, 2026-11-16 18:42–2026-11-17 05:22.
-- **The lighting (M3 0.27 since 16:11, 0.28 since 16:36; 0.25/0.26's per-key colours since 12:09)**
+- **The lighting (M3 0.27 since 16:11, 0.28 since 16:36, 0.29 since 16:55; 0.25/0.26's per-key colours since 12:09)**
   ([firmware/README.md](../firmware/README.md#the-lighting-m3-025-027)): fw 1.13's 20 key modes and 4 modes for the
   lights next to Esc on fw 1.13's Fn keys (Fn+Backspace on/off, Fn+\ mode, Fn+Enter colour, Fn+Up/Down level,
   Fn+Right/Left speed; logo: Fn+RShift, Fn+;, Fn+', Fn+=/-, Fn+]/[), the painted colours as the custom mode (after mode
   20 on Fn+\), Caps Lock as LEDs 0–4 white, dim to 25 % after 60 s and dark after 120 s without a key
   (`DIM_AFTER_S`/`OFF_AFTER_S`/`DIM_PERCENT` in `backlight.rs`). The effects are `firmware/src/effects.rs` (our code
   from [lighting-fw113.md](lighting-fw113.md)); their tables are read from fw 1.13 in bank B at start-up. They and the
-  lighting's cold paths run from XIP: SRAM was full (`.bss` ends 1.6 KiB below the stack limit in 0.28). **On silicon
+  lighting's cold paths run from XIP: SRAM was full (`.bss` ends 1.4 KiB below the stack limit in 0.29). **On silicon
   (the user, 0.27, 16:11–16:25): everything in the test list worked** (every mode, the reactive modes, colours,
   levels, speeds, limit blinks, the logo keys, Caps Lock, dim/dark/wake); saves 3 ms, 20 ms with the erase. **0.28**
-  (16:36–16:55) adds logo mode 5 = Esc's colour (Fn+; after mode 4), the mode's number and name on the display after
+  (16:36–16:43) adds logo mode 5 = Esc's colour (Fn+; after mode 4), the mode's number and name on the display after
   Fn+\ and Fn+; (works, the user), and logo modes that blend between steps (no clear difference seen; the logo was at
-  level 2, only 17 output values). Logo mode 5 not tried yet. Now keys mode 14 level 5, logo mode 3 level 2 speed 4.
+  level 2, only 17 output values). **0.29** (16:55) adds **temporal dithering for the lights next to Esc** (logo
+  modes 1–3, mode 5 while the keys move; frames every 10 ms then; `backlight logo dither on|off`, RAM only): **the
+  user, 16:57: logo breathing at level 2 speed 4 is smooth, no flicker.** Logo mode 5 not tried yet. Now keys mode 14
+  level 5, logo mode 3 level 2 speed 4, dither on.
   The user's choice (2026-11-17): hotkeys are placeholders until RMK can configure them (RMK 0.9 and upstream Rynk
   have no lighting); fw 1.13's display modes stay out of our image (a later flashing tool for stock keyboards may
   extract them from the keyboard).
-- **Not flashed:** **M3 0.29** (`work/fwbuild/m3-0.29/`, `476238fd…0e74`, `0x33000` bytes; all emulator checks pass):
-  0.28 plus **temporal dithering for the lights next to Esc** (analysis-log.md 17:00–17:20; firmware/README.md "Logo
-  dithering"): in logo modes 1–3 and in mode 5 while the keys move, each channel carries its fraction of an output
-  step to the next frame, frames every 10 ms then; `backlight logo dither on|off` (RAM only) to compare. `.bss` ends
-  1.4 KiB below the stack limit. **M4 0.5** (`work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin`, `e6eda94f…1102`, `0x37000`
+- **Not flashed:** **M4 0.5** (`work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin`, `e6eda94f…1102`, `0x37000`
   bytes): RMK with the flash clock of M3 0.14. RMK still builds and passes its checks after 0.21's keymap change (Fn+B
   transparent to layer 0's B in RMK, the same key as before; `e51f477b…83ab`, `0x38000` bytes, not kept as a version).
 - **Kernel driver `kernel/hid-rdmctmzt.c`** (battery as a `power_supply` for UPower; [kernel/README.md](../kernel/README.md)):
@@ -73,14 +72,11 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
 
-0. **Flash M3 0.29 and judge the dithering** (needs the user's approval and the cable secured): `tools/c87-console.py
-   loader`, then `tools/xloader.py write 0x2000 work/fwbuild/m3-0.29/ctrl87-m3-abin.bin --yes --reboot`. Then on the
-   keyboard: logo mode 3 (breathing) at level 2 and speed 4 (the 0.28 setting), look at the dark end of the breath for
-   flicker; compare with `tools/c87-console.py "backlight logo dither off"` / `on`; also level 5 (Fn+=), mode 1 and 2,
-   and logo mode 5 (Fn+; until `L5 ESC`, with a moving key mode). If the dark end flickers: options are dithering only
-   above the lowest output steps, or fewer fractional bits (shorter patterns); the user decides. Also the loop rate in
-   `info` with the logo dithering (0.27, lighting off: 19 260 passes/s). SRAM: `.bss` ends 1.4 KiB below the stack
-   limit; the next SRAM growth needs more code in XIP.
+0. **Lighting follow-ups on 0.29** (analysis-log.md 16:55–16:57): the user to try logo mode 5 (Fn+; until the display
+   shows `L5 ESC`, with a moving key mode and with the custom mode), and the dithering at other settings (level 5 with
+   Fn+=, logo modes 1 and 2, the dimmed stage after 60 s). Loop rate with the logo dithering: 17 870 passes/s (0.27,
+   lighting off: 19 260). SRAM: `.bss` ends 1.4 KiB below the stack limit; the next SRAM growth needs more code in
+   XIP.
 
    Then the backlight's current (a USB power meter, or the multimeter in series with the cell): level 5 white against
    off.

@@ -3167,7 +3167,7 @@ over. The console log of the test is in `work/console/2026-11-17.txt` (the `--lo
   a higher logo level (Fn+=, 81 values at level 5) or temporal dithering.
 - Also in the log: Fn+5 to USB during the test (the radio closed cleanly, 1770 events ok, 140 failed, no link loss).
 
-## 2026-11-17 17:00–17:20 (offline) – M3 0.29: temporal dithering for the lights next to Esc
+## 2026-11-17 16:46–16:54 (offline) – M3 0.29: temporal dithering for the lights next to Esc
 
 The user's choice after the 0.28 test: temporal dithering on the logo (earlier declined for the flicker risk).
 
@@ -3185,7 +3185,18 @@ The user's choice after the 0.28 test: temporal dithering on the logo (earlier d
   busy), so the remainders advance only for frames that are shown.
 - **`backlight logo dither on|off`** on the console (RAM only, on after a start) for a comparison on silicon.
 - **Build:** all emulator checks pass (the emulator does not run the logo); `work/fwbuild/m3-0.29/` (`476238fd…0e74`,
-  `0x33000` bytes), `.bss` ends at `0x20023980`, 1.4 KiB below the stack limit. Not flashed.
+  `0x33000` bytes), `.bss` ends at `0x20023980`, 1.4 KiB below the stack limit.
+
+## 2026-11-17 16:55–16:57 – M3 0.29 on the keyboard: the logo's breathing is smooth
+
+**Flashed 16:55 with approval** (verify OK `476238fd…0e74`), start 28: `backlight: record 3 of 8 (format 2) …: keys
+on, mode 14 level 5 speed 1 colour 3, logo on, mode 3 level 2 speed 4 colour 0`; `backlight` shows `dither on`.
+
+- **The user, by eye:** logo mode 3 (breathing) at level 2 and speed 4, the setting that looked stepped on 0.27 and
+  0.28: **smooth, no visible steps; no flicker**, also not at the dark end. No A/B with `dither off` (not needed, the
+  user).
+- **Frames:** `led` 958, then 1892 about 11 s later: about 85 frames/s (frames equal to the last one are not sent);
+  done bit not seen 0. `info`: 17 870 passes/s, 8953 cycles per pass (0.27, lighting off: 19 260).
 
 ## Open questions
 
