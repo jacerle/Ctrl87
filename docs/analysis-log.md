@@ -2799,8 +2799,12 @@ more than at the three earlier replugs (174–271 mV with cells of 4066–4087 m
 
 **M3 0.22** (built the same morning): the lead is taken at the first reading at least 60 s after USB power came
 (`LEAD_SETTLE_S`), and until then the estimate is the cell's last reading, so a replug shows the level from before
-and the estimate rises from there. Everything else as 0.21. All emulator checks pass; image
-`work/fwbuild/m3-0.22/ctrl87-m3-abin.bin`, SHA-256 `81a46279664f682cdb78a797e4985d90b183eb539ebdf1f80e929ae72eec142f`.
+and the estimate rises from there. **The percentage is anchored to this keyboard's full cell** (the user's choice B,
+against the vendor's table): `battery::level` stretches the Li-ion curve linearly so that 4115 mV reads 100 % (full
+cells read 4118–4129 mV just off the charger: 91 % on the plain curve), 0 % stays at 3.30 V. Examples: 4087 mV 96 %,
+4068 mV 94 %, 3990 mV 83 %, 3900 mV 72 % (vendor: 100, 100, 100, 98 %). A real calibration needs a voltmeter and one
+logged full discharge (open question 9). All emulator checks pass (the gauge check now 83 %, 6 columns); image
+`work/fwbuild/m3-0.22/ctrl87-m3-abin.bin`, SHA-256 `c338aed45673b894a02bb40505a9ceb39649b3eca023811bf5fe3a47a0261cda`.
 
 ## Open questions
 

@@ -421,26 +421,27 @@ Before 0.17 a trap or panic halted the firmware for good: no keys over the radio
 
 ```
 #.#.#.#########.    rows 0-4: the antenna (key output = the 2.4 GHz radio) or a lightning bolt (USB power),
-.###..######..##              and a battery whose 7 inner columns fill with the charge
-..#...######..##
-..#...######..##
+.###..#######.##              and a battery whose 7 inner columns fill with the charge
+..#...#######.##
+..#...#######.##
 ..#...#########.
 ................
 ................
 ..###.###.#.#...    rows 7-11: the charge in %, or FULL, CHG, ERR
-....#.#.....#...
-....#.###..#....
-....#.#.#.#.....
-....#.###.#.#...
+..#.#...#...#...
+..###.###..#....
+..#.#...#.#.....
+..###.###.#.#...
 ```
 
 - **When:** Fn+B; at start-up on battery; when USB power comes or goes (charger pin 2: the cable in or out). A
   picture waits for a pass on which the radio is clear (a reading of 4 × 3 conversions, as the history's), then the
   chain is powered for it and turned off again after (`led::off`). The crash alert's pixel waits meanwhile and is
   drawn again after.
-- **The charge:** `battery::level`, a typical Li-ion curve from 4.20 V = 100 % to 3.30 V = 0 %, not the vendor's table
-  (100 % above 3934 mV, so it would read 100 % for days). Neither the curve nor the ADC's scale is calibrated: a cell
-  just off the charger reads about 4125 mV, 91 %.
+- **The charge:** `battery::level`, a typical Li-ion curve from 4.20 V = 100 % to 3.30 V = 0 %, stretched (0.22) so
+  that 4115 mV reads 100 %: this keyboard reads 4118–4129 mV just off the charger (on the plain curve 91 %, in 0.21).
+  Not the vendor's table (100 % above 3934 mV, so it would read 100 % for days). Neither the curve nor the ADC's
+  scale is calibrated; 0 % at 3.30 V is untested. Examples: 4068 mV 94 %, 3990 mV 83 %, 3900 mV 72 %.
 - **With USB power** the ADC reads the charger's power-path node, not the cell. Since 0.22 the firmware takes the
   node's lead over the cell's last reading without USB power at the first reading 60 s after USB power came (in 0.21
   at once, which read about 90 mV high), shows the cell's last reading until then, and afterwards the node minus the
@@ -449,7 +450,7 @@ Before 0.17 a trap or panic halted the firmware for good: no keys over the radio
   with the charge current near the end, so the estimate runs low there (inference).
 - **Colour:** green above 50 %, yellow 20–50 %, red below 20 %, each channel `0x10`.
 - **Emulator check** (`tools/build-firmware.sh m3`): `LED_SELFTEST` = 7 draws the gauge for 3990 mV on battery with
-  the radio: the frame must equal the picture above (76 %, 5 columns) in green, the rest of the chain dark.
+  the radio: the frame must equal the picture above (83 %, 6 columns) in green, the rest of the chain dark.
 
 ### Console commands
 

@@ -22,8 +22,8 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   B (0.10) and C (0.18) also differ in the flash clock (PLL since 0.14), the `kscan` block's own clock, and the radio's
   retries (0.9 against 2.5 per event, environment): analysis-log.md, 2026-11-16 18:42–2026-11-17 05:22.
 - **Built, not flashed:**
-  - **M3 0.22** (`work/fwbuild/m3-0.22/`, `81a46279…142f`): 0.21 with the charge lead taken 60 s after USB power
-    came; all emulator checks pass.
+  - **M3 0.22** (`work/fwbuild/m3-0.22/`, `c338aed4…1cda`): 0.21 with the charge lead taken 60 s after USB power
+    came, and the percentage anchored to this keyboard's full cell (4115 mV = 100 %); all emulator checks pass.
   - **M4 0.5** (`work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin`, `e6eda94f…1102`, `0x37000` bytes): RMK with the flash
     clock of M3 0.14. RMK still builds and passes its checks after 0.21's keymap change (Fn+B transparent to layer 0's
     B in RMK, the same key as before; `e51f477b…83ab`, `0x38000` bytes, not kept as a version).
