@@ -2578,7 +2578,7 @@ on `key (1,N+1) down` and `led N 0 0 0` on its release, so keys 1–5 lit LEDs 0
 at the end. **The user, by eye: keys 1–5 light the five lights next to Esc from top to bottom**, so LED 0 is the top
 one and LED 4 the bottom one. The case did not have to be opened.
 
-## 2026-11-16 18:42– – battery run C (`power auto`) on M3 0.18 (`kscan` block)
+## 2026-11-16 18:42–2026-11-17 05:22 – battery run C (`power auto`) on M3 0.18 (`kscan` block)
 
 Started 18:42:50 with `power auto`, `battery history clear`, `battery` (cable in, full: pins `10`, 4643 mV with USB
 power); the keyboard has run since a `reboot` at about 18:19 (start 14 in the crash record, alert 0), scan mode hw
@@ -2587,6 +2587,54 @@ flashed first: 0.19 differs from 0.18 only by the latency probe, which is not us
 (17 h); a reset (a watchdog restart too) loses it. At the end: replug, then `tools/c87-console.py "battery history"
 battery power radio crash` and a copy to `work/console/run-c-power-auto-kscan-20261116.txt`; compare with
 `tools/battery-report.py` on the three runs' copies in `work/console/`, `--from-mv 4087 --to-mv 4122`.
+
+**Result: the `kscan` block does not lower the drain.** The user replugged at 05:22 (`[39795958 ms] usb: bus reset`);
+read at once with the command above (05:22:23–26), no reset (up 39 806 s, start 14 still, so no watchdog restart in
+the run). Copy: `work/console/run-c-power-auto-kscan-20261116.txt`, 640 entries; entry 0 (t 1441 s, 4639 mV) is
+still on USB power. Use, from `journalctl` and `last -x` on the PC: typing 18:43 to at most 19:32 (about 2100 key
+presses: 107 reports at events, 4117 between), PC suspended (deep) 19:32–21:13, on 21:13–21:42, shut down 21:42–05:20;
+the dongle stayed connected throughout (0 link losses, so its port kept power in S3 and S5).
+
+```
+    1   1501 s  4120 mV  wfi  49.8 %  auto  usb suspended  out radio  pins 01  ok 4
+    …
+  639  39781 s  4068 mV  wfi  98.0 %  auto  usb suspended  out radio  pins 01  ok 4
+```
+
+`tools/battery-report.py A B C --from-mv 4087 --to-mv 4122`:
+
+| run | mode | mV/h (4087–4122 mV) | h per 100 mV | mean wfi |
+|---|---|---|---|---|
+| A (4:41, light use) | `off` | −7.1 ± 0.1 | 14.0 | 0.0 % |
+| B (12:00) | `auto`, GPIO scan | −5.3 ± 0.0 | 18.9 | 65.0 % |
+| C (10:38) | `auto`, `kscan` block | −5.9 ± 0.0 | 17.0 | 98.5 % |
+
+Split like B (least-squares fits of the entries, a throwaway script; not a tool option):
+
+| stretch | B (GPIO scan) | C (`kscan` block) |
+|---|---|---|
+| first ~3.5 h after the unplug | −6.3 mV/h, 4127 → 4098, typing throughout | −6.2 mV/h (t < 12 241 s), 4120 → 4100, typing under 1 h |
+| idle, PC off or suspended | −3.8 mV/h, 4099 → 4066 | −4.1 mV/h (t ≥ 12 241 s), 4097 → 4068, wfi 99.1 % |
+
+The idle stretches cover nearly the same voltages, so that row is the fairest comparison: C is not better than B
+although the core sleeps 99 % of the time instead of 65 %. So once the loop sleeps at all (A → B), the core's active
+time is no longer a visible part of the drain; the rest is elsewhere (inference: the radio's receive windows, about
+9.7 events/s with a receive timeout on almost every try, the LED chain's driver, regulators and the charger's
+quiescent current). The first stretch of every run falls faster than the rest whatever the use (the cell relaxing
+after the charge, inference), so the 4087–4122 mV window, which lies in that stretch, says little about modes; the
+next run should start some hours after the unplug or compare idle stretches only. The `kscan` block stays: it costs
+nothing in power and frees the core.
+
+- **After the replug:** `battery` 4256 mV, pins `11`; 0 failed readings, 33 920 deferrals for the radio (B: 2941).
+- **`power`:** auto; 98.3 % in `wfi` since the last status, 757 452 sleeps, 2443 early wake-ups (all by `kscan`'s
+  interrupt); passes awake: USB host active 32.1 M (with the cable in, before and after the run; inference), radio
+  busy 5.8 M, `kscan` reported something 51.
+- **Radio:** 1 connect, 0 link losses, 0 engine timeouts; events 386 777 ok, 4958 failed (1.3 %; B 0.4 %), by channel
+  ch 16 2526, ch 44 2145, ch 68 287 failed; latency mean 2965 µs, max 1085 ms (B: 1.3 ms, 151 ms). Not told apart:
+  the `kscan` block's sleep timing, or a dongle in a suspended or switched-off PC that answers less often. The wfi
+  share dropped to 84–93 % only while the PC was on again (21:13–21:42; entries 153–179).
+- **The PC's suspend at 19:32 succeeded** with the radio connected (run B's aborted one at 20:40 on 2026-11-15 did
+  not recur); the resume at 21:13 logged `USBSTS 0x401` (no port change).
 
 ## 2026-11-16 19:00 (offline) – does the watchdog run during a ROM-loader session? No (static)
 
