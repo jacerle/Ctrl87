@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * HID driver for RDMCTMZT keyboards and their 2.4 GHz dongles (USB vendor ID 0x36b0): the battery level.
+ * HID driver for RDMCTMZT keyboards and their 2.4 GHz dongles (USB vendor
+ * ID 0x36b0): the battery level.
  *
- * The keyboard firmware answers a battery query on its vendor channel, the HID interface with the raw-HID
- * application collection (usage page 0xff60, usage 0x61; no report IDs): 32-byte reports on the dongle, 64-byte
- * reports on the keyboard over USB. The dongle passes the query to the keyboard over the air and the answer back.
+ * The keyboard firmware answers a battery query on its vendor channel, the
+ * HID interface with the raw-HID application collection (usage page 0xff60,
+ * usage 0x61, no report IDs): 32-byte reports on the dongle, 64-byte reports
+ * on the keyboard over USB. The dongle passes the query to the keyboard over
+ * the air and the answer back.
  *
  * Every request and answer starts with 0xaa and the command byte:
- *   0x10  start a session; the keyboard answers commands other than 0x10 only within one
+ *   0x10  start a session; other commands are only answered within one
  *   0x30  battery status
  *   0x11  end the session
- * Byte 4 of a request is the report size. In an answer the other bytes up to 6 repeat the request, byte 7 is 0x55
- * when the command was carried out, and the battery status carries the charge (0-100 %) in byte 8 and the charger
- * state in byte 9 (0 on battery, 1 charging, 2 full).
+ * Byte 4 of a request is the report size. An answer repeats the request up to
+ * byte 6; byte 7 is 0x55 when the command was carried out. The battery status
+ * has the charge (0-100 %) in byte 8 and the charger state in byte 9 (0 on
+ * battery, 1 charging, 2 full).
  */
 
 #include <linux/completion.h>
@@ -21,15 +25,12 @@
 #include <linux/jiffies.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
-#include <linux/mutex.h>
 #include <linux/power_supply.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/workqueue.h>
 
-#define USB_VENDOR_ID_RDMCTMZT			0x36b0
-#define USB_DEVICE_ID_RDMCTMZT_DONGLE		0x2002
-#define USB_DEVICE_ID_RDMCTMZT_CTRL87		0x2009
+#include "hid-ids.h"
 
 #define RDM_VENDOR_USAGE	0xff600061
 
@@ -82,7 +83,8 @@ static const enum power_supply_property rdm_battery_props[] = {
 	POWER_SUPPLY_PROP_MODEL_NAME,
 };
 
-static int rdm_battery_get_property(struct power_supply *psy, enum power_supply_property psp,
+static int rdm_battery_get_property(struct power_supply *psy,
+				    enum power_supply_property psp,
 				    union power_supply_propval *val)
 {
 	struct rdm_device *rdm = power_supply_get_drvdata(psy);
@@ -126,7 +128,10 @@ static int rdm_battery_get_property(struct power_supply *psy, enum power_supply_
 	return ret;
 }
 
-/* Send one command and wait for its answer; 0 if the keyboard carried it out, the answer then in rdm->answer */
+/*
+ * Send one command and wait for its answer: 0 if the keyboard carried it out,
+ * the answer is then in rdm->answer.
+ */
 static int rdm_command(struct rdm_device *rdm, u8 cmd)
 {
 	unsigned long flags;
@@ -145,7 +150,8 @@ static int rdm_command(struct rdm_device *rdm, u8 cmd)
 	ret = hid_hw_output_report(rdm->hdev, rdm->buf, rdm->len);
 	if (ret < 0)
 		goto out;
-	if (!wait_for_completion_timeout(&rdm->done, msecs_to_jiffies(RDM_TIMEOUT_MS))) {
+	if (!wait_for_completion_timeout(&rdm->done,
+					 msecs_to_jiffies(RDM_TIMEOUT_MS))) {
 		ret = -ETIMEDOUT;
 		goto out;
 	}
@@ -159,7 +165,8 @@ out:
 
 static void rdm_battery_work(struct work_struct *work)
 {
-	struct rdm_device *rdm = container_of(to_delayed_work(work), struct rdm_device, work);
+	struct rdm_device *rdm = container_of(to_delayed_work(work),
+					      struct rdm_device, work);
 	unsigned long flags;
 	bool changed;
 	u8 capacity = 0, charge = 0;
@@ -169,7 +176,8 @@ static void rdm_battery_work(struct work_struct *work)
 	if (!ret) {
 		ret = rdm_command(rdm, RDM_CMD_BATTERY);
 		if (!ret) {
-			capacity = min_t(u8, rdm->answer[RDM_CAPACITY_BYTE], 100);
+			capacity = min_t(u8, rdm->answer[RDM_CAPACITY_BYTE],
+					 100);
 			charge = rdm->answer[RDM_CHARGE_BYTE];
 		}
 		rdm_command(rdm, RDM_CMD_STOP);
@@ -178,21 +186,25 @@ static void rdm_battery_work(struct work_struct *work)
 		hid_dbg(rdm->hdev, "no battery status: %d\n", ret);
 
 	spin_lock_irqsave(&rdm->lock, flags);
-	changed = rdm->present != !ret || (!ret && (rdm->capacity != capacity || rdm->charge != charge));
+	changed = rdm->present != !ret ||
+		  (!ret && (rdm->capacity != capacity ||
+			    rdm->charge != charge));
 	rdm->present = !ret;
 	if (!ret) {
 		rdm->capacity = capacity;
 		rdm->charge = charge;
 	}
 	if (!rdm->removed)
-		schedule_delayed_work(&rdm->work, msecs_to_jiffies(RDM_POLL_MS));
+		schedule_delayed_work(&rdm->work,
+				      msecs_to_jiffies(RDM_POLL_MS));
 	spin_unlock_irqrestore(&rdm->lock, flags);
 
 	if (changed)
 		power_supply_changed(rdm->battery);
 }
 
-static int rdm_raw_event(struct hid_device *hdev, struct hid_report *report, u8 *data, int size)
+static int rdm_raw_event(struct hid_device *hdev, struct hid_report *report,
+			 u8 *data, int size)
 {
 	struct rdm_device *rdm = hid_get_drvdata(hdev);
 	unsigned long flags;
@@ -239,7 +251,7 @@ static int rdm_probe(struct hid_device *hdev, const struct hid_device_id *id)
 	if (ret)
 		return ret;
 
-	/* Only the vendor interface carries the battery query; the others work as with hid-generic */
+	/* Only the vendor interface has the query; the others work as usual */
 	if (!rdm_is_vendor_interface(hdev))
 		return 0;
 
@@ -265,7 +277,8 @@ static int rdm_probe(struct hid_device *hdev, const struct hid_device_id *id)
 	init_completion(&rdm->done);
 	INIT_DELAYED_WORK(&rdm->work, rdm_battery_work);
 
-	rdm->battery_desc.name = devm_kasprintf(&hdev->dev, GFP_KERNEL, "rdmctmzt-%s-battery",
+	rdm->battery_desc.name = devm_kasprintf(&hdev->dev, GFP_KERNEL,
+						"rdmctmzt-%s-battery",
 						dev_name(&hdev->dev));
 	if (!rdm->battery_desc.name) {
 		ret = -ENOMEM;
@@ -276,7 +289,8 @@ static int rdm_probe(struct hid_device *hdev, const struct hid_device_id *id)
 	rdm->battery_desc.num_properties = ARRAY_SIZE(rdm_battery_props);
 	rdm->battery_desc.get_property = rdm_battery_get_property;
 	cfg.drv_data = rdm;
-	rdm->battery = devm_power_supply_register(&hdev->dev, &rdm->battery_desc, &cfg);
+	rdm->battery = devm_power_supply_register(&hdev->dev,
+						  &rdm->battery_desc, &cfg);
 	if (IS_ERR(rdm->battery)) {
 		ret = PTR_ERR(rdm->battery);
 		hid_err(hdev, "cannot register the battery: %d\n", ret);
@@ -314,8 +328,10 @@ static void rdm_remove(struct hid_device *hdev)
 }
 
 static const struct hid_device_id rdm_devices[] = {
-	{ HID_USB_DEVICE(USB_VENDOR_ID_RDMCTMZT, USB_DEVICE_ID_RDMCTMZT_DONGLE) },
-	{ HID_USB_DEVICE(USB_VENDOR_ID_RDMCTMZT, USB_DEVICE_ID_RDMCTMZT_CTRL87) },
+	{ HID_USB_DEVICE(USB_VENDOR_ID_RDMCTMZT,
+			 USB_DEVICE_ID_RDMCTMZT_DONGLE) },
+	{ HID_USB_DEVICE(USB_VENDOR_ID_RDMCTMZT,
+			 USB_DEVICE_ID_RDMCTMZT_CTRL87) },
 	{ }
 };
 MODULE_DEVICE_TABLE(hid, rdm_devices);
@@ -329,5 +345,5 @@ static struct hid_driver rdm_driver = {
 };
 module_hid_driver(rdm_driver);
 
-MODULE_DESCRIPTION("HID driver for RDMCTMZT keyboards and dongles: battery level");
+MODULE_DESCRIPTION("HID driver for RDMCTMZT keyboards: battery level");
 MODULE_LICENSE("GPL");
