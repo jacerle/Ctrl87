@@ -1212,8 +1212,12 @@ extern "C" fn main() -> ! {
             Request::Reboot => soc::system_reset(None),
             Request::Loader => soc::system_reset(Some(3)),
             // Until the next reset: a later move to a high-speed port does not reset the chip (it runs on battery).
+            // The flag is cleared, or the full-speed session would end at once and the loop would build it again
+            // on a driver state whose endpoints are taken: a panic in `endpoint_in` (seen on 2026-11-17 when the
+            // PC restarted). The full-speed session never sets it (`usb.rs`), so each state is used once.
             Request::FullSpeed if session == 0 => {
                 console::log(b"full-speed link: reconnecting with full-speed descriptors\r\n");
+                usb::FULL_SPEED_LINK.store(false, Ordering::Relaxed);
                 high_speed = false;
                 session = 1;
             }

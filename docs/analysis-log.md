@@ -2885,6 +2885,32 @@ out after 1 s as expected. M3's `radio` then showed `host data 6; last host data
 on interface 1 in its answer as type `02` followed by the report** (confirmed; the 16 bytes are M3's record limit),
 the framing M3 0.24 expects (`srf.rs`, `HOST_VENDOR`) and the emulator models (`--srf-host-data`).
 
+## 2026-11-17 08:20–08:40 – two automatic restarts at the PC's restart: a panic in the full-speed fallback (fixed)
+
+The user restarted the PC (MOK enrollment in MokManager, PC up again at 08:20:46) and saw the keyboard restart.
+Read-only afterwards, `tools/c87-console.py crash` (M3 0.23, start 21, up 110 s at 08:22:33):
+- `crash alert: 2 automatic restart(s)`: run 19 (after the test panic of 07:30) and run 20 both ended by themselves.
+  The record keeps only the latest: **a panic in run 20 after 28.214 s** (so run 20 began about 08:20:15, during the
+  PC's firmware/MokManager phase), code addresses on the stack `3000e4b0 30005e58 300026a8 3000c7ee`. Not the
+  watchdog. What ended run 19 is not recorded (inference: the same, at the first of the two restarts).
+- With `work/fwbuild/m3-0.23/ctrl87-m3.asm`: `0x3000c7ee` and `0x300026a8` are the returns from `endpoint_in` in
+  `main` (`run_session`, inlined) and in `embassy_usb::class::hid::build`; `0x30005e58` follows the call to
+  `unwrap_failed` at the end of `endpoint_in`, and `0x3000e4b0` the call to `panic_fmt` in `unwrap_failed`. So the
+  driver refused an IN endpoint while a USB session was being built.
+- **Cause (confirmed by code and in the emulator):** when a high-speed session is reset at full speed, `usb.rs` sets
+  `FULL_SPEED_LINK`, the session ends with `Request::FullSpeed` and `main` builds session 1 with full-speed
+  descriptors on the second driver state. Nothing cleared the flag, so `console::wait_request` ended session 1 at once
+  with `FullSpeed` again, and the loop built session 1 a second time on the same state, whose endpoint slots
+  (`ep_states[..].in_alloc` in `embassy-usb-synopsys-otg` 0.4.0) were taken: `EndpointAllocError`, `unwrap` in
+  embassy-usb, panic. So **every full-speed bus reset panicked**; the fallback had never run on silicon before
+  (handover: untested). Inference: the PC's firmware or MokManager reset the bus at full speed (not logged: the log
+  ring did not survive); Linux then enumerated at high speed (`[2075 ms] usb: bus reset, high speed`).
+- Reproduced on M3 0.23 in `emu-vendor.py` (160 MHz reached as in the flash-clock run, GINTSTS USBRST|ENUMDNE every
+  3001st read, DSTS speed 3): `usb: bus reset, full speed`, `full-speed link: reconnecting …`, then the run ends in
+  `soc::system_reset`. **Fix in M3 0.24** (`main.rs`): the flag is cleared at the switch; the full-speed session
+  never sets it. The same run is now a build check (`tools/build-firmware.sh`, "full speed"); it fails on 0.23's run
+  as it should. The build with the fix was stopped at the session's end, so the check has not yet run on 0.24.
+
 ## Open questions
 
 Highest priority first:

@@ -367,6 +367,37 @@ if state != want or not log or "flash clock 160 MHz, rx delay 0x2" not in log.gr
              f"{ {hex(a): hex(v) for a, v in want.items()} }; {log.group(0) if log else 'no 160 MHz log line'}")
 print("flash clock: clock ID 6 on the PLL (0x90c0c001) with the controller disabled, RX_SAMPLE_DLY 2, BAUDR 2, as fw 1.13")
 PY
+    # The full-speed fallback (main.rs, `Request::FullSpeed`): with 160 MHz reached as above, the host resets the bus
+    # at full speed (GINTSTS USBRST|ENUMDNE every 3001st read, DSTS enumeration speed 3). M3 must rebuild the session
+    # for full speed once and keep running it through the later resets. M3 0.23 instead built the full-speed session a
+    # second time on a used driver state and panicked in `endpoint_in` (2026-11-17, at a PC restart).
+    "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
+      --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
+      --set 0xB0600080=0xA0000000 --set 0xA1000008=1 --set 0xA1000014=2 --set 0xA10000F0=1 \
+      --read-seq b0600008:0:0x7 --read-seq b0600014:0:0x80113014 \
+      --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
+      --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF \
+      --read-seq b2000014:3000:0x3000 --set 0xB2000808=0x6 \
+      --kscan "" --log --max-insns 40000000 > "$out/emu-$app-fullspeed.txt"
+    python3 - "$out/emu-$app-fullspeed.txt" "$out/$name.nm" <<'PY' || { echo "full-speed check FAILED (see $out/emu-$app-fullspeed.txt)" >&2; exit 1; }
+import re
+import sys
+
+text = open(sys.argv[1]).read()
+log = [l.strip()[5:] for l in text.splitlines() if l.startswith("  log: ")]
+switch = next((i for i, l in enumerate(log) if l.startswith("full-speed link: reconnecting")), None)
+resets = [l for l in log[(switch or 0) + 1:] if "usb: bus reset, full speed" in l]
+reset_fn = next((int(a, 16), int(n, 16)) for a, n, t, s in (l.split() for l in open(sys.argv[2]) if l.count(" ") == 3)
+                if s == "ctrl87_fw::soc::system_reset")
+m = re.search(r"^stopped: .*last block (0x[0-9a-f]+)", text, re.M)
+last = int(m.group(1), 16) if m else 0
+in_reset = reset_fn[0] <= last < reset_fn[0] + reset_fn[1]
+if switch is None or not resets or in_reset:
+    sys.exit("\n".join(log) + f"\nfull speed: switch logged {switch is not None}, full-speed resets after it "
+             f"{len(resets)}, ended in system_reset {in_reset}")
+print(f"full speed: one switch to full-speed descriptors, then {len(resets)} more full-speed bus resets handled, no "
+      "restart")
+PY
     # The LED chain (src/led.rs, docs/hardware.md "LED chain and IODMA"): LED_SELFTEST = 1 sets LED 5 to 0x10 0x20
     # 0x30 and LED 280 to 1 2 3 and sends the frame. The IODMA registers must end as fw 1.13's start (`0x13029A98`)
     # leaves them, with our frame's SRAM offset and 1686 words, after the block reset (`0x13026B30`); pins 4 and 17

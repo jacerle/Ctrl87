@@ -114,7 +114,9 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
   2026-11-15 on 0.10).
 - **Full-speed hosts:** the descriptors are built before the speed is known. If high speed was offered but the host
   enumerates at full speed (a full-speed hub, dock or KVM), the firmware disconnects and reconnects with full-speed
-  descriptors. That lasts until the next reset (untested: there was no USB 1.1 hub to try it with).
+  descriptors. That lasts until the next reset. Up to 0.23 this panicked (the full-speed session was built twice on
+  one driver state), seen on 2026-11-17 when the PC restarted (its firmware or MokManager, inference); fixed in 0.24
+  with an emulator check (`build-firmware.sh`, "full speed"; not yet run on the fix), not yet tried on silicon.
 - **Remote wake-up:** the configuration descriptor offers it. If the host enabled it and suspends the bus, a key press wakes
   the host (tested from S3 on Linux, 2026-11-13; the root hub's `power/wakeup` must be `enabled` too). The key reports
   written during the suspend are dropped at the host's bus reset.
