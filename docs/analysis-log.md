@@ -3051,7 +3051,20 @@ radio connected, `backlight: settings sector 0x6f000 empty: off, white`; `flash`
   was set. Reading (inference): without a pause after the done bit, the LEDs do not all latch, and the ones that have
   not yet latched forward the next frame's bits as a continuation of the last, so a display LED takes a key's colour.
   It fits 2026-11-16 (a frame sent again right after the first one did not fix a misread pixel; 1 ms later it did).
-  **M3 0.26** keeps the line low for 1 ms (`LATCH_US`) after every frame before the next starts.
+  **M3 0.26** keeps the line low for 1 ms (`LATCH_US`) after every frame before the next starts. The user placed the
+  pixel at the display's **bottom right**, LED 280, the chain's last: that points to the frame's tail being cut off
+  (inference): `start` disables the block right after the done bit, before its last bits are out, so LED 280 is
+  short of its blue byte and completes it from the next frame's first bits.
+
+## 2026-11-17 12:25–12:35 – M3 0.26 on the keyboard: no stray pixel; a save with an erase takes 20 ms
+
+**Flashed 12:25 with approval** (verify OK `2fbeaa41…8708`), start 25: `backlight: level 5 of 5 from record 6 of 8`,
+so the level and colours came back from flash after the reset (the backlight's state is not in `.noinit`).
+
+- **Painting quickly** (`backlight paint 0 255 0`, several keys at once, 349 keys painted): **no stray pixel** (the user).
+- **Saves:** records 7 and 8 at 3 ms, then **record 1 with the sector erased first: 20 ms**, record 2 at 3 ms.
+- **Radio** over the session: 1008 events ok, 16 failed, no link loss (channel 16's known first-try failures; no
+  sign of the saves).
 
 ## Open questions
 
