@@ -10,9 +10,13 @@ battery whose `capacity` cannot be read when it appears, hence the registration 
 `hid-logitech-hidpp`). The other interfaces work as with `hid-generic`. A link change reported by the dongle (`AA D0`)
 triggers a query at once.
 
-Checked on 2026-11-17 with vendor fw 1.13 over USB and with our firmware M3 0.24 over the radio (UPower lists the
-keyboard's battery in both cases). Vendor 1.13 in 2.4 GHz mode did not answer at a time when the dongle was hung (below);
-not tried since. The goal is to submit it upstream (linux-input), so that owners of the keyboard need no extra software.
+Checked on 2026-11-17 with vendor fw 1.13 over USB and over the radio, and with our firmware M3 0.24 over the radio.
+The goal is to submit it upstream (linux-input), so that owners of the keyboard need no extra software.
+
+**UPower and the shared serial number:** the keyboard and the dongle report the same USB serial (`199712170414`), and
+UPower hides one of two batteries with the same serial. A dongle battery hidden while the keyboard was on USB does not
+come back in UPower 1.91.5 ([upower#326](https://gitlab.freedesktop.org/upower/upower/-/issues/326)) until the driver
+is reloaded or the dongle replugged.
 
 **Dongle `0x0102` hang:** a USB reset (a PC restart, `usbreset`) while the dongle holds an unread report on its
 interface 1 (its `AA D0` link status after the keyboard connects, sleeps or changes mode) stops that interface until

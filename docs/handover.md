@@ -1,13 +1,13 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-17, about 11:15. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-17, about 11:30. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **Keyboard: M3 0.24 in bank A** (`0x2000`–`0x31000`, SHA-256 `b5e3837f…1b2b`, flashed 2026-11-17 10:54; `.nm`/`.asm`
+- **Keyboard: M3 0.24 in bank A** (`0x2000`–`0x31000`, SHA-256 `b5e3837f…1b2b`, flashed again 2026-11-17 11:23; `.nm`/`.asm`
   in `work/fwbuild/m3-0.24/`). 0.23 plus the full-speed fallback fix (emulator check passes; not yet seen on silicon:
   needs a PC firmware/BIOS enumeration or a USB 1.1 hub) and **the answer to the vendor's battery query over the radio,
   which passed on silicon at 11:00**. The `kscan` block scans from start-up (`scan gpio` goes back to the GPIO scan
@@ -22,7 +22,11 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   registered after the first answer), and **the dongle forwarded no answer at all until it was replugged**:
   reproduced at 11:07. A USB reset while the dongle has an unread report on interface 1 hangs that interface until
   the dongle loses power (its busy flag `gp+168` is only cleared by a completed transfer). The loaded driver keeps the
-  interface read, and a reset then did no harm (11:12). Driver loaded now, dongle replugged at 11:10.
+  interface read, and a reset then did no harm (11:12). **Vendor 1.13 answers over the radio too** (11:19). Driver
+  loaded now, dongle replugged at 11:10. **UPower hides the dongle's battery right now** (in sysfs: present, Full,
+  100 %): keyboard and dongle share the USB serial `199712170414`, UPower hid the dongle's battery as a duplicate while
+  1.13 was on USB and never shows it again (a UPower bug, upower#326; analysis-log.md 11:17–11:24). `rmmod`/`insmod`
+  brings it back.
 - **Bank B: vendor 1.13.** RMK's storage `0x70000`–`0x78000` holds the user's Vial settings (CapsLock = Win, J =
   `TD0`), untouched since RMK 0.4.
 - **Battery runs A, B, C are done** (copies `work/console/run-a-…`, `run-b-…`, `run-c-power-auto-kscan-20261116.txt`).
@@ -46,16 +50,16 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
 
-0. **Vendor 1.13 over the radio, then upstream** (each keyboard step needs the user's approval, cable secured):
-   1. Vendor 1.13 in 2.4 GHz mode through the dongle (not hung now: check first with `tools/vendor-battery.py` on M3):
-      `c87-console.py loader`, `xloader.py write 0x2000 work/xloader/ff-4k.bin --yes --reboot`, Fn+4,
-      `tools/vendor-battery.py`, the driver's `power_supply`, `upower -d`; back with Fn+5, `tools/vendor-loader.py
-      --yes`, `xloader.py write 0x2000 work/fwbuild/m3-0.24/ctrl87-m3-abin.bin --yes --reboot`. This decides what
-      the upstream patch may claim.
-   2. The dongle hang (analysis-log.md 11:05–11:12) is the dongle firmware's; the driver cannot clear it (`usbreset`
-      and the root port's `disable` do not). Possible: the driver sends `AA D0` (answered by the dongle itself) when
-      the keyboard does not answer and logs "replug the dongle" if that gets no answer either; the user decides.
-      Watch whether it happens after a PC restart with the driver installed.
+0. **Upstream preparation** (each keyboard step needs the user's approval, cable secured):
+   1. **`wireless_status` on the dongle (the user decides):** the kernel's way to tell user space that a device behind
+      a receiver is connected (`usb_set_wireless_status()`; `hid-logitech-hidpp`, `hid-corsair-void`,
+      `hid-steelseries-arctis`). UPower hides a `disconnected` battery and shows it again on `connected`, which avoids
+      the duplicate bug above. The link state is byte 13 of the dongle's `AA D0` (`00` connected, `02` not; the dongle
+      answers a host `AA D0` itself and sends one on each link change). Driver change: on the dongle, query `AA D0` at
+      probe, set the status from each `AA D0`. Check on the keyboard: Fn+5/Fn+4 with 1.13 and M3, UPower each time.
+   2. The dongle hang (analysis-log.md 11:05–11:12): not in the first submission (the user, 2026-11-17: no "replug
+      the dongle" message for now); describe it in the commit message as a known dongle issue. Watch whether it
+      happens after a PC restart with the driver installed.
    3. Then the upstream patch: `git -C work/linux-hid diff` plus the new file as one patch, `Signed-off-by:` with the
       user's chosen name and e-mail (git has `Assgoblin <erlendj@gmail.com>`; ask), a MAINTAINERS entry if the user
       wants to maintain it, to linux-input@vger.kernel.org (Jiri Kosina, Benjamin Tissoires).

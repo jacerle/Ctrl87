@@ -2977,7 +2977,34 @@ Approved by the user; keyboard on M3 0.24 (radio), dongle `0x0102`. The user ran
   driver: from its unload at shutdown to its probe at boot, nobody reads interface 1, and a link change in that window
   (the keyboard sleeping or switching mode) followed by the boot's bus reset hangs the dongle until it is replugged.
   Not tested: a reset with nothing pending (expected harmless).
-- Probably also why vendor 1.13 did not answer over the radio at 10:43 (the same hung dongle; inference, not retried).
+- Probably also why vendor 1.13 did not answer over the radio at 10:43 (the same hung dongle); answered at 11:19, below.
+
+## 2026-11-17 11:17–11:24 – vendor 1.13 answers over the radio; UPower hides the dongle's battery as a duplicate
+
+Approved by the user, cable in; driver loaded, dongle not hung (`vendor-battery.py` on M3 0.24: 100 %, full).
+
+- **Vendor 1.13 in 2.4 GHz mode** (11:18 `ff-4k.bin`, then Fn+4): `vendor-battery.py` through the dongle → `AA 10`
+  in 98 ms, `AA 30` 100 %, full (state 2), `AA 11`. So **1.13 answers the battery query over the radio**; at 10:43 the
+  dongle was hung. The driver's dongle battery: present 1, Full, 100 %.
+- **UPower 1.91.5 no longer listed that battery.** Cause (UPower source, `src/linux/up-backend.c`): it takes a device
+  battery's `serial` from the sibling input device's `uniq` (the USB serial), and the keyboard (`36b0:2009`) and the
+  dongle (`36b0:2002`) both have `199712170414`. When 1.13 came up on USB, `update_added_duplicate_device` hid the
+  dongle's battery (state unknown while present 0) in favour of the keyboard's. Hiding emits `device-removed`, and
+  `up_daemon_device_removed_cb` drops it from the daemon's list, so `update_removed_duplicate_device` can never find it
+  again when the wired battery goes away: it stays hidden until it is added anew (`rmmod`/`insmod`, replug). A UPower
+  bug, the same as [upower#326](https://gitlab.freedesktop.org/upower/upower/-/issues/326) (Logitech G502, wired and
+  wireless entries); the code is unchanged on `master`.
+- **The kernel's mechanism for this:** the USB interface attribute `wireless_status` (`usb_set_wireless_status()`, used
+  by `hid-logitech-hidpp`, `hid-corsair-void`, `hid-steelseries-arctis`). UPower reads it from the battery's sibling
+  (`up_device_supply_sibling_discovered_handle_wireless_status`): `disconnected` unregisters the battery, `connected`
+  registers it again (`up_device_disconnected_cb`), a path that works. A battery hidden as disconnected is also out of
+  the daemon's list, so the wired one does not take it for a duplicate.
+- **The dongle's link state in `AA D0`** (the dongle answers a host `AA D0` itself, 1 ms; approved): byte 13 = `00`
+  with 1.13 or M3 0.24 on the radio, `02` with 1.13 on USB (twice, 5 s apart); the same values as its spontaneous
+  reports at 11:05. Bytes 8–12: `01` (keyboards?), `b0 36`, `20 02`; byte 7 is `00` in the answer to a query, `55` in
+  the spontaneous report. Other states (keyboard off, asleep) not seen.
+- 11:23 back to M3 0.24 (`vendor-loader.py`, verify OK `b5e3837f…`): start 23, radio connected, 100 % full through the
+  dongle; the battery in sysfs, still hidden in UPower.
 
 ## Open questions
 
