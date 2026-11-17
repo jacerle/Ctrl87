@@ -492,16 +492,27 @@ the hue wheel). **Off by default.** fw 1.13's lighting is described in [docs/lig
 - **Keys** (fw 1.13's Fn layer, `keymap::VENDOR_LIGHT_*`/`VENDOR_LOGO_*`): Fn+Backspace keys on/off (on release; held
   2 s it dismisses the crash alert instead), Fn+\ next mode (1–20, then custom, then 0 = dark, then 1), Fn+Enter next
   colour (8 colours, then the wheel), Fn+Up/Fn+Down level, Fn+Right/Fn+Left faster/slower. The logo: Fn+RShift on/off,
-  Fn+; next mode (0–4), Fn+' colour, Fn+=/Fn+- level, Fn+]/Fn+[ speed. As in fw 1.13 a key does nothing while its zone
-  is off, the colour key nothing in modes 2, 12 and custom, and a step that reaches a limit blinks LEDs 0–4 white three
-  times (200 ms on, 200 ms off). Not included: fw 1.13's display modes (Fn+PgDn and so on) and its custom modes 1–5.
+  Fn+; next mode (0–4, then 5 = Esc's colour, 0.28), Fn+' colour, Fn+=/Fn+- level, Fn+]/Fn+[ speed. As in fw 1.13 a
+  key does nothing while its zone is off, the colour key nothing in modes 2, 12 and custom (and logo mode 5), and a
+  step that reaches a limit blinks LEDs 0–4 white three times (200 ms on, 200 ms off). Not included: fw 1.13's display
+  modes (Fn+PgDn and so on) and its custom modes 1–5.
+- **Mode on the display** (0.28): after Fn+\ or Fn+; the display shows the new mode's number (`L` before it for the
+  logo) over a four-letter name of our own for 2 s, in white (`backlight::mode_label`, `screen.rs`): keys 0 `OFF`,
+  1 `WAVE`, 2 `CYCL`, 3 `BRTH`, 4 `STAT`, 5 `REAC`, 6 `RIPL`, 7 `SPIN`, 8 `FALL`, 9 `SHOW`, 10 `FNTN`, 11 `WING`,
+  12 `HUES`, 13 `RAIN`, 14 `TRIG`, 15 `SWEP`, 16 `PULS`, 17 `SNAK`, 18 `CROS`, 19 `TWIN`, 20 `DFLY`, custom `CUST`;
+  logo `L0 OFF`, `L1 WAVE`, `L2 CYCL`, `L3 BRTH`, `L4 STAT`, `L5 ESC`.
+- **Logo mode 5** (0.28, ours; fw 1.13 has none like it): the five lights show Esc's colour as the keys show it (its
+  effect or custom colour, dark while the keys are off), at the logo's own level.
 - **Modes** (`effects.rs`, 0.27): fw 1.13's 20 key modes and 4 logo modes, re-implemented from the analysis (none of
   its code); the tables (hue wheel, breathing curve, key grid, serpentines, rings, spokes) are read from fw 1.13 in bank
   B at start-up after the `ABIN` header check, and every LED number in them is checked. Without them (bank B not
   1.13) modes 1–20 stay dark and the custom mode works. The effects step once per elapsed millisecond (at most 100 per
   pass), each mode every speed + 2 ms as in fw 1.13. The reactive modes (5, 6, 14–16, 18, 20) take every key press,
   also over the radio. **Difference:** fw 1.13's intensity effects peak at `0x50`/256 of the colour; here at the full
-  colour, so all modes are equally bright at a level.
+  colour, so all modes are equally bright at a level. **Logo modes, 0.28:** fw 1.13 jumps from step to step (every 15
+  logo ticks in modes 2 and 3, 60 ms at the slowest speed); ours blend towards the next step every millisecond, for the
+  user's "like 2 frames per second" on 0.27 (not yet seen on silicon). The output still has only as many levels per
+  channel as the level's cap (33 at level 3).
 - **Custom mode:** our per-key colours (0.25). On the console `backlight I[-J]|all R G B` (key LEDs 5–88) or
   `backlight paint R G B` (the custom mode comes on; every key pressed afterwards takes the colour and is not sent to the
   host, until Esc (not painted) or 60 s without a key; `backlight paint off` ends it). The key under a matrix position

@@ -5,9 +5,10 @@
 //! - **Keys** (fw 1.13's Fn layer, `keymap::VENDOR_LIGHT_*`): Fn+Backspace on/off (on release; held 2 s it dismisses
 //!   the crash alert instead, `alert.rs`), Fn+\ next mode (1–20, then custom, then dark, then 1), Fn+Enter next colour
 //!   (8 fixed colours, then rainbow), Fn+Up/Fn+Down brightness, Fn+Right/Fn+Left faster/slower. The logo: Fn+RShift
-//!   on/off, Fn+; next mode (0–4), Fn+' colour, Fn+=/Fn+- brightness, Fn+]/Fn+[ speed. As in fw 1.13 the keys do
-//!   nothing while their zone is off, colour is ignored in modes 0, 2, 12 and custom, and a step that reaches a limit
-//!   blinks the logo white three times.
+//!   on/off, Fn+; next mode (0–4, and 0.28's `LOGO_FOLLOW`), Fn+' colour, Fn+=/Fn+- brightness, Fn+]/Fn+[ speed. As in
+//!   fw 1.13 the keys do nothing while their zone is off, colour is ignored in modes 0, 2, 12 and custom, and a step
+//!   that reaches a limit blinks the logo white three times. A mode change shows the mode's number and name on the
+//!   display (`mode_label`, 0.28).
 //! - **Rendering:** `ctrl87_fw::effects` steps the modes once per millisecond as fw 1.13 does and gives colours at
 //!   full brightness; here they are scaled by the zone's level (`CAPS`) and the idle dimming, and a frame goes out at
 //!   most every `FRAME_MS` and only when it changed, without waiting for the chain (`led::ready`).
@@ -52,6 +53,8 @@ pub const LEVELS: u8 = 5;
 const CAPS: [u8; LEVELS as usize] = [0x08, 0x10, 0x20, 0x38, led::MAX_LEVEL];
 /// The custom mode (our per-key colours), after fw 1.13's modes 1–20 (fw 1.13 numbers its custom modes `0xFD`).
 const CUSTOM: u8 = MODES + 1;
+/// The logo's mode of our own (0.28), after fw 1.13's 1–4: the five lights show Esc's colour, at the logo's level.
+const LOGO_FOLLOW: u8 = LOGO_MODES + 1;
 /// Caps Lock and the limit blink: fw 1.13's white `0x50` on LEDs 0–4.
 const INDICATOR: [u8; 3] = [0x50; 3];
 /// The limit blink: this many blinks of `BLINK_MS` on and `BLINK_MS` off.
@@ -237,6 +240,18 @@ impl State {
         Some(t < ticks(BLINK_MS))
     }
 
+    /// Key `k`'s colour (LED 5 + `k`) at full brightness, dark while the keys are off.
+    fn key_colour(&self, k: usize) -> [u8; 3] {
+        if !self.keys.on || self.keys.level == 0 {
+            return [0; 3];
+        }
+        match self.keys.mode {
+            CUSTOM => self.custom[k],
+            m if (1..=MODES).contains(&m) => self.fx_keys.colours()[k],
+            _ => [0; 3],
+        }
+    }
+
     /// LEDs 0..N as they should show now.
     fn compose(&mut self, now: u64, caps: bool) -> [[u8; 3]; N] {
         let mut out = [[0u8; 3]; N];
@@ -249,17 +264,17 @@ impl State {
         if self.keys.on && self.keys.level > 0 {
             let cap = cap(self.keys.level);
             for (k, o) in out[led::FIRST_KEY..].iter_mut().enumerate() {
-                *o = match self.keys.mode {
-                    CUSTOM => scale(self.custom[k], cap),
-                    m if (1..=MODES).contains(&m) => scale(self.fx_keys.colours()[k], cap),
-                    _ => [0; 3],
-                };
+                *o = scale(self.key_colour(k), cap);
             }
         }
-        if self.logo_animated() {
+        if self.logo.on && self.logo.level > 0 {
             let cap = cap(self.logo.level);
-            for (o, &c) in out[..LOGO_LEDS].iter_mut().zip(self.fx_logo.colours()) {
-                *o = scale(c, cap);
+            if self.logo.mode == LOGO_FOLLOW {
+                out[..LOGO_LEDS].fill(scale(self.key_colour(0), cap));
+            } else if self.logo_animated() {
+                for (o, &c) in out[..LOGO_LEDS].iter_mut().zip(self.fx_logo.colours()) {
+                    *o = scale(c, cap);
+                }
             }
         }
         let indicator = scale(INDICATOR, 255 * percent / 100);
@@ -326,7 +341,7 @@ fn decode(r: &[u8; RECORD_1]) -> Option<Stored> {
                     .then_some(Zone { on, level, mode, speed, rainbow, colour })
             };
             let keys = zone(0, r[5] & 1 != 0, r[5] & 2 != 0, CUSTOM)?;
-            let logo = zone(1, r[5] & 4 != 0, r[5] & 8 != 0, LOGO_MODES)?;
+            let logo = zone(1, r[5] & 4 != 0, r[5] & 8 != 0, LOGO_FOLLOW)?;
             for (i, c) in custom.iter_mut().enumerate() {
                 c.copy_from_slice(&r[HEADER + 3 * i..HEADER + 3 * i + 3]);
             }
@@ -468,6 +483,7 @@ fn next_colour(z: &mut Zone) {
 #[inline(never)]
 pub fn vendor_key(func: u8, down: bool) {
     let now = rt::mtime();
+    let mut announce = None;
     let what = with_state(|s| -> Option<&'static str> {
         let (k, g) = (s.keys, s.logo);
         let keys_on = k.on && k.mode != 0;
@@ -496,6 +512,7 @@ pub fn vendor_key(func: u8, down: bool) {
                     _ => 0,
                 };
                 s.restart_keys();
+                announce = Some((false, s.keys.mode));
                 "keys mode (Fn+\\)"
             }
             (VENDOR_LIGHT_COLOUR, true) if keys_on && ![2, 12, CUSTOM].contains(&k.mode) => {
@@ -522,11 +539,12 @@ pub fn vendor_key(func: u8, down: bool) {
                 "logo on/off (Fn+RShift)"
             }
             (VENDOR_LOGO_MODE, false) if g.on => {
-                s.logo.mode = if g.mode >= LOGO_MODES { 0 } else { g.mode + 1 };
+                s.logo.mode = if g.mode >= LOGO_FOLLOW { 0 } else { g.mode + 1 };
                 s.restart_logo();
+                announce = Some((true, s.logo.mode));
                 "logo mode (Fn+;)"
             }
-            (VENDOR_LOGO_COLOUR, true) if logo_on && g.mode != 2 => {
+            (VENDOR_LOGO_COLOUR, true) if logo_on && g.mode != 2 && g.mode != LOGO_FOLLOW => {
                 next_colour(&mut s.logo);
                 s.restart_logo();
                 "logo colour (Fn+')"
@@ -536,7 +554,7 @@ pub fn vendor_key(func: u8, down: bool) {
                 s.changed();
                 "logo brightness (Fn+=/-)"
             }
-            (VENDOR_LOGO_FASTER | VENDOR_LOGO_SLOWER, true) if logo_on => {
+            (VENDOR_LOGO_FASTER | VENDOR_LOGO_SLOWER, true) if logo_on && g.mode != LOGO_FOLLOW => {
                 (s.logo.speed, limit) = step(g.speed, func == VENDOR_LOGO_SLOWER, SPEEDS - 1);
                 s.changed();
                 "logo speed (Fn+]/[)"
@@ -554,6 +572,34 @@ pub fn vendor_key(func: u8, down: bool) {
         let _ = write!(l, "lighting: {what}: keys {}; logo {}", ZoneText(&keys, CUSTOM), ZoneText(&logo, 0));
         console::log_line(&l);
     }
+    if let Some((logo, mode)) = announce {
+        screen::mode(logo, mode);
+    }
+}
+
+/// What the display shows when a mode changes (`screen::mode`): the mode's number, with an `L` before it for the logo,
+/// and a four-letter name of our own; the custom mode only its name. `buf` holds the number.
+pub fn mode_label(logo: bool, mode: u8, buf: &mut [u8; 3]) -> (Option<&str>, &'static str) {
+    const KEY_NAMES: [&str; MODES as usize + 1] = [
+        "OFF", "WAVE", "CYCL", "BRTH", "STAT", "REAC", "RIPL", "SPIN", "FALL", "SHOW", "FNTN", "WING", "HUES", "RAIN",
+        "TRIG", "SWEP", "PULS", "SNAK", "CROS", "TWIN", "DFLY",
+    ];
+    const LOGO_NAMES: [&str; LOGO_FOLLOW as usize + 1] = ["OFF", "WAVE", "CYCL", "BRTH", "STAT", "ESC"];
+    let names: &[&'static str] = if logo { &LOGO_NAMES } else { &KEY_NAMES };
+    let Some(&name) = names.get(mode as usize) else {
+        return (None, if logo { "" } else { "CUST" });
+    };
+    let mut n = 0;
+    if logo {
+        buf[0] = b'L';
+        n = 1;
+    }
+    if mode >= 10 {
+        buf[n] = b'0' + mode / 10;
+        n += 1;
+    }
+    buf[n] = b'0' + mode % 10;
+    (core::str::from_utf8(&buf[..=n]).ok(), name)
 }
 
 /// While painting, a key press takes the paint colour and is not passed on (true); Esc ends painting. Releases always
@@ -801,7 +847,7 @@ pub async fn command(args: &str) {
             None => Err(USAGE),
         },
         ["logo", w @ ..] => with_state(|s| {
-            let r = set_zone(&mut s.logo, w, LOGO_MODES, 0);
+            let r = set_zone(&mut s.logo, w, LOGO_FOLLOW, 0);
             if r.is_ok() {
                 s.restart_logo();
             }

@@ -922,7 +922,9 @@ impl Keys {
     }
 }
 
-/// The five lights next to Esc (`0x13023DFE`), stepped every `max(speed, 1)` ms.
+/// The five lights next to Esc (`0x13023DFE`), stepped every `max(speed, 1)` ms. Unlike fw 1.13, which jumps from one
+/// step to the next (every 15 logo ticks in modes 2 and 3: 60 ms at the slowest speed), the colours move towards the
+/// next step on every millisecond in between (0.28).
 pub struct Logo {
     frame: [[u8; 3]; LOGO_LEDS],
     ms: u8,
@@ -959,6 +961,15 @@ impl Logo {
         due
     }
 
+    /// Advance breathing (mode 3) by one step: the phase, and with the wheel a new hue after each breath.
+    fn breath_step(phase: u8, hue: u8, rainbow: bool) -> (u8, u8) {
+        match phase {
+            0..126 => (phase + 1, hue),
+            _ if rainbow => (0, hue.wrapping_add(15)),
+            _ => (0, hue),
+        }
+    }
+
     #[inline(never)]
     pub fn tick_ms(&mut self, look: &Look) {
         let Some(t) = tables() else { return };
@@ -967,53 +978,58 @@ impl Logo {
             self.ms = 0;
             self.ticks = self.ticks.wrapping_add(1);
         }
+        let every = match look.mode {
+            1 => 5,
+            2 | 3 => 15,
+            _ => 30,
+        };
+        if self.every(every) {
+            match look.mode {
+                1 => self.phase = back(self.phase, look.rainbow),
+                2 => self.phase = self.phase.wrapping_sub(1),
+                3 => (self.phase, self.hue) = Self::breath_step(self.phase, self.hue, look.rainbow),
+                _ => {}
+            }
+        }
+        // How far towards the next step, in 256ths.
+        let f = self.ticks as u32 * 256 / every as u32;
         match look.mode {
             // A wave across the five lights.
             1 => {
-                if self.every(5) {
-                    self.phase = back(self.phase, look.rainbow);
-                    let mut i = self.phase;
-                    for f in &mut self.frame {
-                        *f = wave_colour(t, look, i);
-                        i = next(i, look.rainbow, 4, 8);
-                    }
+                let (mut i, mut j) = (self.phase, back(self.phase, look.rainbow));
+                for c in &mut self.frame {
+                    *c = blend(wave_colour(t, look, i), wave_colour(t, look, j), f);
+                    i = next(i, look.rainbow, 4, 8);
+                    j = next(j, look.rainbow, 4, 8);
                 }
             }
             // All five through the hues.
             2 => {
-                if self.every(15) {
-                    self.phase = self.phase.wrapping_sub(1);
-                    self.frame = [t.wheel[self.phase as usize]; LOGO_LEDS];
-                }
+                let c = blend(t.wheel[self.phase as usize], t.wheel[self.phase.wrapping_sub(1) as usize], f);
+                self.frame = [c; LOGO_LEDS];
             }
             // Breathing; with the wheel a new hue per breath.
             3 => {
-                if self.every(15) {
-                    if self.phase < 126 {
-                        self.phase += 1;
-                    } else {
-                        self.phase = 0;
-                        if look.rainbow {
-                            self.hue = self.hue.wrapping_add(15);
-                        }
-                    }
-                    let c = if look.rainbow { t.wheel[self.hue as usize] } else { look.colour };
-                    self.frame = [wave(c, t.breath[self.phase as usize & 0x7F]); LOGO_LEDS];
-                }
+                let at = |(phase, hue): (u8, u8)| {
+                    let c = if look.rainbow { t.wheel[hue as usize] } else { look.colour };
+                    wave(c, t.breath[phase as usize & 0x7F])
+                };
+                let next = Self::breath_step(self.phase, self.hue, look.rainbow);
+                self.frame = [blend(at((self.phase, self.hue)), at(next), f); LOGO_LEDS];
             }
             // Static: the colour, or hues 0, 15, … 60.
             4 => {
-                if self.every(30) {
-                    for (n, f) in self.frame.iter_mut().enumerate() {
-                        *f = if look.rainbow { t.wheel[15 * n] } else { look.colour };
-                    }
+                for (n, c) in self.frame.iter_mut().enumerate() {
+                    *c = if look.rainbow { t.wheel[15 * n] } else { look.colour };
                 }
             }
-            _ => {
-                if self.every(30) {
-                    self.frame = [[0; 3]; LOGO_LEDS];
-                }
-            }
+            _ => self.frame = [[0; 3]; LOGO_LEDS],
         }
     }
+}
+
+/// `a` moved `f`/256 of the way to `b`.
+fn blend(a: [u8; 3], b: [u8; 3], f: u32) -> [u8; 3] {
+    let f = f.min(256);
+    core::array::from_fn(|i| ((a[i] as u32 * (256 - f) + b[i] as u32 * f + 128) >> 8) as u8)
 }

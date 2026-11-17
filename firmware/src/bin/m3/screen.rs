@@ -15,9 +15,12 @@
 //!   did not change, or the radio could not start).
 //! - **Restart** (0.23): at start-up while the crash alert is set, `RST` over the latest automatic restart's cause
 //!   (`crash::Crash::label`: `TRAP`, `PANC`, `WDT`) in red. The alert pixel (`alert.rs`) waits until after it.
+//! - **Lighting mode** (0.28): after Fn+\ or Fn+; the new mode's number and name (`backlight::mode_label`) in white,
+//!   for 2 s; the lowest rank, so it waits for the others.
 //!
-//! One picture at a time. Requests wait in a set; the highest-ranked one (restart, key output, gauge) shows as soon as
-//! nothing of a higher rank shows, replacing a picture of the same or a lower rank. All are dim (`0x10` per channel).
+//! One picture at a time. Requests wait in a set; the highest-ranked one (restart, key output, gauge, lighting mode)
+//! shows as soon as nothing of a higher rank shows, replacing a picture of the same or a lower rank. All are dim
+//! (`0x10` per channel).
 
 use core::cell::RefCell;
 use core::fmt::Write;
@@ -35,6 +38,7 @@ const GREEN: [u8; 3] = [0, 0x10, 0];
 const YELLOW: [u8; 3] = [0x10, 0x10, 0];
 const RED: [u8; 3] = [0x10, 0, 0];
 const BLUE: [u8; 3] = [0, 0, 0x10];
+const WHITE: [u8; 3] = [0x10; 3];
 
 /// On battery, the gauge shows once as the charge falls below this (%).
 const WARN_AT: u32 = 20;
@@ -44,13 +48,14 @@ const LOW_AT: u32 = 10;
 /// The pictures, lowest rank first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Picture {
+    Mode,
     Gauge,
     Output,
     Restart,
 }
 
 impl Picture {
-    const BY_RANK: [Picture; 3] = [Picture::Restart, Picture::Output, Picture::Gauge];
+    const BY_RANK: [Picture; 4] = [Picture::Restart, Picture::Output, Picture::Gauge, Picture::Mode];
 
     fn bit(self) -> u8 {
         1 << self as u8
@@ -58,6 +63,7 @@ impl Picture {
 
     fn show_ms(self) -> u64 {
         match self {
+            Picture::Mode => 2000,
             Picture::Gauge => 3000,
             Picture::Output => 2000,
             Picture::Restart => 5000,
@@ -80,6 +86,8 @@ struct State {
     low: bool,
     /// The low gauge on the display: the cell voltage, USB power and the key output it was drawn for.
     low_drawn: Option<(u32, bool, bool)>,
+    /// The lighting mode to name: the logo's (true) or the keys', and the mode.
+    mode: (bool, u8),
 }
 
 static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
@@ -90,6 +98,7 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     warned: false,
     low: false,
     low_drawn: None,
+    mode: (false, 0),
 }));
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -108,6 +117,14 @@ pub fn gauge() {
 /// Fn+4 or Fn+5 went down and the key output is settled.
 pub fn output() {
     request(Picture::Output);
+}
+
+/// A lighting mode was chosen on the keyboard: `logo`'s or the keys' `mode`.
+pub fn mode(logo: bool, mode: u8) {
+    with_state(|s| {
+        s.mode = (logo, mode);
+        s.pending |= Picture::Mode.bit();
+    });
 }
 
 /// Something is on the display or waits to be shown.
@@ -218,6 +235,14 @@ fn clear() {
 fn picture(p: Picture) -> Option<(Image, [u8; 3])> {
     let text = |lines: &[&str], rgb| Some((display::text(lines).unwrap_or([0; DISPLAY_ROWS]), rgb));
     match p {
+        Picture::Mode => {
+            let (logo, mode) = with_state(|s| s.mode);
+            let mut buf = [0; 3];
+            match backlight::mode_label(logo, mode, &mut buf) {
+                (Some(number), name) => text(&[number, name], WHITE),
+                (None, name) => text(&[name], WHITE),
+            }
+        }
         Picture::Gauge => battery::sample().map(|s| gauge_picture(&s, RADIO_OUTPUT.load(Ordering::Relaxed))),
         Picture::Output => text(&[if RADIO_OUTPUT.load(Ordering::Relaxed) { "2.4G" } else { "USB" }], BLUE),
         Picture::Restart => text(&["RST", crash::info().last.label()], RED),

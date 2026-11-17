@@ -3136,6 +3136,22 @@ designed). Log of the test: `work/console/m3-027-lighting-test.txt`.
 - `info` right after the start (lighting off, radio output, not sleeping): 19 260 passes/s, 8307 cycles per pass
   (0.24: about 21 600).
 
+## 2026-11-17 16:30–17:00 (offline) – M3 0.28: logo follows Esc, the mode on the display, smoother logo modes
+
+The user's choices after the 0.27 test: the five lights next to Esc following **Esc's colour**, the mode's number and
+name on the display, and the logo modes moving every millisecond instead of in fw 1.13's steps (no dithering).
+
+- **Logo mode 5** (`LOGO_FOLLOW` in `backlight.rs`, after fw 1.13's 1–4 on Fn+;): LEDs 0–4 take Esc's colour as the
+  keys show it, at the logo's level; dark while the keys are off. Saved as logo mode 5 in the format-2 record (0.27
+  rejects such a record, so after a downgrade the settings sector reads as defaults until the next save).
+- **The mode on the display:** Fn+\ and Fn+; request a picture of the lowest rank in `screen.rs`: the number (`L` and
+  the number for the logo) over a four-letter name, white `0x10`, 2 s (names in firmware/README.md).
+- **Logo blending:** `effects::Logo` renders every millisecond and blends towards the next step by the fraction of
+  the step's ticks gone by (modes 1–3). Host harness: no panic over every mode and speed; logo mode 3 in orange now
+  rises by about 9 per 100 ms at speed 3 instead of jumping.
+- **Build:** all emulator checks pass; `work/fwbuild/m3-0.28/` (`2a9e7d81…a98a`, `0x33000` bytes), `.bss` ends at
+  `0x200238C0`, 1.6 KiB below the stack limit. Not flashed.
+
 ## Open questions
 
 Highest priority first:

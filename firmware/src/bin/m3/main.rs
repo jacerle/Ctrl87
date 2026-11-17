@@ -60,7 +60,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.27";
+const VERSION: &str = "M3 0.28";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -818,8 +818,8 @@ impl App for M3 {
                    idle, Caps Lock and the saves\r\n\
   backlight level N|mode N|custom|speed N|colour N|rainbow   level 0-5 (Fn+Up/Down), mode 0 (dark) to 20 or\r\n\
                    custom (Fn+\\), speed 0 (fastest) to 4 (Fn+Right/Left), colour 0-7 or rainbow (Fn+Enter)\r\n\
-  backlight logo on|off|level N|mode N|speed N|colour N|rainbow   the five lights next to Esc (modes 0-4; Fn+RShift,\r\n\
-                   Fn+;, Fn+=/-, Fn+]/[, Fn+')\r\n\
+  backlight logo on|off|level N|mode N|speed N|colour N|rainbow   the five lights next to Esc (modes 0-4, 5 = Esc's\r\n\
+                   colour; Fn+RShift, Fn+;, Fn+=/-, Fn+]/[, Fn+')\r\n\
   backlight I[-J]|all R G B   the custom mode's colour of key LEDs I..J (5-88), each 0 to 255 at full brightness\r\n\
   backlight paint R G B   the custom mode on; every key pressed takes this colour (not typed) until Esc or 60 s\r\n\
                    without a key; paint off ends it. Settings are saved in flash 5 s after the last change\r\n"

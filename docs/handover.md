@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-17, about 16:30. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-17, about 17:00. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -66,13 +66,14 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
 
-0. **The user's lighting wishes after the 0.27 test** (2026-11-17, design not decided yet; ask): the lights next to
-   Esc following the keys' colours/motion (not in fw 1.13: its driver and code have logo modes 1–4 only; would be a
-   logo mode of our own), the mode's number and name on the display when it changes (2 lines of 4 characters in our
-   font), and smoother logo animation at slow speeds (cause, inference: few output steps at the logo's level, e.g. 33
-   at level 3, and fw 1.13's step timing; candidates: stepping per ms with interpolation, temporal dithering). Also
-   the loop rate: `info` showed 19 260 passes/s right after the start (lighting off, radio output) against 21 600 for
-   0.24; measure again with a mode running.
+0. **M3 0.28 on the keyboard** (built, all emulator checks pass, not flashed; with approval, cable secured):
+   `tools/c87-console.py loader`, then `tools/xloader.py write 0x2000 work/fwbuild/m3-0.28/ctrl87-m3-abin.bin --yes
+   --reboot` (`2a9e7d81…a98a`). It adds the user's wishes after the 0.27 test (analysis-log.md 16:30–17:00): logo
+   mode 5 = Esc's colour (Fn+; after mode 4), the mode's number and name on the display after Fn+\ and Fn+;, and logo
+   modes that blend between steps every millisecond (the stepped look at slow speeds). Check on the keyboard: the
+   names on the display, logo mode 5 with a moving key mode and with the custom mode, the slow logo modes, and the loop
+   rate in `info` with a mode running (0.27 right after the start: 19 260 passes/s, lighting off; 0.24: 21 600).
+   SRAM: `.bss` ends 1.6 KiB below the stack limit; the next SRAM growth needs more code in XIP.
 
    Then the backlight's current (a USB power meter, or the multimeter in series with the cell): level 5 white against
    off.
