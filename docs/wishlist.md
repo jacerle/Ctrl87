@@ -36,8 +36,8 @@ link of NationalChip's own.
 
 | ID | Feature | Notes |
 |---|---|---|
-| T1 | Protect the tilt mechanism, so that it cannot be damaged by holding the buttons too long. | One motor (left piston, on `M1`; the right piston is passive) driven by `U6` (`TC118S`). **No end stop and no sensor** (the user, 2026-11-17: with fw 1.13 the motor stalls at the end while the button is held; travel about 5 s), and fw 1.13 has no time limit, so the firmware has to limit the run time ([hardware.md](hardware.md#tilt-motor-2026-11-17)). M3 0.32: a run stops at release or after `tilt::MAX_RUN_MS`. |
-| T2 | *(proposed)* Hotkeys and preset positions for the tilt (for example flat / mid / max). | No position sensor: the position can only be estimated from run times, re-zeroed at an end of travel. Needs the measured travel times up and down (M3 0.32 logs each run). |
+| T1 | Protect the tilt mechanism, so that it cannot be damaged by holding the buttons too long. | One motor (left piston, on `M1`; the right piston is passive) driven by `U6` (`TC118S`). **No end stop and no sensor** (the user, 2026-11-17: with fw 1.13 the motor stalls at the end while the button is held), and fw 1.13 has no time limit, so the firmware has to limit the run time. Travel is about 15 s each way ([hardware.md](hardware.md#tilt-motor-2026-11-17)). M3 0.32: at most 6 s per press (too short: three presses for full travel). **M3 0.33:** a position estimate from the run times limits each run to the estimated end plus 1 s. |
+| T2 | *(proposed)* Hotkeys and preset positions for the tilt (for example flat / mid / max). | No position sensor: M3 0.33's estimate (re-zeroed at each end) is the basis; `tilt up`/`tilt down` on the console already run to the estimated end. Needs the measured up travel time. |
 
 ## Lighting and display
 

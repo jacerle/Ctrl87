@@ -47,11 +47,12 @@ pub const VENDOR_LOGO_UP: u8 = 0x1D;
 pub const VENDOR_LOGO_DOWN: u8 = 0x1E;
 pub const VENDOR_LOGO_FASTER: u8 = 0x1F;
 pub const VENDOR_LOGO_SLOWER: u8 = 0x20;
-/// fw 1.13's tilt buttons, to the right of the display above the arrow keys, at key indices (3,14) and (3,15) in both
-/// layers: the motor runs while one is held, `0x50` with the PWM on pin 36, `0x4F` on pin 41 (dispatcher `0x13020B40`,
-/// cases `0x47`/`0x46`; docs/hardware.md, "Tilt motor").
-pub const VENDOR_TILT_PIN36: u8 = 0x50;
-pub const VENDOR_TILT_PIN41: u8 = 0x4F;
+/// fw 1.13's tilt buttons, to the right of the display above the arrow keys, at key indices (3,15) (the upper button)
+/// and (3,14) (the lower one) in both layers: the motor runs while one is held, `0x4F` up with the PWM on pin 41,
+/// `0x50` down on pin 36 (dispatcher `0x13020B40`, cases `0x46`/`0x47`; on silicon 2026-11-17; docs/hardware.md, "Tilt
+/// motor").
+pub const VENDOR_TILT_UP: u8 = 0x4F;
+pub const VENDOR_TILT_DOWN: u8 = 0x50;
 
 const NO: Action = Action::None;
 const FN: Action = Action::Fn;

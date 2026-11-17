@@ -25,8 +25,8 @@
 //!   Fn+4/Fn+5 (0.23); `RST` and the cause for 5 s at start-up after an automatic restart (0.23).
 //! - The lighting (`backlight.rs`; 0.25, modes 0.27): fw 1.13's 20 key modes and 4 logo modes on its Fn keys, our own
 //!   per-key colours as a custom mode, its Caps Lock indicator, dimming and darkness when idle, all stored in flash.
-//! - The tilt (`tilt.rs`, 0.32): the two tilt buttons run the motor in the left piston while held, at most 6 s per
-//!   press (no end stop: the motor stalls at the end of travel).
+//! - The tilt (`tilt.rs`, 0.32, 0.33): the two tilt buttons run the motor in the left piston while held, each run
+//!   limited by an estimate of the position (no end stop: the motor stalls at the end of travel).
 
 #![no_std]
 #![no_main]
@@ -63,7 +63,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.32";
+const VERSION: &str = "M3 0.33";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -216,8 +216,8 @@ static CRASH_SELFTEST: AtomicU8 = AtomicU8::new(0);
 #[unsafe(no_mangle)]
 static BACKLIGHT_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
-/// For the emulator (tools/build-firmware.sh): writing 1 here starts the tilt motor on pin 41 as its button would,
-/// with a 2 ms limit (`tilt::selftest_start`); M3 sets 2 once the limit has stopped it.
+/// For the emulator (tools/build-firmware.sh): writing 1 here runs the tilt motor up (pin 41) for 2 ms
+/// (`tilt::selftest_start`); M3 sets 2 once that limit has stopped it.
 #[unsafe(no_mangle)]
 static TILT_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
@@ -832,9 +832,10 @@ impl App for M3 {
   backlight I[-J]|all R G B   the custom mode's colour of key LEDs I..J (5-88), each 0 to 255 at full brightness\r\n\
   backlight paint R G B   the custom mode on; every key pressed takes this colour (not typed) until Esc or 60 s\r\n\
                    without a key; paint off ends it. Settings are saved in flash 5 s after the last change\r\n\
-  tilt [36|41 MS|stop]  the tilt motor: a run with the PWM on pin 36 or 41 for MS ms (1 to 6000), or stop it;\r\n\
-                   without an argument: state, last run and PWM registers. The tilt buttons run it while held, at\r\n\
-                   most 6 s per press; every run is logged\r\n"
+  tilt [up|down [MS]]  the tilt motor: a run for MS ms or to the estimated end, never past its limit (the time to\r\n\
+                   the end from the position estimate, plus 1 s); tilt stop; without an argument: state, estimate,\r\n\
+                   limits, last run and PWM registers. The tilt buttons run it while held, within the same limit\r\n\
+  tilt travel UP_MS DOWN_MS  full travel times for the estimate (RAM only); tilt forget: position unknown\r\n"
     }
 }
 
@@ -1274,6 +1275,7 @@ extern "C" fn main() -> ! {
     matrix::request_mode(Some(kscan::Pads::Vendor), None);
 
     backlight::load();
+    tilt::load();
 
     let mut session = 0;
     loop {

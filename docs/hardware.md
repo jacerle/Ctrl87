@@ -452,15 +452,16 @@ handler is registered on interrupt 23 (`0x30003354(0x17, handler, 0)`).
 | 17 | Second enable, active high, used with the LEDs (probably their supply) | output, high in the LED init (`0x13028D1A`); low on "enter sleep" and "enter deepsleep" (`0x1301DB16`, `0x1301DC44`) | Hypothesis |
 | 22, 23 | Probably **USB D+/D−** (pinmux function 1); wake-up is refused on them | `0x13010E90`, called right before both USB start-ups | Supported |
 | 25 | Input with pull (mode 3) in main init; returned to mode 0 when the block at `0xB5000000` is shut down (`0x13028E48`) | read with pin 2 high: low = charge state "full" (`0x1302D4CE`) | **Charger "full" status, low = full**: supported by observation (2026-11-15: 0 with USB and full cells, 1 while charging and on battery) |
-| 36, 41 | **Tilt motor**, the driver's two direction inputs (`U6` TC118S `INA`/`INB`, which side is which not traced): one carries a PWM while a tilt button is held, the other stays low | vendor key functions `0x4F`/`0x50` start PWM on 41 or 36 while held, and stop it on release (`0x13020B40`, cases `0x46`/`0x47`) | Supported |
+| 36, 41 | **Tilt motor**, the driver's two direction inputs (`U6` TC118S `INA`/`INB`, which side is which not traced): one carries a PWM while a tilt button is held, the other stays low. **41 = up, 36 = down** | vendor key functions `0x4F`/`0x50` start PWM on 41 or 36 while held, and stop it on release (`0x13020B40`, cases `0x46`/`0x47`); directions on silicon (M3 0.32, 2026-11-17) | Confirmed |
 | 40, 43 | Tilt motor enables, active high, both set while the motor runs. Not on the TC118S (it has no enable pin): perhaps the motor supply (hypothesis) | same code | Supported |
 | 0–1, 10–16, 18–21, 26–32, 34, 37, 38 | Key matrix | `kscan` configuration above | Confirmed |
 
 The keymap places functions `0x50` and `0x4F` at key index (3,14) and (3,15), where the layout has no key. They are the two
-dedicated tilt buttons to the right of the display, above the arrow keys (the user, 2026-11-17; which index is which button
-not checked yet). The dispatcher `0x13020B40` switches on the function minus 9: `0x4F` → case `0x46` → PWM on pin 41,
-`0x50` → case `0x47` → PWM on pin 36. In the vendor code the motor runs only while the button is held; we found no timer
-or end-stop check in that handler (relevant for [wishlist](wishlist.md) T1). See [Tilt motor](#tilt-motor-2026-11-17).
+dedicated tilt buttons to the right of the display, above the arrow keys: **(3,15) `0x4F` is the upper button, up; (3,14)
+`0x50` the lower one, down** (confirmed on silicon with M3 0.32's key log, 2026-11-17). The dispatcher `0x13020B40`
+switches on the function minus 9: `0x4F` → case `0x46` → PWM on pin 41, `0x50` → case `0x47` → PWM on pin 36. In the
+vendor code the motor runs only while the button is held; we found no timer or end-stop check in that handler (relevant
+for [wishlist](wishlist.md) T1). See [Tilt motor](#tilt-motor-2026-11-17).
 
 **PWM.** `0x13029D0A(pin)` takes a free one of 8 channels (table at RAM `0x2000BBFC`, base `0xB0101000` + 0x1000·channel), sets
 pinmux code `0x18` + channel, and reads the input clock with `0x30003F54(10)`. `0x13029080(pin, freq)` sets a period and a 90 %
@@ -476,10 +477,13 @@ compare value (from 1000 and 900 × clock / 10⁹). `0x13028F80`/`0x13028FF4` st
 - On the daughterboard, **`M1` (top left) holds the motor's 2-wire cable (red, black). `M2` (top right) is fitted but
   empty.** Both are 3-position housings with two pins (from the photo). One driver `U6` serves both connectors, so they
   are probably in parallel (inference, not traced).
-- **Buttons:** two dedicated buttons to the right of the display, above the arrow keys.
+- **Buttons:** two dedicated buttons to the right of the display, above the arrow keys; the upper one raises the back.
 - **No end stop:** with fw 1.13, holding a button at the end of travel keeps the motor **stalled** (humming, straining).
   The firmware is the only limit.
-- **Travel:** about **5 s** from flat to the highest position (by eye; the product page says 7–20°).
+- **Travel:** the user's first guess was about 5 s; **measured with M3 0.32 (same speed as fw 1.13, the user): about
+  15 s each way.** Down from the top took 6000 + 6000 + 2672 ms of motor time, released at flat by feel. Up took three
+  6 s runs, the top reached during the third (so 12–18 s). The user's stopwatch, pauses between presses included: up
+  23 s, down 19 s.
 
 **`U6` TC118S** (ChipSourceTek/Fuman datasheet V1.1): a single H-bridge, 2.4–7.2 V, 1.5 A continuous (1.8 A in the
 absolute ratings), 2.5 A peak, R<sub>on</sub> ≤ 1.6 Ω, thermal shutdown with hysteresis. Pins: `INA` 2, `INB` 3, `VDD`

@@ -4,8 +4,8 @@
 //! `0x13021D3A`): both enables high, then a PWM on one direction pin; to stop, the PWM off, then both enables low.
 //!
 //! - **PWM:** fw 1.13's values, a 1 µs period and the compare at 900 ns (`0x13029080`), here from a 24 MHz input
-//!   (`clock::pwm_clock_on`): period 24, compare 21. Channel 1 drives pin 41, channel 2 pin 36 (fw 1.13 takes the first
-//!   free ones; its channel 0 is a 1 µs time base).
+//!   (`clock::pwm_clock_on`): period 24, compare 21. Channel 1 drives pin 41 (up), channel 2 pin 36 (down) (fw 1.13
+//!   takes the first free ones; its channel 0 is a 1 µs time base). The speed matches fw 1.13's (the user, 2026-11-17).
 //! - **Stopped,** both direction pins are GPIO outputs driving low, the TC118S's standby (both outputs open), as
 //!   `soc::safe_pins` leaves them at start-up. fw 1.13 leaves them on their stopped PWM channels instead.
 //! - There is no end stop and no position sensor: the motor stalls at the end of travel for as long as it is driven.
@@ -40,28 +40,35 @@ const INPUT_HZ: u64 = 24_000_000;
 pub const PERIOD_TICKS: u32 = (INPUT_HZ * 1000 / 1_000_000_000) as u32;
 pub const COMPARE_TICKS: u32 = (INPUT_HZ * 900 / 1_000_000_000) as u32;
 
-/// The two directions, by the pin that carries the PWM: which one raises the keyboard is not known yet. fw 1.13's
-/// tilt buttons: vendor function `0x50` drives pin 36, `0x4F` pin 41 (docs/hardware.md).
+/// The two directions (on silicon, M3 0.32, 2026-11-17): the PWM on pin 41 raises the back of the keyboard, on pin 36
+/// it lowers it. fw 1.13's tilt buttons: the upper one, vendor function `0x4F`, is up; the lower one, `0x50`, down.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Dir {
-    Pin36,
-    Pin41,
+    Up,
+    Down,
 }
 
 impl Dir {
-    pub const ALL: [Dir; 2] = [Dir::Pin36, Dir::Pin41];
+    pub const ALL: [Dir; 2] = [Dir::Up, Dir::Down];
 
     pub fn pin(self) -> usize {
         match self {
-            Dir::Pin36 => 36,
-            Dir::Pin41 => 41,
+            Dir::Up => 41,
+            Dir::Down => 36,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Dir::Up => "up",
+            Dir::Down => "down",
         }
     }
 
     fn channel(self) -> usize {
         match self {
-            Dir::Pin36 => 2,
-            Dir::Pin41 => 1,
+            Dir::Up => 1,
+            Dir::Down => 2,
         }
     }
 
@@ -152,5 +159,5 @@ pub fn regs() -> Option<(u32, u32, [Regs; 2])> {
         let b = d.base();
         Regs { ctrl: read(b + CTRL), counter: read(b + COUNTER), compare: read(b + COMPARE), period: read(b + PERIOD) }
     };
-    Some((read(soc::CLOCK_BASE + 0xA0), read(PWM_ENABLE), [ch(Dir::Pin36), ch(Dir::Pin41)]))
+    Some((read(soc::CLOCK_BASE + 0xA0), read(PWM_ENABLE), Dir::ALL.map(ch)))
 }

@@ -25,10 +25,11 @@
 *(.text.*9ctrl87_m39backlight6dither*)
 *(.text.*9ctrl87_m39backlight5scale*)
 
-/* The tilt (0.32): the motor's start and stop and the tilt buttons' handling run once per press; the per-pass check
- * (`tilt::poll`, `tilt::wake_at`) stays in SRAM. */
+/* The tilt (0.32, 0.33): the motor's start and stop, the tilt buttons' handling and the estimate's start-up read run
+ * once per press or once; the per-pass check (`tilt::poll`, `tilt::wake_at`) stays in SRAM. */
 *(.text.*9ctrl87_fw5motor*)
 *(.text.*9ctrl87_m34tilt3key*)
+*(.text.*9ctrl87_m34tilt4load*)
 *(.text.*9ctrl87_m34tilt5start*)
 *(.text.*9ctrl87_m34tilt6finish*)
 

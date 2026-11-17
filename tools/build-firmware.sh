@@ -232,13 +232,14 @@ PY
       { grep "backlight" "$out/emu-$app-backlight-v1.txt"; echo "backlight check FAILED: format 1 not read" >&2; exit 1; }
     echo "backlight: a format-1 record (0.25/0.26) is read as the custom mode at its level"
     # The tilt motor (M3 0.32's tilt.rs, ctrl87_fw::motor): the smoke test must never drive the motor's enables (pins 40
-    # and 43: GPIO port 1 bits 8 and 11, drive-high register 0xB0201018). TILT_SELFTEST = 1 starts a run on pin 41 as
-    # its button would, with a 2 ms limit: both enables high, then PWM channel 1 (0xB0102000) with fw 1.13's period
-    # and compare at a 24 MHz input (24, 21) and pin 41 on its function (pinmux 0x19: extended code 0x11); the limit
-    # must stop it by itself: pin 41 low (bit 9 of the drive-low register 0xB020101C) and back on GPIO (function 3),
-    # then both enables low, and the run logged.
-    ! grep -qE "write 0xb0201018 = 0x00000(100|800)" "$out/emu-$app.txt" ||
-      { echo "tilt check FAILED: the smoke test drove a motor enable high" >&2; exit 1; }
+    # and 43: GPIO port 1 bits 8 and 11, drive-high register 0xB0201018), and must find no position kept from before
+    # (the emulated SRAM starts zeroed). TILT_SELFTEST = 1 runs the motor up for 2 ms as its button would: both enables
+    # high, then PWM channel 1 (0xB0102000) with fw 1.13's period and compare at a 24 MHz input (24, 21) and pin 41 on
+    # its function (pinmux 0x19: extended code 0x11); the limit must stop it by itself: pin 41 low (bit 9 of the
+    # drive-low register 0xB020101C) and back on GPIO (function 3), then both enables low, and the run logged.
+    ! grep -qE "write 0xb0201018 = 0x00000(100|800)" "$out/emu-$app.txt" &&
+      grep -qF "log: tilt: position 0-100 % (not known: no record from before)" "$out/emu-$app.txt" ||
+      { grep "tilt" "$out/emu-$app.txt"; echo "tilt check FAILED: an enable driven high, or a position at the start" >&2; exit 1; }
     sym=$(awk '$4 == "TILT_SELFTEST" { print $1 }' "$out/$name.nm")
     emu --poke "0x$sym=1" > "$out/emu-$app-tilt.txt" ||
       { tail -20 "$out/emu-$app-tilt.txt"; echo "tilt check FAILED: the run did not settle" >&2; exit 1; }
@@ -266,10 +267,10 @@ for name, addr, pred in steps:
     at = first(addr, pred, at)
     if at is None:
         sys.exit(f"tilt: '{name}' missing or out of order")
-m = re.search(r"log: tilt: pin 41 ran (\d+) ms, stopped at its 2 ms limit", text)
+m = re.search(r"log: tilt: up ran (\d+) ms, stopped after its 2 ms; position 0-100 %", text)
 if not m or not 2 <= int(m.group(1)) <= 3:
     sys.exit(f"tilt: run not logged as stopped at its limit: {re.findall(r'log: tilt.*', text)}")
-print(f"tilt: a run on pin 41 drove both enables and PWM channel 1 (period 24, compare 21), and its limit stopped it "
+print(f"tilt: a run up drove both enables and PWM channel 1 (period 24, compare 21), and its limit stopped it "
       f"after {m.group(1)} ms (pin low, enables low)")
 PY
   fi

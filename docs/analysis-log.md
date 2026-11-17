@@ -3251,13 +3251,35 @@ on, the lights fade over about a second.
 - **Static, fw 1.13:** the tilt buttons' dispatcher cases (function − 9: `0x4F` → `0x46` → pin 41, `0x50` → `0x47` →
   pin 36), the init, button and sleep sequences, and the PWM channel registers: [hardware.md](hardware.md#tilt-motor-2026-11-17).
   The PWM is 1 µs (1 MHz) with the compare at 90 %; no timer limits a run.
-- **M3 0.32** (`src/motor.rs`, `src/bin/m3/tilt.rs`; [firmware/README.md](../firmware/README.md#the-tilt-m3-032)):
+- **M3 0.32** (`src/motor.rs`, `src/bin/m3/tilt.rs`; [firmware/README.md](../firmware/README.md#the-tilt-m3-032-033)):
   fw 1.13's drive, but a run stops at release, after 6 s, or when a tilt button goes down while it runs; every run is
   logged with its length. `tilt 36|41 MS` runs it from the console. `soc::safe_pins` now also drives 36 and 41 low.
   SRAM was full again: `power::status` and `screen::gauge_picture` moved to XIP.
 - **Build:** all emulator checks pass, the new tilt check included (a 2 ms run on pin 41 stopped by its limit, writes in
   fw 1.13's order); `work/fwbuild/m3-0.32/` (`10d3c538…99ca`, `0x35000` bytes), `.bss` ends at `0x200234A0`, 2.6 KiB
-  below the stack limit. **Not flashed.**
+  below the stack limit. **Flashed 21:42 with approval** (verify OK).
+
+## 2026-11-17 21:42–22:10 – M3 0.32 on the keyboard: the tilt works; travel is about 15 s; M3 0.33 estimates the position
+
+- **Start-up:** `tilt`: stopped, PWM not set up. **`tilt 41 300`:** the status printed during the run shows the clock
+  register `0x60C0C000` (crystal, ÷1, gated on), enable `0x2`, channel 1 control `0x7`, counter 14, compare 21, period
+  24; stopped by its limit after 300 ms. The user heard the motor but saw no movement (it was at the top, see below).
+  **`tilt 36 300`:** channel 2 the same; the user felt it go down. So **pin 41 = up, pin 36 = down**.
+- **Buttons, with `log on`:** (3,15) `Vendor(0x4F)` drives pin 41 and is the upper button (up); (3,14) `Vendor(0x50)`
+  pin 36, the lower one (down). Releases ended runs (294–5819 ms), and holds were stopped at 6000 ms by the limit.
+- **Travel:** from flat, up took three 6 s holds with the top reached in the third; then down 6000 + 6000 + 2672 ms,
+  released at flat. The user's stopwatch (pauses included): up 23 s, down 19 s. The speed is the same as with fw 1.13
+  (the user), so the first guess of 5 s was off: **about 15 s each way**, and 0.32's 6 s per press is too short.
+- **M3 0.33** (the user's choice of the options offered): an interval that surely holds the piston, moved by each run's
+  time at the travel times (up 16 s by default, down 14.7 s); each run may last the time to the end from the far side of
+  the interval plus a 1 s margin (the user's choice); a run that lasts its whole limit has reached the end, which
+  re-zeroes the interval. Kept across restarts in `.noinit` after the crash record (`link.x` now places `.noinit`
+  before `.noinit.*`, so the crash record keeps its address). Console: `tilt up|down [MS]`, `tilt travel UP DOWN`
+  (RAM), `tilt forget`. Directions renamed up/down in `motor.rs` and `keymap.rs`.
+- **Build:** all emulator checks pass (the smoke test starts with the position unknown; the crash record runs carry
+  `.noinit` and still find the record at `0x20027F00`; the estimate's record sits at `0x20027F68`);
+  `work/fwbuild/m3-0.33/` (`d19b798e…086d`, `0x35000` bytes), `.bss` ends at `0x20023960`, 1.4 KiB below the stack
+  limit. Not flashed yet.
 
 ## Open questions
 

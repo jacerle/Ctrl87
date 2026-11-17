@@ -7,8 +7,9 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 ## Where things are now
 
-- **Keyboard: M3 0.31 in bank A** (`0x2000`–`0x35000`, SHA-256 `4dfb86ed…9bb0`, flashed 2026-11-17 17:33; `.nm`/`.asm`
-  in `work/fwbuild/m3-0.31/`): 0.24 plus **the lighting** (below). 0.24 brought the full-speed fallback fix (emulator
+- **Keyboard: M3 0.32 in bank A** (`0x2000`–`0x37000`, SHA-256 `10d3c538…99ca`, flashed 2026-11-17 21:42; `.nm`/`.asm`
+  in `work/fwbuild/m3-0.32/`): 0.31 plus **the tilt** with 6 s per press (below); 0.31 is 0.24 plus **the lighting**
+  (below). 0.24 brought the full-speed fallback fix (emulator
   check passes; not yet seen on silicon: needs a PC firmware/BIOS enumeration or a USB 1.1 hub) and **the answer to
   the vendor's battery query over the radio,
   which passed on silicon at 11:00**. The `kscan` block scans from start-up (`scan gpio` goes back to the GPIO scan
@@ -56,11 +57,14 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   The user's choice (2026-11-17): hotkeys are placeholders until RMK can configure them (RMK 0.9 and upstream Rynk
   have no lighting); fw 1.13's display modes stay out of our image (a later flashing tool for stock keyboards may
   extract them from the keyboard).
-- **Not flashed:** **M3 0.32** (`work/fwbuild/m3-0.32/`, `10d3c538…99ca`, `0x35000` bytes): 0.31 plus **the tilt**
-  ([firmware/README.md](../firmware/README.md#the-tilt-m3-032)): the two tilt buttons run the motor while held, at most
-  6 s per press; `tilt 36|41 MS` from the console; every run logged. Facts from the user (2026-11-17): one motor in the
-  left piston (the right one is passive, normal per the producer), no end stop (fw 1.13 stalls it), about 5 s of
-  travel ([hardware.md](hardware.md#tilt-motor-2026-11-17)). **M4 0.5** (`work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin`,
+- **The tilt** ([firmware/README.md](../firmware/README.md#the-tilt-m3-032-033), [hardware.md](hardware.md#tilt-motor-2026-11-17)):
+  one motor in the left piston (the right one is passive, normal per the producer), no end stop (fw 1.13 stalls it).
+  On silicon with M3 0.32 (21:42–22:05): the upper button (3,15) = pin 41 = up, the lower (3,14) = pin 36 = down;
+  the speed is fw 1.13's; **travel about 15 s each way** (down 14.7 s measured, up 12–18 s), so 0.32's 6 s per press
+  needs three presses. The piston was left flat.
+- **Not flashed:** **M3 0.33** (`work/fwbuild/m3-0.33/`, `d19b798e…086d`, `0x35000` bytes): the tilt limited by a
+  position estimate (each run: the time to the estimated end plus 1 s; re-zeroed at each end; kept across restarts in
+  `.noinit`); `tilt up|down [MS]`, `tilt travel UP DOWN`, `tilt forget`. **M4 0.5** (`work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin`,
   `e6eda94f…1102`, `0x37000` bytes): RMK with the flash clock of M3 0.14. RMK still builds and passes its checks after
   0.21's keymap change (Fn+B transparent to layer 0's B in RMK, the same key as before; `e51f477b…83ab`, `0x38000`
   bytes, not kept as a version).
@@ -79,17 +83,16 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
 
-0. **The tilt on silicon (M3 0.32), with the user's approval, cable secured:** flash
-   (`tools/c87-console.py loader`, then `tools/xloader.py write 0x2000 work/fwbuild/m3-0.32/ctrl87-m3-abin.bin --yes
-   --reboot`); `tilt` (expect "pwm: not set up yet"); a short console run `tilt 41 300`, then `tilt 36 300`: which way
-   each moves (then rename `motor::Dir` to up/down); the status the run command prints shows the PWM registers while
-   it runs (compare 21, period 24, the counter); the buttons with `log on`: which index is which button, and the log
-   lines of full runs up and down (release by ear before the stall, or let the 6 s limit end it): the travel times for
-   preset positions (wishlist T2).
-   If a full run takes longer than 6 s in one direction, raise `tilt::MAX_RUN_MS`.
+0. **The tilt on silicon (M3 0.33), with the user's approval, cable secured:** flash
+   (`tools/c87-console.py loader`, then `tools/xloader.py write 0x2000 work/fwbuild/m3-0.33/ctrl87-m3-abin.bin --yes
+   --reboot`); `tilt`: position 0–100 % (nothing kept from 0.32), limits about 17 s up and 15.7 s down. Measure with
+   `log on`: the piston is flat, so hold the upper button and release the moment it reaches the top (the limit, 17 s,
+   is above the expected 12–16 s); the log line is the up time. Then the lower button the same way, from the top to
+   flat (checks the 14.7 s). Set them with `tilt travel UP DOWN`, check that a full run each way now stops by itself
+   within about 1 s of the end, then build the measured values into `UP_MS`/`DOWN_MS`.
 
    **Lighting follow-ups** (analysis-log.md 16:55–17:37): the dithering at other settings if the user wants (logo
-   modes 1 and 2 at level 2). SRAM: `.bss` ends 2.6 KiB below the stack limit (0.32); the next growth needs more code
+   modes 1 and 2 at level 2). SRAM: `.bss` ends 1.4 KiB below the stack limit (0.33); the next growth needs more code
    in XIP: the remaining candidate in analysis-log.md 17:25–17:37 is `Action`'s `Debug`.
 
    Then the backlight's current (a USB power meter, or the multimeter in series with the cell): level 5 white against
