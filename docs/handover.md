@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-17, about 11:30. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-17, about 12:15. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -34,6 +34,13 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   mV/h; idle stretches B −3.8, C −4.1 mV/h at the same voltages. So 99 % `wfi` (B 65 %) did not lower the drain, but
   B (0.10) and C (0.18) also differ in the flash clock (PLL since 0.14), the `kscan` block's own clock, and the radio's
   retries (0.9 against 2.5 per event, environment): analysis-log.md, 2026-11-16 18:42–2026-11-17 05:22.
+- **Built, not flashed: M3 0.25** (`work/fwbuild/m3-0.25/`, SHA-256 `0de73c75…eb41`, `0x30000` bytes): 0.24 plus **the
+  backlight** ([firmware/README.md](../firmware/README.md#the-backlight-m3-025)): a colour per key and for the five lights
+  next to Esc, off by default, Fn+Up/Fn+Down step off and levels 1–5, colours from the console (`backlight I[-J]|all|keys
+  R G B`, `backlight paint R G B` = press keys to colour them, Esc ends), level and colours saved in flash at `0x6F000`
+  (a new 4 KiB settings sector before RMK's storage, which stays untouched). All emulator checks pass. The user's
+  choice (2026-11-17): hotkeys are placeholders until RMK can configure them (RMK 0.9 and upstream Rynk have no
+  lighting; analysis-log.md, M3 0.25).
 - **Not flashed:** **M4 0.5** (`work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin`, `e6eda94f…1102`, `0x37000` bytes): RMK with
   the flash clock of M3 0.14. RMK still builds and passes its checks after 0.21's keymap change (Fn+B transparent to
   layer 0's B in RMK, the same key as before; `e51f477b…83ab`, `0x38000` bytes, not kept as a version).
@@ -44,13 +51,22 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   `70-ctrl87-vendor.rules` is installed (hidraw access without sudo).
 - **Dongle:** vendor firmware `0x0102`, unchanged, in the PC; replugged at 11:00.
 - Builds overwrite `work/fwbuild/ctrl87-<app>-abin.bin`; keep a copy per version in `work/fwbuild/<app>-<version>/`
-  (M3 0.10–0.24, RMK 0.5 are there).
+  (M3 0.10–0.25, RMK 0.5 are there).
 
 ## Next steps, in order
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
 
-0. **Upstream preparation** (each keyboard step needs the user's approval, cable secured):
+0. **Flash M3 0.25 and check the backlight** (approval, cable secured): `tools/c87-console.py loader`, then
+   `tools/xloader.py write 0x2000 work/fwbuild/m3-0.25/ctrl87-m3-abin.bin --yes --reboot`. Check: start-up log
+   `backlight: settings sector 0x6f000 empty: off, white` (or "no valid record" if the sector held old bytes), keys
+   dark; Fn+Up five times (each level brighter, white), Fn+Down back to off; `backlight paint 255 0 0`, press a few
+   keys across every row (the right key must light: the key→LED map is inference except Esc, Up, Space), Esc;
+   `log` shows `backlight: saved (record N of 8, … ms)` 5 s later (note the time, and an erase's on the 9th save);
+   Fn+B gauge over a lit backlight (the keys stay lit, the display clears after); a replug or power cycle keeps level
+   and colours. Then the current: a USB power meter at level 5 white against off.
+
+1. **Upstream preparation** (each keyboard step needs the user's approval, cable secured):
    1. **`wireless_status` on the dongle (the user decides):** the kernel's way to tell user space that a device behind
       a receiver is connected (`usb_set_wireless_status()`; `hid-logitech-hidpp`, `hid-corsair-void`,
       `hid-steelseries-arctis`). UPower hides a `disconnected` battery and shows it again on `connected`, which avoids
@@ -66,19 +82,19 @@ Everything on the keyboard needs the user's approval for that action and the cab
    4. Optional: install the module so it loads at boot (DKMS or `/lib/modules/.../extra` + `depmod`; on this Bazzite
       (ostree) host `/lib/modules` is read-only, so DKMS through `akmods` or a layered package; ask the user).
 
-1. **Watch the battery display in daily use:** the gauge's percentage over the next days against `battery history`,
+2. **Watch the battery display in daily use:** the gauge's percentage over the next days against `battery history`,
    the one-off gauge below 20 %, and the red gauge that stays on at 10 % or less (with the bolt while charging). Then
    next for the display, the user's choice.
-2. **The `kscan` key latency against the contact:** needs a logic analyser on a row and a column line (the GPIO
+3. **The `kscan` key latency against the contact:** needs a logic analyser on a row and a column line (the GPIO
    input registers read all matrix pins 0 while the block scans).
-3. **Open, not urgent:**
+4. **Open, not urgent:**
    - the cause of the morning hang of 2026-11-16 (the crash record will tell next time, below);
    - the one-off USB typing stop at 05:23 on 2026-11-16 after `radio off` (not reproduced);
    - the `kscan` timing fields `+0x08`–`+0x14` (constants in fw 1.13; only by experiment);
    - channel 16's failed first tries on the radio; a distance test with the cable out;
    - the battery scale against a voltmeter (optional);
    - a direct check that a loader session has no watchdog limit (statically answered: none; [analysis-log.md](analysis-log.md)).
-4. **Battery life, deferred** (the user, 2026-11-17: not now, but to follow later; details in
+5. **Battery life, deferred** (the user, 2026-11-17: not now, but to follow later; details in
    [analysis-log.md](analysis-log.md#open-questions), item 9). The large consumers are probably not the `kscan` block
    or the flash clock (a few % each at most, inference; 65 kHz for `kscan` dropped, fw 1.13 does not use it):
    1. **The 160 MHz PLL runs all the time,** also while the core sleeps. fw 1.13's deeper idle path (`0x1301A750`,
@@ -91,25 +107,25 @@ Everything on the keyboard needs the user's approval for that action and the cab
    First a way to measure current (a USB-C power meter with the cell full, or a multimeter in series with the cell),
    so each variant takes minutes instead of a night; also run C's 1.3 % failed radio events and 1085 ms latency peak
    (B 0.4 %, 151 ms), and compare idle stretches, not the first hours after an unplug (the cell relaxes).
-5. **M4 (RMK)** whenever RMK is tried next:
+6. **M4 (RMK)** whenever RMK is tried next:
    - flash M4 0.5 like M3 (`c87-console.py loader`, `xloader.py write 0x2000 <image> --yes --reboot`): the storage
      must be read without a reset (log `storage: 0 sectors erased, 0 writes`), the start faster than 0.4's 236 ms,
      `xip` and `info` (0.4: 29 670 passes/s);
    - from Vial: the `Reboot` and `QK_CLEAR_EEPROM` keys, the tap dance on J, a macro and a combo;
    - whether the battery charges under our firmware;
    - M3's later work is not in RMK yet: the `kscan` block, the idle sleep, the watchdog and crash record, the radio,
-     the LEDs and the display, the battery gauge; the user wants the gauge's hotkey configurable in Vial (a custom
-     keycode, wishlist B2; 2026-11-17);
+     the LEDs and the display, the battery gauge, the backlight; the user wants the gauge's and the backlight's
+     hotkeys configurable in Vial (custom keycodes, wishlist B2/L2; 2026-11-17);
    - NKRO and consumer usage `0x183` are missing in RMK 0.9 (its `MediaSelect` sends `0xB2`): candidates upstream;
    - the full-speed fallback (RMK's USB stack is built once; it would need a flag that survives the soft reset);
      untested behind a USB 1.1 hub (this PC has none).
    RMK is built with `firmware/patches/rmk-0.9.0.patch`: its storage `BUILD_HASH` is fixed at `0x308d1ad9`, so a new
    image keeps the storage; changing `RMK_BUILD_HASH` in `firmware/.cargo/config.toml` resets it on purpose, `keymap
    reset` erases it ([firmware/README.md](../firmware/README.md#settings-storage-m4-04)).
-6. **Radio and dongle, optional:** listen on channels 16/44/68 with the RAM probe on the dongle; the BLE block's clock
+7. **Radio and dongle, optional:** listen on channels 16/44/68 with the RAM probe on the dongle; the BLE block's clock
    ID and version registers; the vendor's long press on Fn+1–4 (pairing?). **Our own firmware on the dongle is not
    safe** (no known `BOOT` pad, so an image that hangs before its loader entry bricks it; [safety.md](safety.md)).
-7. Ideas: decode the vendor functions in layer 1; a released `embassy-usb-synopsys-otg` would let us drop the two
+8. Ideas: decode the vendor functions in layer 1; a released `embassy-usb-synopsys-otg` would let us drop the two
    back-ported DWC2 fixes in `firmware/src/usb.rs`.
 
 ## If the keyboard stops

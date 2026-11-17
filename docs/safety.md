@@ -47,15 +47,17 @@ all 8 sectors and writes about 1160 small items (tested in the emulator only, no
 The driver (`firmware/src/flash.rs`) limits the risk:
 
 - It erases and programs only inside a 32 KiB partition at the end of the bank it was booted from: `0x70000`–`0x78000` for
-  bank A, `0xE6000`–`0xEE000` for bank B (both erased in the backup). The bank offset comes from the header word the
-  bootloader sets (`0x38`); any value other than `0x2000` or `0x78000` disables writing. The bootloader, `BENV`, the other
-  bank and the vendor settings (`0xEE000`+) are outside every range it accepts.
+  bank A, `0xE6000`–`0xEE000` for bank B (both erased in the backup), and (since M3 0.25) the 4 KiB settings sector just
+  before it, `0x6F000` or `0xE5000` (M3's backlight; also erased in the backup; never written across into the
+  partition). The bank offset comes from the header word the bootloader sets (`0x38`); any value other than `0x2000`
+  or `0x78000` disables writing. The bootloader, `BENV`, the other bank and the vendor settings (`0xEE000`+) are
+  outside every range it accepts. Images must end below the settings sector (`link.x`: `XIP_END_LIMIT`).
 - It sends only these opcodes: `9F`, `05`, `35`, `15` (reads), `06`/`04` (write enable/disable), `20` (4 KiB sector erase),
   `02` (page program). No status-register write (`01`), block or chip erase.
 - Every erase and program is read back through the XIP window and compared.
-- `tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000` also erases the bank A partition (it is
-  erased in the backup), so the way back to vendor 1.13 is unchanged. `keymap reset` on the console erases the partition
-  from our firmware.
+- `tools/xloader.py restore work/xloader/flash-1.bin --range 0x2000:0x78000` also erases the bank A partition and the
+  settings sector (both erased in the backup), so the way back to vendor 1.13 is unchanged. `keymap reset` on the
+  console erases the partition from our firmware (not the settings sector).
 - An image of M4 0.3 or older after 0.4 finds no keymap record in RMK's storage and starts with the default keymap; its
   first save erases one sector of RMK's storage. Going forward to 0.4 again is not handled cleanly (RMK may still find
   parts of its old storage), so run `keymap reset` on 0.4 after such a round trip. Nothing outside the partition is

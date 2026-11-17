@@ -3006,6 +3006,30 @@ Approved by the user, cable in; driver loaded, dongle not hung (`vendor-battery.
 - 11:23 back to M3 0.24 (`vendor-loader.py`, verify OK `b5e3837f…`): start 23, radio connected, 100 % full through the
   dongle; the battery in sysfs, still hidden in UPower.
 
+## 2026-11-17 (offline) – M3 0.25: the backlight, per-key colours stored in flash
+
+The user's choices (11:4x): off by default, a colour per key, the setting survives a power-off; hotkeys need not be
+final (configurable later in RMK). Checked first: RMK 0.9 has no lighting (Vial's backlight/RGB keycodes
+`0x7800`–`0x783F` become `KeyAction::No`, `Action::Light` only logs "not supported", Via `CustomSetValue`/`Get`/`Save`
+are stubs), and upstream Rynk (protocol 0.2) has no lighting or display commands; only a fork (`colonelpanic8/rmk`
+with the Rynkbench configurator, MoErgo boards) has per-key lighting.
+
+- **Built** (`work/fwbuild/m3-0.25/`, `0de73c75…eb41`, `0x30000` bytes; not flashed): `src/bin/m3/backlight.rs`
+  ([firmware/README.md](../firmware/README.md#the-backlight-m3-025)). Fn+Up/Fn+Down (the vendor's `v0E`/`v0F`) step
+  off and levels 1–5 (caps `0x08`–`0x50`); colours for LEDs 0–88 from the console (`backlight`, `backlight paint`);
+  the level and colours in a new settings sector at `0x6F000` (`flash::settings_sector`, the 4 KiB before RMK's
+  storage; `XIP_END_LIMIT` lowered to match), an append log of 8 CRC-checked records, saved 5 s after the last change.
+  The display's pictures and the alert pixel no longer turn the chain off under a lit backlight (`backlight::release`).
+- **Key → LED map** (`led::key_led`): fw 1.13's chain order read against the keymap (Del/End in matrix row 1, PgDn at
+  (2,15), Enter (3,13), Space (5,5)). Only Esc, Up and Space are confirmed on silicon; `backlight paint` shows any
+  error at once (the wrong key lights).
+- **Emulator** (`build-firmware.sh m3`, all checks pass): off at the first start (empty sector, no frame); the
+  self-test's record at `0x6F000` byte for byte (zlib CRC-32); read back at the next start and lit. A one-off run
+  with that record under `emu-vendor.py` dumped the frame: level 3 = cap `0x20`, white keys `32 32 32`, LED 5
+  (`FF 80 00`) `32 16 0`, the display dark. RMK still builds and passes its storage checks with the shared changes.
+- **Not known yet:** the chain's current at level 5 (white), so the cost on battery; how long the P25Q80L's sector
+  erase blocks the loop (the save logs its time).
+
 ## Open questions
 
 Highest priority first:

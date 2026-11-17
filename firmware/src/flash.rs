@@ -8,9 +8,10 @@
 //!   restored around every command, so the XIP window keeps working. Commands that send more than their opcode hold
 //!   the chip select low in software (`0xA1001080` = 2), as the vendor's page program does, so a FIFO underrun cannot
 //!   end the transaction early.
-//! - **Writes are limited to a storage partition**: the last 32 KiB of the bank this firmware was booted from (bank A
-//!   `0x70000`–`0x78000`, bank B `0xE6000`–`0xEE000`; both are erased in the vendor layout). The bootloader, `BENV`,
-//!   the other bank and the vendor's settings (`0xEE000`+) cannot be erased or programmed through this module.
+//! - **Writes are limited to the boot bank's last 36 KiB**: the storage partition, its last 32 KiB (bank A
+//!   `0x70000`–`0x78000`, bank B `0xE6000`–`0xEE000`; RMK's storage), and the settings sector, the 4 KiB before it
+//!   (`0x6F000`, `0xE5000`; M3's backlight). All of it is erased in the vendor layout. The bootloader, `BENV`, the other
+//!   bank and the vendor's settings (`0xEE000`+) cannot be erased or programmed through this module.
 //!   Every erase and program is read back and compared.
 //!
 //! **Code placement:** while a command reconfigures the controller, and while the flash is busy with an erase or a
@@ -125,6 +126,11 @@ pub fn boot_bank() -> Option<u32> {
 /// The storage partition: the last `PARTITION_SIZE` bytes of the boot bank.
 pub fn partition_range() -> Option<Range<u32>> {
     boot_bank().map(|bank| bank + BANK_SIZE - PARTITION_SIZE..bank + BANK_SIZE)
+}
+
+/// The settings sector: the `SECTOR` bytes just before the storage partition, outside RMK's storage (M3's backlight).
+pub fn settings_sector() -> Option<u32> {
+    partition_range().map(|p| p.start - SECTOR)
 }
 
 const SAVED_REGS: [usize; 7] = [CTRLR0, CTRLR1, SER, TXFTLR, DMACR, SPI_CTRLR0, CS_CTRL];
@@ -330,10 +336,11 @@ fn verify(offset: u32, len: u32, expected: impl Fn(usize) -> u8) -> Result<(), E
     Ok(())
 }
 
+/// Inside the storage partition or the settings sector, not across both.
 fn check_in_partition(offset: u32, len: u32) -> Result<(), Error> {
-    let p = partition_range().ok_or(Error::OutOfBounds)?;
+    let (p, s) = partition_range().zip(settings_sector()).ok_or(Error::OutOfBounds)?;
     match offset.checked_add(len) {
-        Some(end) if offset >= p.start && end <= p.end => Ok(()),
+        Some(end) if offset >= s && end <= p.end && (end <= p.start || offset >= p.start) => Ok(()),
         _ => Err(Error::OutOfBounds),
     }
 }
@@ -446,7 +453,13 @@ pub async fn report() {
         (Err(e), _) | (_, Err(e)) => outln!("write enable test failed: {e}"),
     }
     match partition_range() {
-        Some(p) => outln!("partition {:#x}..{:#x} (boot bank {:#x})", p.start, p.end, boot_bank().unwrap_or(0)),
+        Some(p) => outln!(
+            "partition {:#x}..{:#x}, settings sector {:#x} (boot bank {:#x})",
+            p.start,
+            p.end,
+            p.start - SECTOR,
+            boot_bank().unwrap_or(0)
+        ),
         None => outln!("no partition: unknown boot bank {:#x}", read(HEADER_BANK_OFFSET)),
     }
 }

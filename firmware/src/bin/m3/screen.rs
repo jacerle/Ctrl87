@@ -1,4 +1,5 @@
-//! The display's pictures that come by themselves (M3): most for a few seconds, then the LED chain goes off again.
+//! The display's pictures that come by themselves (M3): most for a few seconds, then their pixels go dark again and the
+//! LED chain goes off unless the backlight lights it (`backlight::release`, 0.25).
 //!
 //! - **Battery gauge** (0.21): a battery filled to the charge with the percentage under it, and beside it an antenna
 //!   (the key output is the 2.4 GHz radio) or a lightning bolt (USB power). On Fn+B, at start-up on battery, when USB
@@ -28,7 +29,7 @@ use ctrl87_fw::display::{self, Image, Symbol};
 use ctrl87_fw::led::{self, DISPLAY_ROWS};
 use ctrl87_fw::{crash, rt};
 
-use crate::{RADIO_OUTPUT, alert, battery};
+use crate::{RADIO_OUTPUT, alert, backlight, battery};
 
 const GREEN: [u8; 3] = [0, 0x10, 0];
 const YELLOW: [u8; 3] = [0x10, 0x10, 0];
@@ -180,8 +181,7 @@ pub fn poll() {
             with_state(|s| s.showing = None);
             // While low, the low gauge replaces the picture on the next pass, without the chain going off.
             if !low {
-                led::off();
-                alert::redraw();
+                clear();
             }
         }
         None if showing.is_none() => match (low, cell) {
@@ -197,14 +197,21 @@ pub fn poll() {
                 }
             }
             (false, _) if low_drawn.is_some() => {
-                led::off();
                 with_state(|s| s.low_drawn = None);
-                alert::redraw();
+                clear();
             }
             _ => {}
         },
         _ => {}
     }
+}
+
+/// Take the picture away: the display dark in the frame, the alert's pixel drawn again on its next poll, and the chain
+/// off unless something else is lit.
+fn clear() {
+    let _ = led::set(led::FIRST_PIXEL, led::LEDS - 1, [0; 3]);
+    alert::redraw();
+    backlight::release();
 }
 
 /// The picture `p` and its colour; `None` while the gauge waits for a reading (the radio is busy).

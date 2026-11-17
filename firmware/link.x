@@ -18,7 +18,7 @@ ALIAS_CODE_TO_LOAD = 0x20000000;   /* 0x3000_xxxx - 0x1000_xxxx */
 ALIAS_DATA_TO_LOAD = 0x10000000;   /* 0x2000_xxxx - 0x1000_xxxx */
 _stack_top = 0x20027F00;           /* the vendor firmware's initial sp */
 XIP_IMAGE_OFFSET = 0x28000;        /* past the end of SRAM (0x28000 - 0x2000 bytes from 0x10002000) */
-XIP_END_LIMIT = 0x13070000;        /* bank A's keymap partition starts at flash 0x70000 (src/flash.rs) */
+XIP_END_LIMIT = 0x1306F000;        /* bank A's settings sector starts at flash 0x6F000 (src/flash.rs) */
 
 PHDRS
 {

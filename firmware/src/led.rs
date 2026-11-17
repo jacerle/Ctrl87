@@ -11,7 +11,8 @@
 //!   random; with delay 3 (167 ns per sample: a bit lasts 1.33 µs, high for 667 or 333 ns) all of them did.
 //! - **Power:** pin 17 (the LEDs' supply enable, hypothesis) and pin 4 (an enable the vendor sets only while it lights
 //!   them) are driven high from the first `show` until `off`, which sends a dark frame and drives both low again, the
-//!   state `soc::safe_pins` sets at start-up. Nothing lights the LEDs unless asked (console `led`).
+//!   state `soc::safe_pins` sets at start-up. Nothing lights the LEDs unless asked (console `led`; M3's backlight and
+//!   display pictures).
 //! - **Brightness:** every channel is capped at `MAX_LEVEL` (the vendor's effects use up to `0x50`): the whole chain at
 //!   full white could draw several amperes.
 //! - **Completion:** the block sets `+0x1010` bit 0 when its one buffer block is done (write 1 to clear; the vendor's
@@ -37,6 +38,32 @@ pub const FIRST_KEY: usize = 5;
 pub const FIRST_PIXEL: usize = 89;
 pub const DISPLAY_COLS: usize = 16;
 pub const DISPLAY_ROWS: usize = 12;
+/// The lights next to Esc and the keys: the part of the chain before the display (M3's backlight).
+pub const BACKLIGHT_LEDS: usize = FIRST_PIXEL;
+
+/// No LED under this matrix position (`KEY_LEDS`).
+const NONE: u8 = 0xFF;
+
+/// The LED under each key, by matrix position (row, column; `matrix::ROWS` × `matrix::COLS`), `NONE` where the matrix
+/// has no key. The chain runs along the physical rows, left to right (fw 1.13's grid `0x13048720`, docs/hardware.md);
+/// read against the keymap (docs/layout.md): Del and End sit in matrix row 1 after Backspace, PgDn in row 2 after `\`,
+/// Enter at (3, 13), Space at (5, 5). Confirmed on silicon for Esc (5), Up (77) and Space (81); the rest by inference.
+#[rustfmt::skip]
+const KEY_LEDS: [[u8; 16]; 7] = [
+    [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+    [21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36],
+    [38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, NONE, 37],
+    [52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, NONE, 64, NONE, NONE],
+    [65, NONE, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, NONE, 76, 77, NONE],
+    [78, 79, 80, NONE, NONE, 81, NONE, NONE, NONE, 82, 83, 84, 85, 86, 87, 88],
+    [NONE; 16],
+];
+
+/// The LED under the key at matrix position (`row`, `col`), if there is one.
+pub fn key_led(row: usize, col: usize) -> Option<usize> {
+    KEY_LEDS.get(row)?.get(col).copied().filter(|&i| i != NONE).map(usize::from)
+}
+
 const BYTES_PER_LED: usize = 24;
 const WORDS: usize = LEDS * BYTES_PER_LED / 4;
 const BIT_ONE: u8 = 0x0F;

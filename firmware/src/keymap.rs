@@ -14,7 +14,8 @@ pub enum Action {
     /// Layer 1 while held.
     Fn,
     /// A vendor function (entry type `0x50`: function, argument). Lighting, wireless modes and the like. M3 implements
-    /// only `VENDOR_OUTPUT_RADIO` and `VENDOR_OUTPUT_USB`; the others do nothing.
+    /// `VENDOR_OUTPUT_RADIO`, `VENDOR_OUTPUT_USB`, `VENDOR_ALERT_DISMISS` and the two `VENDOR_BACKLIGHT_*`; the others
+    /// do nothing.
     Vendor(u8, u8),
     /// Ours, not the vendor's: show the battery gauge on the display (M3). On Fn+B, where fw 1.13's layer 1 sends a
     /// plain B; RMK, without the display, keeps that B (its layer 1 is transparent there).
@@ -28,6 +29,10 @@ pub const VENDOR_OUTPUT_USB: u8 = 0x38;
 /// The vendor function on Fn+Backspace (`v09`, not decoded; lighting, by its neighbours). M3 dismisses the crash alert
 /// when it is held for 2 s.
 pub const VENDOR_ALERT_DISMISS: u8 = 0x09;
+/// The vendor functions on Fn+Up and Fn+Down (`v0E`, `v0F`, not decoded; lighting by their position, a hypothesis). M3
+/// steps its backlight's brightness up and down with them.
+pub const VENDOR_BACKLIGHT_UP: u8 = 0x0E;
+pub const VENDOR_BACKLIGHT_DOWN: u8 = 0x0F;
 
 const NO: Action = Action::None;
 const FN: Action = Action::Fn;

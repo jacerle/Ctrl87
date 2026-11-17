@@ -23,11 +23,14 @@
 //! - The display by itself (`screen.rs`): the battery gauge (0.21) for 3 s on Fn+B, at start-up on battery, when the
 //!   cable goes in or out, and when the charge falls below 20, 10 and 5 % (0.23); the key output for 2 s after
 //!   Fn+4/Fn+5 (0.23); `RST` and the cause for 5 s at start-up after an automatic restart (0.23).
+//! - The backlight (0.25, `backlight.rs`): the key LEDs and the lights next to Esc, a colour per LED, Fn+Up / Fn+Down
+//!   for the brightness (off by default), colours from the console (`backlight`), all stored in flash.
 
 #![no_std]
 #![no_main]
 
 mod alert;
+mod backlight;
 mod battery;
 mod keyboard;
 mod power;
@@ -57,7 +60,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.24";
+const VERSION: &str = "M3 0.25";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -192,6 +195,11 @@ static LED_SELFTEST: AtomicU8 = AtomicU8::new(0);
 /// panic (`crash::test_panic`); both are recorded and reset the chip.
 #[unsafe(no_mangle)]
 static CRASH_SELFTEST: AtomicU8 = AtomicU8::new(0);
+
+/// For the emulator (tools/build-firmware.sh): writing 1 here sets the backlight to level 3 with LED 5 (Esc) in
+/// `0xFF 0x80 0x00` and saves it at once (`backlight::selftest`); M3 sets 2 once it is saved.
+#[unsafe(no_mangle)]
+static BACKLIGHT_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
 /// `radio on`: the keyboard's radio start as the vendor runs it (fw 1.13: the early step once, then the PHY start at
 /// 2 Mbit/s and at 4 Mbit/s, both on channel 24 in the transmit direction), then connect requests with the pairing
@@ -747,6 +755,7 @@ impl App for M3 {
             "power" => xip::cold(power::command(args)).await,
             "battery" => xip::cold(battery::command(args)).await,
             "led" => xip::cold(led_command(args)).await,
+            "backlight" => xip::cold(backlight::command(args)).await,
             _ => return self.command(cmd, args.split_ascii_whitespace().next()).await,
         }
         true
@@ -789,7 +798,12 @@ impl App for M3 {
                    enables low; led delay N: IODMA clocks per sample - 1 (default 3); led: state. Off until asked,\r\n\
                    RAM only\r\n\
   led text R G B LINE [LINE] up to 2 lines of 4 characters on the display (A-Z, 0-9, . - : % / + ! ? = _ < >)\r\n\
-  led image N R G B fw 1.13's display image N (0 to 95), read from bank B\r\n"
+  led image N R G B fw 1.13's display image N (0 to 95), read from bank B\r\n\
+  backlight level N   the backlight's brightness: 0 = off (default) to 5, as Fn+Down / Fn+Up\r\n\
+  backlight I[-J]|all|group|keys R G B  the colour of LEDs I..J (0-4 next to Esc, 5-88 keys), each 0 to 255 at\r\n\
+                   full brightness, scaled by the level\r\n\
+  backlight paint R G B   every key pressed takes this colour (not typed) until Esc or 60 s without a key; paint off\r\n\
+                   ends it. Level and colours are saved in flash 5 s after the last change; backlight: state\r\n"
     }
 }
 
@@ -950,6 +964,9 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
             let mut request = None;
             let mut kb = keys.borrow_mut();
             matrix::scan(|e| {
+                if backlight::paint_key(&e) {
+                    return;
+                }
                 let a = kb.event(&e);
                 if e.down && SUSPENDED.load(Ordering::Relaxed) && !radio_output {
                     WAKE_REQUEST.store(true, Ordering::Relaxed);
@@ -958,6 +975,8 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                     Action::Vendor(keymap::VENDOR_OUTPUT_RADIO, _) if e.down => request = Some(true),
                     Action::Vendor(keymap::VENDOR_OUTPUT_USB, _) if e.down => request = Some(false),
                     Action::Vendor(keymap::VENDOR_ALERT_DISMISS, _) => alert::key(e.down),
+                    Action::Vendor(keymap::VENDOR_BACKLIGHT_UP, _) if e.down => backlight::step(true),
+                    Action::Vendor(keymap::VENDOR_BACKLIGHT_DOWN, _) if e.down => backlight::step(false),
                     Action::Battery if e.down => screen::gauge(),
                     _ => {}
                 }
@@ -1138,6 +1157,10 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
         loop {
             battery::poll();
             screen::poll();
+            if BACKLIGHT_SELFTEST.load(Ordering::Relaxed) == 1 && backlight::selftest() {
+                BACKLIGHT_SELFTEST.store(2, Ordering::Relaxed);
+            }
+            backlight::poll();
             let now = rt::mtime();
             if now >= next_beat {
                 next_beat = now + BEAT_MS * rt::mtime_hz() as u64 / 1000;
@@ -1202,6 +1225,8 @@ extern "C" fn main() -> ! {
     // The key scan: the `kscan` block, which the polling loop's first scans switch to once no key is closed (the Esc
     // check in `xip::early_start` scanned by GPIO). `scan gpio` on the console goes back until the next reset.
     matrix::request_mode(Some(kscan::Pads::Vendor), None);
+
+    backlight::load();
 
     let mut session = 0;
     loop {

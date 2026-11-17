@@ -115,10 +115,14 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
 
 /// The radio is off, has nothing timed, or its next deadline is at least `RADIO_GUARD_US` away.
 fn radio_clear() -> bool {
+    radio_clear_for(RADIO_GUARD_US)
+}
+
+/// The radio is off, has nothing timed, or its next deadline is at least `guard_us` away: work that blocks the polling
+/// loop for up to about that long (a reading, a flash write) fits in before it.
+pub fn radio_clear_for(guard_us: i32) -> bool {
     !RADIO_ON.load(Ordering::Relaxed)
-        || with_link(|l| {
-            l.device.next_deadline().is_none_or(|t| t.wrapping_sub(radio::timer()) as i32 >= RADIO_GUARD_US)
-        })
+        || with_link(|l| l.device.next_deadline().is_none_or(|t| t.wrapping_sub(radio::timer()) as i32 >= guard_us))
 }
 
 fn usb_state() -> u8 {

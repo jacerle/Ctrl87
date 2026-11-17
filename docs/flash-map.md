@@ -11,8 +11,9 @@ flash offsets. The CPU sees raw flash at `0x13000000` + offset; the app remaps i
 |---|---|---|---|
 | `0x00000`–`0x01000` | 4 KiB | **Bootloader**, magic `BINH`. The mask ROM loads it into SRAM. It boots the valid `ABIN` bank with the higher `bin_boot_ver` (see below). | Confirmed (flash dump and disassembly, 2026-11-13) |
 | `0x01000`–`0x02000` | 4 KiB | **`bootenv`**, magic `BENV`, version 1. Bank A `0x2000`, bank B `0x78000`. CRC-32 at `0x1FFC`. | Confirmed (dump, disassembly) |
-| `0x02000`–`0x51DD0` | ~320 KiB | **Bank A**: factory firmware (`ABIN`, built 2026-06-16, `bin_boot_ver` 0). Our images go here too: from M4 0.3 an SRAM part from `0x2000` and an XIP part from `0x2A000` (image offset `0x28000`, running at `0x1302A000`), which may reach up to `0x70000`. | Confirmed (dump) |
+| `0x02000`–`0x51DD0` | ~320 KiB | **Bank A**: factory firmware (`ABIN`, built 2026-06-16, `bin_boot_ver` 0). Our images go here too: from M4 0.3 an SRAM part from `0x2000` and an XIP part from `0x2A000` (image offset `0x28000`, running at `0x1302A000`), which may reach up to `0x6F000`. | Confirmed (dump) |
 | `0x51DD0`–`0x78000` | | Erased | Confirmed (dump) |
+| `0x6F000`–`0x70000` | 4 KiB | Inside bank A, just before the settings storage: **M3's settings sector** (the backlight's level and colours, since M3 0.25; [firmware/README.md](../firmware/README.md#the-backlight-m3-025)). Bank B's would be `0xE5000`. | Our choice (2026-11-17) |
 | `0x70000`–`0x78000` | 32 KiB | Inside bank A, after any image: **our firmware's settings storage** when it runs from bank A (keymap records in M4 0.2/0.3, RMK's storage from 0.4 on, see [firmware/README.md](../firmware/README.md#settings-storage-m4-04)) | Our choice; in use since 2026-11-14 |
 | `0x78000`–`0xC99A4` | ~327 KiB | **Bank B**: firmware 1.13 (`ABIN`, payload identical to the vendor file, `bin_boot_ver` 1, active) | Confirmed (dump) |
 | `0xC99A4`–`0xEE000` | | Erased | Confirmed (dump) |
