@@ -3152,6 +3152,21 @@ name on the display, and the logo modes moving every millisecond instead of in f
 - **Build:** all emulator checks pass; `work/fwbuild/m3-0.28/` (`2a9e7d81…a98a`, `0x33000` bytes), `.bss` ends at
   `0x200238C0`, 1.6 KiB below the stack limit. Not flashed.
 
+## 2026-11-17 16:36–16:55 – M3 0.28 on the keyboard: the mode names work; logo mode 5 not reached
+
+**Flashed 16:36 with approval** (verify OK `2a9e7d81…a98a`), start 27: `backlight: record 3 of 8 (format 2) …: keys
+on, mode 2 level 5 speed 1 colour 3, logo on, mode 3 level 2 speed 4 colour 1`, so 0.27's format-2 record carried
+over. The console log of the test is in `work/console/2026-11-17.txt` (the `--log` capture file stayed empty).
+
+- **The mode on the display works** (the user): number and name after Fn+\.
+- **Logo mode 5 was not tried:** the log has no `logo mode (Fn+;)` line in this test, only logo speed (Fn+]/[),
+  on/off and colour (Fn+'); the user did not find how to reach it. (In the 0.27 test Fn+; was used and logged.)
+- **Logo smoothness:** "maybe" smoother at the slowest speed, no clear difference. The logo was at **level 2** (cap
+  `0x10`, 17 output values per channel) in mode 3 (breathing) at speed 4: a step of the breathing curve is 4/255, so
+  the output changes by one of 16 levels about every 240 ms whether or not the steps are blended (inference). Left:
+  a higher logo level (Fn+=, 81 values at level 5) or temporal dithering.
+- Also in the log: Fn+5 to USB during the test (the radio closed cleanly, 1770 events ok, 140 failed, no link loss).
+
 ## Open questions
 
 Highest priority first:
