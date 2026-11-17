@@ -397,6 +397,11 @@ def main():
                          "host has already accepted the packet, so the device's retry repeats its PID")
     ap.add_argument("--srf-seed", type=int, default=1,
                     help="--srf-host: seed of the loss draws (default 1), so a run is repeatable")
+    ap.add_argument("--srf-host-data", action="append", default=[], metavar="US:HEX",
+                    help="--srf-host: from US on the engine timer (decimal), the answer to the device's next new data "
+                         "packet carries this host data after its header (header bit 5 set, as from the dongle's answer "
+                         "queue), once; e.g. 02aa10 is an output report AA 10 on the dongle's interface 1 (repeatable, "
+                         "in order). The device's vendor replies (data payloads 12 AA ...) are printed at the end")
     ap.add_argument("--srf-time-scale", type=float,
                     help="engine timer (0xA0200090) us per instruction (default --time-scale; may be a fraction): "
                          "e.g. 0.05 = the CPU runs 20 instructions per us, so the code's own delays around the radio "
@@ -483,7 +488,9 @@ def main():
         srf = {"role": "host", "mode": None, "due": None, "answer": None, "crc": 0x3A5C11, "host": (host_addr, gen),
                "timer_events": 0, "link": None, "last_pid": 0, "pending": None, "stats": collections.Counter(),
                "offsets": [], "logged": 0, "last_payload": None, "rng": random.Random(args.srf_seed),
-               "types": collections.Counter()}
+               "types": collections.Counter(), "host_data": sorted((int(us), bytes.fromhex(h)) for us, h in
+                                                                  (d.split(":") for d in args.srf_host_data)),
+               "vendor": []}
         early, _, late = args.srf_host_window.partition(":")
         late = late or early
         srf["window"] = (int(early), None if late == "next" else int(late))
@@ -741,6 +748,13 @@ def main():
                 stats["key reports"] += report
                 if len(pkt) >= 2:  # what the dongle forwards (dongle 0x1300BEDC): 0x0B keyboard, 0x0E consumer, ...
                     srf["types"][pkt[1]] += 1
+                if len(pkt) >= 2 and pkt[1] == 0xAA:  # to the dongle's interface 1 (dongle 0x1300BDD8)
+                    srf["vendor"].append(pkt[1:])
+                    note += f" (vendor reply {pkt[1:].hex(' ')})"
+                if srf["host_data"] and srf["host_data"][0][0] <= t:
+                    data = srf["host_data"].pop(0)[1]
+                    answer = (bytes([answer[0][0] | 0x20]) + data, answer[1], answer[2])
+                    note += f" (answered with host data {data.hex(' ')})"
         offset = d - link["start"]
         counted = False
         if kind == 0x12 and pkt[0] & 0x40:
@@ -767,7 +781,8 @@ def main():
             srf["link"] = None
             stats["disconnects"] += 1
             note += " (disconnect request)"
-        host_log(f"heard {what}{note}", counted or "drop" in note or pkt[1:2] == b"\x0b")
+        host_log(f"heard {what}{note}",
+                 counted or "drop" in note or pkt[1:2] in (b"\x0b", b"\xaa") or "host data" in note)
         return answer
 
     def srf_interrupt():
@@ -1193,6 +1208,7 @@ def main():
                   f"{max(off):+.0f} us from the host's event time, mean {sum(off) / len(off):+.0f} us")
         print("srf host payload types (accepted data payloads by byte 1): "
               + (", ".join(f"{t:#04x} {n}" for t, n in sorted(srf["types"].items())) or "none"))
+        print("srf host vendor replies: " + (" | ".join(v.hex(" ") for v in srf["vendor"]) or "none"))
     for line in events:
         print(line)
     for line in spi.log:

@@ -10,6 +10,8 @@
 //!   record of the vendor firmware. One key output at a time: the radio (boot keyboard and consumer reports; the USB
 //!   HID reports stay empty, USB stays up for the console) or USB. At start-up the radio when the pairing record is
 //!   there, else USB; Fn+4 / Fn+5 and the console's `radio on` / `radio off` switch until the next reset.
+//! - The battery for the host (0.24): the vendor commands that fw 1.13 answers through the dongle (`vendor_reply`), so
+//!   a host driver reads the charge as with the vendor firmware.
 //!
 //! Everything runs in one polling loop without interrupts. A USB session lasts until the console asks for a reboot
 //! into the firmware or the ROM loader. With the radio as the key output and no active USB host (on battery), the loop
@@ -55,7 +57,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.23";
+const VERSION: &str = "M3 0.24";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -105,13 +107,61 @@ struct Link {
     device: srf::Device,
     /// The vendor's early step (`radio::early_setup`) has run: once, before the first start.
     early_done: bool,
+    /// The host's vendor session (`vendor_reply`), the requests answered since start-up and the last reply.
+    vendor_session: bool,
+    vendor_requests: u32,
+    vendor_last: [u8; srf::VENDOR_LEN],
 }
 
-static LINK: Mutex<RefCell<Link>> =
-    Mutex::new(RefCell::new(Link { radio: radio::Radio::new(), device: srf::Device::new(), early_done: false }));
+static LINK: Mutex<RefCell<Link>> = Mutex::new(RefCell::new(Link {
+    radio: radio::Radio::new(),
+    device: srf::Device::new(),
+    early_done: false,
+    vendor_session: false,
+    vendor_requests: 0,
+    vendor_last: [0; srf::VENDOR_LEN],
+}));
 
 fn with_link<R>(f: impl FnOnce(&mut Link) -> R) -> R {
     critical_section::with(|cs| f(&mut LINK.borrow_ref_mut(cs)))
+}
+
+/// Vendor commands on the dongle's interface 1 (docs/hardware.md, "Battery status to the host"): `AA`, the command,
+/// then data; a reply repeats the request with the status in byte 7 (`VENDOR_DONE`, or `VENDOR_REFUSED` as fw 1.13
+/// for a command outside a session or one we do not have).
+const VENDOR_START: u8 = 0x10;
+const VENDOR_STOP: u8 = 0x11;
+const VENDOR_BATTERY: u8 = 0x30;
+const VENDOR_DONE: u8 = 0x55;
+const VENDOR_REFUSED: u8 = 15;
+
+/// The reply to a vendor request, as fw 1.13 gives it (`0x1302564C`): `0x10` starts a session, `0x11` ends it, and
+/// within one `0x30` gives the charge (%) in byte 8 and the charger state (0 on battery, 1 charging, 2 full) in byte 9
+/// (`charge`, from `battery::status`; refused before the first reading).
+fn vendor_reply(l: &mut Link, request: [u8; srf::VENDOR_LEN], charge: Option<(u8, u8)>) -> [u8; srf::VENDOR_LEN] {
+    let mut reply = request;
+    reply[7] = VENDOR_REFUSED;
+    match request[1] {
+        VENDOR_START => {
+            l.vendor_session = true;
+            reply[7] = VENDOR_DONE;
+        }
+        VENDOR_STOP => {
+            l.vendor_session = false;
+            reply[7] = VENDOR_DONE;
+        }
+        VENDOR_BATTERY if l.vendor_session => {
+            if let Some((percent, state)) = charge {
+                reply[7] = VENDOR_DONE;
+                reply[8] = percent;
+                reply[9] = state;
+            }
+        }
+        _ => {}
+    }
+    l.vendor_requests += 1;
+    l.vendor_last = reply;
+    reply
 }
 
 /// For the emulator (`tools/emu-vendor.py --poke`, tools/build-firmware.sh): writing 1 here switches the key output to
@@ -286,9 +336,10 @@ async fn radio_status() {
     if !RADIO_ON.load(Ordering::Relaxed) {
         return outln!("radio off");
     }
-    let (state, pair, channel, queued, stats, counts, tries, rate) = with_link(|l| {
+    let (state, pair, channel, queued, stats, counts, tries, rate, vendor) = with_link(|l| {
         let d = &l.device;
-        (d.state(), d.pair(), d.channel(), d.queued(), d.stats, *d.channel_counts(), *d.try_stats(), l.radio.rate)
+        let vendor = (l.vendor_requests, l.vendor_last);
+        (d.state(), d.pair(), d.channel(), d.queued(), d.stats, *d.channel_counts(), *d.try_stats(), l.radio.rate, vendor)
     });
     outln!(
         "radio on: {state:?}, channel {channel}, {queued} reports queued; pairing record: device {:08x}, host {:08x}, \
@@ -304,6 +355,12 @@ async fn radio_status() {
     if stats.host_data > 0 {
         let _ = write!(l, "; last host data:");
         for b in &stats.host_last[..stats.host_last_len as usize] {
+            let _ = write!(l, " {b:02x}");
+        }
+    }
+    if vendor.0 > 0 {
+        let _ = write!(l, "; vendor requests {}, last reply:", vendor.0);
+        for b in &vendor.1 {
             let _ = write!(l, " {b:02x}");
         }
     }
@@ -988,6 +1045,14 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                     }
                     log_radio_event(e, &stats);
                 }
+                // The host's vendor request, if one came with the last answer: the reply goes out like a report.
+                if let Some(request) = with_link(|l| l.device.take_vendor_request()) {
+                    let charge = battery::status();
+                    with_link(|l| {
+                        let reply = vendor_reply(l, request, charge);
+                        l.device.queue(srf::Report::Vendor(reply));
+                    });
+                }
                 if progress {
                     let mut l = Line::new();
                     let _ = write!(l, "srf selftest: ");
@@ -1147,8 +1212,12 @@ extern "C" fn main() -> ! {
             Request::Reboot => soc::system_reset(None),
             Request::Loader => soc::system_reset(Some(3)),
             // Until the next reset: a later move to a high-speed port does not reset the chip (it runs on battery).
+            // The flag is cleared, or the full-speed session would end at once and the loop would build it again
+            // on a driver state whose endpoints are taken: a panic in `endpoint_in` (seen on 2026-11-17 when the
+            // PC restarted). The full-speed session never sets it (`usb.rs`), so each state is used once.
             Request::FullSpeed if session == 0 => {
                 console::log(b"full-speed link: reconnecting with full-speed descriptors\r\n");
+                usb::FULL_SPEED_LINK.store(false, Ordering::Relaxed);
                 high_speed = false;
                 session = 1;
             }

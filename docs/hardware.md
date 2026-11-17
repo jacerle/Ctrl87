@@ -1022,6 +1022,35 @@ Times come from `0x13010C8A` = the 1 MHz timer (`0x30006EF4`) / 1000, i.e. milli
   `+0xB8`, `+0x10` = 0, `+0x14` = all ones, FIFO `+0x04`/`+0x0C` = 0, SAR `+0x14C` = 0 then 1, clock ID `0x19` off, and
   all flags cleared. The next call after wake-up initialises and calibrates again.
 
+### Battery status to the host: vendor command `AA 30` (static, 2026-11-17)
+
+fw 1.13 answers a battery query on its vendor channel, and the dongle passes query and answer through. Confirmed from
+the machine code (`work/out/app113_flash.asm`, `work/out/dongle0102_flash.asm`) and the web driver; **not yet sent to
+either device**.
+
+- **Keyboard dispatcher** (`0x1302564C`): copies the request from `0x2001B322` (64 bytes in USB mode, 32 in 2.4 GHz
+  mode, by the work mode at `gp+844`). Byte 0 must be `0xAA` (else status 15). Byte 1 is the command. `0x10` (start
+  comm) sets the session flag `+130` of `0x2001B320`; without it every other command answers status 15 in byte 7
+  (`0x130256FA`). Commands `0x11`–`0x3F` go through the jump table at `0x13051B6C` (index = command − `0x11`).
+- **Command `0x30`** (handler `0x13025DFA`): byte 8 = `gp−180` = `0x2000E12C`, the shown battery percentage; byte 9 =
+  `0x200103E7`, the charge state (0 on battery, 1 charging, 2 full; [above](#when-the-vendor-samples-main-loop-0x1302d48c0x1302dcc0));
+  then the common success path `0x130256CA` sets byte 7 = `0x55`. The other bytes echo the request.
+- **Reply path** `0x13023AD6`: USB mode → interface 1 IN, 64 bytes (`0x13010FF6`); 2.4 GHz mode → the SmartRF raw path
+  `0x3000756E`, 32 bytes, i.e. type `AA` ([below](#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14)).
+- **Dongle `0x0102`:** host OUT reports on interface 1 starting `AA` (other than `AA D0`) go to the keyboard
+  unconditionally; an RF packet of type `AA` goes, unchanged, to `0x1300BDD8` (`0x1300BEDC` → `0x1300BFA0`), the
+  interface-1 IN send that the `F0` handler also uses (`0x1300E554`; its reply was seen on the host 2026-11-14). The
+  dongle's own periodic `AA D0` status reports share that endpoint.
+- **Web driver** (`getBatteryStatus`, protocol versions ≥ 2): `CMD_START_COMM` = `0x10`, `CMD_GET_BATTERY_STATUS` =
+  `0x30` (sent as `AA 30 00 00 <report size>`), `CMD_STOP_COMM` = `0x11`; it accepts the reply only with byte 1 = `0x30`
+  and byte 7 = `0x55`, takes byte 8 (clamped to 100) as the percentage and byte 9 as the charge flag, retrying once after
+  100 ms.
+- **On silicon (2026-11-17 08:17, M3 0.23):** a host report `AA 10 00 00 20` on the dongle's interface 1 reached the
+  keyboard in an answer as `02 AA 10 00 00 20 00 …` (M3's `radio`: last host data), so the dongle forwards it as the
+  static analysis says, prefixed by the type `02` that fw 1.13's callback checks.
+- Open: side effects of the session flags `+130`/`+139` (the settings-save path `0x13025484` checks `+139`), and what
+  `0x11` clears.
+
 ### Read recipe for our firmware (derived, not yet tried)
 
 1. Once: clock ID `0x19` from the crystal, ÷2, on; steps 2–8 of the init; Vref = 1800 + eFuse trim; then either the

@@ -196,10 +196,13 @@ PY
     # request). The engine timer runs 0.05 us per instruction: the polling loop takes about 780 emulated instructions
     # per pass and about 36 us on silicon (28 000 passes/s at 160 MHz), so M3's own delays around the radio come out as
     # on the keyboard; the modelled dongle checks channel and timing. The dongle goes deaf from 1.5 s to 3.5 s, so the
-    # link must be lost and connected again.
+    # link must be lost and connected again. After the reconnect the dongle passes the host's vendor requests on its
+    # interface 1 (--srf-host-data, docs/hardware.md "Battery status to the host"): the battery query outside a session
+    # (refused), then start, query, end; M3 must answer each like fw 1.13 (srf host vendor replies).
     # GINTSTS (0xB2000014) reads 0: the plain-memory model cannot clear its write-1-to-clear bits, so USB events would
     # repeat for ever and starve the polling loop. The GPIO inputs read high (no key pressed: Esc held would enter the
-    # ROM loader).
+    # ROM loader; pin 2, USB power), except pin 25 (the charger reports full), so the battery query has an answer
+    # without a battery reading (the ADC has no model here): 100 %, full.
     python3 - "$root/work/xloader/flash-1.bin" "$out/$name-abin.bin" "$out/emu-$app-flash-srf.bin" <<'PY'
 import sys
 dump = bytearray(open(sys.argv[1], "rb").read())
@@ -213,16 +216,18 @@ PY
     "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
       --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
       --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
-      --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
+      --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFDFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
       --no-answer b0200000-b0202000,b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0210000,b0700028-b0700030 \
       --read-seq b40400a0:9:0xda8 --read-seq b40400cc:3:0x8 --read-seq b4040264:5:0x3 --time-scale 1 \
       --srf-time-scale 0.05 --srf-host --srf-host-off 1500000-3500000 --poke "0x$sym=1@1000000" \
+      --srf-host-data 3800000:02aa30000020000000000000 --srf-host-data 4000000:02aa10000020000000000000 \
+      --srf-host-data 4150000:02aa30000020000000000000 --srf-host-data 4300000:02aa11000020000000000000 \
       --poke "0x$sym=3@95000000" --kscan "" --trace "$radio" --log --max-insns 100000000 > "$out/emu-$app-srf.txt"
     # M3's own counters (console log ring): connected; before the dongle went deaf at least 8 events answered and at
     # least 4 test reports answered between events (the counters in the link-lost line); the link lost and connected
     # again; events answered after that; at least 2 consumer reports (`12 0E`, press and release) accepted by the
     # modelled dongle; the output switched back to USB with the disconnect request answered; the idle sleep (power.rs,
-    # on in the self-test: USB is never configured there) slept in `wfi` until mtimecmp.
+    # on in the self-test: USB is never configured there) slept in `wfi` until mtimecmp; the four vendor replies.
     python3 - "$out/emu-$app-srf.txt" <<'PY' || { echo "radio link check FAILED (see $out/emu-$app-srf.txt)" >&2; exit 1; }
 import re
 import sys
@@ -251,10 +256,16 @@ if consumer < 2 or first("output: USB (self-test)") is None or closed is None or
     sys.exit("\n".join(log) + f"\n{types}\nradio link: {consumer} consumer reports accepted (at least 2), output to "
              "USB with the disconnect request answered: " + ("yes" if closed is not None else "no") +
              f", {slept} instructions slept in wfi (more than 0)")
+vendor = next((l for l in lines if l.startswith("srf host vendor replies: ")), "").split(": ", 1)[-1]
+want = ("aa 30 00 00 20 00 00 0f 00 00 | aa 10 00 00 20 00 00 55 00 00 | aa 30 00 00 20 00 00 55 64 02 | "
+        "aa 11 00 00 20 00 00 55 00 00")
+if vendor != want:
+    sys.exit(f"radio link: vendor replies\n  got  {vendor}\n  want {want}")
 print(f"radio link: connected; {ok} events answered and {between} test reports answered between events before the "
       f"dongle went deaf (queue to answer: mean {lat} us emulated); link lost after {failed} failed events, connected "
-      f"again, {after} more events answered; {consumer} consumer reports accepted; output back to USB, disconnect "
-      f"answered; {slept} instructions slept in wfi")
+      f"again, {after} more events answered; {consumer} consumer reports accepted; vendor requests answered (refused "
+      f"outside a session, battery 100 % full within one); output back to USB, disconnect answered; {slept} "
+      "instructions slept in wfi")
 PY
     awk '/ W 0xa0200008 = 0x00000002/ { exit } { print }' "$out/emu-$app-srf.txt" > "$out/emu-$app-radio.txt"
     if [[ -f "$root/work/emu-vendor/kbd-113-bankA.bin" ]]; then
@@ -355,6 +366,37 @@ if state != want or not log or "flash clock 160 MHz, rx delay 0x2" not in log.gr
     sys.exit(f"flash clock: end state { {hex(a): hex(v) for a, v in state.items()} }, expected "
              f"{ {hex(a): hex(v) for a, v in want.items()} }; {log.group(0) if log else 'no 160 MHz log line'}")
 print("flash clock: clock ID 6 on the PLL (0x90c0c001) with the controller disabled, RX_SAMPLE_DLY 2, BAUDR 2, as fw 1.13")
+PY
+    # The full-speed fallback (main.rs, `Request::FullSpeed`): with 160 MHz reached as above, the host resets the bus
+    # at full speed (GINTSTS USBRST|ENUMDNE every 3001st read, DSTS enumeration speed 3). M3 must rebuild the session
+    # for full speed once and keep running it through the later resets. M3 0.23 instead built the full-speed session a
+    # second time on a used driver state and panicked in `endpoint_in` (2026-11-17, at a PC restart).
+    "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
+      --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
+      --set 0xB0600080=0xA0000000 --set 0xA1000008=1 --set 0xA1000014=2 --set 0xA10000F0=1 \
+      --read-seq b0600008:0:0x7 --read-seq b0600014:0:0x80113014 \
+      --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
+      --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF \
+      --read-seq b2000014:3000:0x3000 --set 0xB2000808=0x6 \
+      --kscan "" --log --max-insns 40000000 > "$out/emu-$app-fullspeed.txt"
+    python3 - "$out/emu-$app-fullspeed.txt" "$out/$name.nm" <<'PY' || { echo "full-speed check FAILED (see $out/emu-$app-fullspeed.txt)" >&2; exit 1; }
+import re
+import sys
+
+text = open(sys.argv[1]).read()
+log = [l.strip()[5:] for l in text.splitlines() if l.startswith("  log: ")]
+switch = next((i for i, l in enumerate(log) if l.startswith("full-speed link: reconnecting")), None)
+resets = [l for l in log[(switch or 0) + 1:] if "usb: bus reset, full speed" in l]
+reset_fn = next((int(a, 16), int(n, 16)) for a, n, t, s in (l.split() for l in open(sys.argv[2]) if l.count(" ") == 3)
+                if s == "ctrl87_fw::soc::system_reset")
+m = re.search(r"^stopped: .*last block (0x[0-9a-f]+)", text, re.M)
+last = int(m.group(1), 16) if m else 0
+in_reset = reset_fn[0] <= last < reset_fn[0] + reset_fn[1]
+if switch is None or not resets or in_reset:
+    sys.exit("\n".join(log) + f"\nfull speed: switch logged {switch is not None}, full-speed resets after it "
+             f"{len(resets)}, ended in system_reset {in_reset}")
+print(f"full speed: one switch to full-speed descriptors, then {len(resets)} more full-speed bus resets handled, no "
+      "restart")
 PY
     # The LED chain (src/led.rs, docs/hardware.md "LED chain and IODMA"): LED_SELFTEST = 1 sets LED 5 to 0x10 0x20
     # 0x30 and LED 280 to 1 2 3 and sends the frame. The IODMA registers must end as fw 1.13's start (`0x13029A98`)

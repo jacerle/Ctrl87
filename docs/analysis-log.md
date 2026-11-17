@@ -2858,6 +2858,59 @@ With the user's approval, cable in: flashed as usual, verify OK (`2d32eb17…79c
   alert dismissed with Fn+Backspace (1 automatic restart(s))`, alert 0). Typing worked after the restart.
 - Not tested: the low gauge (the cell is full); it shows when the charge reaches 10 %.
 
+## 2026-11-17 (offline) – the vendor's battery query through the dongle (static)
+
+Nothing was sent to the keyboard or the dongle. The question: can the battery level reach UPower without our own
+program on the host? Details in [hardware.md](hardware.md#battery-status-to-the-host-vendor-command-aa-30-static-2026-11-17).
+
+- **fw 1.13 answers `AA 30`** (confirmed: code): after `AA 10` (start comm), the reply carries byte 7 = `0x55`, byte 8
+  = the battery percentage `0x2000E12C`, byte 9 = the charge state `0x200103E7` (0/1/2). In 2.4 GHz mode the reply goes
+  over RF as type `AA`; dongle `0x0102` puts it unchanged on interface 1 (`0x1300BEDC` → `0x1300BDD8`), and forwards host
+  `AA xx` reports other than `AA D0` to the keyboard. The web driver's `getBatteryStatus` uses exactly this.
+- **No battery usage in any of the dongle's report descriptors**, so the kernel creates no `power_supply` by itself. A
+  small HID driver for `36b0:2002` (and `36b0:2009` wired) that polls `AA 30` and registers a `power_supply` would make
+  UPower show it with the stock firmware; `hid-kysona` (Kysona M600 dongle) is an upstream driver of that shape. HID-BPF
+  (`udev-hid-bpf`) fits descriptor and event fixes, not a query that needs polling.
+- No kernel driver binds vendor ID `0x36B0` (this host's 7.3.4 `modules.alias`).
+- To check on the devices (needs approval): `AA 10`, `AA 30`, `AA 11` through the dongle with vendor 1.13 in 2.4 GHz
+  mode; whether a session has side effects (flags `+130`/`+139` of `0x2001B320`).
+
+## 2026-11-17 08:17 – the dongle passes a host request to the keyboard (on silicon, M3 0.23)
+
+Approved by the user (the battery test sequence). Keyboard on M3 0.23, radio as the key output, connected; dongle
+`0x0102`. `tools/vendor-battery.py` (through the new udev rule, no sudo) sent `AA 10 00 00 20` + zeros as a 32-byte
+output report on the dongle's interface 1 (`/dev/hidraw1`); M3 0.23 does not answer vendor requests, so the tool timed
+out after 1 s as expected. M3's `radio` then showed `host data 6; last host data: 02 aa 10 00 00 20 00 00 00 00 00 00
+00 00 00 00` (before: `host data 5; last host data: 00 01`, the LED state). So **the dongle carries a host output report
+on interface 1 in its answer as type `02` followed by the report** (confirmed; the 16 bytes are M3's record limit),
+the framing M3 0.24 expects (`srf.rs`, `HOST_VENDOR`) and the emulator models (`--srf-host-data`).
+
+## 2026-11-17 08:20–08:40 – two automatic restarts at the PC's restart: a panic in the full-speed fallback (fixed)
+
+The user restarted the PC (MOK enrollment in MokManager, PC up again at 08:20:46) and saw the keyboard restart.
+Read-only afterwards, `tools/c87-console.py crash` (M3 0.23, start 21, up 110 s at 08:22:33):
+- `crash alert: 2 automatic restart(s)`: run 19 (after the test panic of 07:30) and run 20 both ended by themselves.
+  The record keeps only the latest: **a panic in run 20 after 28.214 s** (so run 20 began about 08:20:15, during the
+  PC's firmware/MokManager phase), code addresses on the stack `3000e4b0 30005e58 300026a8 3000c7ee`. Not the
+  watchdog. What ended run 19 is not recorded (inference: the same, at the first of the two restarts).
+- With `work/fwbuild/m3-0.23/ctrl87-m3.asm`: `0x3000c7ee` and `0x300026a8` are the returns from `endpoint_in` in
+  `main` (`run_session`, inlined) and in `embassy_usb::class::hid::build`; `0x30005e58` follows the call to
+  `unwrap_failed` at the end of `endpoint_in`, and `0x3000e4b0` the call to `panic_fmt` in `unwrap_failed`. So the
+  driver refused an IN endpoint while a USB session was being built.
+- **Cause (confirmed by code and in the emulator):** when a high-speed session is reset at full speed, `usb.rs` sets
+  `FULL_SPEED_LINK`, the session ends with `Request::FullSpeed` and `main` builds session 1 with full-speed
+  descriptors on the second driver state. Nothing cleared the flag, so `console::wait_request` ended session 1 at once
+  with `FullSpeed` again, and the loop built session 1 a second time on the same state, whose endpoint slots
+  (`ep_states[..].in_alloc` in `embassy-usb-synopsys-otg` 0.4.0) were taken: `EndpointAllocError`, `unwrap` in
+  embassy-usb, panic. So **every full-speed bus reset panicked**; the fallback had never run on silicon before
+  (handover: untested). Inference: the PC's firmware or MokManager reset the bus at full speed (not logged: the log
+  ring did not survive); Linux then enumerated at high speed (`[2075 ms] usb: bus reset, high speed`).
+- Reproduced on M3 0.23 in `emu-vendor.py` (160 MHz reached as in the flash-clock run, GINTSTS USBRST|ENUMDNE every
+  3001st read, DSTS speed 3): `usb: bus reset, full speed`, `full-speed link: reconnecting …`, then the run ends in
+  `soc::system_reset`. **Fix in M3 0.24** (`main.rs`): the flag is cleared at the switch; the full-speed session
+  never sets it. The same run is now a build check (`tools/build-firmware.sh`, "full speed"); it fails on 0.23's run
+  as it should. The build with the fix was stopped at the session's end, so the check has not yet run on 0.24.
+
 ## Open questions
 
 Highest priority first:

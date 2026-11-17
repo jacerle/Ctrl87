@@ -400,7 +400,8 @@ against the modelled dongle in one `emu-vendor.py` run of 100 million instructio
   radio come out about as on silicon. The modelled dongle runs its own event timer and checks channel and timing
   (defaults: tx anchor, window from its event time to the next), so the run checks M3's event timing as well as the
   protocol logic. It is deaf from 1.5 s to 3.5 s.
-- Register models: the keyboard's DWC2 configuration and eFuse; GPIO inputs high (without them every key reads pressed
+- Register models: the keyboard's DWC2 configuration and eFuse; GPIO inputs high except pin 25 (the charger reports
+  full, so the battery query below has an answer without an ADC model; without the high inputs every key reads pressed
   and M3 enters the ROM loader, Esc held); `--read-seq b2000014:1:0`, so GINTSTS reads 0 (the plain-memory model cannot
   clear its write-1-to-clear bits, so USB events would repeat for ever and starve the polling loop); `--no-answer`
   over the GPIO, radio and SmartRF registers; the calibrations' read sequences of `compare-radio.py`.
@@ -410,6 +411,10 @@ against the modelled dongle in one `emu-vendor.py` run of 100 million instructio
   connected again (`connects 2`); events answered after that; at least 2 consumer reports (`0x0e`) in
   `srf host payload types`; `output: USB (self-test)` and then `radio: closed, disconnect answered`. Output:
   `work/fwbuild/emu-m3-srf.txt`.
+- `--srf-host-data US:HEX` (M3 0.24): after the reconnect the modelled dongle carries the host's vendor requests in its
+  answers (`02 AA 30 …` outside a session, then `AA 10`, `AA 30`, `AA 11`), as the dongle passes output reports on its
+  interface 1; `srf host vendor replies` must show M3's four replies exactly: refused (`0f`), started (`55`), 100 %
+  full (`55 64 02`), ended (`55`).
 - The same trace up to the first transmission is `work/fwbuild/emu-m3-radio.txt`: M3's two SmartRF starts. With
   `work/emu-vendor/kbd-113-bankA.bin` present, `compare-radio.py keyboard` compares them with the vendor's.
 
@@ -459,6 +464,21 @@ part of the non-linear Li-ion curve. With several segments the tool ends with a 
 100 mV, mean `wfi`); `--csv` writes every parsed entry with its segment and whether it went into the slope.
 
 `python3 tools/test_battery_report.py` runs the offline tests with synthetic histories.
+
+## Battery through the vendor channel (Linux)
+
+`vendor-battery.py` asks the keyboard for its battery once, with the vendor web driver's query on HID interface 1
+(`AA 10`, `AA 30`, `AA 11`; [docs/hardware.md](../docs/hardware.md#battery-status-to-the-host-vendor-command-aa-30-static-2026-11-17)),
+through the dongle (default) or, with `--keyboard`, over USB to vendor fw 1.13 in wired mode. It prints each answer
+with its delay and the result (`battery: 100 %, full`); other input reports (the dongle's `AA D0`) are shown and
+skipped. It finds the hidraw node as `vendor-loader.py` does and checks its report descriptor. The kernel driver in
+[kernel/](../kernel/README.md) sends the same query. For access without sudo (also for `vendor-loader.py`):
+
+```sh
+sudo cp tools/udev/70-ctrl87-vendor.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+sudo udevadm trigger
+```
 
 ## Vial queries (Linux)
 

@@ -114,7 +114,9 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
   2026-11-15 on 0.10).
 - **Full-speed hosts:** the descriptors are built before the speed is known. If high speed was offered but the host
   enumerates at full speed (a full-speed hub, dock or KVM), the firmware disconnects and reconnects with full-speed
-  descriptors. That lasts until the next reset (untested: there was no USB 1.1 hub to try it with).
+  descriptors. That lasts until the next reset. Up to 0.23 this panicked (the full-speed session was built twice on
+  one driver state), seen on 2026-11-17 when the PC restarted (its firmware or MokManager, inference); fixed in 0.24
+  with an emulator check (`build-firmware.sh`, "full speed"; not yet run on the fix), not yet tried on silicon.
 - **Remote wake-up:** the configuration descriptor offers it. If the host enabled it and suspends the bus, a key press wakes
   the host (tested from S3 on Linux, 2026-11-13; the root hub's `power/wakeup` must be `enabled` too). The key reports
   written during the suspend are dropped at the host's bus reset.
@@ -172,6 +174,15 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
   at once, between events, on the last event's channel, where the dongle listens; up to 8 reports wait, and when full
   the newest of the same kind is replaced by the latest state. 16 failed events in a row lose the link; the keyboard
   then connects again.
+- **The battery for the host (0.24):** the dongle passes the host's output reports on its interface 1 to the keyboard
+  in its answers (`12 02 AA …`) and the keyboard's `12 AA …` packets back to that interface. M3 answers the vendor
+  web driver's battery query as fw 1.13 does
+  ([docs/hardware.md](../docs/hardware.md#battery-status-to-the-host-vendor-command-aa-30-static-2026-11-17)): `AA 10`
+  starts a session, `AA 11` ends it, `AA 30` within one gives byte 8 = the charge (%) as the gauge shows it and byte
+  9 = the charger state (0 on battery, 1 charging, 2 full); byte 7 = `0x55` when done, 15 when refused (outside a
+  session, an unknown command, or no reading yet). The reply repeats the request's bytes 2–6 and goes out like a
+  report (`12 AA` + 10 bytes). `radio` shows the requests answered and the last reply. The Linux driver
+  [kernel/hid-rdmctmzt.c](../kernel/README.md) asks once a minute; `tools/vendor-battery.py` asks once.
 - **Not over the radio:** more than six keys (the boot report then reports `ErrorRollOver`; fw 1.13 sends the rest as
   an NKRO bitmap, type `0C`), system control, the host's LED state (an answer's data is only recorded), and the
   vendor's deeper power saving (a lower clock, its sleep timer, stopping the link after an idle time): only the idle
