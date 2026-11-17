@@ -601,7 +601,7 @@ the hue wheel). **Off by default.** fw 1.13's lighting is described in [docs/lig
 
 One motor in the left piston lifts the back of the case; the right piston is passive. There is no end stop and no
 sensor: with fw 1.13 the motor stalls at the end of travel for as long as a button is held (the user, 2026-11-17;
-[docs/hardware.md](../docs/hardware.md#tilt-motor-2026-11-17)). Full travel takes about 15 s each way. `src/motor.rs`
+[docs/hardware.md](../docs/hardware.md#tilt-motor-2026-11-17)). Full travel takes about 18 s up and 15 s down. `src/motor.rs`
 starts and stops it as fw 1.13 does, `src/bin/m3/tilt.rs` decides when.
 
 - **Buttons:** the two tilt buttons to the right of the display, the upper one up (fw 1.13's vendor function `0x4F` at
@@ -609,10 +609,10 @@ starts and stops it as fw 1.13 does, `src/bin/m3/tilt.rs` decides when.
   within the run's limit. Pressing a tilt button while it runs stops it (fw 1.13 would drive both inputs); after that
   or after the limit, nothing runs until both buttons are up.
 - **Limit (0.33):** an interval that surely holds the piston, in millionths of the travel, moved by each run's time at
-  the travel times (`UP_MS` 16 s, a first guess between the measured 12 and 18 s; `DOWN_MS` 14.7 s, measured). A run
-  may last the time to the end from the far side of the interval plus `MARGIN_MS` (1 s). A run that lasts its whole
-  limit is at the end, so the interval collapses there; every end re-zeroes the estimate. After a power-on the
-  interval is the whole travel (limits about 17 s up, 15.7 s down). 0.32 had a fixed 6 s per press instead.
+  the travel times (`UP_MS` 18 s, `DOWN_MS` 15 s, measured; 0.33 had 16 s and 14.7 s). A run may last the time to the
+  end from the far side of the interval plus `MARGIN_MS` (1 s). A run that lasts its whole limit is at the end, so the
+  interval collapses there; every end re-zeroes the estimate. After a power-on the interval is the whole travel
+  (limits 19 s up, 16 s down). 0.32 had a fixed 6 s per press instead.
 - **Kept across restarts** in `.noinit` after the crash record, with a check word: at the start of a run the interval
   as it could be at the run's end, at the end of a run the exact one. A power loss forgets it.
 - **Drive:** both enables (pins 40, 43) high, then PWM channel 1 (pin 41) or 2 (pin 36) at fw 1.13's 1 µs period with
@@ -624,8 +624,10 @@ starts and stops it as fw 1.13 does, `src/bin/m3/tilt.rs` decides when.
 - **Not covered:** a hang of the polling loop while the motor runs leaves it running until the watchdog restarts the
   chip (about 5.6 s; the reset releases both direction pins and the TC118S pulls them low). Moving the piston with
   the vendor firmware or by hand makes the estimate wrong: `tilt forget`.
-- **On silicon (0.32, 2026-11-17):** the console runs and both buttons work, the 6 s limit stopped long holds, the
-  PWM registers read as written (channel running, compare 21, period 24), and the speed is fw 1.13's.
+- **On silicon (0.32, 0.33, 2026-11-17):** the console runs and both buttons work, the 6 s limit stopped long holds, the
+  PWM registers read as written (channel running, compare 21, period 24), and the speed is fw 1.13's. With 0.33 a
+  17 s limit stopped a run up from an unknown position short of the top; the estimate then went to the top and back
+  to flat with each hold released at the end.
 - **Checks:** `tools/build-firmware.sh m3` in the emulator: the smoke test never drives an enable high and starts with
   the position unknown; `TILT_SELFTEST` = 1 runs the motor up for 2 ms as its button would, and the writes must show
   the enables, PWM channel 1 (period 24, compare 21) and the pin's function in that order, then the limit's stop by

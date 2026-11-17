@@ -480,10 +480,10 @@ compare value (from 1000 and 900 × clock / 10⁹). `0x13028F80`/`0x13028FF4` st
 - **Buttons:** two dedicated buttons to the right of the display, above the arrow keys; the upper one raises the back.
 - **No end stop:** with fw 1.13, holding a button at the end of travel keeps the motor **stalled** (humming, straining).
   The firmware is the only limit.
-- **Travel:** the user's first guess was about 5 s; **measured with M3 0.32 (same speed as fw 1.13, the user): about
-  15 s each way.** Down from the top took 6000 + 6000 + 2672 ms of motor time, released at flat by feel. Up took three
-  6 s runs, the top reached during the third (so 12–18 s). The user's stopwatch, pauses between presses included: up
-  23 s, down 19 s.
+- **Travel** (measured with M3 0.32/0.33, 2026-11-17; same speed as fw 1.13, the user; the user's first guess was
+  5 s): **up about 18 s, down about 15 s** of motor time. Up: 17000 + 851 ms to the top; 17789 + 72 + 399 ms with
+  about 0.3 s of strain at the top. Down: 6000 + 6000 + 2672, 14879 and 15191 ms, released at flat by feel. Release
+  times include the user's reaction.
 
 **`U6` TC118S** (ChipSourceTek/Fuman datasheet V1.1): a single H-bridge, 2.4–7.2 V, 1.5 A continuous (1.8 A in the
 absolute ratings), 2.5 A peak, R<sub>on</sub> ≤ 1.6 Ω, thermal shutdown with hysteresis. Pins: `INA` 2, `INB` 3, `VDD`

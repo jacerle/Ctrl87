@@ -33,10 +33,11 @@ use ctrl87_fw::{outln, rt};
 
 /// The position scale: 0 is flat, `FULL` the top.
 const FULL: u32 = 1_000_000;
-/// Full travel up and down at fw 1.13's drive (ms). Down measured on silicon (2026-11-17: 6000 + 6000 + 2672 ms of
-/// motor time, released at flat by feel); up between 12 and 18 s (three 6 s runs, the top reached in the third).
-const UP_MS: u32 = 16_000;
-const DOWN_MS: u32 = 14_700;
+/// Full travel up and down at fw 1.13's drive (ms), measured on silicon (2026-11-17, M3 0.32/0.33, held from one end
+/// to the other, release times by the user): up 17000 + 851, and 17789 + 72 + 399 with about 0.3 s of strain at the
+/// top; down 6000 + 6000 + 2672, 14879 and 15191, released at flat.
+const UP_MS: u32 = 18_000;
+const DOWN_MS: u32 = 15_000;
 /// Added to each run's limit: the stall at an end when the estimate is right (the user's choice, 2026-11-17).
 const MARGIN_MS: u32 = 1_000;
 /// `tilt travel` accepts this range (ms).

@@ -3279,7 +3279,20 @@ on, the lights fade over about a second.
 - **Build:** all emulator checks pass (the smoke test starts with the position unknown; the crash record runs carry
   `.noinit` and still find the record at `0x20027F00`; the estimate's record sits at `0x20027F68`);
   `work/fwbuild/m3-0.33/` (`d19b798e…086d`, `0x35000` bytes), `.bss` ends at `0x20023960`, 1.4 KiB below the stack
-  limit. Not flashed yet.
+  limit. **Flashed 22:05 with approval** (verify OK).
+
+## 2026-11-17 22:05–22:25 – M3 0.33 on the keyboard: the travel times measured; M3 0.34 builds them in
+
+- **Start-up:** `tilt: position 0-100 % (not known: no record from before)`; limits 17000 ms up, 15700 ms down.
+- **Holds, from flat** (`log on`): up 17000 ms, stopped by its limit (the estimate then said 100 %), short of the top
+  (the user); an 851 ms press took it the rest of the way. Down 14879 ms, released at flat. So 16 s up was too short.
+- **With `tilt travel 17600 14800` (RAM):** up 17789 ms, released, the user saw it stop just short of the top; 72 ms
+  and 399 ms presses took it up, with about 0.3 s of strain. Down 15191 ms, released at flat. Release times include
+  the user's reaction.
+- **M3 0.34:** `UP_MS` 18000, `DOWN_MS` 15000; nothing else changed. All emulator checks pass; `work/fwbuild/m3-0.34/`
+  (`9cbc189f…7716`, `0x35000` bytes), `.bss` as 0.33. **Flashed 22:18 with approval** (verify OK). At start-up:
+  `tilt: position 0 %, kept across the restart`: the estimate survived the loader entry and the flash write (SRAM
+  stays powered); limits 19000 ms up, 1000 ms down.
 
 ## Open questions
 

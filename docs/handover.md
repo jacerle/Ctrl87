@@ -1,15 +1,15 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-17, about 22:00. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-17, about 22:20. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **Keyboard: M3 0.32 in bank A** (`0x2000`–`0x37000`, SHA-256 `10d3c538…99ca`, flashed 2026-11-17 21:42; `.nm`/`.asm`
-  in `work/fwbuild/m3-0.32/`): 0.31 plus **the tilt** with 6 s per press (below); 0.31 is 0.24 plus **the lighting**
-  (below). 0.24 brought the full-speed fallback fix (emulator
+- **Keyboard: M3 0.34 in bank A** (`0x2000`–`0x37000`, SHA-256 `9cbc189f…7716`, flashed 2026-11-17 22:18; `.nm`/`.asm`
+  in `work/fwbuild/m3-0.34/`): 0.31 plus **the tilt** (below); 0.31 is 0.24 plus **the lighting** (below). 0.24
+  brought the full-speed fallback fix (emulator
   check passes; not yet seen on silicon: needs a PC firmware/BIOS enumeration or a USB 1.1 hub) and **the answer to
   the vendor's battery query over the radio,
   which passed on silicon at 11:00**. The `kscan` block scans from start-up (`scan gpio` goes back to the GPIO scan
@@ -59,12 +59,11 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   extract them from the keyboard).
 - **The tilt** ([firmware/README.md](../firmware/README.md#the-tilt-m3-032-033), [hardware.md](hardware.md#tilt-motor-2026-11-17)):
   one motor in the left piston (the right one is passive, normal per the producer), no end stop (fw 1.13 stalls it).
-  On silicon with M3 0.32 (21:42–22:05): the upper button (3,15) = pin 41 = up, the lower (3,14) = pin 36 = down;
-  the speed is fw 1.13's; **travel about 15 s each way** (down 14.7 s measured, up 12–18 s), so 0.32's 6 s per press
-  needs three presses. The piston was left flat.
-- **Not flashed:** **M3 0.33** (`work/fwbuild/m3-0.33/`, `d19b798e…086d`, `0x35000` bytes): the tilt limited by a
-  position estimate (each run: the time to the estimated end plus 1 s; re-zeroed at each end; kept across restarts in
-  `.noinit`); `tilt up|down [MS]`, `tilt travel UP DOWN`, `tilt forget`. **M4 0.5** (`work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin`,
+  On silicon (0.32 from 21:42, 0.33 from 22:05): the upper button (3,15) = pin 41 = up, the lower (3,14) = pin 36 =
+  down; the speed is fw 1.13's; **travel about 18 s up, 15 s down** (analysis-log.md 22:05–22:25). 0.33 limits each
+  run by a position estimate (the time to the estimated end plus 1 s; re-zeroed at each end; kept across restarts in
+  `.noinit`); 0.34 builds in the measured travel times. The piston was left flat.
+- **Not flashed:** **M4 0.5** (`work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin`,
   `e6eda94f…1102`, `0x37000` bytes): RMK with the flash clock of M3 0.14. RMK still builds and passes its checks after
   0.21's keymap change (Fn+B transparent to layer 0's B in RMK, the same key as before; `e51f477b…83ab`, `0x38000`
   bytes, not kept as a version).
@@ -83,13 +82,10 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
 
-0. **The tilt on silicon (M3 0.33), with the user's approval, cable secured:** flash
-   (`tools/c87-console.py loader`, then `tools/xloader.py write 0x2000 work/fwbuild/m3-0.33/ctrl87-m3-abin.bin --yes
-   --reboot`); `tilt`: position 0–100 % (nothing kept from 0.32), limits about 17 s up and 15.7 s down. Measure with
-   `log on`: the piston is flat, so hold the upper button and release the moment it reaches the top (the limit, 17 s,
-   is above the expected 12–16 s); the log line is the up time. Then the lower button the same way, from the top to
-   flat (checks the 14.7 s). Set them with `tilt travel UP DOWN`, check that a full run each way now stops by itself
-   within about 1 s of the end, then build the measured values into `UP_MS`/`DOWN_MS`.
+0. **The tilt in daily use (M3 0.34):** watch that a hold through an end stops by itself about 1 s after it (the
+   strain the user hears); after a restart the estimate is kept, after a power loss the first run gets the full travel
+   plus 1 s. If an end is missed or the strain is long, adjust `UP_MS`/`DOWN_MS` (try with `tilt travel UP DOWN`).
+   Then, if the user wants: preset positions or a hotkey (wishlist T2), and the motor's current with a meter.
 
    **Lighting follow-ups** (analysis-log.md 16:55–17:37): the dithering at other settings if the user wants (logo
    modes 1 and 2 at level 2). SRAM: `.bss` ends 1.4 KiB below the stack limit (0.33); the next growth needs more code
