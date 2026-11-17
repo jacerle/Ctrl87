@@ -1,18 +1,19 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-17, about 12:15. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-17, about 12:30. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **Keyboard: M3 0.24 in bank A** (`0x2000`–`0x31000`, SHA-256 `b5e3837f…1b2b`, flashed again 2026-11-17 11:23; `.nm`/`.asm`
-  in `work/fwbuild/m3-0.24/`). 0.23 plus the full-speed fallback fix (emulator check passes; not yet seen on silicon:
-  needs a PC firmware/BIOS enumeration or a USB 1.1 hub) and **the answer to the vendor's battery query over the radio,
+- **Keyboard: M3 0.25 in bank A** (`0x2000`–`0x32000`, SHA-256 `0de73c75…eb41`, flashed 2026-11-17 12:09; `.nm`/`.asm`
+  in `work/fwbuild/m3-0.25/`): 0.24 plus **the backlight** (below). 0.24 brought the full-speed fallback fix (emulator
+  check passes; not yet seen on silicon: needs a PC firmware/BIOS enumeration or a USB 1.1 hub) and **the answer to
+  the vendor's battery query over the radio,
   which passed on silicon at 11:00**. The `kscan` block scans from start-up (`scan gpio` goes back to the GPIO scan
   until a reset); the radio through the vendor dongle is the key output (Fn+5 = USB, Fn+4 = radio, RAM only); idle
-  sleep (`power auto`); battery history in RAM; watchdog on (5592 ms); crash record start 22, alert 0. **The display by
+  sleep (`power auto`); battery history in RAM; watchdog on (5592 ms); crash record start 24, alert 0. **The display by
   itself** (`screen.rs`): the battery gauge on Fn+B, at start-up on battery and when the cable goes in or out (100 %
   off the charger, an estimate while charging); once below 20 %; constantly red at 10 % or less (not yet seen: the
   cell is full); `2.4G`/`USB` after Fn+4/Fn+5 and `RST`/cause after a restart. Cable in (charger full).
@@ -34,13 +35,13 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   mV/h; idle stretches B −3.8, C −4.1 mV/h at the same voltages. So 99 % `wfi` (B 65 %) did not lower the drain, but
   B (0.10) and C (0.18) also differ in the flash clock (PLL since 0.14), the `kscan` block's own clock, and the radio's
   retries (0.9 against 2.5 per event, environment): analysis-log.md, 2026-11-16 18:42–2026-11-17 05:22.
-- **Built, not flashed: M3 0.25** (`work/fwbuild/m3-0.25/`, SHA-256 `0de73c75…eb41`, `0x30000` bytes): 0.24 plus **the
-  backlight** ([firmware/README.md](../firmware/README.md#the-backlight-m3-025)): a colour per key and for the five lights
-  next to Esc, off by default, Fn+Up/Fn+Down step off and levels 1–5, colours from the console (`backlight I[-J]|all|keys
-  R G B`, `backlight paint R G B` = press keys to colour them, Esc ends), level and colours saved in flash at `0x6F000`
-  (a new 4 KiB settings sector before RMK's storage, which stays untouched). All emulator checks pass. The user's
-  choice (2026-11-17): hotkeys are placeholders until RMK can configure them (RMK 0.9 and upstream Rynk have no
-  lighting; analysis-log.md, M3 0.25).
+- **The backlight (M3 0.25, on the keyboard since 12:09)** ([firmware/README.md](../firmware/README.md#the-backlight-m3-025)):
+  a colour per key and for the five lights next to Esc, off by default, Fn+Up/Fn+Down step off and levels 1–5, colours
+  from the console (`backlight I[-J]|all|keys R G B`, `backlight paint R G B` = press keys to colour them, Esc ends),
+  level and colours saved in flash at `0x6F000` (a new 4 KiB settings sector before RMK's storage, which stays
+  untouched). **On silicon:** five brightness steps, the gauge over a lit backlight, saves of 3 ms (records 1–4), 39
+  keys painted (analysis-log.md 12:09). The user's choice (2026-11-17): hotkeys are placeholders until RMK can
+  configure them (RMK 0.9 and upstream Rynk have no lighting).
 - **Not flashed:** **M4 0.5** (`work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin`, `e6eda94f…1102`, `0x37000` bytes): RMK with
   the flash clock of M3 0.14. RMK still builds and passes its checks after 0.21's keymap change (Fn+B transparent to
   layer 0's B in RMK, the same key as before; `e51f477b…83ab`, `0x38000` bytes, not kept as a version).
@@ -57,14 +58,11 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
 
-0. **Flash M3 0.25 and check the backlight** (approval, cable secured): `tools/c87-console.py loader`, then
-   `tools/xloader.py write 0x2000 work/fwbuild/m3-0.25/ctrl87-m3-abin.bin --yes --reboot`. Check: start-up log
-   `backlight: settings sector 0x6f000 empty: off, white` (or "no valid record" if the sector held old bytes), keys
-   dark; Fn+Up five times (each level brighter, white), Fn+Down back to off; `backlight paint 255 0 0`, press a few
-   keys across every row (the right key must light: the key→LED map is inference except Esc, Up, Space), Esc;
-   `log` shows `backlight: saved (record N of 8, … ms)` 5 s later (note the time, and an erase's on the 9th save);
-   Fn+B gauge over a lit backlight (the keys stay lit, the display clears after); a replug or power cycle keeps level
-   and colours. Then the current: a USB power meter at level 5 white against off.
+0. **Finish the backlight check on the keyboard:** did each painted key light under itself (the user closed the form
+   at 12:2x; 39 keys logged as the map predicts)? Still to paint: Ins/Home/PgUp, Del/End/PgDn, Enter, both Shifts,
+   Up, Space, RAlt/Fn/App/RCtrl, the arrows (`tools/c87-console.py "backlight paint 255 0 0" --log 120`, Esc ends).
+   Then: the 9th save (a sector erase; note its time in the log), and level and colours after a power cycle (cable out
+   and switch off). Then the current: a USB power meter at level 5 white against off.
 
 1. **Upstream preparation** (each keyboard step needs the user's approval, cable secured):
    1. **`wireless_status` on the dongle (the user decides):** the kernel's way to tell user space that a device behind

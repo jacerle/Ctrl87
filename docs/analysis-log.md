@@ -3030,6 +3030,20 @@ with the Rynkbench configurator, MoErgo boards) has per-key lighting.
 - **Not known yet:** the chain's current at level 5 (white), so the cost on battery; how long the P25Q80L's sector
   erase blocks the loop (the save logs its time).
 
+## 2026-11-17 12:09–12:25 – M3 0.25 on the keyboard: the backlight works, saves take 3 ms
+
+**Flashed 12:09 with approval** (`c87-console.py loader`, `xloader.py write`, verify OK `0de73c75…eb41`): start 24,
+radio connected, `backlight: settings sector 0x6f000 empty: off, white`; `flash` lists the settings sector `0x6f000`.
+
+- **Brightness (the user, by eye):** Fn+Up five times gave five visibly brighter steps, white, every key and the
+  Esc lights lit; Fn+Down back to dark. Fn+B over a lit backlight: the gauge showed, the keys stayed lit, the display
+  cleared after 3 s.
+- **Saves:** records 1–4 of 8 written, **3 ms each** (3516 µs for the last; a page program, no erase yet).
+- **Painting** (`backlight paint 255 0 0`, ended with Esc): 39 keys painted, logged as matrix position → LED, all as
+  the map predicts: F1–F5 = 6–10, `` ` ``…Backspace (1,0–13) = 21–34, Tab…`\` (2,0–13) = 38–51, (3,2–5) = 54–57,
+  LGui (5,1) = 79. Whether each one lit under its own key: not yet reported (the user closed the form). Not yet
+  pressed: the nav cluster, Enter, the Shifts, the bottom row's right side, the arrows.
+
 ## Open questions
 
 Highest priority first:
