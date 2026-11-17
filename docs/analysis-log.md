@@ -3115,6 +3115,27 @@ The keyboard stays on 0.26.
   zone that animates; whether the frame is lit is kept. Back to a reset every 8.3 M instructions; **all emulator
   checks pass**. Image `work/fwbuild/m3-0.27/` (`28a90f6b…2158`, `0x33000` bytes), not flashed.
 
+## 2026-11-17 16:11–16:25 – M3 0.27 on the keyboard: the lighting modes work
+
+**Flashed 16:11 with approval** (`c87-console.py loader`, `xloader.py write`, verify OK `28a90f6b…2158`), start 26:
+`lighting: fw 1.13's effect tables read from bank B`; `backlight: record 4 of 8 (format 1) …: keys off, mode custom
+level 1` (the user had last turned the 0.26 backlight off, so a format-1 level 0 came up as off at level 1, as
+designed). Log of the test: `work/console/m3-027-lighting-test.txt`.
+
+- **The user, by eye: everything in the test list worked**: Fn+Backspace on/off, Fn+\ through modes 1–20, custom and
+  dark (every mode logged), the reactive modes with key presses, Fn+Enter colours, Fn+Up/Down and Fn+Right/Left with
+  the limit blink, the logo keys, Caps Lock on LEDs 0–4, dim at 60 s, dark at 120 s, the next key lighting it again.
+- **Saves:** format-2 records at 3 ms, the one after a full sector with the erase at 20 ms.
+- **Nitpick (the user):** the lights next to Esc look stepped at slow speeds, "like 2 frames per second". Frames go
+  out every 20 ms while something moves; reading (inference): at the logo's level a channel has few output steps
+  (0–32 at level 3, 0–80 at level 5) and fw 1.13's logo modes step only every 15 logo ticks (60 ms at speed 4), so a
+  dim channel changes by one visible step every few hundred ms.
+- **Asked by the user:** whether fw 1.13 can make the lights next to Esc follow the keys: not found; the vendor
+  driver's CTRL87 layout (`36b0_2009`) lists logo modes 1–4 only, and the code has no such mode. Wished: the mode's
+  number and name on the display.
+- `info` right after the start (lighting off, radio output, not sleeping): 19 260 passes/s, 8307 cycles per pass
+  (0.24: about 21 600).
+
 ## Open questions
 
 Highest priority first:

@@ -519,7 +519,9 @@ the hue wheel). **Off by default.** fw 1.13's lighting is described in [docs/lig
 - **On silicon** (0.25, 2026-11-17): five visibly brighter steps; a save takes 3 ms; the display's gauge over a lit
   backlight leaves the keys lit. Painting quickly (frames back to back) once left a stray blue pixel on the display:
   since **0.26** `led::show` keeps the line low for 1 ms between two frames (`LATCH_US`; the cause is an inference).
-  0.27 has not run on the keyboard yet.
+  **0.27 on silicon** (2026-11-17 16:11–16:25, the user): every mode, the reactive modes, colours, levels, speeds, the
+  limit blinks, the logo keys, Caps Lock and idle dim/dark/wake worked; the lights next to Esc look stepped at slow
+  speeds.
 - **Stored in flash:** both zones and the custom colours, 5 s after the last change, on a pass with the radio's next
   deadline at least 25 ms away. The settings sector is the 4 KiB before RMK's storage (bank A `0x6F000`,
   `flash::settings_sector`), an append log of 8 records of `0x200` bytes. Format 2 (0.27): `C87L`, 2, flags (bit 0 keys

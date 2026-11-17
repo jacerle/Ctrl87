@@ -7,13 +7,13 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 ## Where things are now
 
-- **Keyboard: M3 0.26 in bank A** (`0x2000`–`0x32000`, SHA-256 `2fbeaa41…8708`, flashed 2026-11-17 12:25; `.nm`/`.asm`
-  in `work/fwbuild/m3-0.26/`): 0.24 plus **the backlight** (below). 0.24 brought the full-speed fallback fix (emulator
+- **Keyboard: M3 0.27 in bank A** (`0x2000`–`0x35000`, SHA-256 `28a90f6b…2158`, flashed 2026-11-17 16:11; `.nm`/`.asm`
+  in `work/fwbuild/m3-0.27/`): 0.24 plus **the lighting** (below). 0.24 brought the full-speed fallback fix (emulator
   check passes; not yet seen on silicon: needs a PC firmware/BIOS enumeration or a USB 1.1 hub) and **the answer to
   the vendor's battery query over the radio,
   which passed on silicon at 11:00**. The `kscan` block scans from start-up (`scan gpio` goes back to the GPIO scan
   until a reset); the radio through the vendor dongle is the key output (Fn+5 = USB, Fn+4 = radio, RAM only); idle
-  sleep (`power auto`); battery history in RAM; watchdog on (5592 ms); crash record start 24, alert 0. **The display by
+  sleep (`power auto`); battery history in RAM; watchdog on (5592 ms); crash record start 26, alert 0. **The display by
   itself** (`screen.rs`): the battery gauge on Fn+B, at start-up on battery and when the cable goes in or out (100 %
   off the charger, an estimate while charging); once below 20 %; constantly red at 10 % or less (not yet seen: the
   cell is full); `2.4G`/`USB` after Fn+4/Fn+5 and `RST`/cause after a restart. Cable in (charger full).
@@ -35,15 +35,19 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   mV/h; idle stretches B −3.8, C −4.1 mV/h at the same voltages. So 99 % `wfi` (B 65 %) did not lower the drain, but
   B (0.10) and C (0.18) also differ in the flash clock (PLL since 0.14), the `kscan` block's own clock, and the radio's
   retries (0.9 against 2.5 per event, environment): analysis-log.md, 2026-11-16 18:42–2026-11-17 05:22.
-- **The backlight (M3 0.25/0.26, on the keyboard since 12:09)** ([firmware/README.md](../firmware/README.md#the-lighting-m3-025-027)):
-  a colour per key and for the five lights next to Esc, off by default, Fn+Up/Fn+Down step off and levels 1–5, colours
-  from the console (`backlight I[-J]|all|keys R G B`, `backlight paint R G B` = press keys to colour them, Esc ends),
-  level and colours saved in flash at `0x6F000` (a new 4 KiB settings sector before RMK's storage, which stays
-  untouched). **On silicon:** five brightness steps, the gauge over a lit backlight, the key → LED map for all 84
-  keys, saves of 3 ms (20 ms with the sector erase), level and colours read back after a reset; 0.26's 1 ms between
-  frames removed a stray pixel (analysis-log.md 12:09, 12:25). Now level 5 with the user's painted colours. The
-  user's choice (2026-11-17): hotkeys are placeholders until RMK can configure them (RMK 0.9 and upstream Rynk have
-  no lighting).
+- **The lighting (M3 0.27, on the keyboard since 16:11; 0.25/0.26's per-key colours since 12:09)**
+  ([firmware/README.md](../firmware/README.md#the-lighting-m3-025-027)): fw 1.13's 20 key modes and 4 modes for the
+  lights next to Esc on fw 1.13's Fn keys (Fn+Backspace on/off, Fn+\ mode, Fn+Enter colour, Fn+Up/Down level,
+  Fn+Right/Left speed; logo: Fn+RShift, Fn+;, Fn+', Fn+=/-, Fn+]/[), the painted colours as the custom mode (after mode
+  20 on Fn+\), Caps Lock as LEDs 0–4 white, dim to 25 % after 60 s and dark after 120 s without a key
+  (`DIM_AFTER_S`/`OFF_AFTER_S`/`DIM_PERCENT` in `backlight.rs`). The effects are `firmware/src/effects.rs` (our code
+  from [lighting-fw113.md](lighting-fw113.md)); their tables are read from fw 1.13 in bank B at start-up. They and the
+  lighting's cold paths run from XIP: SRAM was full (`.bss` ends 2.2 KiB below the stack limit). **On silicon (the
+  user, 16:11–16:25): everything in the test list worked** (every mode, the reactive modes, colours, levels, speeds,
+  limit blinks, the logo keys, Caps Lock, dim/dark/wake); saves 3 ms, 20 ms with the erase. Now keys mode 19 level 5,
+  logo on. One nitpick: the lights next to Esc look stepped at slow speeds. The user's choice (2026-11-17): hotkeys
+  are placeholders until RMK can configure them (RMK 0.9 and upstream Rynk have no lighting); fw 1.13's display modes
+  stay out of our image (a later flashing tool for stock keyboards may extract them from the keyboard).
 - **Not flashed:** **M4 0.5** (`work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin`, `e6eda94f…1102`, `0x37000` bytes): RMK with
   the flash clock of M3 0.14. RMK still builds and passes its checks after 0.21's keymap change (Fn+B transparent to
   layer 0's B in RMK, the same key as before; `e51f477b…83ab`, `0x38000` bytes, not kept as a version).
@@ -55,32 +59,20 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 - **Dongle:** vendor firmware `0x0102`, unchanged, in the PC; replugged at 11:00.
 - Builds overwrite `work/fwbuild/ctrl87-<app>-abin.bin`; keep a copy per version in `work/fwbuild/<app>-<version>/`
   (M3 0.10–0.27, RMK 0.5 are there).
-- **Built, not flashed: M3 0.27, the lighting modes** (`work/fwbuild/m3-0.27/`, `28a90f6b…2158`, `0x33000` bytes;
-  [firmware/README.md](../firmware/README.md#the-lighting-m3-025-027), analysis-log.md 13:10–16:30). What the user
-  asked for (2026-11-17): fw 1.13's 20 key modes and 4 modes for the lights next to Esc on fw 1.13's Fn keys
-  (Fn+Backspace on/off, Fn+\ mode, Fn+Enter colour, Fn+Up/Down level, Fn+Right/Left speed; logo: Fn+RShift, Fn+;,
-  Fn+', Fn+=/-, Fn+]/[), the painted colours as the custom mode (after mode 20 on Fn+\), Caps Lock as LEDs 0–4 white,
-  dim to 25 % after 60 s and dark after 120 s without a key (`DIM_AFTER_S`/`OFF_AFTER_S`/`DIM_PERCENT` in
-  `backlight.rs`). The effects are `firmware/src/effects.rs` (our code from [lighting-fw113.md](lighting-fw113.md));
-  their tables are read from fw 1.13 in bank B at start-up (log `lighting: fw 1.13's effect tables read from bank B`).
-  They and the lighting's cold paths run from XIP: SRAM was full (`.bss` now ends 2.2 KiB below the stack limit).
-  All emulator checks pass; the modes were checked only on the host (a throwaway harness in `work/fxharness/`: every
-  mode and speed for 10 minutes with random keys, no panic; renders of each mode in `work/fxharness/mode*.png`). The
-  keyboard's saved record (format 1, level 5 and the painted colours) will come up as the custom mode at level 5, on.
+- The modes were checked on the host with a throwaway harness (`work/fxharness/`, not committed: `effects.rs` against
+  the vendor file's tables, renders in `work/fxharness/mode*.png`).
 
 ## Next steps, in order
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
 
-0. **M3 0.27 on the keyboard** (with approval, cable secured): `tools/c87-console.py loader`, then `tools/xloader.py
-   write 0x2000 work/fwbuild/m3-0.27/ctrl87-m3-abin.bin --yes --reboot`. Expect in the log `lighting: fw 1.13's
-   effect tables read from bank B` and `backlight: record N of 8 (format 1) …: keys on, mode custom level 5`. Then, on
-   the keyboard: every mode on Fn+\ (the reactive ones 5, 6, 14–16, 18, 20 with key presses), Fn+Enter colours and the
-   wheel, Fn+Up/Down and Fn+Right/Left with the limit blink, the logo keys, Fn+Backspace (and held 2 s it still
-   dismisses the crash alert), Caps Lock over USB and over the radio (Fn+4), dimming at 60 s and dark at 120 s and the
-   next key lighting it again, the painted colours as the custom mode, the settings back after a reset, and the loop
-   rate in `info` with a mode running (the effects run from XIP) against 0.26's. Undecided: fw 1.13's display modes
-   (Fn+PgDn etc.) are not included; ask the user.
+0. **The user's lighting wishes after the 0.27 test** (2026-11-17, design not decided yet; ask): the lights next to
+   Esc following the keys' colours/motion (not in fw 1.13: its driver and code have logo modes 1–4 only; would be a
+   logo mode of our own), the mode's number and name on the display when it changes (2 lines of 4 characters in our
+   font), and smoother logo animation at slow speeds (cause, inference: few output steps at the logo's level, e.g. 33
+   at level 3, and fw 1.13's step timing; candidates: stepping per ms with interpolation, temporal dithering). Also
+   the loop rate: `info` showed 19 260 passes/s right after the start (lighting off, radio output) against 21 600 for
+   0.24; measure again with a mode running.
 
    Then the backlight's current (a USB power meter, or the multimeter in series with the cell): level 5 white against
    off.
