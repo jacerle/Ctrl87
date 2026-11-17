@@ -47,7 +47,7 @@ const NONE: u8 = 0xFF;
 /// The LED under each key, by matrix position (row, column; `matrix::ROWS` × `matrix::COLS`), `NONE` where the matrix
 /// has no key. The chain runs along the physical rows, left to right (fw 1.13's grid `0x13048720`, docs/hardware.md);
 /// read against the keymap (docs/layout.md): Del and End sit in matrix row 1 after Backspace, PgDn in row 2 after `\`,
-/// Enter at (3, 13), Space at (5, 5). Confirmed on silicon for Esc (5), Up (77) and Space (81); the rest by inference.
+/// Enter at (3, 13), Space at (5, 5). Confirmed on silicon for all 84 keys (2026-11-17, `backlight paint`).
 #[rustfmt::skip]
 const KEY_LEDS: [[u8; 16]; 7] = [
     [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
@@ -76,6 +76,11 @@ pub const DEFAULT_DELAY: u32 = 3;
 pub const MAX_DELAY: u32 = 0xF_FFFF;
 /// A frame takes 281 × 32 µs ≈ 9 ms at the default delay; give up waiting for the done bit after this.
 const DONE_TIMEOUT_US: u32 = 50_000;
+/// The line stays low this long between two frames, so that every LED latches the first and takes the second from its
+/// start (the 1 ms of the first-use pause, which worked on silicon). Without it, painting keys quickly (frames back to
+/// back) left a stray blue pixel on the display (2026-11-17, M3 0.25): a frame that follows too soon is shifted on as
+/// the continuation of the one before by the LEDs that have not latched yet (inference).
+const LATCH_US: u32 = 1000;
 
 #[repr(align(32))]
 struct Frame(UnsafeCell<[u8; LEDS * BYTES_PER_LED]>);
@@ -223,10 +228,10 @@ fn wait_done() -> bool {
 
 /// Send the frame: on first use the clock, the block reset, the data pin and both enables (as `0x13028C02`), then the
 /// vendor's start sequence (`0x13029A98`, mode 0, one block). Waits for the previous frame first (at most
-/// `DONE_TIMEOUT_US`, counted in `timeouts`), so the frame is never changed under the block. The first frame after
-/// the enables go high is misread (2026-11-16: a red pixel `0x20 0 0` showed green; the same frame sent again seconds
-/// later showed red, but not when sent again right after the first). So on first use the chain gets 10 ms to power
-/// up, the frame goes out, and after a 1 ms pause (well over the chain's latch time) it goes out again.
+/// `DONE_TIMEOUT_US`, counted in `timeouts`), so the frame is never changed under the block, and then `LATCH_US`. The
+/// first frame after the enables go high is misread (2026-11-16: a red pixel `0x20 0 0` showed green; the same frame
+/// sent again seconds later showed red, but not when sent again right after the first). So on first use the chain gets
+/// 10 ms to power up, the frame goes out, and after `LATCH_US` it goes out again.
 pub fn show() {
     critical_section::with(|cs| {
         let mut s = STATE.borrow_ref_mut(cs);
@@ -249,10 +254,13 @@ pub fn show() {
                 s.status.timeouts = s.status.timeouts.wrapping_add(1);
             }
             s.running = false;
-            crate::rt::delay_us(1000);
+            crate::rt::delay_us(LATCH_US);
         }
-        if s.running && !wait_done() {
-            s.status.timeouts = s.status.timeouts.wrapping_add(1);
+        if s.running {
+            if !wait_done() {
+                s.status.timeouts = s.status.timeouts.wrapping_add(1);
+            }
+            crate::rt::delay_us(LATCH_US);
         }
         start(s.status.delay);
         s.running = true;

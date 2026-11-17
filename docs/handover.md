@@ -58,11 +58,13 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
 
-0. **Finish the backlight check on the keyboard:** did each painted key light under itself (the user closed the form
-   at 12:2x; 39 keys logged as the map predicts)? Still to paint: Ins/Home/PgUp, Del/End/PgDn, Enter, both Shifts,
-   Up, Space, RAlt/Fn/App/RCtrl, the arrows (`tools/c87-console.py "backlight paint 255 0 0" --log 120`, Esc ends).
-   Then: the 9th save (a sector erase; note its time in the log), and level and colours after a power cycle (cable out
-   and switch off). Then the current: a USB power meter at level 5 white against off.
+0. **Flash M3 0.26 and finish the backlight check** (approval, cable secured): 0.26 (`work/fwbuild/m3-0.26/`,
+   `2fbeaa41…8708`) = 0.25 plus a 1 ms pause between LED frames (a stray blue display pixel while painting quickly,
+   analysis-log.md 12:09). `tools/c87-console.py loader`, `tools/xloader.py write 0x2000
+   work/fwbuild/m3-0.26/ctrl87-m3-abin.bin --yes --reboot`; the backlight comes back from flash (6 records). Check:
+   paint quickly with several keys at once (no stray pixel); the 9th save (a sector erase; its time in the log); level
+   and colours after a power cycle (cable out and switch off). Then the current: a USB power meter at level 5 white
+   against off. The key → LED map is confirmed for all 84 keys.
 
 1. **Upstream preparation** (each keyboard step needs the user's approval, cable secured):
    1. **`wireless_status` on the dongle (the user decides):** the kernel's way to tell user space that a device behind

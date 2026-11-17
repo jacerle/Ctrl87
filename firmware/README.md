@@ -495,7 +495,10 @@ of its own, at one of five brightness levels or off. **Off by default.**
   brightness, 0–255 per channel; the default is white. `backlight paint R G B`: every key pressed afterwards takes the
   colour and is not sent to the host, until Esc (not painted itself) or 60 s without a key; `backlight paint off` ends
   it early. Painting needs the backlight on. The key under a matrix position is `led::key_led`: the chain order of
-  fw 1.13's grid read against the keymap (confirmed on silicon for Esc, Up and Space only).
+  fw 1.13's grid read against the keymap, confirmed on silicon for all 84 keys (2026-11-17).
+- **On silicon** (0.25, 2026-11-17): five visibly brighter steps; a save takes 3 ms; the display's gauge over a lit
+  backlight leaves the keys lit. Painting quickly (frames back to back) once left a stray blue pixel on the display:
+  since **0.26** `led::show` keeps the line low for 1 ms between two frames (`LATCH_US`; the cause is an inference).
 - **Stored in flash:** the level and the colours, 5 s after the last change, on a pass with the radio's next deadline
   at least 20 ms away. The settings sector is the 4 KiB before RMK's storage (bank A `0x6F000`, `flash::settings_sector`),
   an append log of 8 records of `0x200` bytes: `C87L`, format 1, the level, two zero bytes, 89 × R G B, and zlib's

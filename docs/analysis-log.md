@@ -3041,8 +3041,17 @@ radio connected, `backlight: settings sector 0x6f000 empty: off, white`; `flash`
 - **Saves:** records 1–4 of 8 written, **3 ms each** (3516 µs for the last; a page program, no erase yet).
 - **Painting** (`backlight paint 255 0 0`, ended with Esc): 39 keys painted, logged as matrix position → LED, all as
   the map predicts: F1–F5 = 6–10, `` ` ``…Backspace (1,0–13) = 21–34, Tab…`\` (2,0–13) = 38–51, (3,2–5) = 54–57,
-  LGui (5,1) = 79. Whether each one lit under its own key: not yet reported (the user closed the form). Not yet
-  pressed: the nav cluster, Enter, the Shifts, the bottom row's right side, the arrows.
+  LGui (5,1) = 79. The user: each pressed key turned red under itself.
+- **Second pass** (`backlight paint 0 0 255`): every other key, so all 84 key positions have now been painted, each
+  logged as the map predicts and, per the user, lit blue under itself: **the key → LED map (`led::key_led`) is
+  confirmed for all 84 keys.** Saves 5 and 6 at 3 ms each.
+- **A stray blue pixel on the display** (the user): it showed up while several keys were pressed at once, and went
+  away when several keys were pressed at once again. Each painted key redraws the backlight and sends a frame, so
+  keys a few ms apart send frames back to back: `led::show` started the next frame as soon as the block's done bit
+  was set. Reading (inference): without a pause after the done bit, the LEDs do not all latch, and the ones that have
+  not yet latched forward the next frame's bits as a continuation of the last, so a display LED takes a key's colour.
+  It fits 2026-11-16 (a frame sent again right after the first one did not fix a misread pixel; 1 ms later it did).
+  **M3 0.26** keeps the line low for 1 ms (`LATCH_US`) after every frame before the next starts.
 
 ## Open questions
 
