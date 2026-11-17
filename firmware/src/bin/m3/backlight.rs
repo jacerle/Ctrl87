@@ -217,8 +217,10 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     critical_section::with(|cs| f(&mut STATE.borrow_ref_mut(cs)))
 }
 
+/// `ms` in `mtime` ticks. The rate per ms is a 32-bit division (cheap on every pass; a 64-bit one is a library call),
+/// off by at most 999 ticks per second of the rate (6 ppm at 160 MHz).
 fn ticks(ms: u64) -> u64 {
-    ms * rt::mtime_hz() as u64 / 1000
+    ms * (rt::mtime_hz() / 1000) as u64
 }
 
 impl State {
@@ -735,7 +737,8 @@ pub fn wake_at() -> u64 {
     with_state(|s| {
         let lit = s.lit;
         let now = rt::mtime();
-        let fading = s.fading(now);
+        // Only while lit: nothing fades in.
+        let fading = lit && s.fading(now);
         if s.dirty {
             0
         } else if lit && (fading || s.keys_animated() || s.logo_animated() || s.blink.is_some()) {
@@ -760,8 +763,10 @@ pub fn poll() {
     }
     let caps = crate::host_leds() & 2 != 0;
     let frame = with_state(|s| {
+        // Usually less than a millisecond since the last pass: no 64-bit division then.
         let ms = ticks(1).max(1);
-        let n = now.saturating_sub(s.stepped) / ms;
+        let gap = now.saturating_sub(s.stepped);
+        let n = if gap < ms { 0 } else { gap / ms };
         s.stepped = if n > MAX_CATCH_UP_MS { now } else { s.stepped + n * ms };
         let idle = s.idle(now);
         let steps = if idle == Idle::Dark { 0 } else { n.min(MAX_CATCH_UP_MS) };
@@ -775,8 +780,7 @@ pub fn poll() {
         }
         // A new frame when a setting changed, every `frame_ms` while something moves or fades, and when Caps Lock
         // changed.
-        let level = s.brightness(now);
-        let fading = s.fading(now);
+        let fading = s.lit && s.fading(now);
         let moving = fading || s.keys_animated() || s.logo_animated() || s.blink.is_some();
         let due = moving && now.saturating_sub(s.last_frame) >= ticks(s.frame_ms(caps, fading));
         if !(s.dirty || due || caps != s.shown_caps) {
@@ -788,6 +792,7 @@ pub fn poll() {
             s.dirty = true;
             return None;
         }
+        let level = s.brightness(now);
         let out = s.compose(now, caps, level, fading);
         (s.shown_caps, s.shown_level, s.last_frame) = (caps, level, now);
         s.dirty = false;

@@ -3217,6 +3217,27 @@ on, the lights fade over about a second.
   (verify OK). `info`: 16 680 passes/s, 9592 cycles per pass (keys mode 7, logo mode 5).
 - **The user, by eye:** the dim at 60 s is a smooth fade and the animation carries on; the fade to dark is good.
 
+## 2026-11-17 17:25–17:37 – M3 0.31: cheaper per-pass lighting checks
+
+- **Change:** `backlight::ticks` converts with a 32-bit division (`mtime_hz / 1000`, off by at most 6 ppm at 160
+  MHz) instead of a 64-bit library call; the fade checks (`fading`, `brightness`) run only while something is lit and
+  `brightness` only when a frame is composed; the effect step divides only when at least 1 ms has passed.
+- **Build:** all emulator checks pass; `work/fwbuild/m3-0.31/` (`4dfb86ed…9bb0`), `.bss` ends at `0x20023A20`, 1.2
+  KiB below the stack limit. **Flashed 17:33 with approval** (verify OK).
+- **`info`, same settings** (keys mode 12 level 5, logo mode 5 level 5, USB, loop not sleeping), cycles per pass:
+
+  | State | 0.30 | 0.31 |
+  |---|---|---|
+  | dimmed (about 90 s) | 10 043 | 9 163 |
+  | dark (about 130 s) | 9 603 | 8 501 |
+
+  0.31 active (3 s after the start): 8 888.
+- **Flash wear (asked by the user):** reads (XIP code, the effect tables) do not wear NOR flash; only programs and
+  erases do. Ours: the settings saves (a 0x200 slot each, one sector erase per 8 saves) and firmware updates.
+- **SRAM candidates for XIP** when the room is needed (cold, not on the flash-command or start-up paths; to be
+  checked with check-xip): `power::status` (1.9 KB, console), `<keymap::Action as Debug>::fmt` (1.2 KB),
+  `screen::gauge_picture` (0.8 KB, Fn+B). The 23 KB `Join5` session future is most of `.text` (inlined async code).
+
 ## Open questions
 
 Highest priority first:
