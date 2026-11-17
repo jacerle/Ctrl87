@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-17, about 07:35. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-17, about 08:15. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -23,16 +23,33 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   B (0.10) and C (0.18) also differ in the flash clock (PLL since 0.14), the `kscan` block's own clock, and the radio's
   retries (0.9 against 2.5 per event, environment): analysis-log.md, 2026-11-16 18:42–2026-11-17 05:22.
 - **Built, not flashed:**
+  - **M3 0.24** (`work/fwbuild/m3-0.24/ctrl87-m3-abin.bin`, `dd9dce92…d41f`, `0x2f000` bytes): 0.23 plus the answer
+    to the vendor's battery query over the radio (`AA 10`/`AA 30`/`AA 11`, as fw 1.13); every emulator check passes,
+    including the four vendor replies against the modelled dongle.
   - **M4 0.5** (`work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin`, `e6eda94f…1102`, `0x37000` bytes): RMK with the flash
     clock of M3 0.14. RMK still builds and passes its checks after 0.21's keymap change (Fn+B transparent to layer 0's
     B in RMK, the same key as before; `e51f477b…83ab`, `0x38000` bytes, not kept as a version).
+- **Kernel driver `kernel/hid-rdmctmzt.c`** (battery as a `power_supply` for UPower; [kernel/README.md](../kernel/README.md)):
+  builds against 7.3.4, signed with the user's own MOK key (`~/.local/share/ctrl87-mok/MOK.{priv,der}`, never in the
+  repo); not loaded yet: Secure Boot enforces signatures, and the key's enrollment waits for a reboot (MokManager).
 - **Dongle:** vendor firmware `0x0102`, unchanged, in the PC.
 - Builds overwrite `work/fwbuild/ctrl87-<app>-abin.bin`; keep a copy per version in `work/fwbuild/<app>-<version>/`
-  (M3 0.10–0.23, RMK 0.5 are there).
+  (M3 0.10–0.24, RMK 0.5 are there).
 
 ## Next steps, in order
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
+
+0. **The battery in UPower (approved by the user 2026-11-17 08:1x, cable secured):** after the reboot,
+   `mokutil --test-key ~/.local/share/ctrl87-mok/MOK.der` must say enrolled, and the udev rule
+   `70-ctrl87-vendor.rules` must be installed (`ls -l /dev/hidraw*`: the dongle's nodes with an ACL). Then:
+   1. `tools/c87-console.py loader`, `tools/xloader.py write 0x2000 work/xloader/ff-4k.bin --yes --reboot`: vendor
+      1.13 boots from bank B in wired mode. `tools/vendor-battery.py --keyboard`.
+   2. The user presses Fn+4 (2.4 GHz); `tools/vendor-battery.py`; `make -C kernel`, sign (kernel/README.md), `sudo
+      insmod kernel/hid-rdmctmzt.ko`, `cat /sys/class/power_supply/rdmctmzt-*/{present,capacity,status}`, `upower -d`.
+   3. The user presses Fn+5; `tools/vendor-loader.py --yes`; `tools/xloader.py write 0x2000
+      work/fwbuild/m3-0.24/ctrl87-m3-abin.bin --yes --reboot`; M3 0.24 on the radio: `tools/vendor-battery.py`, the
+      driver's `power_supply` and `upower -d`, and `radio` on the console (vendor requests, last reply).
 
 1. **Watch the battery display in daily use:** the gauge's percentage over the next days against `battery history`,
    the one-off gauge below 20 %, and the red gauge that stays on at 10 % or less (with the bolt while charging). Then
