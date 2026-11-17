@@ -419,7 +419,7 @@ Before 0.17 a trap or panic halted the firmware for good: no keys over the radio
 
 ### The display by itself (M3 0.21, 0.23)
 
-`src/bin/m3/screen.rs`. One picture at a time, each for a few seconds, then the LED chain goes off again
+`src/bin/m3/screen.rs`. One picture at a time, most for a few seconds, then the LED chain goes off again
 (`led::off`). A request waits while a picture of a higher rank shows (restart, then key output, then gauge) and
 replaces one of the same or a lower rank. The crash alert's pixel waits meanwhile and is drawn again after.
 
@@ -444,9 +444,14 @@ replaces one of the same or a lower rank. The crash alert's pixel waits meanwhil
 ```
 
 - **When:** Fn+B; at start-up on battery; when USB power comes or goes (charger pin 2: the cable in or out); on
-  battery when the charge falls below 20, 10 and 5 % (0.23; each once until USB power comes again; checked against
-  the cell's latest reading, which the history takes once a minute). The gauge waits for a pass on which the radio
-  is clear (a reading of 4 × 3 conversions, as the history's).
+  battery once when the charge falls below 20 % (0.23; again after USB power). The gauge waits for a pass on which
+  the radio is clear (a reading of 4 × 3 conversions, as the history's).
+- **Low battery** (0.23, the user's wish): at **10 % or less** the gauge **stays on**, red, with the bolt while
+  charging, until a charge takes the estimate above 10 % or the charger reports full. On battery it does not go off
+  by itself (a cell that recovers a little at rest would make it blink). It is redrawn when the cell's reading changes
+  (the history's, once a minute); other pictures show over it and it comes back after them. The console logs when it
+  goes on and off. It costs the LED chain's power for as long as it shows (not measured). With USB power since
+  start-up there is no estimate, so a keyboard started from an empty cell on the cable shows nothing of it.
 - **The charge:** `battery::level`, a typical Li-ion curve from 4.20 V = 100 % to 3.30 V = 0 %, stretched (0.22) so
   that 4115 mV reads 100 %: this keyboard reads 4118–4129 mV just off the charger (on the plain curve 91 %, in 0.21).
   Not the vendor's table (100 % above 3934 mV, so it would read 100 % for days). Neither the curve nor the ADC's
@@ -459,7 +464,9 @@ replaces one of the same or a lower rank. The crash alert's pixel waits meanwhil
   with the charge current near the end, so the estimate runs low there (inference).
 - **Colour:** green above 50 %, yellow 20–50 %, red below 20 %, each channel `0x10`.
 - **Emulator check** (`tools/build-firmware.sh m3`): `LED_SELFTEST` = 7 draws the gauge for 3990 mV on battery with
-  the radio: the frame must equal the picture above (83 %, 6 columns) in green, the rest of the chain dark.
+  the radio: the frame must equal the picture above (83 %, 6 columns) in green, the rest of the chain dark. A run on
+  battery (`emu-firmware.py --gpio-low 2`) with a cell code of 2050 (about 3600 mV) must switch the low gauge on and
+  start a frame; the default run (USB power, about 3920 mV) must not.
 
 ### Console commands
 

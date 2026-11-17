@@ -87,6 +87,8 @@ def main():
                     help="raw code of the SAR ADC's battery input (default 2230)")
     ap.add_argument("--sar-cal", type=lambda v: [int(x, 0) for x in v.split(",")], default=[3900, 200],
                     help="A,B: raw codes of the calibration input with reference 1 or 2 switched on (default 3900,200)")
+    ap.add_argument("--gpio-low", type=lambda v: [int(x, 0) for x in v.split(",")], default=[],
+                    help="P,...: GPIO pins whose input reads low (default: every pin high; pin 2 low = no USB power)")
     ap.add_argument("--allow-trap", action="store_true",
                     help="run the trap handler instead of stopping at it; soc::system_reset ends the run")
     ap.add_argument("--expect-reset", action="store_true", help="succeed only if the firmware requests a reset")
@@ -131,9 +133,10 @@ def main():
         uc.mem_write(NOINIT, open(args.noinit_in, "rb").read()[:NOINIT_SIZE])
     spi = SpiFlash(uc, flash)
     sar = Sar(uc, args.sar_battery, *args.sar_cal)
-    # GPIO inputs: every line idles high (pulled up), so the matrix sees no key.
-    uc.mem_write(0xB0200020, struct.pack("<I", 0xFFFFFFFF))
-    uc.mem_write(0xB0201020, struct.pack("<I", 0xFFFFFFFF))
+    # GPIO inputs: every line idles high (pulled up), so the matrix sees no key; `--gpio-low` pulls some down.
+    low = sum(1 << p for p in args.gpio_low)
+    uc.mem_write(0xB0200020, struct.pack("<I", ~low & 0xFFFFFFFF))
+    uc.mem_write(0xB0201020, struct.pack("<I", ~(low >> 32) & 0xFFFFFFFF))
     uc.mem_write(GHWCFG1, struct.pack("<I", args.ghwcfg1))
     uc.mem_write(GHWCFG2, struct.pack("<I", args.ghwcfg2))
     # The keyboard's values (console `info`, 2026-11-13): 0x9C8 words of FIFO RAM.

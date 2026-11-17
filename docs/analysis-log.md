@@ -2827,19 +2827,23 @@ user can change them): details in [firmware/README.md](../firmware/README.md#the
 - **`screen.rs`** replaces `gauge.rs`: one picture at a time, requests ranked (restart, key output, gauge); a higher
   rank replaces a lower one, a lower one waits, the chain goes off after the last one, then the alert pixel is drawn
   again.
-- **Low battery:** on battery the gauge shows as the charge falls below 20, 10 and 5 % (red below 20 %), each once
-  until USB power comes again, checked against the cell's latest reading (the history's, once a minute). No
-  repeating warning: each picture costs the LED chain's power for 3 s.
+- **Low battery:** on battery the gauge shows once as the charge falls below 20 % (red), again after USB power. At
+  **10 % or less it stays on** (the user's adjustment during the build): red, with the bolt while charging, until a
+  charge takes the estimate above 10 % or the charger reports full; on battery never off by itself (no blinking when
+  the cell recovers at rest). Redrawn when the reading changes (once a minute); other pictures show over it. Its
+  cost: the LED chain powered for as long as it shows (not measured).
 - **Key output:** `2.4G` or `USB` in blue for 2 s after Fn+4/Fn+5, the output in effect afterwards (so a failed radio
   start shows `USB`).
 - **Restart:** at start-up while the crash alert is set, `RST` over `TRAP`, `PANC` or `WDT` (`crash::Crash::label`)
   in red for 5 s. Afterwards the red pixel with USB power until dismissed, as before; on battery no pixel any more
   (0.17–0.22 showed it for the first 5 s, which the text now covers).
 
-**Build** (`tools/build-firmware.sh m3`, all checks pass; the crash check's third run now sends the restart picture):
-`work/fwbuild/m3-0.23/ctrl87-m3-abin.bin`, SHA-256 `c1483fff7cedb7792ac9083d88261e34da44569153de6fd7464103593c8999dc`;
-stack margin in the emulator 21 760 bytes. Not checked offline: the low-battery trigger (the emulator's charger pin
-reads USB power) and the key-output picture; both on the keyboard (the low-battery one only as the cell drains).
+**Build** (`tools/build-firmware.sh m3`, all checks pass; the crash check's third run now sends the restart picture;
+a new run on battery, `emu-firmware.py --gpio-low 2 --sar-battery 2050`, about 3600 mV, must switch the low gauge on
+and start a frame: it did, at 6 %). Image `work/fwbuild/m3-0.23/ctrl87-m3-abin.bin`, SHA-256
+`2d32eb17eb974f09bbf23790567acc1186e83ea82d20335376e4735837dc79ca`; stack margin in the emulator 21 472 bytes. Not
+checked offline: the key-output picture, and that the low gauge stays on for longer than the emulated run; both on
+the keyboard (the low gauge only as the cell drains).
 
 ## Open questions
 

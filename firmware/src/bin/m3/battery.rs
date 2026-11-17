@@ -87,6 +87,8 @@ struct State {
     powered_since: Option<u64>,
     /// With USB power: how far the charger's power-path node read above `cell_mv` once settled (`note`).
     charge_lead: Option<u32>,
+    /// What the last `note` returned: the cell voltage, measured or estimated.
+    cell_now: Option<u32>,
 }
 
 static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
@@ -104,6 +106,7 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     cell_mv: None,
     powered_since: None,
     charge_lead: None,
+    cell_now: None,
 }));
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -173,20 +176,22 @@ impl State {
     /// Inference: the lead falls with the charge current near the end, so the estimate runs low there, where the
     /// charger's "full" pin takes over. No estimate with USB power since start-up.
     fn note(&mut self, mv: u32, power: bool, now: u64) -> Option<u32> {
-        if !power {
+        self.cell_now = if !power {
             self.cell_mv = Some(mv);
             self.powered_since = None;
             self.charge_lead = None;
-            return Some(mv);
-        }
-        let since = *self.powered_since.get_or_insert(now);
-        if self.charge_lead.is_none() && now - since >= LEAD_SETTLE_S * rt::mtime_hz() as u64 {
-            self.charge_lead = self.cell_mv.map(|cell| mv.saturating_sub(cell));
-        }
-        match self.charge_lead {
-            Some(lead) => Some(mv.saturating_sub(lead)),
-            None => self.cell_mv,
-        }
+            Some(mv)
+        } else {
+            let since = *self.powered_since.get_or_insert(now);
+            if self.charge_lead.is_none() && now - since >= LEAD_SETTLE_S * rt::mtime_hz() as u64 {
+                self.charge_lead = self.cell_mv.map(|cell| mv.saturating_sub(cell));
+            }
+            match self.charge_lead {
+                Some(lead) => Some(mv.saturating_sub(lead)),
+                None => self.cell_mv,
+            }
+        };
+        self.cell_now
     }
 }
 
@@ -207,9 +212,10 @@ pub fn pins() -> Option<(bool, bool)> {
     with_state(|s| s.adc.is_some()).then(battery::charge_pins)
 }
 
-/// The cell's last reading without USB power (mV), if there was one since start-up.
-pub fn cell_mv() -> Option<u32> {
-    with_state(|s| s.cell_mv)
+/// The cell voltage (mV) at the last reading (the history's, once a minute, or the gauge's): measured without USB
+/// power, estimated with it (`State::note`); `None` before the first, or with USB power since start-up.
+pub fn cell_now() -> Option<u32> {
+    with_state(|s| s.cell_now)
 }
 
 /// One mean reading now, if the radio is clear (`None`: try again on a later pass).

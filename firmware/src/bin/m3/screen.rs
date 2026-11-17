@@ -1,12 +1,15 @@
-//! The display's pictures that come by themselves (M3), each for a few seconds; the LED chain goes off again after.
+//! The display's pictures that come by themselves (M3): most for a few seconds, then the LED chain goes off again.
 //!
 //! - **Battery gauge** (0.21): a battery filled to the charge with the percentage under it, and beside it an antenna
 //!   (the key output is the 2.4 GHz radio) or a lightning bolt (USB power). On Fn+B, at start-up on battery, when USB
-//!   power comes or goes (the cable in or out), and (0.23) when the charge on battery falls below 20, 10 and 5 %, once
-//!   each until USB power comes again. The percentage is `ctrl87_fw::battery::level` of the cell voltage
-//!   (`battery::Sample`); with USB power an estimate, shown as at most 99 % until the charger reports full (`FULL`);
-//!   `CHG` without an estimate (USB power since start-up), `ERR` if every reading failed. Green above 50 %, yellow from
-//!   20 % to 50 %, red below 20 %.
+//!   power comes or goes (the cable in or out), and (0.23) once when the charge on battery falls below 20 %, again after
+//!   USB power. The percentage is `ctrl87_fw::battery::level` of the cell voltage (`battery::Sample`); with USB power
+//!   an estimate, shown as at most 99 % until the charger reports full (`FULL`); `CHG` without an estimate (USB power
+//!   since start-up), `ERR` if every reading failed. Green above 50 %, yellow from 20 % to 50 %, red below 20 %.
+//! - **Low battery** (0.23): at 10 % or less the gauge stays on, red (with the bolt while charging), until a charge
+//!   takes the estimate above 10 % or the charger reports full; on battery it never goes off by itself, so a cell
+//!   that recovers a little under no load does not make it blink. Redrawn when the reading changes (once a minute).
+//!   The other pictures show over it and it comes back after them.
 //! - **Key output** (0.23): `2.4G` or `USB` in blue after Fn+4 or Fn+5, the output in effect afterwards (also when it
 //!   did not change, or the radio could not start).
 //! - **Restart** (0.23): at start-up while the crash alert is set, `RST` over the latest automatic restart's cause
@@ -16,9 +19,11 @@
 //! nothing of a higher rank shows, replacing a picture of the same or a lower rank. All are dim (`0x10` per channel).
 
 use core::cell::RefCell;
+use core::fmt::Write;
 use core::sync::atomic::Ordering;
 
 use critical_section::Mutex;
+use ctrl87_fw::console::{self, Line};
 use ctrl87_fw::display::{self, Image, Symbol};
 use ctrl87_fw::led::{self, DISPLAY_ROWS};
 use ctrl87_fw::{crash, rt};
@@ -30,8 +35,10 @@ const YELLOW: [u8; 3] = [0x10, 0x10, 0];
 const RED: [u8; 3] = [0x10, 0, 0];
 const BLUE: [u8; 3] = [0, 0, 0x10];
 
-/// On battery, the gauge shows once as the charge falls below each of these (%).
-const WARN_AT: [u32; 3] = [20, 10, 5];
+/// On battery, the gauge shows once as the charge falls below this (%).
+const WARN_AT: u32 = 20;
+/// At or below this charge (%) the red gauge stays on.
+const LOW_AT: u32 = 10;
 
 /// The pictures, lowest rank first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -66,12 +73,23 @@ struct State {
     started: bool,
     /// USB power at the last look; `None` before the charger pins are set up.
     power: Option<bool>,
-    /// How many of `WARN_AT` the charge has fallen below since USB power was last seen.
-    warned: usize,
+    /// The gauge showed for falling below `WARN_AT` since USB power was last seen.
+    warned: bool,
+    /// The charge is low (`LOW_AT`): the red gauge stays on.
+    low: bool,
+    /// The low gauge on the display: the cell voltage, USB power and the key output it was drawn for.
+    low_drawn: Option<(u32, bool, bool)>,
 }
 
-static STATE: Mutex<RefCell<State>> =
-    Mutex::new(RefCell::new(State { pending: 0, showing: None, started: false, power: None, warned: 0 }));
+static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
+    pending: 0,
+    showing: None,
+    started: false,
+    power: None,
+    warned: false,
+    low: false,
+    low_drawn: None,
+}));
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     critical_section::with(|cs| f(&mut STATE.borrow_ref_mut(cs)))
@@ -91,20 +109,22 @@ pub fn output() {
     request(Picture::Output);
 }
 
-/// A picture shows or waits to be shown.
+/// Something is on the display or waits to be shown.
 pub fn active() -> bool {
-    with_state(|s| s.pending != 0 || s.showing.is_some())
+    with_state(|s| s.pending != 0 || s.showing.is_some() || s.low_drawn.is_some())
 }
 
 /// From the polling loop, on every pass: notice what asks for a picture, show the highest-ranked one when it may,
-/// and take a picture away when it is due.
+/// take a picture away when it is due, and keep the low-battery gauge on.
 pub fn poll() {
     if !with_state(|s| core::mem::replace(&mut s.started, true)) && crash::alert() != 0 {
         request(Picture::Restart);
     }
-    if let Some((power, _)) = battery::pins() {
-        let low = if power { 0 } else { battery::cell_mv().map_or(0, low_marks) };
-        with_state(|s| {
+    let cell = battery::cell_now();
+    if let Some((power, full_pin)) = battery::pins() {
+        let full = power && !full_pin;
+        let level = cell.map(ctrl87_fw::battery::level);
+        let changed = with_state(|s| {
             if s.power != Some(power) {
                 // At start-up only on battery; afterwards on every change.
                 if s.power.is_some() || !power {
@@ -113,15 +133,35 @@ pub fn poll() {
                 s.power = Some(power);
             }
             if power {
-                s.warned = 0;
-            } else if low > s.warned {
-                s.warned = low;
+                s.warned = false;
+            } else if !s.warned && level.is_some_and(|p| p < WARN_AT) {
+                s.warned = true;
                 s.pending |= Picture::Gauge.bit();
             }
+            // On at `LOW_AT` or below; off only with USB power: above it, full, or without an estimate.
+            let low = match level {
+                Some(p) if p <= LOW_AT && !full => true,
+                _ if power => false,
+                _ => s.low,
+            };
+            (low != s.low).then(|| {
+                s.low = low;
+                (low, level)
+            })
         });
+        if let Some((low, level)) = changed {
+            let mut l = Line::new();
+            let p = level.unwrap_or(0);
+            let _ = if low {
+                write!(l, "battery low ({p} %): the red gauge stays on the display")
+            } else {
+                write!(l, "battery charged above {LOW_AT} % ({p} %) or full: the low gauge goes off")
+            };
+            console::log_line(&l);
+        }
     }
     let now = rt::mtime();
-    let (pending, showing) = with_state(|s| (s.pending, s.showing));
+    let (pending, showing, low, low_drawn, power) = with_state(|s| (s.pending, s.showing, s.low, s.low_drawn, s.power));
     let due = showing.is_some_and(|(_, until)| now >= until);
     let next = Picture::BY_RANK.into_iter().find(|p| pending & p.bit() != 0);
     match next {
@@ -133,21 +173,38 @@ pub fn poll() {
             with_state(|s| {
                 s.pending &= !p.bit();
                 s.showing = Some((p, until));
+                s.low_drawn = None;
             });
         }
         _ if due => {
-            led::off();
             with_state(|s| s.showing = None);
-            alert::redraw();
+            // While low, the low gauge replaces the picture on the next pass, without the chain going off.
+            if !low {
+                led::off();
+                alert::redraw();
+            }
         }
+        None if showing.is_none() => match (low, cell) {
+            (true, Some(mv)) => {
+                let power = power.unwrap_or(false);
+                let radio = RADIO_OUTPUT.load(Ordering::Relaxed);
+                if low_drawn != Some((mv, power, radio)) {
+                    let sample = battery::Sample { power, full: false, cell_mv: Some(mv) };
+                    let (image, rgb) = gauge_picture(&sample, radio);
+                    let _ = led::set_display(&image, rgb);
+                    led::show();
+                    with_state(|s| s.low_drawn = Some((mv, power, radio)));
+                }
+            }
+            (false, _) if low_drawn.is_some() => {
+                led::off();
+                with_state(|s| s.low_drawn = None);
+                alert::redraw();
+            }
+            _ => {}
+        },
         _ => {}
     }
-}
-
-/// How many of `WARN_AT` the charge of a cell at `mv` lies below.
-fn low_marks(mv: u32) -> usize {
-    let p = ctrl87_fw::battery::level(mv);
-    WARN_AT.iter().filter(|&&mark| p < mark).count()
 }
 
 /// The picture `p` and its colour; `None` while the gauge waits for a reading (the radio is busy).

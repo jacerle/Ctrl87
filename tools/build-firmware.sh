@@ -143,8 +143,8 @@ if [[ -x "$root/work/venv/bin/python" ]] && "$root/work/venv/bin/python" -c 'imp
     # run 1 (no record: power-on) traps on purpose (CRASH_SELFTEST = 1, the illegal instruction in crash::test_trap);
     # the trap handler must record it and request a reset. Run 2 must report the trap with its mepc inside
     # crash::test_trap, then panics on purpose (CRASH_SELFTEST = 2) and must request a reset too. Run 3 must report the
-    # panic and an alert of 2, start the watchdog (the model's counter runs), and light the alert pixel through the
-    # IODMA block (the emulator's GPIO inputs read high, so charger pin 2 says USB power).
+    # panic and an alert of 2, start the watchdog (the model's counter runs), and start an LED frame: the restart
+    # picture (`RST` / `PANC`, M3 0.23's screen.rs) through the IODMA block.
     emu() { "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" \
       --trap "0x$(cat "$out/$name.trap")" --max-insns 400000000 --log "$@"; }
     sym=$(awk '$4 == "CRASH_SELFTEST" { print $1 }' "$out/$name.nm")
@@ -175,8 +175,18 @@ missing = [w for w in want if w not in three]
 if missing or not re.search(r"write 0xb0d00004 = 0x00000001", three):
     sys.exit(f"crash: run 3 is missing {missing} or the LED frame start: {re.findall(r'log: (?:crash|watchdog).*', three)}")
 print("crash record: trap recorded (mepc in crash::test_trap) and reset, panic recorded and reset, alert 2 reported, "
-      "the watchdog started, the alert pixel sent")
+      "the watchdog started, the restart picture sent")
 PY
+    # Low battery (M3 0.23's screen.rs): on battery (charger pin 2 reads low) with a battery code of 2050 (about 3600
+    # mV, 6 %), the first history entry must switch the red low gauge on (its log line) and an LED frame must start;
+    # with the default code (about 3920 mV, 76 %) and USB power neither.
+    emu --gpio-low 2 --sar-battery 2050 > "$out/emu-$app-low.txt" ||
+      { tail -20 "$out/emu-$app-low.txt"; echo "low battery check FAILED: the run did not settle" >&2; exit 1; }
+    grep -q "log: battery low ([0-9]* %): the red gauge stays on the display" "$out/emu-$app-low.txt" &&
+      grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app-low.txt" &&
+      ! grep -q "log: battery low" "$out/emu-$app.txt" ||
+      { grep "log: battery" "$out/emu-$app-low.txt"; echo "low battery check FAILED" >&2; exit 1; }
+    echo "low battery: the red gauge goes on at $(grep -o 'battery low ([0-9]* %)' "$out/emu-$app-low.txt") on battery"
   fi
   if [[ "$app" == m3 && -f "$root/work/xloader/flash-1.bin" ]]; then
     # The SmartRF device role against the modelled dongle (emu-vendor.py --srf-host): M3 in bank A of a copy of the

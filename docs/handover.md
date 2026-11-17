@@ -22,9 +22,10 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   B (0.10) and C (0.18) also differ in the flash clock (PLL since 0.14), the `kscan` block's own clock, and the radio's
   retries (0.9 against 2.5 per event, environment): analysis-log.md, 2026-11-16 18:42–2026-11-17 05:22.
 - **Built, not flashed:**
-  - **M3 0.23** (`work/fwbuild/m3-0.23/`, `c1483fff…99dc`): 0.22 plus, on the display (`screen.rs`), the gauge as a
-    low-battery warning (below 20, 10, 5 %), `2.4G`/`USB` for 2 s after Fn+4/Fn+5, and `RST` over the cause for 5 s
-    at start-up after an automatic restart; all emulator checks pass.
+  - **M3 0.23** (`work/fwbuild/m3-0.23/`, `2d32eb17…79ca`): 0.22 plus, on the display (`screen.rs`), the gauge once
+    below 20 %, the red gauge **constantly at 10 % or less** (with the bolt while charging, until above 10 %),
+    `2.4G`/`USB` for 2 s after Fn+4/Fn+5, and `RST` over the cause for 5 s at start-up after an automatic restart;
+    all emulator checks pass.
   - **M4 0.5** (`work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin`, `e6eda94f…1102`, `0x37000` bytes): RMK with the flash
     clock of M3 0.14. RMK still builds and passes its checks after 0.21's keymap change (Fn+B transparent to layer 0's
     B in RMK, the same key as before; `e51f477b…83ab`, `0x38000` bytes, not kept as a version).
@@ -38,8 +39,8 @@ Everything on the keyboard needs the user's approval for that action and the cab
 
 1. **Flash M3 0.23 and test** (approval, cable secured): flash as usual; Fn+4 and Fn+5 (`2.4G`/`USB`, blue, 2 s);
    with separate approval `tools/c87-console.py "crash test panic"` (a restart: `RST`/`PANC` in red for 5 s, then the
-   red pixel with the cable in), then Fn+Backspace held 2 s (the pixel goes). The low-battery warning only shows as
-   the cell drains below 20 %: watch for it, and the gauge's percentage over the next days against `battery history`.
+   red pixel with the cable in), then Fn+Backspace held 2 s (the pixel goes). The low gauge only shows as the cell
+   drains to 10 %: watch for it, and the gauge's percentage over the next days against `battery history`.
 2. **The `kscan` key latency against the contact:** needs a logic analyser on a row and a column line (the GPIO
    input registers read all matrix pins 0 while the block scans).
 3. **Open, not urgent:**
