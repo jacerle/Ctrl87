@@ -2858,6 +2858,23 @@ With the user's approval, cable in: flashed as usual, verify OK (`2d32eb17…79c
   alert dismissed with Fn+Backspace (1 automatic restart(s))`, alert 0). Typing worked after the restart.
 - Not tested: the low gauge (the cell is full); it shows when the charge reaches 10 %.
 
+## 2026-11-17 (offline) – the vendor's battery query through the dongle (static)
+
+Nothing was sent to the keyboard or the dongle. The question: can the battery level reach UPower without our own
+program on the host? Details in [hardware.md](hardware.md#battery-status-to-the-host-vendor-command-aa-30-static-2026-11-17).
+
+- **fw 1.13 answers `AA 30`** (confirmed: code): after `AA 10` (start comm), the reply carries byte 7 = `0x55`, byte 8
+  = the battery percentage `0x2000E12C`, byte 9 = the charge state `0x200103E7` (0/1/2). In 2.4 GHz mode the reply goes
+  over RF as type `AA`; dongle `0x0102` puts it unchanged on interface 1 (`0x1300BEDC` → `0x1300BDD8`), and forwards host
+  `AA xx` reports other than `AA D0` to the keyboard. The web driver's `getBatteryStatus` uses exactly this.
+- **No battery usage in any of the dongle's report descriptors**, so the kernel creates no `power_supply` by itself. A
+  small HID driver for `36b0:2002` (and `36b0:2009` wired) that polls `AA 30` and registers a `power_supply` would make
+  UPower show it with the stock firmware; `hid-kysona` (Kysona M600 dongle) is an upstream driver of that shape. HID-BPF
+  (`udev-hid-bpf`) fits descriptor and event fixes, not a query that needs polling.
+- No kernel driver binds vendor ID `0x36B0` (this host's 7.3.4 `modules.alias`).
+- To check on the devices (needs approval): `AA 10`, `AA 30`, `AA 11` through the dongle with vendor 1.13 in 2.4 GHz
+  mode; whether a session has side effects (flags `+130`/`+139` of `0x2001B320`).
+
 ## Open questions
 
 Highest priority first:
