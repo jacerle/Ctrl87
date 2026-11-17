@@ -2845,6 +2845,19 @@ and start a frame: it did, at 6 %). Image `work/fwbuild/m3-0.23/ctrl87-m3-abin.b
 checked offline: the key-output picture, and that the low gauge stays on for longer than the emulated run; both on
 the keyboard (the low gauge only as the cell drains).
 
+## 2026-11-17 07:29–07:33 – M3 0.23 on the keyboard: key output and restart text pass
+
+With the user's approval, cable in: flashed as usual, verify OK (`2d32eb17…79ca`); start 18, alert 0, watchdog on,
+`scan: hw`, radio connected, `battery: 4661 mV` (charger full); stack 21 492 bytes never used.
+
+- **Fn+5, then Fn+4** (the user, by eye): `USB`, then `2.4G` in blue, each dark again after about 2 s; typing worked
+  after both (back on the radio).
+- **`crash test panic`** (separate approval, 07:30:49): the keyboard restarted; the record: start 19, previous run
+  a panic in run 18 after 77.400 s, alert 1 (7 restarts since the record began). The user: `RST` over `PANC` in red
+  for about 5 s, then the red pixel at the top left (cable in); Fn+Backspace held 2 s took it away (log: `crash
+  alert dismissed with Fn+Backspace (1 automatic restart(s))`, alert 0). Typing worked after the restart.
+- Not tested: the low gauge (the cell is full); it shows when the charge reaches 10 %.
+
 ## Open questions
 
 Highest priority first:
