@@ -3,7 +3,8 @@
 //!
 //! Lighting one pixel powers the whole LED chain (`led.rs`), so on battery the pixel shows only for the first 5 s
 //! after start-up; with USB power (charger pin 2) it stays on. The alert lives in the crash record, in SRAM: a power-off
-//! clears it.
+//! clears it. While the battery gauge shows (`gauge.rs`), the pixel waits; the gauge turns the chain off after, and
+//! `redraw` lets the next `poll` draw the pixel again.
 
 use core::cell::RefCell;
 use core::fmt::Write;
@@ -11,6 +12,8 @@ use core::fmt::Write;
 use critical_section::Mutex;
 use ctrl87_fw::console::{self, Line};
 use ctrl87_fw::{battery, crash, led, rt};
+
+use crate::gauge;
 
 /// Row 0, column 0 of the display.
 const PIXEL: usize = led::FIRST_PIXEL;
@@ -33,6 +36,15 @@ pub fn key(down: bool) {
     critical_section::with(|cs| STATE.borrow_ref_mut(cs).held_since = down.then(rt::mtime));
 }
 
+/// The LED chain was turned off under the pixel (`gauge.rs`): draw it again, as from scratch, at the next `poll`.
+pub fn redraw() {
+    critical_section::with(|cs| {
+        let mut s = STATE.borrow_ref_mut(cs);
+        s.shown = false;
+        s.powered = false;
+    });
+}
+
 /// From the polling loop, a few times a second: dismiss after the hold, and show or hide the pixel.
 pub fn poll() {
     let held = critical_section::with(|cs| {
@@ -48,6 +60,9 @@ pub fn poll() {
         let mut l = Line::new();
         let _ = write!(l, "crash alert dismissed with Fn+Backspace ({n} automatic restart(s))");
         console::log_line(&l);
+    }
+    if gauge::active() {
+        return;
     }
     let usb_power = battery::charge_pins().0;
     let want = crash::alert() != 0 && (usb_power || crash::uptime_ms() < ON_BATTERY_MS);

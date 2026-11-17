@@ -291,3 +291,42 @@ const BANDS: [(u32, u32, u32, u32); 29] = [
 pub fn percent(mv: u32) -> u32 {
     BANDS.iter().find(|b| mv >= b.0).map_or(0, |&(lo, base, num, den)| base + (mv - lo) * num / den)
 }
+
+/// A typical Li-ion open-circuit curve (mV, %), from 4.20 V = 100 % down to 3.30 V = 0 %, linear between the points.
+/// For the display: the vendor's table (`percent`) says 100 % for anything above 3934 mV, and every reading of the
+/// battery runs so far was above 4066 mV. Not calibrated against this cell, nor the ADC's scale against a voltmeter
+/// (a cell just off the charger reads about 4125 mV here, 91 %).
+const CURVE: [(u32, u32); 21] = [
+    (4200, 100),
+    (4150, 95),
+    (4110, 90),
+    (4080, 85),
+    (4020, 80),
+    (3980, 75),
+    (3950, 70),
+    (3910, 65),
+    (3870, 60),
+    (3850, 55),
+    (3840, 50),
+    (3820, 45),
+    (3800, 40),
+    (3790, 35),
+    (3770, 30),
+    (3750, 25),
+    (3730, 20),
+    (3710, 15),
+    (3690, 10),
+    (3610, 5),
+    (3300, 0),
+];
+
+/// The charge (%) for a cell voltage (mV) by `CURVE`.
+pub fn level(mv: u32) -> u32 {
+    if mv >= CURVE[0].0 {
+        return 100;
+    }
+    CURVE.windows(2).find(|w| mv >= w[1].0).map_or(0, |w| {
+        let ((hi_mv, hi), (lo_mv, lo)) = (w[0], w[1]);
+        lo + (mv - lo_mv) * (hi - lo) / (hi_mv - lo_mv)
+    })
+}

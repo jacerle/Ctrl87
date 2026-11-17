@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-17, about 05:55. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-17, about 06:30. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -21,19 +21,26 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   B (0.10) and C (0.18) also differ in the flash clock (PLL since 0.14), the `kscan` block's own clock, and the radio's
   retries (0.9 against 2.5 per event, environment): analysis-log.md, 2026-11-16 18:42–2026-11-17 05:22.
 - **Built, not flashed:**
+  - **M3 0.21** (`work/fwbuild/m3-0.21/`, `ade42687…18d5`): 0.20 plus the battery gauge on the display (Fn+B, start-up
+    on battery, cable in or out; [firmware/README.md](../firmware/README.md#battery-gauge-on-the-display-m3-021));
+    all emulator checks pass, including the drawn gauge.
   - **M4 0.5** (`work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin`, `e6eda94f…1102`, `0x37000` bytes): RMK with the flash
-    clock of M3 0.14.
+    clock of M3 0.14. RMK still builds and passes its checks after 0.21's keymap change (Fn+B transparent to layer 0's
+    B in RMK, the same key as before; `e51f477b…83ab`, `0x38000` bytes, not kept as a version).
 - **Dongle:** vendor firmware `0x0102`, unchanged, in the PC.
 - Builds overwrite `work/fwbuild/ctrl87-<app>-abin.bin`; keep a copy per version in `work/fwbuild/<app>-<version>/`
-  (M3 0.10–0.20, RMK 0.5 are there).
+  (M3 0.10–0.21, RMK 0.5 are there).
 
 ## Next steps, in order
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
 
-1. **Decide what the display should show by itself** (a design choice for the user): for example the battery level
-   or the key output (radio/USB) for a few seconds after Fn+4/Fn+5 or a key combination, or the crash alert as text.
-   The LED chain costs power on battery, so short and on demand.
+1. **Flash M3 0.21 and test the gauge** (approval, cable secured): `tools/c87-console.py loader`, `tools/xloader.py
+   write 0x2000 work/fwbuild/m3-0.21/ctrl87-m3-abin.bin --yes --reboot`, `tools/c87-console.py info crash`. Then, by
+   eye: Fn+B with the cable in (bolt, `CHG`: USB power since the start, so no estimate); pull the cable (antenna, the
+   cell's %); Fn+B on battery; plug it in (bolt, an estimate); colour, fill and centring. Afterwards `battery
+   history` for the readings behind it. Then decide on a low-battery warning (wishlist B6) and the key output for
+   a few seconds after Fn+4/Fn+5.
 2. **The `kscan` key latency against the contact:** needs a logic analyser on a row and a column line (the GPIO
    input registers read all matrix pins 0 while the block scans).
 3. **Open, not urgent:**
@@ -63,7 +70,8 @@ Everything on the keyboard needs the user's approval for that action and the cab
    - from Vial: the `Reboot` and `QK_CLEAR_EEPROM` keys, the tap dance on J, a macro and a combo;
    - whether the battery charges under our firmware;
    - M3's later work is not in RMK yet: the `kscan` block, the idle sleep, the watchdog and crash record, the radio,
-     the LEDs and the display;
+     the LEDs and the display, the battery gauge; the user wants the gauge's hotkey configurable in Vial (a custom
+     keycode, wishlist B2; 2026-11-17);
    - NKRO and consumer usage `0x183` are missing in RMK 0.9 (its `MediaSelect` sends `0xB2`): candidates upstream;
    - the full-speed fallback (RMK's USB stack is built once; it would need a flag that survives the soft reset);
      untested behind a USB 1.1 hub (this PC has none).

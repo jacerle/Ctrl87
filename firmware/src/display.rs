@@ -1,5 +1,5 @@
 //! Pictures for the 16 × 12 display on the LED chain (`led.rs`; docs/hardware.md, "LED chain and IODMA"): text in a
-//! 3 × 5 font of our own, and the vendor's own display images, read from fw 1.13 in bank B.
+//! 3 × 5 font of our own, a battery gauge, and the vendor's own display images, read from fw 1.13 in bank B.
 //!
 //! An `Image` is one 16-bit word per row, row 0 at the top, bit c = column c (0 at the left): the layout of fw 1.13's
 //! images (`0x1301CBCE` draws them), so both kinds go through `led::set_display`.
@@ -123,26 +123,90 @@ pub fn text(lines: &[&str]) -> Result<Image, Error> {
     let height = (lines.len() * (GLYPH_H + 1)).saturating_sub(1);
     let mut top = (DISPLAY_ROWS - height) / 2;
     for line in lines {
-        // Bytes: a non-ASCII character has no glyph, and fails below.
-        let n = line.len();
-        if n > MAX_CHARS {
-            return Err(Error::TooLong);
-        }
-        let width = (n * (GLYPH_W + 1)).saturating_sub(1);
-        let mut left = (DISPLAY_COLS - width) / 2;
-        for &c in line.as_bytes() {
-            let rows = glyph(c).ok_or(Error::Glyph(c))?;
-            for (r, bits) in rows.iter().enumerate() {
-                for x in 0..GLYPH_W {
-                    if bits >> (GLYPH_W - 1 - x) & 1 != 0 {
-                        image[top + r] |= 1 << (left + x);
-                    }
-                }
-            }
-            left += GLYPH_W + 1;
-        }
+        draw_line(&mut image, top, line)?;
         top += GLYPH_H + 1;
     }
+    Ok(image)
+}
+
+/// Draw `line` (up to `MAX_CHARS` characters) centred across the display, its glyphs' top on row `top`.
+#[unsafe(link_section = ".xip.text.display")]
+fn draw_line(image: &mut Image, top: usize, line: &str) -> Result<(), Error> {
+    // Bytes: a non-ASCII character has no glyph, and fails below.
+    let n = line.len();
+    if n > MAX_CHARS {
+        return Err(Error::TooLong);
+    }
+    let width = (n * (GLYPH_W + 1)).saturating_sub(1);
+    let mut left = (DISPLAY_COLS - width) / 2;
+    for &c in line.as_bytes() {
+        let rows = glyph(c).ok_or(Error::Glyph(c))?;
+        for (r, bits) in rows.iter().enumerate() {
+            for x in 0..GLYPH_W {
+                if bits >> (GLYPH_W - 1 - x) & 1 != 0 {
+                    image[top + r] |= 1 << (left + x);
+                }
+            }
+        }
+        left += GLYPH_W + 1;
+    }
+    Ok(())
+}
+
+/// A 5 × 5 symbol beside the battery of `gauge`.
+#[derive(Clone, Copy)]
+pub enum Symbol {
+    /// An antenna: the key output is the 2.4 GHz radio.
+    Radio,
+    /// A lightning bolt: USB power, the charger at work or done.
+    Charging,
+}
+
+impl Symbol {
+    /// One byte per row from the top, bit 4 = the left column.
+    fn rows(self) -> [u8; 5] {
+        match self {
+            Symbol::Radio => [0b10101, 0b01110, 0b00100, 0b00100, 0b00100],
+            Symbol::Charging => [0b00110, 0b01100, 0b11111, 0b00110, 0b01100],
+        }
+    }
+}
+
+/// Columns of the battery's inside, filled from the left.
+const GAUGE_FILL: usize = 7;
+/// The battery's outline: columns 6–14 on rows 0 and 4, columns 6 and 14 on rows 1–3, and the terminal, column 15 on
+/// rows 1–3. Its inside: columns 7–13 on rows 1–3.
+const GAUGE_EDGE: u16 = 0x7FC0;
+const GAUGE_SIDES: u16 = 1 << 6 | 1 << 14 | 1 << 15;
+const GAUGE_INSIDE: usize = 7;
+/// The label's top row: rows 7–11, under a gap of two rows.
+const GAUGE_LABEL_TOP: usize = 7;
+
+/// The battery gauge: `symbol` (if any) in columns 0–4 and a battery in columns 6–15 on rows 0–4, its inside filled in
+/// proportion to `percent` (none if `None` or 0; at least one column from 1 %), and `label` centred on rows 7–11.
+#[unsafe(link_section = ".xip.text.display")]
+pub fn gauge(percent: Option<u32>, symbol: Option<Symbol>, label: &str) -> Result<Image, Error> {
+    let mut image = [0u16; DISPLAY_ROWS];
+    if let Some(s) = symbol {
+        for (row, bits) in image.iter_mut().zip(s.rows()) {
+            for x in 0..5 {
+                if bits >> (4 - x) & 1 != 0 {
+                    *row |= 1 << x;
+                }
+            }
+        }
+    }
+    let filled = match percent.map(|p| p.min(100) as usize) {
+        None | Some(0) => 0,
+        Some(p) => ((p * GAUGE_FILL + 50) / 100).max(1),
+    };
+    let fill = ((1u16 << filled) - 1) << GAUGE_INSIDE;
+    image[0] |= GAUGE_EDGE;
+    image[4] |= GAUGE_EDGE;
+    for row in &mut image[1..4] {
+        *row |= GAUGE_SIDES | fill;
+    }
+    draw_line(&mut image, GAUGE_LABEL_TOP, label)?;
     Ok(image)
 }
 

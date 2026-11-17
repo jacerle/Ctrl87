@@ -95,8 +95,9 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
   [docs/layout.md](../docs/layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13)).
 - **Keymap:** the vendor's default layers 0 and 1. Holding Fn selects layer 1; each key keeps the action it got when pressed.
   Fn+F1–F12 send consumer usages (brightness, home, mail, calculator, media player, previous/play/next, mute, volume);
-  Fn+`, . /` send PrtSc, ScrLk and Pause. Fn+4 and Fn+5 switch the key output to the radio or USB (0.9). The other
-  vendor functions (lighting, BLE and the like) do nothing.
+  Fn+`, . /` send PrtSc, ScrLk and Pause. Fn+4 and Fn+5 switch the key output to the radio or USB (0.9). Fn+B shows
+  the battery gauge (0.21, [below](#battery-gauge-on-the-display-m3-021); ours: the vendor's Fn+B is a plain B, and
+  RMK keeps that). The other vendor functions (lighting, BLE and the like) do nothing.
 - **USB (`1209:0001`, "CTRL87 M3 (test)"):**
 
   | Interface | Endpoint | Contents |
@@ -414,6 +415,41 @@ Before 0.17 a trap or panic halted the firmware for good: no keys over the radio
   shows red and Fn+Backspace dismisses it. AON `+04`/`+78`/`+88` after a watchdog reset: `0x0`/`0x2`/`0x41`. The
   T-Head core's `mcause` carries CLIC state in bits 27–29 (`0x30000002`), so the cause is bits 11:0.
 
+### Battery gauge on the display (M3 0.21)
+
+`src/bin/m3/gauge.rs`, drawn by `display::gauge`. For 3 s the display shows:
+
+```
+#.#.#.#########.    rows 0-4: the antenna (key output = the 2.4 GHz radio) or a lightning bolt (USB power),
+.###..######..##              and a battery whose 7 inner columns fill with the charge
+..#...######..##
+..#...######..##
+..#...#########.
+................
+................
+..###.###.#.#...    rows 7-11: the charge in %, or FULL, CHG, ERR
+....#.#.....#...
+....#.###..#....
+....#.#.#.#.....
+....#.###.#.#...
+```
+
+- **When:** Fn+B; at start-up on battery; when USB power comes or goes (charger pin 2: the cable in or out). A
+  picture waits for a pass on which the radio is clear (a reading of 4 × 3 conversions, as the history's), then the
+  chain is powered for it and turned off again after (`led::off`). The crash alert's pixel waits meanwhile and is
+  drawn again after.
+- **The charge:** `battery::level`, a typical Li-ion curve from 4.20 V = 100 % to 3.30 V = 0 %, not the vendor's table
+  (100 % above 3934 mV, so it would read 100 % for days). Neither the curve nor the ADC's scale is calibrated: a cell
+  just off the charger reads about 4125 mV, 91 %.
+- **With USB power** the ADC reads the charger's power-path node, not the cell. The firmware keeps the node's lead
+  over the cell's last reading without USB power at the first reading with it, and shows the node minus that lead as
+  an estimate, at most 99 %, until the charger's pin 25 says full (`FULL`); with USB power since start-up there is
+  no estimate (`CHG`). The lead was 174–271 mV at three replugs (2026-11-15 to 2026-11-17); it probably falls with
+  the charge current near the end, so the estimate runs low there (inference).
+- **Colour:** green above 50 %, yellow 20–50 %, red below 20 %, each channel `0x10`.
+- **Emulator check** (`tools/build-firmware.sh m3`): `LED_SELFTEST` = 7 draws the gauge for 3990 mV on battery with
+  the radio: the frame must equal the picture above (76 %, 5 columns) in green, the rest of the chain dark.
+
 ### Console commands
 
 `tools/c87-console.py` finds the `ttyACM` device of `1209:0001`. Any serial terminal also works; the firmware echoes input.
@@ -437,7 +473,7 @@ Before 0.17 a trap or panic halted the firmware for good: no keys over the radio
 | `battery` | M3 only (0.10): one battery reading through the SAR ADC with the vendor's percentage, the ADC's reference, trim and calibration, charger pins 2/25, the history's state ([above](#battery-voltage-and-its-history-m3-010)) | no (the ADC and pins 2/25 are set up at start-up by the history's first entry, as fw 1.13 does: clock ID `0x19`, `0xB5000038`–`0x44`, calibration in `0xB030000C`, pins 2/25 GPIO inputs) |
 | `battery history [clear]` | M3 only (0.10): the history, one entry a minute since start-up, oldest first; `clear` empties it | `clear`: the history (RAM) |
 | `led I[-J]\|all\|group\|keys\|display R G B`, `led pixel ROW COL R G B`, `led off`, `led delay N`, `led` | M3 only (since 0.15; on silicon 2026-11-16, default delay 3 since 0.16): the LED chain through IODMA (`src/led.rs`; [docs/hardware.md](../docs/hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15)): LEDs 0–4 five lights under one diffuser next to Esc, 5–88 the keys, 89–280 the display (`pixel`: row 0–11 from the top, column 0–15); each channel 0 to `0x50`; the first `led` sets the block up and drives pins 4 and 17 high; `off` sends a dark frame and drives them low again; `delay` = IODMA clocks per sample − 1 (24 MHz, default 3 = 167 ns; 2 lit only some LEDs on silicon); without an argument the state, frames sent and frames whose done bit (`+0x1010` bit 0) was not seen | pins 3, 4, 17, clock ID `0x16`, the IODMA block (RAM only; off after a reset) |
-| `led text R G B LINE [LINE]`, `led image N R G B` | M3 only (0.20; not yet on silicon): pictures on the display (`src/display.rs`), drawn in one colour (each channel 0 to `0x50`), the rest of the display dark, the keys unchanged. `text`: up to 2 lines of up to 4 characters in a 3 × 5 font of our own (A–Z, lower case drawn as upper case, 0–9, space and `. - : % / + ! ? = _ < >`), each line centred; a line is one console word. `image`: fw 1.13's display image N (0–95: key labels, large digits 1–0 as images 17–26, arrows and symbols), read from fw 1.13 in bank B at `0xC6BA8` (`0x13050BA8` in its own image) after checking bank B's `ABIN` header, so nothing of the vendor's is in our image | as `led` |
+| `led text R G B LINE [LINE]`, `led image N R G B` | M3 only (0.20; on silicon 2026-11-17): pictures on the display (`src/display.rs`), drawn in one colour (each channel 0 to `0x50`), the rest of the display dark, the keys unchanged. `text`: up to 2 lines of up to 4 characters in a 3 × 5 font of our own (A–Z, lower case drawn as upper case, 0–9, space and `. - : % / + ! ? = _ < >`), each line centred; a line is one console word. `image`: fw 1.13's display image N (0–95: key labels, large digits 1–0 as images 17–26, arrows and symbols), read from fw 1.13 in bank B at `0xC6BA8` (`0x13050BA8` in its own image) after checking bank B's `ABIN` header, so nothing of the vendor's is in our image | as `led` |
 | `radio [on\|off]`, `radio log`, `radio timer`, `radio delay [US]` | M3 only (0.7; `delay` 0.9; since 0.9 `on`/`off` switch the key output like Fn+4/Fn+5): the 2.4 GHz link through the vendor dongle ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); without an argument the output, the radio's state and counters | radio registers, radio clock, `0xB0700028`; reads the vendor's KV store; `delay` changes the event timing |
 | `keymap` | M4 only: the storage partition, a migration, flash operations at start-up and since, errors, the keymap's CRC | no |
 | `keymap reset` | M4 only: erase the storage partition (keymap and all Vial settings), then soft reset: the defaults | **yes** (flash) |

@@ -119,7 +119,7 @@ async fn keymap_reset() {
 
 /// The vendor's action as an RMK key action. Vendor functions (lighting, wireless and the like) do nothing, like in
 /// M3. RMK has no consumer usage 0x183 (AL Consumer Control Configuration, the vendor's Fn+F6), so that key does
-/// nothing either.
+/// nothing either. M3's battery gauge (Fn+B) needs the display, which RMK does not drive: layer 0's B shows through.
 fn key_action(a: VendorAction) -> KeyAction {
     match a {
         VendorAction::None | VendorAction::Vendor(..) => KeyAction::No,
@@ -129,6 +129,7 @@ fn key_action(a: VendorAction) -> KeyAction {
             key => KeyAction::Single(Action::Key(KeyCode::Consumer(key))),
         },
         VendorAction::Fn => KeyAction::Single(Action::LayerOn(1)),
+        VendorAction::Battery => KeyAction::Transparent,
     }
 }
 

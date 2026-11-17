@@ -2734,6 +2734,47 @@ So the font, the line placement, the bank-B check and the image offset `0xC6BA8`
 0.20** instead of going back to 0.18 (0.20 = 0.18 without the unused latency probe, plus the display code in XIP, which
 runs only on request).
 
+## 2026-11-17 06:00–06:30 (offline) – M3 0.21: the battery gauge on the display (built, not flashed)
+
+The user's choices (2026-11-17): the battery level on the display, as a battery with a filled bar, the percentage
+under it, and room for the 2.4 GHz (later Bluetooth) symbol; shown for 3 s on Fn+B, at start-up on battery, and when
+charging starts (and, for the symbol, when the cable comes out); a typical Li-ion curve rather than the vendor's table;
+the hotkey configurable in Vial later. Details of the build in
+[firmware/README.md](../firmware/README.md#battery-gauge-on-the-display-m3-021).
+
+**Why not the vendor's table:** `battery::percent` (fw 1.13's `0x13024584`) gives 100 % for every reading above 3934
+mV. All readings of runs A, B and C lay between 4066 and 4129 mV, so it would have shown 100 % throughout.
+`battery::level` uses a generic Li-ion curve instead (4.20 V = 100 %, 3.30 V = 0 %); with our uncalibrated scale a
+cell just off the charger (about 4125 mV) reads 91 %.
+
+**The cell during a charge (from the console logs):** with the cable in, the ADC reads the charger's power-path node.
+At three replugs, the cell's last reading without USB power and the node's first reading with it:
+
+| Replug | Cell before | Node after | Lead | Then |
+|---|---|---|---|---|
+| 2026-11-15 16:31 (end of run A) | 4087 mV | 4358 mV (16:32) | +271 mV | node 4383, 4413, 4431, 4447, 4461, 4486 mV (16:34–17:09), then 4649 mV with pin 25 low (full) at 17:12 |
+| 2026-11-16 05:13 (end of run B) | 4066 mV | 4240 mV | +174 mV | 4332 (05:36), 4402 (06:02), 4444 mV (06:18) |
+| 2026-11-17 05:22 (end of run C) | 4068 mV | 4256 mV | +188 mV | 4367 mV at 05:46 |
+
+So while the charger works the node stays some 170–270 mV above the cell and rises with it, and it jumps to about
+4.64 V once the charger reports full. M3 0.21 keeps the lead at the first reading with USB power and shows the node
+minus the lead (at most 99 %) until pin 25 says full; with USB power since start-up it shows `CHG`. Inference: the
+lead depends on the charge current, so it falls near the end and the estimate runs low there. The cell itself cannot
+be read with the cable in (fw 1.13 reads only ADC input 8; no other input to the cell is known).
+
+**Vial:** M3 has no Vial. In RMK, a configurable hotkey would be a Vial custom keycode (the keyboard definition's
+`customKeycodes`) mapped to one of RMK's user keycodes; it needs RMK to drive the display first (inference, not
+checked against RMK 0.9). RMK's default keymap keeps the vendor's plain B on Fn+B (layer 1 transparent there).
+
+**Build** (`tools/build-firmware.sh m3`, all checks pass, including the new `LED_SELFTEST` = 7: the gauge for 3990 mV
+with the radio, 76 %, 5 of 7 columns, green, equal to the hand-drawn picture): image
+`work/fwbuild/m3-0.21/ctrl87-m3-abin.bin`, SHA-256 `ade4268758e6d9b80aefc3bd09dd355a83e85485f8692d339a242373e1b418d5`,
+`0x2F000` bytes; `.xip` 27 052 bytes; stack margin in the emulator 22 928 bytes (0.20: 25 040).
+
+**On the keyboard later** (approval, cable in): flash as usual; Fn+B shows the bolt, an estimate or `CHG`/`FULL`;
+pulling the cable shows the antenna and the cell's percentage; plugging it in shows the bolt and an estimate. The
+estimate's drift can be followed in `battery history` against the cell readings after the next unplug.
+
 ## Open questions
 
 Highest priority first:
