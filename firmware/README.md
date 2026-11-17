@@ -558,12 +558,15 @@ the hue wheel). **Off by default.** fw 1.13's lighting is described in [docs/lig
   not measured.
 - **Caps Lock:** LEDs 0–4 white `0x50` while the host's Caps Lock is on, whatever the zones (fw 1.13's indicator);
   from the boot keyboard's output report on USB, from the dongle's host data `00 xx` over the radio.
-- **Idle:** 60 s after the last key press everything lit dims to 25 %, after 120 s it goes dark (the chain powers
-  down; `DIM_AFTER_S`, `OFF_AFTER_S`, `DIM_PERCENT`); the next key press lights it again and is typed as usual.
-- **Frames:** composed when a setting changed, every 20 ms (fw 1.13's rate; 10 ms while the logo dithers) while
-  something moves, and when Caps Lock or the idle stage changed, only when the chain can take a frame at once
+- **Idle:** 60 s after the last key press everything lit fades to 25 %, after 120 s to dark (then the chain powers
+  down), each over 1 s (`DIM_AFTER_S`, `OFF_AFTER_S`, `DIM_PERCENT`, `FADE_MS`; 0.30, before a jump) while the effects
+  keep moving; during a fade every LED is dithered (as the logo above), so dim keys fade without steps. The next key
+  press lights it again at once and is typed as usual. On silicon (0.30, 2026-11-17, the user): smooth, the
+  animation carries on; the fade to dark is good.
+- **Frames:** composed when a setting changed, every 20 ms (fw 1.13's rate; 10 ms while the logo dithers or a fade
+  runs) while something moves, and when Caps Lock changed, only when the chain can take a frame at once
   (`led::ready`, so every dithered frame is shown); sent only when they differ; the idle sleep wakes for the next
-  frame while something moves (`backlight::wake_at`).
+  frame while something moves or fades (`backlight::wake_at`). `compose` runs from XIP (once per frame, 0.30).
 - **On silicon** (0.25, 2026-11-17): five visibly brighter steps; a save takes 3 ms; the display's gauge over a lit
   backlight leaves the keys lit. Painting quickly (frames back to back) once left a stray blue pixel on the display:
   since **0.26** `led::show` keeps the line low for 1 ms between two frames (`LATCH_US`; the cause is an inference).

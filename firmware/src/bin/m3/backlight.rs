@@ -18,8 +18,10 @@
 //!   out every `DITHER_FRAME_MS`. `backlight logo dither on|off` switches it (RAM only, on after a start).
 //! - **Caps Lock:** LEDs 0–4 white `0x50` while the host's Caps Lock is on (fw 1.13's indicator), whatever the zones;
 //!   the limit blink shows over it.
-//! - **Idle:** `DIM_AFTER_S` after the last key press everything lit dims to `DIM_PERCENT`, `OFF_AFTER_S` after it
-//!   everything goes dark (the chain powers down); the next key press lights it again (and is typed as usual).
+//! - **Idle:** `DIM_AFTER_S` after the last key press everything lit fades to `DIM_PERCENT`, `OFF_AFTER_S` after it to
+//!   dark (then the chain powers down), each over `FADE_MS` (0.30; before, a jump) while the effects keep moving; the
+//!   next key press lights it again at once (and is typed as usual). During a fade frames go out every
+//!   `DITHER_FRAME_MS`, dithered on every LED (the keys' few output steps at a low level would show as jumps).
 //! - **Custom colours:** on the console, `backlight I[-J]|all R G B` (key LEDs 5–88), or `backlight paint R G B`: the
 //!   custom mode comes on and every key pressed afterwards takes the colour and is not sent to the host, until Esc (not
 //!   painted) or `PAINT_MS` without a key.
@@ -47,10 +49,14 @@ use ctrl87_fw::{flash, outln, rt};
 
 use crate::{alert, battery, screen};
 
-/// Idle: dim after this long without a key press (s), dark after this long (s), dimmed to this share (%).
+/// Idle: dim after this long without a key press (s), dark after this long (s), dimmed to this share (%), each step a
+/// fade over this long (ms).
 const DIM_AFTER_S: u64 = 60;
 const OFF_AFTER_S: u64 = 120;
 const DIM_PERCENT: u32 = 25;
+const FADE_MS: u64 = 1000;
+/// Full brightness in `State::brightness`.
+const FULL: u32 = 256;
 
 pub const LEVELS: u8 = 5;
 /// The brightest channel value at levels 1 to `LEVELS`.
@@ -121,13 +127,14 @@ impl Zone {
 const KEYS_DEFAULT: Zone = Zone { on: false, level: 3, mode: 1, speed: 1, rainbow: true, colour: 0 };
 const LOGO_DEFAULT: Zone = Zone { on: false, level: 3, mode: 1, speed: 3, rainbow: true, colour: 0 };
 const WHITE: [u8; 3] = [0xFF; 3];
-/// The logo's dither remainders at start-up (256ths of an output step): spread over the five lights, so they do not
-/// step up in the same frame; the three channels of a light together, so its hue does not flicker.
-const DITHER_START: [[u8; 3]; LOGO_LEDS] = {
-    let mut r = [[0; 3]; LOGO_LEDS];
+/// The dither remainders at start-up (256ths of an output step): LED `i` starts at `51 i mod 256`, so the five lights
+/// next to Esc (and neighbouring keys) do not step up in the same frame; the three channels of a light together, so
+/// its hue does not flicker.
+const DITHER_START: [[u8; 3]; N] = {
+    let mut r = [[0; 3]; N];
     let mut i = 0;
-    while i < LOGO_LEDS {
-        r[i] = [(i * 256 / LOGO_LEDS) as u8; 3];
+    while i < N {
+        r[i] = [(i * 51 % 256) as u8; 3];
         i += 1;
     }
     r
@@ -152,12 +159,13 @@ struct State {
     /// What the chain shows of LEDs 0..N (the last frame sent), and whether any of it is lit.
     sent: [[u8; 3]; N],
     lit: bool,
-    /// Dither the logo while it moves (`backlight logo dither`), and each logo channel's carried remainder.
+    /// Dither the logo while it moves (`backlight logo dither`), and each channel's carried remainder (LEDs 0..N; the
+    /// keys only during an idle fade).
     dither: bool,
-    rest: [[u8; 3]; LOGO_LEDS],
-    /// Caps Lock and the idle stage as the last composed frame showed them.
+    rest: [[u8; 3]; N],
+    /// Caps Lock and the brightness (`brightness`) as the last composed frame showed them.
     shown_caps: bool,
-    shown_idle: Idle,
+    shown_level: u32,
     /// Compose a frame on the next pass (a setting changed, or a frame is waiting for the chain).
     dirty: bool,
     /// `mtime` of the last key press.
@@ -191,7 +199,7 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     rest: DITHER_START,
     lit: false,
     shown_caps: false,
-    shown_idle: Idle::Active,
+    shown_level: FULL,
     dirty: true,
     activity: 0,
     blink: None,
@@ -253,20 +261,46 @@ impl State {
             }
     }
 
-    /// How often a frame goes out while something moves; Caps Lock covers the logo.
-    fn frame_ms(&self, caps: bool) -> u64 {
-        if self.logo_dithered() && !caps { DITHER_FRAME_MS } else { FRAME_MS }
+    /// How often a frame goes out while something moves or fades; Caps Lock covers the logo.
+    fn frame_ms(&self, caps: bool, fading: bool) -> u64 {
+        if fading || (self.logo_dithered() && !caps) { DITHER_FRAME_MS } else { FRAME_MS }
     }
 
     fn idle(&self, now: u64) -> Idle {
         let quiet = now.saturating_sub(self.activity);
-        if quiet >= ticks(OFF_AFTER_S * 1000) {
+        if quiet >= ticks(OFF_AFTER_S * 1000 + FADE_MS) {
             Idle::Dark
         } else if quiet >= ticks(DIM_AFTER_S * 1000) {
             Idle::Dimmed
         } else {
             Idle::Active
         }
+    }
+
+    /// The idle brightness now, in 256ths of full (`FULL`): full, a linear fade over `FADE_MS` to `DIM_PERCENT` from
+    /// `DIM_AFTER_S`, that, a fade to 0 from `OFF_AFTER_S`, 0.
+    fn brightness(&self, now: u64) -> u32 {
+        let quiet = now.saturating_sub(self.activity);
+        let dim = DIM_PERCENT * FULL / 100;
+        let fade = |start_s: u64, from: u32, to: u32| {
+            let t = quiet - ticks(start_s * 1000);
+            let len = ticks(FADE_MS).max(1);
+            if t >= len { to } else { from - ((from - to) as u64 * t / len) as u32 }
+        };
+        if quiet < ticks(DIM_AFTER_S * 1000) {
+            FULL
+        } else if quiet < ticks(OFF_AFTER_S * 1000) {
+            fade(DIM_AFTER_S, FULL, dim)
+        } else {
+            fade(OFF_AFTER_S, dim, 0)
+        }
+    }
+
+    /// Inside an idle fade, or its end not shown yet.
+    fn fading(&self, now: u64) -> bool {
+        let quiet = now.saturating_sub(self.activity);
+        let within = |start_s: u64| (ticks(start_s * 1000)..ticks(start_s * 1000 + FADE_MS)).contains(&quiet);
+        within(DIM_AFTER_S) || within(OFF_AFTER_S) || self.brightness(now) != self.shown_level
     }
 
     /// The limit blink's LEDs 0–4 now: `Some(lit)` while it runs.
@@ -292,24 +326,26 @@ impl State {
         }
     }
 
-    /// LEDs 0..N as they should show now.
-    fn compose(&mut self, now: u64, caps: bool) -> [[u8; 3]; N] {
+    /// LEDs 0..N as they should show now, at idle brightness `level` (`brightness`); `fading`: dither every LED.
+    #[inline(never)]
+    fn compose(&mut self, now: u64, caps: bool, level: u32, fading: bool) -> [[u8; 3]; N] {
         let mut out = [[0u8; 3]; N];
-        let percent = match self.idle(now) {
-            Idle::Dark => return out,
-            Idle::Dimmed => DIM_PERCENT,
-            Idle::Active => 100,
-        };
-        let cap = |level: u8| CAPS[level.clamp(1, LEVELS) as usize - 1] as u32 * percent / 100;
+        if level == 0 {
+            return out;
+        }
+        // In 256ths of an output step.
+        let cap = |l: u8| CAPS[l.clamp(1, LEVELS) as usize - 1] as u32 * level;
         if self.keys.on && self.keys.level > 0 {
             let cap = cap(self.keys.level);
-            for (k, o) in out[led::FIRST_KEY..].iter_mut().enumerate() {
-                *o = scale(self.key_colour(k), cap);
+            for k in 0..KEYS {
+                let c = self.key_colour(k);
+                let i = led::FIRST_KEY + k;
+                out[i] = if fading { dither(c, cap, &mut self.rest[i]) } else { scale(c, cap) };
             }
         }
         if self.logo.on && self.logo.level > 0 {
             let cap = cap(self.logo.level);
-            let dithered = self.logo_dithered();
+            let dithered = fading || self.logo_dithered();
             for i in 0..LOGO_LEDS {
                 let c = if self.logo.mode == LOGO_FOLLOW {
                     self.key_colour(0)
@@ -321,7 +357,7 @@ impl State {
                 out[i] = if dithered { dither(c, cap, &mut self.rest[i]) } else { scale(c, cap) };
             }
         }
-        let indicator = scale(INDICATOR, 255 * percent / 100);
+        let indicator = scale(INDICATOR, 255 * level);
         match self.blink_lit(now) {
             Some(lit) => out[..LOGO_LEDS].fill(if lit { indicator } else { [0; 3] }),
             None if caps => out[..LOGO_LEDS].fill(indicator),
@@ -331,17 +367,17 @@ impl State {
     }
 }
 
-/// `c · cap / 255` per channel, rounded.
+/// `c · cap / 255` per channel, `cap` in 256ths of an output step, rounded.
 fn scale(rgb: [u8; 3], cap: u32) -> [u8; 3] {
-    rgb.map(|c| ((c as u32 * cap + 127) / 255) as u8)
+    rgb.map(|c| (((c as u32 * cap + 127) / 255 + 128) >> 8) as u8)
 }
 
-/// `c · cap / 255` per channel plus the remainder carried in `rest` (256ths of an output step), rounded down; the new
-/// remainder goes back to `rest`. Over frames the output averages `c · cap / 255` (first-order sigma-delta) and never
-/// exceeds `cap`.
+/// `c · cap / 255` per channel (`cap` in 256ths of an output step) plus the remainder carried in `rest`, rounded down
+/// to whole steps; the new remainder goes back to `rest`. Over frames the output averages `c · cap / 255` (first-order
+/// sigma-delta) and never exceeds `cap`'s whole steps.
 fn dither(rgb: [u8; 3], cap: u32, rest: &mut [u8; 3]) -> [u8; 3] {
     core::array::from_fn(|i| {
-        let v = (rgb[i] as u32 * cap * 256 + 127) / 255 + rest[i] as u32;
+        let v = (rgb[i] as u32 * cap + 127) / 255 + rest[i] as u32;
         rest[i] = v as u8;
         (v >> 8) as u8
     })
@@ -694,16 +730,18 @@ pub fn paint_key(e: &Event) -> bool {
 }
 
 /// The `mtime` by which the polling loop must run again for the lighting (the idle sleep's limit): the next frame
-/// while something moves, the next idle step while something is lit, else never.
+/// while something moves or fades, the next idle step while something is lit, else never.
 pub fn wake_at() -> u64 {
     with_state(|s| {
         let lit = s.lit;
+        let now = rt::mtime();
+        let fading = s.fading(now);
         if s.dirty {
             0
-        } else if lit && (s.keys_animated() || s.logo_animated() || s.blink.is_some()) {
-            s.last_frame + ticks(s.frame_ms(s.shown_caps))
+        } else if lit && (fading || s.keys_animated() || s.logo_animated() || s.blink.is_some()) {
+            s.last_frame + ticks(s.frame_ms(s.shown_caps, fading))
         } else if lit {
-            match s.idle(rt::mtime()) {
+            match s.idle(now) {
                 Idle::Active => s.activity + ticks(DIM_AFTER_S * 1000),
                 _ => s.activity + ticks(OFF_AFTER_S * 1000),
             }
@@ -735,11 +773,13 @@ pub fn poll() {
             let look = s.logo.look();
             (0..steps).for_each(|_| s.fx_logo.tick_ms(&look));
         }
-        // A new frame when a setting changed, every `frame_ms` while something moves, and when Caps Lock or the idle
-        // stage changed.
-        let moving = s.keys_animated() || s.logo_animated() || s.blink.is_some();
-        let due = moving && now.saturating_sub(s.last_frame) >= ticks(s.frame_ms(caps));
-        if !(s.dirty || due || caps != s.shown_caps || idle != s.shown_idle) {
+        // A new frame when a setting changed, every `frame_ms` while something moves or fades, and when Caps Lock
+        // changed.
+        let level = s.brightness(now);
+        let fading = s.fading(now);
+        let moving = fading || s.keys_animated() || s.logo_animated() || s.blink.is_some();
+        let due = moving && now.saturating_sub(s.last_frame) >= ticks(s.frame_ms(caps, fading));
+        if !(s.dirty || due || caps != s.shown_caps) {
             return None;
         }
         // Compose only when the frame can go out at once (the chain is between transfers), so that every dithered
@@ -748,8 +788,8 @@ pub fn poll() {
             s.dirty = true;
             return None;
         }
-        let out = s.compose(now, caps);
-        (s.shown_caps, s.shown_idle, s.last_frame) = (caps, idle, now);
+        let out = s.compose(now, caps, level, fading);
+        (s.shown_caps, s.shown_level, s.last_frame) = (caps, level, now);
         s.dirty = false;
         (out != s.sent).then_some(out)
     });

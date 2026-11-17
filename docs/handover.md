@@ -7,8 +7,8 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 ## Where things are now
 
-- **Keyboard: M3 0.29 in bank A** (`0x2000`–`0x35000`, SHA-256 `476238fd…0e74`, flashed 2026-11-17 16:55; `.nm`/`.asm`
-  in `work/fwbuild/m3-0.29/`): 0.24 plus **the lighting** (below). 0.24 brought the full-speed fallback fix (emulator
+- **Keyboard: M3 0.30 in bank A** (`0x2000`–`0x35000`, SHA-256 `0e472869…a633`, flashed 2026-11-17 17:17; `.nm`/`.asm`
+  in `work/fwbuild/m3-0.30/`): 0.24 plus **the lighting** (below). 0.24 brought the full-speed fallback fix (emulator
   check passes; not yet seen on silicon: needs a PC firmware/BIOS enumeration or a USB 1.1 hub) and **the answer to
   the vendor's battery query over the radio,
   which passed on silicon at 11:00**. The `kscan` block scans from start-up (`scan gpio` goes back to the GPIO scan
@@ -35,7 +35,7 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   mV/h; idle stretches B −3.8, C −4.1 mV/h at the same voltages. So 99 % `wfi` (B 65 %) did not lower the drain, but
   B (0.10) and C (0.18) also differ in the flash clock (PLL since 0.14), the `kscan` block's own clock, and the radio's
   retries (0.9 against 2.5 per event, environment): analysis-log.md, 2026-11-16 18:42–2026-11-17 05:22.
-- **The lighting (M3 0.27 since 16:11, 0.28 since 16:36, 0.29 since 16:55; 0.25/0.26's per-key colours since 12:09)**
+- **The lighting (M3 0.27 since 16:11, 0.28 16:36, 0.29 16:55, 0.30 17:17; 0.25/0.26's per-key colours since 12:09)**
   ([firmware/README.md](../firmware/README.md#the-lighting-m3-025-027)): fw 1.13's 20 key modes and 4 modes for the
   lights next to Esc on fw 1.13's Fn keys (Fn+Backspace on/off, Fn+\ mode, Fn+Enter colour, Fn+Up/Down level,
   Fn+Right/Left speed; logo: Fn+RShift, Fn+;, Fn+', Fn+=/-, Fn+]/[), the painted colours as the custom mode (after mode
@@ -50,7 +50,8 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   level 2, only 17 output values). **0.29** (16:55) adds **temporal dithering for the lights next to Esc** (logo
   modes 1–3, mode 5 while the keys move; frames every 10 ms then; `backlight logo dither on|off`, RAM only): **the
   user, 16:57: logo breathing at level 2 speed 4 is smooth, no flicker.** **Logo mode 5 works** (the user, about
-  17:00). Current settings: see `backlight` on the console (the user changed modes in the mode 5 test).
+  17:00). **0.30** (17:17): the idle dim (60 s) and dark (120 s) **fade over 1 s** with the effects moving on and
+  every LED dithered during the fade; the user: smooth, good. Current settings: see `backlight` on the console.
   The user's choice (2026-11-17): hotkeys are placeholders until RMK can configure them (RMK 0.9 and upstream Rynk
   have no lighting); fw 1.13's display modes stay out of our image (a later flashing tool for stock keyboards may
   extract them from the keyboard).
@@ -72,11 +73,10 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
 
-0. **Lighting follow-ups on 0.29** (analysis-log.md 16:55–17:00; logo mode 5 works): the dithering at other settings
-   if the user wants (level 5 with Fn+=, logo modes 1 and 2, the dimmed stage after 60 s). Loop rate with the logo
-   dithering: 17 870 passes/s (0.27,
-   lighting off: 19 260). SRAM: `.bss` ends 1.4 KiB below the stack limit; the next SRAM growth needs more code in
-   XIP.
+0. **Lighting follow-ups** (analysis-log.md 16:55–17:25): the dithering at other settings if the user wants (logo
+   modes 1 and 2 at level 2). Loop rate: 0.29 17 870 passes/s (keys mode 1, logo dithering), 0.30 16 680 (keys mode 7,
+   logo mode 5; `brightness`/`fading` run on every pass, u64 arithmetic: could be cut if it matters). SRAM: `.bss`
+   ends 1.5 KiB below the stack limit (0.30, after `compose` moved to XIP).
 
    Then the backlight's current (a USB power meter, or the multimeter in series with the cell): level 5 white against
    off.

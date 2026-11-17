@@ -3199,6 +3199,24 @@ on, mode 14 level 5 speed 1 colour 3, logo on, mode 3 level 2 speed 4 colour 0`;
   done bit not seen 0. `info`: 17 870 passes/s, 8953 cycles per pass (0.27, lighting off: 19 260).
 - **Logo mode 5 works** (the user, about 17:00): Fn+; to `L5 ESC`; the five lights follow Esc's colour as described.
 
+## 2026-11-17 17:02–17:25 – M3 0.30: the idle dim and dark fade over 1 s
+
+The user (on 0.29): at the 60 s dim the animation seems to restart, which is jarring; wanted: the animation carries
+on, the lights fade over about a second.
+
+- **Cause, as far as found:** nothing resets an effect at the dim (no `reset` on the idle path; the effects step on
+  while dimmed). The brightness fell to 25 % in one frame; that jump is the likely "restart" (inference; with the
+  fade the user no longer sees one).
+- **`State::brightness`:** the idle level in 256ths: full, a linear fade over `FADE_MS` (1000) to 25 % from 60 s, a
+  fade to 0 from 120 s; `Idle::Dark` (effects stop, chain off) only after that fade. Caps (`scale`, `dither`) now in
+  256ths of an output step. During a fade (`fading`) frames every 10 ms and every LED dithered (remainders for all 89
+  LEDs, start `51 i mod 256`), else a key at level 1 would fall through 6 steps. A key press still restores at once.
+- **SRAM:** the fade first left `.bss` 416 bytes below the stack limit; `compose` (with `dither`, `scale`) moved to
+  XIP (`link/m3/xip-sections.x`; it runs once per frame): `.bss` ends at `0x20023920`, 1.5 KiB below.
+- **Build:** all emulator checks pass; `work/fwbuild/m3-0.30/` (`0e472869…a633`). **Flashed 17:17 with approval**
+  (verify OK). `info`: 16 680 passes/s, 9592 cycles per pass (keys mode 7, logo mode 5).
+- **The user, by eye:** the dim at 60 s is a smooth fade and the animation carries on; the fade to dark is good.
+
 ## Open questions
 
 Highest priority first:

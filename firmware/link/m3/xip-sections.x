@@ -19,3 +19,8 @@
 *(.text.*9ctrl87_m39backlight3rgb*)
 *(.text.*9ctrl87_m39backlight6number*)
 *(.text.*9ctrl87_m39backlight8ZoneText*)
+
+/* The frame composition (0.30): once per frame (every 10 or 20 ms), not on every pass; with the dither helpers. */
+*(.text.*9ctrl87_m39backlight*7compose*)
+*(.text.*9ctrl87_m39backlight6dither*)
+*(.text.*9ctrl87_m39backlight5scale*)
