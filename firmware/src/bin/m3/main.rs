@@ -23,8 +23,8 @@
 //! - The display by itself (`screen.rs`): the battery gauge (0.21) for 3 s on Fn+B, at start-up on battery, when the
 //!   cable goes in or out, and when the charge falls below 20, 10 and 5 % (0.23); the key output for 2 s after
 //!   Fn+4/Fn+5 (0.23); `RST` and the cause for 5 s at start-up after an automatic restart (0.23).
-//! - The backlight (0.25, `backlight.rs`): the key LEDs and the lights next to Esc, a colour per LED, Fn+Up / Fn+Down
-//!   for the brightness (off by default), colours from the console (`backlight`), all stored in flash.
+//! - The lighting (`backlight.rs`; 0.25, modes 0.27): fw 1.13's 20 key modes and 4 logo modes on its Fn keys, our own
+//!   per-key colours as a custom mode, its Caps Lock indicator, dimming and darkness when idle, all stored in flash.
 
 #![no_std]
 #![no_main]
@@ -60,7 +60,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.26";
+const VERSION: &str = "M3 0.27";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -90,6 +90,18 @@ static RADIO_ON: AtomicBool = AtomicBool::new(false);
 static RADIO_OUTPUT: AtomicBool = AtomicBool::new(false);
 /// Why the key output is what it is (`Why`).
 static OUTPUT_WHY: AtomicU8 = AtomicU8::new(Why::Startup as u8);
+/// The host's keyboard LED state from the boot keyboard's output report on USB (bit 1 = Caps Lock).
+static USB_LEDS: AtomicU8 = AtomicU8::new(0);
+
+/// The host's keyboard LED state for the key output in effect: over the radio as the dongle forwards it (0 until it
+/// has), else from USB.
+fn host_leds() -> u8 {
+    if RADIO_OUTPUT.load(Ordering::Relaxed) {
+        with_link(|l| l.device.host_leds()).unwrap_or(0)
+    } else {
+        USB_LEDS.load(Ordering::Relaxed)
+    }
+}
 
 /// What switched the key output.
 #[derive(Clone, Copy)]
@@ -196,8 +208,8 @@ static LED_SELFTEST: AtomicU8 = AtomicU8::new(0);
 #[unsafe(no_mangle)]
 static CRASH_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
-/// For the emulator (tools/build-firmware.sh): writing 1 here sets the backlight to level 3 with LED 5 (Esc) in
-/// `0xFF 0x80 0x00` and saves it at once (`backlight::selftest`); M3 sets 2 once it is saved.
+/// For the emulator (tools/build-firmware.sh): writing 1 here turns the keys' lighting on in the custom mode at level 3
+/// with LED 5 (Esc) in `0xFF 0x80 0x00` and saves it at once (`backlight::selftest`); M3 sets 2 once it is saved.
 #[unsafe(no_mangle)]
 static BACKLIGHT_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
@@ -679,11 +691,14 @@ impl SelfTest {
     }
 }
 
-/// Accepts both protocols on the boot keyboard and ignores its LED output report.
+/// Accepts both protocols on the boot keyboard and records its LED output report (`USB_LEDS`).
 struct BootKeyboardRequests;
 
 impl hid::RequestHandler for BootKeyboardRequests {
-    fn set_report(&mut self, _id: ReportId, _data: &[u8]) -> OutResponse {
+    fn set_report(&mut self, _id: ReportId, data: &[u8]) -> OutResponse {
+        if let Some(&leds) = data.first() {
+            USB_LEDS.store(leds, Ordering::Relaxed);
+        }
         OutResponse::Accepted
     }
 
@@ -799,11 +814,15 @@ impl App for M3 {
                    RAM only\r\n\
   led text R G B LINE [LINE] up to 2 lines of 4 characters on the display (A-Z, 0-9, . - : % / + ! ? = _ < >)\r\n\
   led image N R G B fw 1.13's display image N (0 to 95), read from bank B\r\n\
-  backlight level N   the backlight's brightness: 0 = off (default) to 5, as Fn+Down / Fn+Up\r\n\
-  backlight I[-J]|all|group|keys R G B  the colour of LEDs I..J (0-4 next to Esc, 5-88 keys), each 0 to 255 at\r\n\
-                   full brightness, scaled by the level\r\n\
-  backlight paint R G B   every key pressed takes this colour (not typed) until Esc or 60 s without a key; paint off\r\n\
-                   ends it. Level and colours are saved in flash 5 s after the last change; backlight: state\r\n"
+  backlight [on|off]  the key lighting (default off; as Fn+Backspace); without an argument the state of both zones,\r\n\
+                   idle, Caps Lock and the saves\r\n\
+  backlight level N|mode N|custom|speed N|colour N|rainbow   level 0-5 (Fn+Up/Down), mode 0 (dark) to 20 or\r\n\
+                   custom (Fn+\\), speed 0 (fastest) to 4 (Fn+Right/Left), colour 0-7 or rainbow (Fn+Enter)\r\n\
+  backlight logo on|off|level N|mode N|speed N|colour N|rainbow   the five lights next to Esc (modes 0-4; Fn+RShift,\r\n\
+                   Fn+;, Fn+=/-, Fn+]/[, Fn+')\r\n\
+  backlight I[-J]|all R G B   the custom mode's colour of key LEDs I..J (5-88), each 0 to 255 at full brightness\r\n\
+  backlight paint R G B   the custom mode on; every key pressed takes this colour (not typed) until Esc or 60 s\r\n\
+                   without a key; paint off ends it. Settings are saved in flash 5 s after the last change\r\n"
     }
 }
 
@@ -964,6 +983,7 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
             let mut request = None;
             let mut kb = keys.borrow_mut();
             matrix::scan(|e| {
+                backlight::key_event(&e);
                 if backlight::paint_key(&e) {
                     return;
                 }
@@ -972,11 +992,15 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                     WAKE_REQUEST.store(true, Ordering::Relaxed);
                 }
                 match a {
-                    Action::Vendor(keymap::VENDOR_OUTPUT_RADIO, _) if e.down => request = Some(true),
-                    Action::Vendor(keymap::VENDOR_OUTPUT_USB, _) if e.down => request = Some(false),
-                    Action::Vendor(keymap::VENDOR_ALERT_DISMISS, _) => alert::key(e.down),
-                    Action::Vendor(keymap::VENDOR_BACKLIGHT_UP, _) if e.down => backlight::step(true),
-                    Action::Vendor(keymap::VENDOR_BACKLIGHT_DOWN, _) if e.down => backlight::step(false),
+                    Action::Vendor(f, _) => {
+                        match f {
+                            keymap::VENDOR_OUTPUT_RADIO if e.down => request = Some(true),
+                            keymap::VENDOR_OUTPUT_USB if e.down => request = Some(false),
+                            keymap::VENDOR_ALERT_DISMISS => alert::key(e.down),
+                            _ => {}
+                        }
+                        backlight::vendor_key(f, e.down);
+                    }
                     Action::Battery if e.down => screen::gauge(),
                     _ => {}
                 }
@@ -1173,7 +1197,7 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                     _ => {}
                 }
             }
-            power::idle(next_scan.get());
+            power::idle(next_scan.get().min(backlight::wake_at()));
             yield_now().await;
         }
     };

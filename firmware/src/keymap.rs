@@ -14,8 +14,7 @@ pub enum Action {
     /// Layer 1 while held.
     Fn,
     /// A vendor function (entry type `0x50`: function, argument). Lighting, wireless modes and the like. M3 implements
-    /// `VENDOR_OUTPUT_RADIO`, `VENDOR_OUTPUT_USB`, `VENDOR_ALERT_DISMISS` and the two `VENDOR_BACKLIGHT_*`; the others
-    /// do nothing.
+    /// `VENDOR_OUTPUT_*`, `VENDOR_ALERT_DISMISS`, `VENDOR_LIGHT_*` and `VENDOR_LOGO_*`; the others do nothing.
     Vendor(u8, u8),
     /// Ours, not the vendor's: show the battery gauge on the display (M3). On Fn+B, where fw 1.13's layer 1 sends a
     /// plain B; RMK, without the display, keeps that B (its layer 1 is transparent there).
@@ -26,13 +25,27 @@ pub enum Action {
 /// (`0x13025484(0x10/0x11)` → `User_Switch_Mode_Change` `0x13029DFC`). M3 switches its key output with them.
 pub const VENDOR_OUTPUT_RADIO: u8 = 0x37;
 pub const VENDOR_OUTPUT_USB: u8 = 0x38;
-/// The vendor function on Fn+Backspace (`v09`, not decoded; lighting, by its neighbours). M3 dismisses the crash alert
-/// when it is held for 2 s.
+/// The vendor function on Fn+Backspace (`v09`): fw 1.13's backlight on/off (`VENDOR_LIGHT_TOGGLE`). M3 also dismisses
+/// the crash alert when it is held for 2 s.
 pub const VENDOR_ALERT_DISMISS: u8 = 0x09;
-/// The vendor functions on Fn+Up and Fn+Down (`v0E`, `v0F`, not decoded; lighting by their position, a hypothesis). M3
-/// steps its backlight's brightness up and down with them.
-pub const VENDOR_BACKLIGHT_UP: u8 = 0x0E;
-pub const VENDOR_BACKLIGHT_DOWN: u8 = 0x0F;
+/// fw 1.13's lighting functions in the Fn layer (dispatcher `0x13020B40`; docs/analysis-log.md, 2026-11-17 "fw 1.13's
+/// lighting"). The keys: on/off Fn+Backspace, next mode Fn+\, next colour Fn+Enter, brightness Fn+Up/Fn+Down, speed
+/// Fn+Right (faster)/Fn+Left (slower). The logo (LEDs 0–4): on/off Fn+RShift, next mode Fn+;, next colour Fn+',
+/// brightness Fn+=/Fn+-, speed Fn+] (faster)/Fn+[ (slower).
+pub const VENDOR_LIGHT_TOGGLE: u8 = 0x09;
+pub const VENDOR_LIGHT_MODE: u8 = 0x0A;
+pub const VENDOR_LIGHT_COLOUR: u8 = 0x0C;
+pub const VENDOR_LIGHT_UP: u8 = 0x0E;
+pub const VENDOR_LIGHT_DOWN: u8 = 0x0F;
+pub const VENDOR_LIGHT_FASTER: u8 = 0x10;
+pub const VENDOR_LIGHT_SLOWER: u8 = 0x11;
+pub const VENDOR_LOGO_TOGGLE: u8 = 0x18;
+pub const VENDOR_LOGO_MODE: u8 = 0x19;
+pub const VENDOR_LOGO_COLOUR: u8 = 0x1B;
+pub const VENDOR_LOGO_UP: u8 = 0x1D;
+pub const VENDOR_LOGO_DOWN: u8 = 0x1E;
+pub const VENDOR_LOGO_FASTER: u8 = 0x1F;
+pub const VENDOR_LOGO_SLOWER: u8 = 0x20;
 
 const NO: Action = Action::None;
 const FN: Action = Action::Fn;

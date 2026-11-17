@@ -187,11 +187,12 @@ PY
       ! grep -q "log: battery low" "$out/emu-$app.txt" ||
       { grep "log: battery" "$out/emu-$app-low.txt"; echo "low battery check FAILED" >&2; exit 1; }
     echo "low battery: the red gauge goes on at $(grep -o 'battery low ([0-9]* %)' "$out/emu-$app-low.txt") on battery"
-    # The backlight (M3 0.25's backlight.rs): the smoke test above started from an erased flash, so the backlight must
-    # report the empty settings sector and stay off (no LED frame). BACKLIGHT_SELFTEST = 1 sets level 3 with LED 5
-    # in 0xFF 0x80 0x00 and saves at once: the settings sector (0x6F000) must then hold one record (magic `C87L`,
-    # format 1, level 3, the colours, zlib's CRC-32), and a start from that flash must read it back and light the chain.
-    grep -q "log: backlight: settings sector 0x6f000 empty: off, white" "$out/emu-$app.txt" &&
+    # The lighting (M3 0.25's backlight.rs, format 2 since 0.27): the smoke test above started from an erased flash,
+    # so the settings sector must be reported empty and nothing lit (no LED frame). BACKLIGHT_SELFTEST = 1 turns the
+    # keys on in the custom mode at level 3 with LED 5 in 0xFF 0x80 0x00 and saves at once: the settings sector
+    # (0x6F000) must then hold exactly one format-2 record (zlib's CRC-32), and a start from that flash must read it
+    # back and light the chain. A record of 0.25/0.26 (format 1, level 5) must be read as the custom mode at level 5.
+    grep -q "log: backlight: settings sector 0x6f000 empty: defaults (off)" "$out/emu-$app.txt" &&
       ! grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app.txt" ||
       { grep "backlight\|b0d00004" "$out/emu-$app.txt"; echo "backlight check FAILED: not off at the first start" >&2; exit 1; }
     sym=$(awk '$4 == "BACKLIGHT_SELFTEST" { print $1 }' "$out/$name.nm")
@@ -199,24 +200,37 @@ PY
       grep -q "log: backlight: saved (record 1 of 8, " "$out/emu-$app-backlight-1.txt" ||
       { grep "backlight" "$out/emu-$app-backlight-1.txt"; echo "backlight check FAILED: no save" >&2; exit 1; }
     emu --flash "$out/emu-flash-backlight.bin" > "$out/emu-$app-backlight-2.txt" &&
-      grep -q "log: backlight: level 3 of 5 from record 1 of 8 in the settings sector 0x6f000" \
+      grep -q "log: backlight: record 1 of 8 (format 2) in the settings sector 0x6f000: keys on, mode custom level 3" \
         "$out/emu-$app-backlight-2.txt" &&
       grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app-backlight-2.txt" ||
       { grep "backlight" "$out/emu-$app-backlight-2.txt"; echo "backlight check FAILED: not read back" >&2; exit 1; }
-    python3 - "$out/emu-flash-backlight.bin" <<'PY' || { echo "backlight check FAILED: the record" >&2; exit 1; }
+    python3 - "$out/emu-flash-backlight.bin" "$out/emu-flash-backlight-v1.bin" <<'PY' || { echo "backlight check FAILED: the record" >&2; exit 1; }
 import sys, zlib
 
 f = open(sys.argv[1], "rb").read()
-rec = f[0x6F000:0x6F000 + 8 + 3 * 89 + 4]
-colours = [bytes([0xFF, 0x80, 0x00]) if i == 5 else b"\xff\xff\xff" for i in range(89)]
-want = b"C87L" + bytes([1, 3, 0, 0]) + b"".join(colours)
+rec = f[0x6F000:0x6F000 + 16 + 3 * 84 + 4]
+custom = [bytes([0xFF, 0x80, 0x00]) if i == 0 else b"\xff\xff\xff" for i in range(84)]
+# Keys on and rainbow, logo off and rainbow; keys level 3, mode 21 (custom), speed 1, colour 0; logo 3, 1, 3, 0.
+want = b"C87L" + bytes([2, 0x0B, 3, 21, 1, 0, 3, 1, 3, 0, 0, 0]) + b"".join(custom)
 want += zlib.crc32(want).to_bytes(4, "little")
 rest = f[0x6F000 + 0x200:0x70000]
 if rec != want or rest != b"\xff" * len(rest):
-    sys.exit(f"backlight: record {rec[:16].hex()}... differs, or more than one slot used")
-print("backlight: off at the first start; level 3 and LED 5's colour saved as record 1 at 0x6f000 (CRC-32 ok), "
-      "read back at the next start and lit")
+    sys.exit(f"backlight: record {rec[:24].hex()}... differs, or more than one slot used")
+# A format-1 record as 0.25/0.26 wrote it: level 5, LED 5 orange, the rest white.
+old = bytearray(b"\xff" * 0x100000)
+v1 = b"C87L" + bytes([1, 5, 0, 0]) + b"".join(bytes([0xFF, 0x80, 0x00]) if i == 5 else b"\xff\xff\xff" for i in range(89))
+v1 += zlib.crc32(v1).to_bytes(4, "little")
+old[0x6F000:0x6F000 + len(v1)] = v1
+open(sys.argv[2], "wb").write(old)
+print("backlight: off at the first start; the custom mode with LED 5's colour saved as a format-2 record at 0x6f000 "
+      "(CRC-32 ok), read back at the next start and lit")
 PY
+    emu --flash "$out/emu-flash-backlight-v1.bin" > "$out/emu-$app-backlight-v1.txt" &&
+      grep -q "log: backlight: record 1 of 8 (format 1) in the settings sector 0x6f000: keys on, mode custom level 5" \
+        "$out/emu-$app-backlight-v1.txt" &&
+      grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app-backlight-v1.txt" ||
+      { grep "backlight" "$out/emu-$app-backlight-v1.txt"; echo "backlight check FAILED: format 1 not read" >&2; exit 1; }
+    echo "backlight: a format-1 record (0.25/0.26) is read as the custom mode at its level"
   fi
   if [[ "$app" == m3 && -f "$root/work/xloader/flash-1.bin" ]]; then
     # The SmartRF device role against the modelled dongle (emu-vendor.py --srf-host): M3 in bank A of a copy of the

@@ -3066,6 +3066,26 @@ so the level and colours came back from flash after the reset (the backlight's s
 - **Radio** over the session: 1008 events ok, 16 failed, no link loss (channel 16's known first-try failures; no
   sign of the saves).
 
+## 2026-11-17 12:40–13:10 (offline, static) – fw 1.13's lighting; M3 0.27 started (does not build yet)
+
+The user asked for idle dimming (1 min) and darkness (2 min), fw 1.13's modes on keys, an on/off key and a Caps Lock
+indicator. **fw 1.13's lighting, analysed statically** (a subagent; [lighting-fw113.md](lighting-fw113.md), addresses
+and confidence marks there):
+
+- **Keys:** Fn+Backspace on/off, Fn+\ next mode (1–20, then 0), Fn+Enter next colour (8 fixed, then rainbow),
+  Fn+Up/Down brightness ±20 (0–80), Fn+Right/Left speed 0–4; the five lights next to Esc are a "logo" zone with its own
+  keys (Fn+RShift, Fn+;, Fn+', Fn+=/-, Fn+]/[) and 4 modes; the display has its own (Fn+PgDn, PgUp, Ins/Del,
+  Home/End). Reaching a limit blinks LEDs 0–4 white three times.
+- **Engine:** settings in the 64-byte general record (`0x2000C1C4`, sector `0xF0000`); effects step every speed + 2 ms,
+  a frame every 20 ms; brightness `c · bri >> 8`; tables in fw 1.13 (hue wheel `0x13048420`, breath `0x13048964`,
+  serpentine, rings, spokes, …). All 20 modes are cases of one switch in `0x1301E250`; key reactions in `0x3000800A`.
+- **Caps Lock:** LEDs 0–4 white `0x50`, also with the lighting off; the Caps key is not lit. `0x2001AD02` is written
+  by the USB output-report callback `0x130235FE`, BLE `0x13015D8A`, 2.4 GHz `0x30008E46`.
+- **Idle:** no dimming in fw 1.13; in wireless modes it sleeps after 180 s (LED power off).
+
+M3 0.27 is written apart from `firmware/src/effects.rs` (handover.md, "Work in progress"); nothing built or flashed.
+The keyboard stays on 0.26.
+
 ## Open questions
 
 Highest priority first:

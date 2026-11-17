@@ -1,63 +1,143 @@
-//! The backlight (0.25): the five lights next to Esc and the 84 key LEDs (LEDs 0–88 of the chain, `ctrl87_fw::led`),
-//! each in a colour of its own, at one of `LEVELS` brightness steps or off. Off by default.
+//! The lighting (0.25, modes 0.27): the 84 key LEDs and the five lights next to Esc (the vendor's "logo", LEDs 0–4),
+//! with fw 1.13's modes, keys and Caps Lock indicator (docs/analysis-log.md, 2026-11-17 "fw 1.13's lighting"), our own
+//! per-key colours as a custom mode, idle dimming, and the settings stored in flash. Off by default.
 //!
-//! - **Brightness:** Fn+Up and Fn+Down (the vendor's `v0E`/`v0F`, `keymap::VENDOR_BACKLIGHT_*`) step through off and
-//!   levels 1–5; a colour channel `c` (0–255) lights at `c · cap / 255`, where `cap` is the level's brightest value in
-//!   `CAPS` (level 5 = `led::MAX_LEVEL`, as bright as the vendor's effects go).
-//! - **Colours:** on the console, `backlight I[-J]|all|group|keys R G B` (LED indices as `led`), or `backlight paint R
-//!   G B`: every key pressed afterwards takes the colour and is not sent to the host, until Esc (not painted) or
-//!   `PAINT_MS` without a key. Keys by `led::key_led`.
-//! - **Stored:** the level and the colours go to the settings sector (`flash::settings_sector`, bank A `0x6F000`)
-//!   `SAVE_AFTER_MS` after the last change, on a pass with the radio clear for `SAVE_GUARD_US`, and are read back at
-//!   start-up. The sector is an append log of `SLOTS` records of `SLOT` bytes (magic, version, level, colours, CRC-32);
-//!   the last valid one counts, and the sector is erased when it is full. A power loss during that erase loses the
-//!   settings (the backlight starts off and white); during a program, only the change being written.
-//! - **The chain:** the backlight shares it with the display's pictures (`screen.rs`) and the crash alert's pixel
-//!   (`alert.rs`). Each draws only its own LEDs; whoever finishes last turns the chain off (`release`), so the
-//!   backlight stays lit under a picture and the chain stays powered while any of them shows something.
+//! - **Keys** (fw 1.13's Fn layer, `keymap::VENDOR_LIGHT_*`): Fn+Backspace on/off (on release; held 2 s it dismisses
+//!   the crash alert instead, `alert.rs`), Fn+\ next mode (1–20, then custom, then dark, then 1), Fn+Enter next colour
+//!   (8 fixed colours, then rainbow), Fn+Up/Fn+Down brightness, Fn+Right/Fn+Left faster/slower. The logo: Fn+RShift
+//!   on/off, Fn+; next mode (0–4), Fn+' colour, Fn+=/Fn+- brightness, Fn+]/Fn+[ speed. As in fw 1.13 the keys do
+//!   nothing while their zone is off, colour is ignored in modes 0, 2, 12 and custom, and a step that reaches a limit
+//!   blinks the logo white three times.
+//! - **Rendering:** `ctrl87_fw::effects` steps the modes once per millisecond as fw 1.13 does and gives colours at
+//!   full brightness; here they are scaled by the zone's level (`CAPS`) and the idle dimming, and a frame goes out at
+//!   most every `FRAME_MS` and only when it changed, without waiting for the chain (`led::ready`).
+//! - **Caps Lock:** LEDs 0–4 white `0x50` while the host's Caps Lock is on (fw 1.13's indicator), whatever the zones;
+//!   the limit blink shows over it.
+//! - **Idle:** `DIM_AFTER_S` after the last key press everything lit dims to `DIM_PERCENT`, `OFF_AFTER_S` after it
+//!   everything goes dark (the chain powers down); the next key press lights it again (and is typed as usual).
+//! - **Custom colours:** on the console, `backlight I[-J]|all R G B` (key LEDs 5–88), or `backlight paint R G B`: the
+//!   custom mode comes on and every key pressed afterwards takes the colour and is not sent to the host, until Esc (not
+//!   painted) or `PAINT_MS` without a key.
+//! - **Stored:** both zones' settings and the custom colours go to the settings sector (`flash::settings_sector`, bank
+//!   A `0x6F000`) `SAVE_AFTER_MS` after the last change, on a pass with the radio clear for `SAVE_GUARD_US`. The sector
+//!   is an append log of `SLOTS` records of `SLOT` bytes with a CRC-32; the last valid one counts, the sector is erased
+//!   when full. A record of 0.25/0.26 (format 1: a level and per-LED colours) is read as the custom mode.
+//! - **The chain:** shared with the display's pictures (`screen.rs`) and the crash alert's pixel (`alert.rs`). Each
+//!   draws only its own LEDs; whoever finishes last turns the chain off (`release`).
 
 use core::cell::RefCell;
 use core::fmt::Write;
 
 use critical_section::Mutex;
 use ctrl87_fw::console::{self, Line};
+use ctrl87_fw::effects::{self, COLOURS, KEYS, LOGO_LEDS, LOGO_MODES, Look, MODES, SPEEDS};
+use ctrl87_fw::keymap::{
+    VENDOR_LIGHT_COLOUR, VENDOR_LIGHT_DOWN, VENDOR_LIGHT_FASTER, VENDOR_LIGHT_MODE, VENDOR_LIGHT_SLOWER,
+    VENDOR_LIGHT_TOGGLE, VENDOR_LIGHT_UP, VENDOR_LOGO_COLOUR, VENDOR_LOGO_DOWN, VENDOR_LOGO_FASTER, VENDOR_LOGO_MODE,
+    VENDOR_LOGO_SLOWER, VENDOR_LOGO_TOGGLE, VENDOR_LOGO_UP,
+};
 use ctrl87_fw::led::{self, BACKLIGHT_LEDS as N};
 use ctrl87_fw::matrix::Event;
 use ctrl87_fw::{flash, outln, rt};
 
 use crate::{alert, battery, screen};
 
+/// Idle: dim after this long without a key press (s), dark after this long (s), dimmed to this share (%).
+const DIM_AFTER_S: u64 = 60;
+const OFF_AFTER_S: u64 = 120;
+const DIM_PERCENT: u32 = 25;
+
 pub const LEVELS: u8 = 5;
 /// The brightest channel value at levels 1 to `LEVELS`.
 const CAPS: [u8; LEVELS as usize] = [0x08, 0x10, 0x20, 0x38, led::MAX_LEVEL];
-const WHITE: [u8; 3] = [0xFF; 3];
+/// The custom mode (our per-key colours), after fw 1.13's modes 1–20 (fw 1.13 numbers its custom modes `0xFD`).
+const CUSTOM: u8 = MODES + 1;
+/// Caps Lock and the limit blink: fw 1.13's white `0x50` on LEDs 0–4.
+const INDICATOR: [u8; 3] = [0x50; 3];
+/// The limit blink: this many blinks of `BLINK_MS` on and `BLINK_MS` off.
+const BLINKS: u8 = 3;
+const BLINK_MS: u64 = 200;
+/// Fn+Backspace held this long is the crash alert's dismissal (`alert.rs`), not the on/off toggle.
+const TOGGLE_MAX_MS: u64 = 2000;
 
-/// A change is saved this long after the last one, so a run of Fn+Up presses or painted keys costs one write.
+/// A frame goes out at most this often (fw 1.13: every 20 ms).
+const FRAME_MS: u64 = 20;
+/// At most this many 1 ms effect steps per pass; a longer gap (the loop blocked) is skipped.
+const MAX_CATCH_UP_MS: u64 = 100;
+
+/// A change is saved this long after the last one, so a run of key presses or painted keys costs one write.
 const SAVE_AFTER_MS: u64 = 5000;
-/// A save waits for a pass on which the radio's next deadline is at least this far away (µs). A program takes a few
-/// ms; an erase (one save in `SLOTS`) may take longer and then costs a connection event, which the link retries.
-const SAVE_GUARD_US: i32 = 20_000;
+/// A save waits for a pass on which the radio's next deadline is at least this far away (µs). A program takes 3 ms,
+/// a program after an erase 20 ms (2026-11-17).
+const SAVE_GUARD_US: i32 = 25_000;
 /// After a failed save, the next try.
 const RETRY_MS: u64 = 60_000;
 /// Painting ends after this long without a key.
 const PAINT_MS: u64 = 60_000;
 
 const MAGIC: [u8; 4] = *b"C87L";
-const FORMAT: u8 = 1;
-/// Magic, format, level, two zero bytes; the colours, R G B per LED; the CRC-32 (zlib's) of everything before it.
-const HEADER: usize = 8;
-const RECORD: usize = HEADER + 3 * N + 4;
+/// Format 2: magic, format, flags (bit 0 keys on, 1 keys rainbow, 2 logo on, 3 logo rainbow), then per zone (keys,
+/// logo) level, mode, speed and colour index, two zero bytes; the custom colours, R G B for LEDs 5–88; the CRC-32
+/// (zlib's) of everything before it.
+const FORMAT: u8 = 2;
+const HEADER: usize = 16;
+const RECORD: usize = HEADER + 3 * KEYS + 4;
+/// Format 1 (0.25, 0.26): magic, 1, the level, two zero bytes; R G B for LEDs 0–88; the CRC-32.
+const RECORD_1: usize = 8 + 3 * N + 4;
 const SLOT: u32 = 0x200;
 const SLOTS: u32 = flash::SECTOR / SLOT;
-const _: () = assert!(RECORD as u32 <= SLOT);
+const _: () = assert!(RECORD as u32 <= SLOT && RECORD_1 as u32 <= SLOT && RECORD <= RECORD_1);
+
+/// One zone's settings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Zone {
+    on: bool,
+    level: u8,
+    /// Keys: 0 (dark), 1–20, `CUSTOM`; logo: 0 (dark), 1–4.
+    mode: u8,
+    /// 0 (fastest) to `SPEEDS` − 1.
+    speed: u8,
+    rainbow: bool,
+    /// Index into `COLOURS`.
+    colour: u8,
+}
+
+impl Zone {
+    fn look(&self) -> Look {
+        Look { mode: self.mode, speed: self.speed, rainbow: self.rainbow, colour: COLOURS[self.colour as usize % 8] }
+    }
+}
+
+const KEYS_DEFAULT: Zone = Zone { on: false, level: 3, mode: 1, speed: 1, rainbow: true, colour: 0 };
+const LOGO_DEFAULT: Zone = Zone { on: false, level: 3, mode: 1, speed: 3, rainbow: true, colour: 0 };
+const WHITE: [u8; 3] = [0xFF; 3];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Idle {
+    Active,
+    Dimmed,
+    Dark,
+}
 
 struct State {
-    level: u8,
-    colours: [[u8; 3]; N],
-    /// The frame holds the current level and colours.
-    drawn: bool,
-    /// The backlight's LEDs are lit in the frame.
-    shown: bool,
+    keys: Zone,
+    logo: Zone,
+    custom: [[u8; 3]; KEYS],
+    fx_keys: effects::Keys,
+    fx_logo: effects::Logo,
+    /// `mtime` up to which the effects have been stepped (whole ms).
+    stepped: u64,
+    last_frame: u64,
+    /// What the chain shows of LEDs 0..N (the last frame sent).
+    sent: [[u8; 3]; N],
+    /// Compose a frame on the next pass (a setting changed).
+    dirty: bool,
+    /// `mtime` of the last key press.
+    activity: u64,
+    /// The limit blink: blinks left and the `mtime` at which the current one started.
+    blink: Option<(u8, u64)>,
+    /// `mtime` when Fn+Backspace went down.
+    toggle_down: Option<u64>,
     /// `mtime` from which unsaved changes may be saved.
     save_due: Option<u64>,
     /// The settings sector's next free slot (`SLOTS`: full, erase first); `None` without a settings sector.
@@ -71,10 +151,18 @@ struct State {
 }
 
 static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
-    level: 0,
-    colours: [WHITE; N],
-    drawn: true,
-    shown: false,
+    keys: KEYS_DEFAULT,
+    logo: LOGO_DEFAULT,
+    custom: [WHITE; KEYS],
+    fx_keys: effects::Keys::new(),
+    fx_logo: effects::Logo::new(),
+    stepped: 0,
+    last_frame: 0,
+    sent: [[0; 3]; N],
+    dirty: true,
+    activity: 0,
+    blink: None,
+    toggle_down: None,
     save_due: None,
     next_slot: None,
     paint: None,
@@ -92,14 +180,94 @@ fn ticks(ms: u64) -> u64 {
     ms * rt::mtime_hz() as u64 / 1000
 }
 
-/// A change to the level or the colours: draw it on the next pass, save it `SAVE_AFTER_MS` later.
-fn changed(s: &mut State) {
-    s.drawn = false;
-    s.save_due = Some(rt::mtime() + ticks(SAVE_AFTER_MS));
+impl State {
+    /// A setting changed: compose a frame now, save `SAVE_AFTER_MS` later.
+    fn changed(&mut self) {
+        self.dirty = true;
+        self.save_due = Some(rt::mtime() + ticks(SAVE_AFTER_MS));
+    }
+
+    /// The key zone's look changed (mode, colour, on/off): restart its effect, as fw 1.13 does.
+    fn restart_keys(&mut self) {
+        let look = self.keys.look();
+        self.fx_keys.reset(&look);
+        self.changed();
+    }
+
+    fn restart_logo(&mut self) {
+        let look = self.logo.look();
+        self.fx_logo.reset(&look);
+        self.changed();
+    }
+
+    fn keys_animated(&self) -> bool {
+        self.keys.on && self.keys.level > 0 && (1..=MODES).contains(&self.keys.mode)
+    }
+
+    fn logo_animated(&self) -> bool {
+        self.logo.on && self.logo.level > 0 && (1..=LOGO_MODES).contains(&self.logo.mode)
+    }
+
+    fn idle(&self, now: u64) -> Idle {
+        let quiet = now.saturating_sub(self.activity);
+        if quiet >= ticks(OFF_AFTER_S * 1000) {
+            Idle::Dark
+        } else if quiet >= ticks(DIM_AFTER_S * 1000) {
+            Idle::Dimmed
+        } else {
+            Idle::Active
+        }
+    }
+
+    /// The limit blink's LEDs 0–4 now: `Some(lit)` while it runs.
+    fn blink_lit(&mut self, now: u64) -> Option<bool> {
+        let (left, start) = self.blink?;
+        let t = now.saturating_sub(start);
+        if t >= ticks(2 * BLINK_MS) {
+            self.blink = (left > 1).then_some((left - 1, now));
+            return self.blink.map(|_| true);
+        }
+        Some(t < ticks(BLINK_MS))
+    }
+
+    /// LEDs 0..N as they should show now.
+    fn compose(&mut self, now: u64, caps: bool) -> [[u8; 3]; N] {
+        let mut out = [[0u8; 3]; N];
+        let percent = match self.idle(now) {
+            Idle::Dark => return out,
+            Idle::Dimmed => DIM_PERCENT,
+            Idle::Active => 100,
+        };
+        let cap = |level: u8| (CAPS[level.clamp(1, LEVELS) as usize - 1] as u32 * percent / 100) as u8;
+        if self.keys.on && self.keys.level > 0 {
+            let cap = cap(self.keys.level);
+            for (k, o) in out[led::FIRST_KEY..].iter_mut().enumerate() {
+                *o = match self.keys.mode {
+                    CUSTOM => scale(self.custom[k], cap),
+                    m if (1..=MODES).contains(&m) => scale(self.fx_keys.colours()[k], cap),
+                    _ => [0; 3],
+                };
+            }
+        }
+        if self.logo_animated() {
+            let cap = cap(self.logo.level);
+            for (o, &c) in out[..LOGO_LEDS].iter_mut().zip(self.fx_logo.colours()) {
+                *o = scale(c, cap);
+            }
+        }
+        let indicator = scale(INDICATOR, 255 * percent / 100);
+        match self.blink_lit(now) {
+            Some(lit) => out[..LOGO_LEDS].fill(if lit { indicator } else { [0; 3] }),
+            None if caps => out[..LOGO_LEDS].fill(indicator),
+            None => {}
+        }
+        out
+    }
 }
 
-fn scale(rgb: [u8; 3], cap: u8) -> [u8; 3] {
-    rgb.map(|c| ((c as u32 * cap as u32 + 127) / 255) as u8)
+/// `c · cap / 255` per channel, rounded.
+fn scale(rgb: [u8; 3], cap: u32) -> [u8; 3] {
+    rgb.map(|c| ((c as u32 * cap + 127) / 255) as u8)
 }
 
 fn crc32(data: &[u8]) -> u32 {
@@ -113,12 +281,15 @@ fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
-fn encode(level: u8, colours: &[[u8; 3]; N]) -> [u8; RECORD] {
+fn encode(s: &State) -> [u8; RECORD] {
     let mut r = [0u8; RECORD];
     r[..4].copy_from_slice(&MAGIC);
     r[4] = FORMAT;
-    r[5] = level;
-    for (i, c) in colours.iter().enumerate() {
+    r[5] = s.keys.on as u8 | (s.keys.rainbow as u8) << 1 | (s.logo.on as u8) << 2 | (s.logo.rainbow as u8) << 3;
+    for (i, z) in [s.keys, s.logo].iter().enumerate() {
+        r[6 + 4 * i..10 + 4 * i].copy_from_slice(&[z.level, z.mode, z.speed, z.colour]);
+    }
+    for (i, c) in s.custom.iter().enumerate() {
         r[HEADER + 3 * i..HEADER + 3 * i + 3].copy_from_slice(c);
     }
     let crc = crc32(&r[..RECORD - 4]);
@@ -126,26 +297,65 @@ fn encode(level: u8, colours: &[[u8; 3]; N]) -> [u8; RECORD] {
     r
 }
 
-fn decode(r: &[u8; RECORD]) -> Option<(u8, [[u8; 3]; N])> {
-    let crc = u32::from_le_bytes(r[RECORD - 4..].try_into().ok()?);
-    if r[..4] != MAGIC || r[4] != FORMAT || r[5] > LEVELS || crc32(&r[..RECORD - 4]) != crc {
-        return None;
-    }
-    let mut colours = [[0u8; 3]; N];
-    for (i, c) in colours.iter_mut().enumerate() {
-        c.copy_from_slice(&r[HEADER + 3 * i..HEADER + 3 * i + 3]);
-    }
-    Some((r[5], colours))
+/// The settings a record holds: both zones and the custom colours.
+type Stored = (Zone, Zone, [[u8; 3]; KEYS]);
+
+fn crc_ok(r: &[u8]) -> bool {
+    let (data, crc) = r.split_at(r.len() - 4);
+    crc.try_into().is_ok_and(|c| crc32(data) == u32::from_le_bytes(c))
 }
 
-/// At start-up: the last valid record of the settings sector, and where the next one goes. Logs what it found.
+/// A record of format 2, or of format 1 (0.25/0.26) read as the custom mode at its level, on if the level was.
+fn decode(r: &[u8; RECORD_1]) -> Option<Stored> {
+    if r[..4] != MAGIC {
+        return None;
+    }
+    let mut custom = [WHITE; KEYS];
+    match r[4] {
+        FORMAT if crc_ok(&r[..RECORD]) => {
+            let zone = |i: usize, on: bool, rainbow: bool, modes: u8| {
+                let [level, mode, speed, colour] = [r[6 + 4 * i], r[7 + 4 * i], r[8 + 4 * i], r[9 + 4 * i]];
+                (level <= LEVELS && mode <= modes && speed < SPEEDS && colour < 8)
+                    .then_some(Zone { on, level, mode, speed, rainbow, colour })
+            };
+            let keys = zone(0, r[5] & 1 != 0, r[5] & 2 != 0, CUSTOM)?;
+            let logo = zone(1, r[5] & 4 != 0, r[5] & 8 != 0, LOGO_MODES)?;
+            for (i, c) in custom.iter_mut().enumerate() {
+                c.copy_from_slice(&r[HEADER + 3 * i..HEADER + 3 * i + 3]);
+            }
+            Some((keys, logo, custom))
+        }
+        1 if crc_ok(r) && r[5] <= LEVELS => {
+            for (i, c) in custom.iter_mut().enumerate() {
+                let at = 8 + 3 * (led::FIRST_KEY + i);
+                c.copy_from_slice(&r[at..at + 3]);
+            }
+            let keys = Zone { on: r[5] > 0, level: r[5].max(1), mode: CUSTOM, ..KEYS_DEFAULT };
+            Some((keys, LOGO_DEFAULT, custom))
+        }
+        _ => None,
+    }
+}
+
+/// At start-up: fw 1.13's effect tables from bank B, the last valid record of the settings sector, and where the next
+/// one goes. Logs what it found.
 pub fn load() {
     let mut l = Line::new();
+    let _ = match effects::load_tables() {
+        Ok(()) => write!(l, "lighting: fw 1.13's effect tables read from bank B"),
+        Err(e) => write!(l, "lighting: no effect tables ({e:?}): modes 1-20 stay dark, custom works"),
+    };
+    console::log_line(&l);
+    let now = rt::mtime();
+    with_state(|s| {
+        s.stepped = now;
+        s.activity = now;
+    });
     let Some(sector) = flash::settings_sector() else {
-        console::log(b"backlight: no settings sector (unknown boot bank): off, white, changes not saved\r\n");
+        console::log(b"backlight: no settings sector (unknown boot bank): defaults, changes not saved\r\n");
         return;
     };
-    let mut buf = [0u8; RECORD];
+    let mut buf = [0u8; RECORD_1];
     let mut used = 0;
     let mut found = None;
     for slot in 0..SLOTS {
@@ -154,32 +364,55 @@ pub fn load() {
         }
         used = slot + 1;
         if let Some(r) = decode(&buf) {
-            found = Some((slot, r));
+            found = Some((slot, buf[4], r));
         }
     }
     with_state(|s| {
         s.next_slot = Some(used);
-        if let Some((_, (level, colours))) = found {
-            s.level = level;
-            s.colours = colours;
-            s.drawn = level == 0;
+        if let Some((_, _, (keys, logo, custom))) = found {
+            s.keys = keys;
+            s.logo = logo;
+            s.custom = custom;
         }
+        let (keys, logo) = (s.keys.look(), s.logo.look());
+        s.fx_keys.reset(&keys);
+        s.fx_logo.reset(&logo);
     });
+    let mut l = Line::new();
     let _ = match found {
-        Some((slot, (level, _))) => write!(
+        Some((slot, format, (keys, logo, _))) => write!(
             l,
-            "backlight: level {level} of {LEVELS} from record {} of {SLOTS} in the settings sector {sector:#x}",
-            slot + 1
+            "backlight: record {} of {SLOTS} (format {format}) in the settings sector {sector:#x}: keys {}, logo {}",
+            slot + 1,
+            ZoneText(&keys, CUSTOM),
+            ZoneText(&logo, 0)
         ),
-        None if used == 0 => write!(l, "backlight: settings sector {sector:#x} empty: off, white"),
-        None => write!(l, "backlight: no valid record in {used} used slot(s) of {sector:#x}: off, white"),
+        None if used == 0 => write!(l, "backlight: settings sector {sector:#x} empty: defaults (off)"),
+        None => write!(l, "backlight: no valid record in {used} used slot(s) of {sector:#x}: defaults (off)"),
     };
     console::log_line(&l);
 }
 
-/// The backlight's LEDs are lit in the frame.
+/// A zone for the log and the console: `off` or `mode M level L speed S colour C|rainbow`.
+struct ZoneText<'a>(&'a Zone, u8);
+
+impl core::fmt::Display for ZoneText<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let z = self.0;
+        write!(f, "{}, mode ", if z.on { "on" } else { "off" })?;
+        if z.mode == self.1 && self.1 != 0 {
+            write!(f, "custom")?;
+        } else {
+            write!(f, "{}", z.mode)?;
+        }
+        write!(f, " level {} speed {} colour ", z.level, z.speed)?;
+        if z.rainbow { write!(f, "rainbow") } else { write!(f, "{}", z.colour) }
+    }
+}
+
+/// Something of LEDs 0..N is lit in the frame.
 pub fn shown() -> bool {
-    with_state(|s| s.shown)
+    with_state(|s| s.sent.iter().any(|c| *c != [0; 3]))
 }
 
 /// A picture or the alert pixel was taken away (its LEDs already dark in the frame): send the frame if anything is
@@ -188,19 +421,130 @@ pub fn release() {
     if shown() || screen::active() || alert::shown() { led::show() } else { led::off() }
 }
 
-/// Fn+Up (`up`) or Fn+Down went down.
-pub fn step(up: bool) {
-    let level = with_state(|s| {
-        let level = if up { (s.level + 1).min(LEVELS) } else { s.level.saturating_sub(1) };
-        if level != s.level {
-            s.level = level;
-            changed(s);
+/// Every matrix event: a key press counts as activity (it ends the idle dimming), and the reactive modes see it.
+pub fn key_event(e: &Event) {
+    let Some(i) = led::key_led(e.row as usize, e.col as usize) else { return };
+    with_state(|s| {
+        if e.down {
+            if s.idle(rt::mtime()) != Idle::Active {
+                s.dirty = true;
+            }
+            s.activity = rt::mtime();
         }
-        level
+        if s.keys_animated() {
+            let look = s.keys.look();
+            s.fx_keys.key(i, e.down, &look);
+        }
     });
-    let mut l = Line::new();
-    let _ = write!(l, "backlight: level {level} of {LEVELS} ({})", if up { "Fn+Up" } else { "Fn+Down" });
-    console::log_line(&l);
+}
+
+/// Next value of a stepped setting, and whether it reached its limit (fw 1.13 blinks then).
+fn step(v: u8, up: bool, max: u8) -> (u8, bool) {
+    let n = if up { v.saturating_add(1).min(max) } else { v.saturating_sub(1) };
+    (n, n == 0 || n == max)
+}
+
+fn next_colour(z: &mut Zone) {
+    if z.rainbow {
+        z.rainbow = false;
+        z.colour = 0;
+    } else if z.colour >= 7 {
+        z.rainbow = true;
+    } else {
+        z.colour += 1;
+    }
+}
+
+/// A vendor function key of the Fn layer went down or up: the lighting functions (`keymap::VENDOR_LIGHT_*`,
+/// `VENDOR_LOGO_*`); others are ignored.
+pub fn vendor_key(func: u8, down: bool) {
+    let now = rt::mtime();
+    let what = with_state(|s| -> Option<&'static str> {
+        let (k, g) = (s.keys, s.logo);
+        let keys_on = k.on && k.mode != 0;
+        let logo_on = g.on && g.mode != 0;
+        let mut limit = false;
+        let what = match (func, down) {
+            (VENDOR_LIGHT_TOGGLE, true) => {
+                s.toggle_down = Some(now);
+                return None;
+            }
+            (VENDOR_LIGHT_TOGGLE, false) => {
+                if s.toggle_down.take().is_none_or(|t| now - t >= ticks(TOGGLE_MAX_MS)) {
+                    return None;
+                }
+                s.keys.on = !k.on;
+                if s.keys.on && s.keys.level == 0 {
+                    s.keys.level = LEVELS;
+                }
+                s.restart_keys();
+                "keys on/off (Fn+Backspace)"
+            }
+            (VENDOR_LIGHT_MODE, false) if k.on => {
+                s.keys.mode = match k.mode {
+                    m if m < MODES => m + 1,
+                    MODES => CUSTOM,
+                    _ => 0,
+                };
+                s.restart_keys();
+                "keys mode (Fn+\\)"
+            }
+            (VENDOR_LIGHT_COLOUR, true) if keys_on && ![2, 12, CUSTOM].contains(&k.mode) => {
+                next_colour(&mut s.keys);
+                s.restart_keys();
+                "keys colour (Fn+Enter)"
+            }
+            (VENDOR_LIGHT_UP | VENDOR_LIGHT_DOWN, true) if keys_on => {
+                (s.keys.level, limit) = step(k.level, func == VENDOR_LIGHT_UP, LEVELS);
+                s.changed();
+                "keys brightness (Fn+Up/Down)"
+            }
+            (VENDOR_LIGHT_FASTER | VENDOR_LIGHT_SLOWER, true) if keys_on && k.mode != CUSTOM => {
+                (s.keys.speed, limit) = step(k.speed, func == VENDOR_LIGHT_SLOWER, SPEEDS - 1);
+                s.changed();
+                "keys speed (Fn+Right/Left)"
+            }
+            (VENDOR_LOGO_TOGGLE, false) => {
+                s.logo.on = !g.on;
+                if s.logo.on && s.logo.level == 0 {
+                    s.logo.level = LEVELS;
+                }
+                s.restart_logo();
+                "logo on/off (Fn+RShift)"
+            }
+            (VENDOR_LOGO_MODE, false) if g.on => {
+                s.logo.mode = if g.mode >= LOGO_MODES { 0 } else { g.mode + 1 };
+                s.restart_logo();
+                "logo mode (Fn+;)"
+            }
+            (VENDOR_LOGO_COLOUR, true) if logo_on && g.mode != 2 => {
+                next_colour(&mut s.logo);
+                s.restart_logo();
+                "logo colour (Fn+')"
+            }
+            (VENDOR_LOGO_UP | VENDOR_LOGO_DOWN, true) if logo_on => {
+                (s.logo.level, limit) = step(g.level, func == VENDOR_LOGO_UP, LEVELS);
+                s.changed();
+                "logo brightness (Fn+=/-)"
+            }
+            (VENDOR_LOGO_FASTER | VENDOR_LOGO_SLOWER, true) if logo_on => {
+                (s.logo.speed, limit) = step(g.speed, func == VENDOR_LOGO_SLOWER, SPEEDS - 1);
+                s.changed();
+                "logo speed (Fn+]/[)"
+            }
+            _ => return None,
+        };
+        if limit {
+            s.blink = Some((BLINKS, now));
+        }
+        Some(what)
+    });
+    if let Some(what) = what {
+        let mut l = Line::new();
+        let (keys, logo) = with_state(|s| (s.keys, s.logo));
+        let _ = write!(l, "lighting: {what}: keys {}; logo {}", ZoneText(&keys, CUSTOM), ZoneText(&logo, 0));
+        console::log_line(&l);
+    }
 }
 
 /// While painting, a key press takes the paint colour and is not passed on (true); Esc ends painting. Releases always
@@ -224,8 +568,8 @@ pub fn paint_key(e: &Event) -> bool {
         }
         s.paint = Some((rgb, rt::mtime() + ticks(PAINT_MS)));
         let Some(i) = led::key_led(row, col) else { return Paint::NoLed };
-        s.colours[i] = rgb;
-        changed(s);
+        s.custom[i - led::FIRST_KEY] = rgb;
+        s.changed();
         Paint::Painted(i)
     });
     let mut l = Line::new();
@@ -239,14 +583,74 @@ pub fn paint_key(e: &Event) -> bool {
     true
 }
 
-/// From the polling loop, on every pass: end painting after `PAINT_MS`, draw a change, save when due.
+/// The `mtime` by which the polling loop must run again for the lighting (the idle sleep's limit): the next frame
+/// while something moves, the next idle step while something is lit, else never.
+pub fn wake_at() -> u64 {
+    with_state(|s| {
+        let lit = s.sent.iter().any(|c| *c != [0; 3]);
+        if s.dirty {
+            0
+        } else if lit && (s.keys_animated() || s.logo_animated() || s.blink.is_some()) {
+            s.last_frame + ticks(FRAME_MS)
+        } else if lit {
+            match s.idle(rt::mtime()) {
+                Idle::Active => s.activity + ticks(DIM_AFTER_S * 1000),
+                _ => s.activity + ticks(OFF_AFTER_S * 1000),
+            }
+        } else {
+            u64::MAX
+        }
+    })
+}
+
+/// From the polling loop, on every pass: end painting after `PAINT_MS`, step the effects, send a changed frame when
+/// the chain is ready, save when due.
 pub fn poll() {
     let now = rt::mtime();
     if with_state(|s| s.paint.take_if(|(_, until)| now >= *until).is_some()) {
         console::log(b"backlight: painting ended (no key for 60 s)\r\n");
     }
-    if let Some((level, colours)) = with_state(|s| (!s.drawn).then_some((s.level, s.colours))) {
-        draw(level, &colours);
+    let caps = crate::host_leds() & 2 != 0;
+    let frame = with_state(|s| {
+        let ms = ticks(1).max(1);
+        let n = now.saturating_sub(s.stepped) / ms;
+        s.stepped = if n > MAX_CATCH_UP_MS { now } else { s.stepped + n * ms };
+        if s.idle(now) != Idle::Dark {
+            let (keys, logo) = (s.keys.look(), s.logo.look());
+            for _ in 0..n.min(MAX_CATCH_UP_MS) {
+                if s.keys_animated() {
+                    s.fx_keys.tick_ms(&keys);
+                }
+                if s.logo_animated() {
+                    s.fx_logo.tick_ms(&logo);
+                }
+            }
+        }
+        if !s.dirty && now.saturating_sub(s.last_frame) < ticks(FRAME_MS) {
+            return None;
+        }
+        let out = s.compose(now, caps);
+        if out == s.sent {
+            s.dirty = false;
+            s.last_frame = now;
+            return None;
+        }
+        Some(out)
+    });
+    if let Some(out) = frame {
+        // Change the frame only between transfers; until then try again on the next pass.
+        if led::ready() {
+            for (i, &c) in out.iter().enumerate() {
+                let _ = led::set(i, i, c);
+            }
+            let lit = out.iter().any(|c| *c != [0; 3]);
+            with_state(|s| {
+                s.sent = out;
+                s.dirty = false;
+                s.last_frame = now;
+            });
+            if lit { led::show() } else { release() }
+        }
     }
     let due = with_state(|s| s.save_due.is_some_and(|t| now >= t));
     if due && battery::radio_clear_for(SAVE_GUARD_US) {
@@ -254,31 +658,11 @@ pub fn poll() {
     }
 }
 
-fn draw(level: u8, colours: &[[u8; 3]; N]) {
-    let was_shown = shown();
-    if level > 0 {
-        let cap = CAPS[level as usize - 1];
-        for (i, &c) in colours.iter().enumerate() {
-            let _ = led::set(i, i, scale(c, cap));
-        }
-        led::show();
-    } else if was_shown {
-        let _ = led::set(0, N - 1, [0; 3]);
-    }
-    with_state(|s| {
-        s.drawn = true;
-        s.shown = level > 0;
-    });
-    if level == 0 && was_shown {
-        release();
-    }
-}
-
-/// Write the current level and colours as the next record (erasing the sector first when it is full).
+/// Write the current settings as the next record (erasing the sector first when it is full).
 fn save() {
     let Some((record, slot)) = with_state(|s| {
         s.save_due = None;
-        s.next_slot.map(|slot| (encode(s.level, &s.colours), slot))
+        s.next_slot.map(|slot| (encode(s), slot))
     }) else {
         return;
     };
@@ -320,24 +704,25 @@ fn save() {
     console::log_line(&l);
 }
 
-/// For the emulator (`BACKLIGHT_SELFTEST`): level 3, LED 5 (Esc) orange, saved at once by the next `poll`. True once
-/// that save is done (the emulator stops at the answer).
+/// For the emulator (`BACKLIGHT_SELFTEST`): the keys on in the custom mode at level 3 with Esc (LED 5) orange, saved
+/// at once by the next `poll`. True once that save is done (the emulator stops at the answer).
 pub fn selftest() -> bool {
     with_state(|s| {
         if s.save_due.is_none() {
             if s.saves > 0 {
                 return true;
             }
-            s.level = 3;
-            s.colours[5] = [0xFF, 0x80, 0x00];
-            changed(s);
+            s.keys = Zone { on: true, level: 3, mode: CUSTOM, ..KEYS_DEFAULT };
+            s.custom[0] = [0xFF, 0x80, 0x00];
+            s.restart_keys();
             s.save_due = Some(rt::mtime());
         }
         false
     })
 }
 
-const USAGE: &str = "usage: backlight [level N | I[-J]|all|group|keys R G B | paint R G B | paint off]";
+const USAGE: &str = "usage: backlight [on|off | level N | mode N|custom | speed N | colour N|rainbow | I[-J]|all R G B | \
+                     paint R G B | paint off | logo on|off|level N|mode N|speed N|colour N|rainbow]";
 
 fn number(s: &str) -> Option<u32> {
     match s.strip_prefix("0x") {
@@ -346,7 +731,7 @@ fn number(s: &str) -> Option<u32> {
     }
 }
 
-fn colour(w: &[&str]) -> Option<[u8; 3]> {
+fn rgb(w: &[&str]) -> Option<[u8; 3]> {
     match w {
         &[r, g, b] => {
             let c = [number(r)?, number(g)?, number(b)?];
@@ -356,7 +741,30 @@ fn colour(w: &[&str]) -> Option<[u8; 3]> {
     }
 }
 
-/// `backlight`: set the level, colours or painting; then the state.
+/// One zone's setting from the console; `Err` is the message for a bad value.
+fn set_zone(z: &mut Zone, w: &[&str], modes: u8, custom: u8) -> Result<(), &'static str> {
+    let n = |v: &str, max: u32| number(v).filter(|&v| v <= max).map(|v| v as u8);
+    match w {
+        ["on"] => z.on = true,
+        ["off"] => z.on = false,
+        ["level", v] => z.level = n(v, LEVELS as u32).ok_or("level: 0 to 5")?,
+        ["mode", "custom"] if custom != 0 => z.mode = custom,
+        ["mode", v] => z.mode = n(v, modes as u32).ok_or("mode: 0 (dark) to the last mode")?,
+        ["speed", v] => z.speed = n(v, SPEEDS as u32 - 1).ok_or("speed: 0 (fastest) to 4")?,
+        ["colour", "rainbow"] => z.rainbow = true,
+        ["colour", v] => {
+            z.colour = n(v, 7).ok_or("colour: 0-7 (red, orange, yellow, green, cyan, blue, purple, white)")?;
+            z.rainbow = false;
+        }
+        _ => return Err(USAGE),
+    }
+    if z.on && z.level == 0 {
+        z.level = LEVELS;
+    }
+    Ok(())
+}
+
+/// `backlight`: change a setting; then the state.
 pub async fn command(args: &str) {
     let mut words = [""; 5];
     let mut n = 0;
@@ -367,51 +775,76 @@ pub async fn command(args: &str) {
         words[n] = word;
         n += 1;
     }
-    match &words[..n] {
-        [] => {}
-        ["level", v] => match number(v) {
-            Some(v) if v <= LEVELS as u32 => with_state(|s| {
-                if s.level != v as u8 {
-                    s.level = v as u8;
-                    changed(s);
+    let result = match &words[..n] {
+        [] => Ok(()),
+        ["paint", "off"] => Ok(with_state(|s| s.paint = None)),
+        ["paint", c @ ..] => match rgb(c) {
+            Some(c) => Ok(with_state(|s| {
+                s.paint = Some((c, rt::mtime() + ticks(PAINT_MS)));
+                if !s.keys.on || s.keys.mode != CUSTOM {
+                    s.keys.on = true;
+                    s.keys.mode = CUSTOM;
+                    s.keys.level = s.keys.level.max(1);
+                    s.restart_keys();
                 }
-            }),
-            _ => return outln!("backlight level: 0 (off) to {LEVELS}"),
+            })),
+            None => Err(USAGE),
         },
-        ["paint", "off"] => with_state(|s| s.paint = None),
-        ["paint", rgb @ ..] => match colour(rgb) {
-            _ if with_state(|s| s.level) == 0 => {
-                return outln!("backlight is off: turn it on first (Fn+Up or backlight level N)");
+        ["logo", w @ ..] => with_state(|s| {
+            let r = set_zone(&mut s.logo, w, LOGO_MODES, 0);
+            if r.is_ok() {
+                s.restart_logo();
             }
-            Some(rgb) => with_state(|s| s.paint = Some((rgb, rt::mtime() + ticks(PAINT_MS)))),
-            None => return outln!("{USAGE}"),
-        },
-        [spec, rgb @ ..] => {
+            r
+        }),
+        w @ [("on" | "off" | "level" | "mode" | "speed" | "colour"), ..] => with_state(|s| {
+            let r = set_zone(&mut s.keys, w, CUSTOM, CUSTOM);
+            if r.is_ok() {
+                s.restart_keys();
+            }
+            r
+        }),
+        [spec, c @ ..] => {
             let range = match *spec {
-                "all" => Some((0, N - 1)),
-                "group" => Some((0, led::FIRST_KEY - 1)),
-                "keys" => Some((led::FIRST_KEY, N - 1)),
+                "all" => Some((led::FIRST_KEY, N - 1)),
                 _ => {
                     let (a, b) = spec.split_once('-').unwrap_or((spec, spec));
                     number(a).zip(number(b)).map(|(a, b)| (a as usize, b as usize))
                 }
             };
-            match (range, colour(rgb)) {
-                (Some((a, b)), Some(rgb)) if a <= b && b < N => with_state(|s| {
-                    s.colours[a..=b].fill(rgb);
-                    changed(s);
-                }),
-                (Some(_), Some(_)) => return outln!("backlight: LEDs 0-{} (0-4 next to Esc, 5-88 keys)", N - 1),
-                _ => return outln!("{USAGE}"),
+            match (range, rgb(c)) {
+                (Some((a, b)), Some(c)) if led::FIRST_KEY <= a && a <= b && b < N => Ok(with_state(|s| {
+                    s.custom[a - led::FIRST_KEY..=b - led::FIRST_KEY].fill(c);
+                    s.changed();
+                })),
+                (Some(_), Some(_)) => Err("backlight: key LEDs 5-88"),
+                _ => Err(USAGE),
             }
         }
+    };
+    if let Err(e) = result {
+        return outln!("{e}");
     }
-    let (level, save_due, next_slot, paint, saves, erases, last_us, error) = with_state(|s| {
-        (s.level, s.save_due, s.next_slot, s.paint, s.saves, s.erases, s.last_save_us, s.save_error)
-    });
-    outln!("backlight: level {level} of {LEVELS} (0 = off; Fn+Up / Fn+Down), LEDs 0-{} lit: {}", N - 1, shown());
-    let mut l = Line::new();
     let now = rt::mtime();
+    let (keys, logo, idle, quiet, tables) =
+        with_state(|s| (s.keys, s.logo, s.idle(now), now.saturating_sub(s.activity), effects::tables_loaded()));
+    outln!("keys: {}; logo: {}", ZoneText(&keys, CUSTOM), ZoneText(&logo, 0));
+    outln!(
+        "idle: {} ({} s since the last key; dim after {DIM_AFTER_S} s to {DIM_PERCENT} %, dark after {OFF_AFTER_S} s); \
+         caps lock {}; effect tables {}; LEDs 0-88 lit: {}",
+        match idle {
+            Idle::Active => "active",
+            Idle::Dimmed => "dimmed",
+            Idle::Dark => "dark",
+        },
+        quiet / rt::mtime_hz() as u64,
+        if crate::host_leds() & 2 != 0 { "on" } else { "off" },
+        if tables { "loaded" } else { "missing" },
+        shown()
+    );
+    let (save_due, next_slot, paint, saves, erases, last_us, error) =
+        with_state(|s| (s.save_due, s.next_slot, s.paint, s.saves, s.erases, s.last_save_us, s.save_error));
+    let mut l = Line::new();
     let _ = match (next_slot, save_due) {
         (None, _) => write!(l, "not saved: no settings sector"),
         (Some(_), Some(t)) => write!(l, "changes not saved yet (due in {} ms)", t.saturating_sub(now) * 1000 / rt::mtime_hz() as u64),
@@ -423,12 +856,12 @@ pub async fn command(args: &str) {
         let _ = write!(l, ", last save failed: {e}");
     }
     console::out_line(&l).await;
-    if let Some((rgb, until)) = paint {
+    if let Some((c, until)) = paint {
         outln!(
             "painting {} {} {}: keys take this colour until Esc ({} s left without a key)",
-            rgb[0],
-            rgb[1],
-            rgb[2],
+            c[0],
+            c[1],
+            c[2],
             until.saturating_sub(now) / rt::mtime_hz() as u64
         );
     }

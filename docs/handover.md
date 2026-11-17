@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-17, about 12:30. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-17, about 13:10. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -54,15 +54,42 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   `70-ctrl87-vendor.rules` is installed (hidraw access without sudo).
 - **Dongle:** vendor firmware `0x0102`, unchanged, in the PC; replugged at 11:00.
 - Builds overwrite `work/fwbuild/ctrl87-<app>-abin.bin`; keep a copy per version in `work/fwbuild/<app>-<version>/`
-  (M3 0.10–0.25, RMK 0.5 are there).
+  (M3 0.10–0.26, RMK 0.5 are there).
+- **Work in progress, does not build: M3 0.27, the lighting modes** (committed as WIP at the session's end). The user
+  asked (2026-11-17): dim after 1 min and dark after 2 min without a key (easy to change), keys to change mode with
+  fw 1.13's modes, a key to switch the lighting off/on, and a Caps Lock indicator. fw 1.13's lighting is analysed in
+  [lighting-fw113.md](lighting-fw113.md) (keys, state, engine, all 20 key modes and 4 logo modes; modes 9 and 16 and
+  the directions of 1/8/10/11/19 partly inference). Written and uncompiled: `firmware/src/bin/m3/backlight.rs`
+  (rewritten: both zones with fw 1.13's Fn keys, custom mode = the painted colours, limit blink, Caps Lock on LEDs
+  0–4, idle `DIM_AFTER_S` 60 / `OFF_AFTER_S` 120 / `DIM_PERCENT` 25, settings format 2 with format 1 read as custom,
+  frames every 20 ms without blocking via the new `led::ready`), `keymap.rs` (`VENDOR_LIGHT_*`, `VENDOR_LOGO_*`),
+  `srf.rs` (`Device::host_leds` from the dongle's host data `00 xx`), `main.rs` (`USB_LEDS` from the boot keyboard's
+  output report, `host_leds()`, vendor keys to `backlight::vendor_key`, `backlight::key_event`, idle sleep wakes at
+  `backlight::wake_at`, version 0.27), and the emulator check (format 2 record, format 1 migration). **Missing:
+  `firmware/src/effects.rs`** (`lib.rs` already has `pub mod effects;`; `display.rs`'s `VENDOR_BANK`/`VENDOR_HEADER`
+  made `pub(crate)` for it). Its contract is what `backlight.rs` calls: `KEYS` 84, `LOGO_LEDS` 5, `MODES` 20,
+  `LOGO_MODES` 4, `SPEEDS` 5, `COLOURS: [[u8; 3]; 8]` (fw 1.13's `0x13048FBC`), `Look { mode, speed, rainbow, colour }`,
+  `load_tables() -> Result<(), Error>` (tables read from fw 1.13 in bank B after the `ABIN` header check, as
+  `display.rs` does; nothing of the vendor's in our image), `tables_loaded()`, `Keys`/`Logo` with `const fn new()`,
+  `reset(&Look)`, `key(led, down, &Look)` (Keys only), `tick_ms(&Look)` (one of fw 1.13's 1 ms passes) and
+  `colours()` at full brightness (intensity effects scaled so `0x50` = full colour). Dark output without tables, no
+  panics.
 
 ## Next steps, in order
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
 
-0. **The backlight's current** (needs a USB power meter, or the multimeter in series with the cell): level 5 white
-   against off, to know its cost on battery. Then the user's choice of what next for the lighting (e.g. dim or off
-   on battery after an idle time, wishlist L5; lock indicators, L4).
+0. **Finish M3 0.27:** write `firmware/src/effects.rs` to the contract above from [lighting-fw113.md](lighting-fw113.md)
+   (our own code; the decompiled scratch is in `work/out/all113.c`, `le250.c`, `k800a.c`, tables in
+   `lr-tables.txt`), with a throwaway host harness under `work/` that renders each mode from the vendor file to check
+   it. Then `tools/build-firmware.sh m3` (fix compile errors in the new `backlight.rs`; the emulator checks expect
+   the new log lines), keep `work/fwbuild/m3-0.27/`, flash with approval, and on the keyboard: each mode on Fn+\,
+   Fn+Enter/Up/Down/Left/Right, the logo keys, Fn+Backspace, Caps Lock over USB and over the radio, dimming at 60 s
+   and dark at 120 s, and the painted colours still there as the custom mode. Undecided: fw 1.13's display modes
+   (Fn+PgDn etc.) are not included; ask the user.
+
+   Then the backlight's current (a USB power meter, or the multimeter in series with the cell): level 5 white against
+   off.
 
 1. **Upstream preparation** (each keyboard step needs the user's approval, cable secured):
    1. **`wireless_status` on the dongle (the user decides):** the kernel's way to tell user space that a device behind

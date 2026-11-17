@@ -109,12 +109,15 @@ struct State {
     filled: bool,
     /// A transfer was started and its done bit not yet seen.
     running: bool,
+    /// `mtime` at which the last transfer was seen done (`LATCH_US` runs from there).
+    done_at: u64,
 }
 
 static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     status: Status { on: false, delay: DEFAULT_DELAY, frames: 0, timeouts: 0 },
     filled: false,
     running: false,
+    done_at: 0,
 }));
 
 #[derive(Clone, Copy, Debug)]
@@ -226,6 +229,31 @@ fn wait_done() -> bool {
     done
 }
 
+fn latch_ticks() -> u64 {
+    LATCH_US as u64 * crate::rt::mtime_hz() as u64 / 1_000_000
+}
+
+/// Without waiting: no frame is in flight and the line has been low for `LATCH_US` (or the chain is off), so the frame
+/// may be changed and `show` starts the next one at once. For animations, which must not block the polling loop for
+/// the 9 ms of a frame.
+pub fn ready() -> bool {
+    critical_section::with(|cs| {
+        let mut s = STATE.borrow_ref_mut(cs);
+        if !s.status.on {
+            return true;
+        }
+        if s.running {
+            if read(BASE + 0x1010) & 1 == 0 {
+                return false;
+            }
+            write(BASE + 0x1010, 1);
+            s.running = false;
+            s.done_at = crate::rt::mtime();
+        }
+        crate::rt::mtime().wrapping_sub(s.done_at) >= latch_ticks()
+    })
+}
+
 /// Send the frame: on first use the clock, the block reset, the data pin and both enables (as `0x13028C02`), then the
 /// vendor's start sequence (`0x13029A98`, mode 0, one block). Waits for the previous frame first (at most
 /// `DONE_TIMEOUT_US`, counted in `timeouts`), so the frame is never changed under the block, and then `LATCH_US`. The
@@ -254,14 +282,17 @@ pub fn show() {
                 s.status.timeouts = s.status.timeouts.wrapping_add(1);
             }
             s.running = false;
-            crate::rt::delay_us(LATCH_US);
+            s.done_at = crate::rt::mtime();
         }
         if s.running {
             if !wait_done() {
                 s.status.timeouts = s.status.timeouts.wrapping_add(1);
             }
-            crate::rt::delay_us(LATCH_US);
+            s.running = false;
+            s.done_at = crate::rt::mtime();
         }
+        let latch = latch_ticks();
+        while crate::rt::mtime().wrapping_sub(s.done_at) < latch {}
         start(s.status.delay);
         s.running = true;
         s.status.frames = s.status.frames.wrapping_add(1);
