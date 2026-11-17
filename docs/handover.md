@@ -1,19 +1,19 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-17, about 07:05. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-17, about 07:15. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **Keyboard: M3 0.21 in bank A** (`0x2000`–`0x31000`, SHA-256 `ade42687…18d5`, flashed 2026-11-17 06:47; `.nm`/`.asm`
-  in `work/fwbuild/m3-0.21/`). The `kscan` block scans from start-up (`scan gpio` goes back to the GPIO scan until a
+- **Keyboard: M3 0.22 in bank A** (`0x2000`–`0x31000`, SHA-256 `c338aed4…1cda`, flashed 2026-11-17 07:09; `.nm`/`.asm`
+  in `work/fwbuild/m3-0.22/`). The `kscan` block scans from start-up (`scan gpio` goes back to the GPIO scan until a
   reset); the radio through the vendor dongle is the key output (Fn+5 = USB, Fn+4 = radio, RAM only); idle sleep
-  (`power auto`); battery history in RAM; watchdog on (5592 ms); crash record (start 16 at 06:47, alert 0); LEDs off
-  unless the crash alert or the battery gauge shows. **The battery gauge works on silicon** (Fn+B, cable out and in;
-  06:47–06:55), but 0.21 takes the charge lead at the replug itself, so the estimate while charging reads about 10 %
-  low (fixed in 0.22). Cable in (charging).
+  (`power auto`); battery history in RAM; watchdog on (5592 ms); crash record (start 17 at 07:09, alert 0); LEDs off
+  unless the crash alert or the battery gauge shows. **The battery gauge works on silicon** (Fn+B, start-up on
+  battery, cable out and in; 0.21 at 06:47, 0.22 at 07:09): 100 % off the charger, the estimate while charging holds.
+  Cable in (charging).
 - **Bank B: vendor 1.13.** RMK's storage `0x70000`–`0x78000` holds the user's Vial settings (CapsLock = Win, J =
   `TD0`), untouched since RMK 0.4.
 - **Battery runs A, B, C are done** (copies `work/console/run-a-…`, `run-b-…`, `run-c-power-auto-kscan-20261116.txt`).
@@ -22,8 +22,6 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   B (0.10) and C (0.18) also differ in the flash clock (PLL since 0.14), the `kscan` block's own clock, and the radio's
   retries (0.9 against 2.5 per event, environment): analysis-log.md, 2026-11-16 18:42–2026-11-17 05:22.
 - **Built, not flashed:**
-  - **M3 0.22** (`work/fwbuild/m3-0.22/`, `c338aed4…1cda`): 0.21 with the charge lead taken 60 s after USB power
-    came, and the percentage anchored to this keyboard's full cell (4115 mV = 100 %); all emulator checks pass.
   - **M4 0.5** (`work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin`, `e6eda94f…1102`, `0x37000` bytes): RMK with the flash
     clock of M3 0.14. RMK still builds and passes its checks after 0.21's keymap change (Fn+B transparent to layer 0's
     B in RMK, the same key as before; `e51f477b…83ab`, `0x38000` bytes, not kept as a version).
@@ -35,11 +33,9 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
 
-1. **Flash M3 0.22 and test the charge estimate** (approval, cable secured): `tools/c87-console.py loader`,
-   `tools/xloader.py write 0x2000 work/fwbuild/m3-0.22/ctrl87-m3-abin.bin --yes --reboot`, `tools/c87-console.py info
-   crash`. Then: cable out (antenna, the cell's %), cable in (bolt, the same %), Fn+B after more than a minute (the
-   same % or a little more, not 10 % less); `battery history` for the readings. Then decide on a low-battery warning
-   (wishlist B6) and the key output for a few seconds after Fn+4/Fn+5.
+1. **Next on the display** (a design choice for the user): a low-battery warning (wishlist B6), the key output
+   (radio/USB) for a few seconds after Fn+4/Fn+5, the crash alert as text. Watch the gauge's percentage over the next
+   days against `battery history`.
 2. **The `kscan` key latency against the contact:** needs a logic analyser on a row and a column line (the GPIO
    input registers read all matrix pins 0 while the block scans).
 3. **Open, not urgent:**

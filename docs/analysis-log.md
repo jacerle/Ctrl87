@@ -2806,6 +2806,19 @@ cells read 4118–4129 mV just off the charger: 91 % on the plain curve), 0 % st
 logged full discharge (open question 9). All emulator checks pass (the gauge check now 83 %, 6 columns); image
 `work/fwbuild/m3-0.22/ctrl87-m3-abin.bin`, SHA-256 `c338aed45673b894a02bb40505a9ceb39649b3eca023811bf5fe3a47a0261cda`.
 
+## 2026-11-17 07:09–07:12 – M3 0.22 on the keyboard: 100 % off the charger, the estimate no longer drops
+
+With the user's approval, cable in: flashed as usual, verify OK (`c338aed4…1cda`); start 17, alert 0, watchdog on,
+`scan: hw`, radio connected, `battery: 4655 mV` (charger full); stack 22 756 bytes never used.
+
+The user, by eye: cable out: antenna, full battery, **100 %**. Cable in, twice within the first minute: **97 %** and
+**99 %**. Fn+B more than a minute later: **99 %**. `battery history` (read only, with approval, 07:12): 4655 mV at 0 s
+(cable in, pins `10`), **4092 mV at 60 s on battery** (pins `01`; 97 % on the new scale), 4487 mV at 120 s (cable in,
+charging, pins `11`); USB bus resets at 31.9, 44.4, 62.2 and 67.9 s (the replugs). So a cell that had sat on the full
+charger read 100 % at the unplug and about 4092 mV a minute later: the first minutes after a charge fall a few
+percent as the cell relaxes (inference; runs B and C read 4120–4127 mV a minute after their unplugs). A replug shows
+the cell's last reading, and after 60 s the estimate holds at it (99 %), instead of dropping by 11 points as in 0.21.
+
 ## Open questions
 
 Highest priority first:
