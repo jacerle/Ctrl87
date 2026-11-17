@@ -136,6 +136,32 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
   events (bus reset with speed, suspend, resume, remote wake-up, stopped transfers) are always logged, with the time since
   start in milliseconds.
 
+### Shortcut keys (M3 0.28)
+
+All on the Fn layer (Fn held) unless noted; the lighting keys are fw 1.13's.
+
+| Keys | What it does | Since |
+|---|---|---|
+| Esc held while plugging in | Start the ROM loader instead of the firmware (for flashing) | 0.5 |
+| Fn+F1–F12 | Consumer keys: brightness, home, mail, calculator, media player, previous/play/next, mute, volume | 0.4 |
+| Fn+` / Fn+. / Fn+/ | PrtSc / ScrLk / Pause | 0.4 |
+| Fn+4 / Fn+5 | Key output over the 2.4 GHz dongle / over USB (RAM only) | 0.9 |
+| Fn+B | Battery gauge on the display for 3 s | 0.21 |
+| Fn+Backspace | Key lighting on/off; held 2 s: dismiss the crash alert (red pixel) | 0.27 (0.17) |
+| Fn+\ | Next key mode: 1–20, custom (painted colours), 0 (dark); number and name on the display | 0.27, 0.28 |
+| Fn+Enter | Next key colour: 8 colours, then the rainbow | 0.27 |
+| Fn+Up / Fn+Down | Key brightness up / down (levels 1–5) | 0.25 |
+| Fn+Right / Fn+Left | Key effect faster / slower (speed 0–4) | 0.27 |
+| Fn+RShift | The five lights next to Esc on/off | 0.27 |
+| Fn+; | Next mode for the lights next to Esc: 1–4, 5 = Esc's colour, 0 (dark); shown on the display | 0.27, 0.28 |
+| Fn+' | Next colour for the lights next to Esc | 0.27 |
+| Fn+= / Fn+- | Brightness of the lights next to Esc up / down | 0.27 |
+| Fn+] / Fn+[ | Lights next to Esc faster / slower | 0.27 |
+
+A brightness or speed step that reaches its limit blinks the lights next to Esc white three times. Caps Lock lights
+them white. Changes are saved in flash 5 s after the last one. Console-only settings (custom colours, `backlight
+paint`) are in [Console commands](#console-commands).
+
 ### 2.4 GHz through the vendor dongle (M3 0.8, 0.9)
 
 0.7 ran on the keyboard (2026-11-14 15:29) and connected to the real dongle, but lost sync about every 8 s. 0.8 fixed
