@@ -3197,6 +3197,7 @@ on, mode 14 level 5 speed 1 colour 3, logo on, mode 3 level 2 speed 4 colour 0`;
   user).
 - **Frames:** `led` 958, then 1892 about 11 s later: about 85 frames/s (frames equal to the last one are not sent);
   done bit not seen 0. `info`: 17 870 passes/s, 8953 cycles per pass (0.27, lighting off: 19 260).
+- **Logo mode 5 works** (the user, about 17:00): Fn+; to `L5 ESC`; the five lights follow Esc's colour as described.
 
 ## Open questions
 

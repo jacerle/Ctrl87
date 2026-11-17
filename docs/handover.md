@@ -49,8 +49,8 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   Fn+\ and Fn+; (works, the user), and logo modes that blend between steps (no clear difference seen; the logo was at
   level 2, only 17 output values). **0.29** (16:55) adds **temporal dithering for the lights next to Esc** (logo
   modes 1–3, mode 5 while the keys move; frames every 10 ms then; `backlight logo dither on|off`, RAM only): **the
-  user, 16:57: logo breathing at level 2 speed 4 is smooth, no flicker.** Logo mode 5 not tried yet. Now keys mode 14
-  level 5, logo mode 3 level 2 speed 4, dither on.
+  user, 16:57: logo breathing at level 2 speed 4 is smooth, no flicker.** **Logo mode 5 works** (the user, about
+  17:00). Current settings: see `backlight` on the console (the user changed modes in the mode 5 test).
   The user's choice (2026-11-17): hotkeys are placeholders until RMK can configure them (RMK 0.9 and upstream Rynk
   have no lighting); fw 1.13's display modes stay out of our image (a later flashing tool for stock keyboards may
   extract them from the keyboard).
@@ -72,9 +72,9 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
 
-0. **Lighting follow-ups on 0.29** (analysis-log.md 16:55–16:57): the user to try logo mode 5 (Fn+; until the display
-   shows `L5 ESC`, with a moving key mode and with the custom mode), and the dithering at other settings (level 5 with
-   Fn+=, logo modes 1 and 2, the dimmed stage after 60 s). Loop rate with the logo dithering: 17 870 passes/s (0.27,
+0. **Lighting follow-ups on 0.29** (analysis-log.md 16:55–17:00; logo mode 5 works): the dithering at other settings
+   if the user wants (level 5 with Fn+=, logo modes 1 and 2, the dimmed stage after 60 s). Loop rate with the logo
+   dithering: 17 870 passes/s (0.27,
    lighting off: 19 260). SRAM: `.bss` ends 1.4 KiB below the stack limit; the next SRAM growth needs more code in
    XIP.
 
