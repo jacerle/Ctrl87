@@ -2775,6 +2775,33 @@ with the radio, 76 %, 5 of 7 columns, green, equal to the hand-drawn picture): i
 pulling the cable shows the antenna and the cell's percentage; plugging it in shows the bolt and an estimate. The
 estimate's drift can be followed in `battery history` against the cell readings after the next unplug.
 
+## 2026-11-17 06:47–06:55 – M3 0.21 on the keyboard: the gauge works; the charge lead taken too early (fixed in 0.22)
+
+With the user's approval, cable in: `loader`, `xloader.py write 0x2000 work/fwbuild/m3-0.21/ctrl87-m3-abin.bin --yes
+--reboot`, verify OK (`ade42687…18d5`). Start-up: `M3 0.21`, crash record start 16, watchdog on, `scan: hw`, radio
+connected after 3 requests, `battery: 4655 mV` (cable in, charger full); stack 22 948 bytes never used.
+
+The user, by eye:
+
+1. Fn+B, cable in: bolt, full battery, `FULL`, green, dark again after about 3 s; no B reached the PC.
+2. Cable out (switch on): antenna, battery, **91 %**, green (the cell read 4118–4119 mV: entries at 120 and 180 s).
+3. Fn+B on battery: the same, 91 %. The keys worked over the radio as usual.
+4. Cable in: bolt and **91 %** (by construction: the lead was taken from this very reading).
+5. Fn+B about 30 s later: bolt and **80 %**.
+
+`battery` and `battery history` afterwards (read only, with approval, 06:54): the node read 4462, 4465, 4460 mV at
+240, 300 and 360 s (pins `11`, charging), 4472 mV at 06:54. An estimate of 80 % (about 4020–4030 mV) from a node of
+about 4462 mV means a lead of about 435 mV, so the gauge's reading at the replug saw about 4550 mV (inference from
+the shown percentages; that reading is not recorded). That is near the 4.64 V the node reads while the charger does
+not charge (full), so the reading most likely came before the charger started (inference). Readings 6 s after a
+replug (run B, 4240 mV) and later ones were already on the charging level. The settled lead was 4462 − 4118 = 344 mV,
+more than at the three earlier replugs (174–271 mV with cells of 4066–4087 mV), so the lead varies between charges.
+
+**M3 0.22** (built the same morning): the lead is taken at the first reading at least 60 s after USB power came
+(`LEAD_SETTLE_S`), and until then the estimate is the cell's last reading, so a replug shows the level from before
+and the estimate rises from there. Everything else as 0.21. All emulator checks pass; image
+`work/fwbuild/m3-0.22/ctrl87-m3-abin.bin`, SHA-256 `81a46279664f682cdb78a797e4985d90b183eb539ebdf1f80e929ae72eec142f`.
+
 ## Open questions
 
 Highest priority first:

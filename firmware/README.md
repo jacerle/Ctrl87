@@ -441,11 +441,12 @@ Before 0.17 a trap or panic halted the firmware for good: no keys over the radio
 - **The charge:** `battery::level`, a typical Li-ion curve from 4.20 V = 100 % to 3.30 V = 0 %, not the vendor's table
   (100 % above 3934 mV, so it would read 100 % for days). Neither the curve nor the ADC's scale is calibrated: a cell
   just off the charger reads about 4125 mV, 91 %.
-- **With USB power** the ADC reads the charger's power-path node, not the cell. The firmware keeps the node's lead
-  over the cell's last reading without USB power at the first reading with it, and shows the node minus that lead as
-  an estimate, at most 99 %, until the charger's pin 25 says full (`FULL`); with USB power since start-up there is
-  no estimate (`CHG`). The lead was 174–271 mV at three replugs (2026-11-15 to 2026-11-17); it probably falls with
-  the charge current near the end, so the estimate runs low there (inference).
+- **With USB power** the ADC reads the charger's power-path node, not the cell. Since 0.22 the firmware takes the
+  node's lead over the cell's last reading without USB power at the first reading 60 s after USB power came (in 0.21
+  at once, which read about 90 mV high), shows the cell's last reading until then, and afterwards the node minus the
+  lead as an estimate, at most 99 %, until the charger's pin 25 says full (`FULL`); with USB power since start-up
+  there is no estimate (`CHG`). The lead was 174–344 mV at four replugs (2026-11-15 to 2026-11-17); it probably falls
+  with the charge current near the end, so the estimate runs low there (inference).
 - **Colour:** green above 50 %, yellow 20–50 %, red below 20 %, each channel `0x10`.
 - **Emulator check** (`tools/build-firmware.sh m3`): `LED_SELFTEST` = 7 draws the gauge for 3990 mV on battery with
   the radio: the frame must equal the picture above (76 %, 5 columns) in green, the rest of the chain dark.

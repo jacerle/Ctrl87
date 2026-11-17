@@ -33,6 +33,9 @@ const ENTRIES: usize = 1024;
 const RADIO_GUARD_US: i32 = 5000;
 /// `battery` waits at most this long for the radio to be clear (ms), then reads anyway.
 const WAIT_MS: u64 = 1000;
+/// With USB power, the charger's power-path node is read this long after it came before its lead over the cell is
+/// taken (s): a reading at the replug itself can come before the charger starts (`State::note`).
+const LEAD_SETTLE_S: u64 = 60;
 
 const MODES: [&str; 3] = ["off", "auto", "test"];
 const USB_STATES: [&str; 3] = ["none", "active", "suspended"];
@@ -80,7 +83,9 @@ struct State {
     failing: bool,
     /// The last mean reading without USB power: the cell.
     cell_mv: Option<u32>,
-    /// With USB power: how far the charger's power-path node read above `cell_mv` at the first reading (`note`).
+    /// `mtime` of the first reading with USB power since the last one without.
+    powered_since: Option<u64>,
+    /// With USB power: how far the charger's power-path node read above `cell_mv` once settled (`note`).
     charge_lead: Option<u32>,
 }
 
@@ -97,6 +102,7 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     last_error: None,
     failing: false,
     cell_mv: None,
+    powered_since: None,
     charge_lead: None,
 }));
 
@@ -159,21 +165,28 @@ impl State {
     }
 
     /// Follow the cell through a charge; returns the cell voltage, measured or estimated. With USB power the ADC reads
-    /// the charger's power-path node, not the cell, but while the charger works the node ran 174–271 mV above the
-    /// cell's last reading without USB power and rose with the charge (2026-11-15–17, three replugs; analysis-log
-    /// 2026-11-17). So the first reading with USB power fixes that lead, and later readings minus the lead estimate the
-    /// cell (inference: the lead falls with the charge current near the end, so the estimate runs low there, where the
-    /// charger's "full" pin takes over). No estimate with USB power since start-up.
-    fn note(&mut self, mv: u32, power: bool) -> Option<u32> {
+    /// the charger's power-path node, not the cell, but while the charger works the node runs 170–350 mV above the
+    /// cell's last reading without USB power and rises with the charge (analysis-log, 2026-11-17). So the first
+    /// reading `LEAD_SETTLE_S` after USB power came fixes that lead, and later readings minus the lead estimate the
+    /// cell; until then the estimate is the cell's last reading. A lead taken at the replug itself (0.21) read about
+    /// 90 mV high, near the node's level without charging (2026-11-17 06:5x: 91 % at the replug, 80 % 30 s later).
+    /// Inference: the lead falls with the charge current near the end, so the estimate runs low there, where the
+    /// charger's "full" pin takes over. No estimate with USB power since start-up.
+    fn note(&mut self, mv: u32, power: bool, now: u64) -> Option<u32> {
         if !power {
             self.cell_mv = Some(mv);
+            self.powered_since = None;
             self.charge_lead = None;
             return Some(mv);
         }
-        if self.charge_lead.is_none() {
+        let since = *self.powered_since.get_or_insert(now);
+        if self.charge_lead.is_none() && now - since >= LEAD_SETTLE_S * rt::mtime_hz() as u64 {
             self.charge_lead = self.cell_mv.map(|cell| mv.saturating_sub(cell));
         }
-        self.charge_lead.map(|lead| mv.saturating_sub(lead))
+        match self.charge_lead {
+            Some(lead) => Some(mv.saturating_sub(lead)),
+            None => self.cell_mv,
+        }
     }
 }
 
@@ -203,7 +216,7 @@ pub fn sample() -> Option<Sample> {
         let adc = s.adc();
         let (mv, ok) = s.mean(&adc);
         let (power, full_pin) = battery::charge_pins();
-        let cell_mv = if ok > 0 { s.note(mv, power) } else { None };
+        let cell_mv = if ok > 0 { s.note(mv, power, rt::mtime()) } else { None };
         Sample { power, full: power && !full_pin, cell_mv }
     }))
 }
@@ -236,7 +249,7 @@ pub fn poll() {
         let (power_pin, full_pin) = battery::charge_pins();
         flags |= if power_pin { F_PIN_POWER } else { 0 } | if full_pin { F_PIN_FULL } else { 0 };
         if ok > 0 {
-            s.note(mv, power_pin);
+            s.note(mv, power_pin, now);
         }
         let start = s.start.unwrap_or(now);
         let (t0, slept0) = s.prev.unwrap_or((start, slept));
