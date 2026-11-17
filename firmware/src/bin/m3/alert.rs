@@ -1,10 +1,11 @@
-//! The crash alert: the display's top-left pixel lights red after an automatic restart (`ctrl87_fw::crash`: a trap, a
-//! panic, or the watchdog) until it is dismissed, with Fn+Backspace held for 2 s or the console's `crash clear`.
+//! The crash alert after an automatic restart (`ctrl87_fw::crash`: a trap, a panic, or the watchdog), until it is
+//! dismissed with Fn+Backspace held for 2 s or the console's `crash clear`: at start-up the display shows `RST` and the
+//! cause for 5 s (`screen.rs`, 0.23); afterwards, with USB power (charger pin 2), its top-left pixel lights red.
 //!
-//! Lighting one pixel powers the whole LED chain (`led.rs`), so on battery the pixel shows only for the first 5 s
-//! after start-up; with USB power (charger pin 2) it stays on. The alert lives in the crash record, in SRAM: a power-off
-//! clears it. While the battery gauge shows (`gauge.rs`), the pixel waits; the gauge turns the chain off after, and
-//! `redraw` lets the next `poll` draw the pixel again.
+//! Lighting one pixel powers the whole LED chain (`led.rs`), so on battery the pixel stays dark (before 0.23 it showed
+//! for the first 5 s, now the text's time). The alert lives in the crash record, in SRAM: a power-off clears it. While
+//! a picture of `screen.rs` shows or waits, the pixel waits; the picture turns the chain off after, and `redraw` lets
+//! the next `poll` draw the pixel again.
 
 use core::cell::RefCell;
 use core::fmt::Write;
@@ -13,12 +14,11 @@ use critical_section::Mutex;
 use ctrl87_fw::console::{self, Line};
 use ctrl87_fw::{battery, crash, led, rt};
 
-use crate::gauge;
+use crate::screen;
 
 /// Row 0, column 0 of the display.
 const PIXEL: usize = led::FIRST_PIXEL;
 const RED: [u8; 3] = [0x20, 0, 0];
-const ON_BATTERY_MS: u32 = 5000;
 const HOLD_MS: u64 = 2000;
 
 struct State {
@@ -36,7 +36,7 @@ pub fn key(down: bool) {
     critical_section::with(|cs| STATE.borrow_ref_mut(cs).held_since = down.then(rt::mtime));
 }
 
-/// The LED chain was turned off under the pixel (`gauge.rs`): draw it again, as from scratch, at the next `poll`.
+/// The LED chain was turned off under the pixel (`screen.rs`): draw it again, as from scratch, at the next `poll`.
 pub fn redraw() {
     critical_section::with(|cs| {
         let mut s = STATE.borrow_ref_mut(cs);
@@ -61,11 +61,10 @@ pub fn poll() {
         let _ = write!(l, "crash alert dismissed with Fn+Backspace ({n} automatic restart(s))");
         console::log_line(&l);
     }
-    if gauge::active() {
+    if screen::active() {
         return;
     }
-    let usb_power = battery::charge_pins().0;
-    let want = crash::alert() != 0 && (usb_power || crash::uptime_ms() < ON_BATTERY_MS);
+    let want = crash::alert() != 0 && battery::charge_pins().0;
     let (shown, powered) = critical_section::with(|cs| {
         let s = STATE.borrow_ref(cs);
         (s.shown, s.powered)

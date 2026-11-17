@@ -190,7 +190,7 @@ impl State {
     }
 }
 
-/// One look at the battery for the display (`gauge.rs`).
+/// One look at the battery for the display (`screen.rs`).
 #[derive(Clone, Copy)]
 pub struct Sample {
     /// USB power (pin 2 high).
@@ -205,6 +205,11 @@ pub struct Sample {
 /// The charger pins (pin 2 high = USB power, pin 25 low = full), once the first history entry has set them up.
 pub fn pins() -> Option<(bool, bool)> {
     with_state(|s| s.adc.is_some()).then(battery::charge_pins)
+}
+
+/// The cell's last reading without USB power (mV), if there was one since start-up.
+pub fn cell_mv() -> Option<u32> {
+    with_state(|s| s.cell_mv)
 }
 
 /// One mean reading now, if the radio is clear (`None`: try again on a later pass).

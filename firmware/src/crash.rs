@@ -65,6 +65,19 @@ pub struct Crash {
     pub stack: [u32; STACK_WORDS],
 }
 
+impl Crash {
+    /// Up to four letters for the display: `TRAP`, `PANC` (a panic), `WDT` (no recorded end: the watchdog, or a power
+    /// loss that SRAM survived); empty if none was recorded.
+    pub fn label(&self) -> &'static str {
+        match self.kind {
+            TRAP => "TRAP",
+            PANIC => "PANC",
+            UNEXPLAINED => "WDT",
+            _ => "",
+        }
+    }
+}
+
 const NO_CRASH: Crash = Crash {
     kind: 0,
     boot: 0,

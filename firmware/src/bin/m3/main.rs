@@ -16,19 +16,20 @@
 //! sleeps in `wfi` between its passes until the next matrix scan or the radio's next deadline (`power.rs`). The
 //! battery voltage is recorded once a minute into a history in RAM (`battery.rs`).
 //! - Crashes (0.17): a trap or panic is recorded (`ctrl87_fw::crash`) and restarts the chip; the watchdog
-//!   (`ctrl87_fw::wdt`, fed by the polling loop) restarts it if the loop stops. After such a restart the display's
-//!   top-left pixel lights red until dismissed (`alert.rs`).
-//! - Battery gauge (0.21): the display shows the charge for 3 s on Fn+B, at start-up on battery, and when the cable
-//!   goes in or out (`gauge.rs`).
+//!   (`ctrl87_fw::wdt`, fed by the polling loop) restarts it if the loop stops. After such a restart the display shows
+//!   `RST` and the cause, then, with USB power, its top-left pixel lights red until dismissed (`alert.rs`).
+//! - The display by itself (`screen.rs`): the battery gauge (0.21) for 3 s on Fn+B, at start-up on battery, when the
+//!   cable goes in or out, and when the charge falls below 20, 10 and 5 % (0.23); the key output for 2 s after
+//!   Fn+4/Fn+5 (0.23); `RST` and the cause for 5 s at start-up after an automatic restart (0.23).
 
 #![no_std]
 #![no_main]
 
 mod alert;
 mod battery;
-mod gauge;
 mod keyboard;
 mod power;
+mod screen;
 
 use core::cell::{Cell, RefCell};
 use core::fmt::Write;
@@ -54,7 +55,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.22";
+const VERSION: &str = "M3 0.23";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -133,7 +134,7 @@ static SCAN_SELFTEST: AtomicU8 = AtomicU8::new(0);
 /// display's last pixel) to `1 2 3` and sends the frame, as `led 5 16 32 48` and `led 280 1 2 3` would; M3 sets 2.
 /// Writing 3 draws the text `M3` / `0.20` in `0x10 0 0` (`led text 0x10 0 0 M3 0.20`), writing 5 fw 1.13's image 17
 /// in `0 0x10 0` (`led image 17 0 0x10 0`), writing 7 the battery gauge for a cell of 3990 mV on battery with the radio
-/// as the key output (`gauge::picture`); M3 sets 4, 6 and 8.
+/// as the key output (`screen::gauge_picture`); M3 sets 4, 6 and 8.
 #[unsafe(no_mangle)]
 static LED_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
@@ -872,7 +873,7 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                 7 => {
                     use ctrl87_fw::led;
                     let sample = battery::Sample { power: false, full: false, cell_mv: Some(3990) };
-                    let (image, rgb) = gauge::picture(&sample, true);
+                    let (image, rgb) = screen::gauge_picture(&sample, true);
                     let _ = led::set_display(&image, rgb);
                     led::show();
                     LED_SELFTEST.store(8, Ordering::Relaxed);
@@ -900,7 +901,7 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                     Action::Vendor(keymap::VENDOR_OUTPUT_RADIO, _) if e.down => request = Some(true),
                     Action::Vendor(keymap::VENDOR_OUTPUT_USB, _) if e.down => request = Some(false),
                     Action::Vendor(keymap::VENDOR_ALERT_DISMISS, _) => alert::key(e.down),
-                    Action::Battery if e.down => gauge::request(),
+                    Action::Battery if e.down => screen::gauge(),
                     _ => {}
                 }
                 pressed |= e.down;
@@ -941,6 +942,7 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                 if let Some(l) = switch_output(radio, if radio { Why::Fn4 } else { Why::Fn5 }) {
                     console::log_line(&l);
                 }
+                screen::output();
             }
             yield_now().await;
         }
@@ -1070,7 +1072,7 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
         let mut next_beat = 0u64;
         loop {
             battery::poll();
-            gauge::poll();
+            screen::poll();
             let now = rt::mtime();
             if now >= next_beat {
                 next_beat = now + BEAT_MS * rt::mtime_hz() as u64 / 1000;

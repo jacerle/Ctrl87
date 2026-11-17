@@ -2819,6 +2819,28 @@ charger read 100 % at the unplug and about 4092 mV a minute later: the first min
 percent as the cell relaxes (inference; runs B and C read 4120–4127 mV a minute after their unplugs). A replug shows
 the cell's last reading, and after 60 s the estimate holds at it (99 %), instead of dropping by 11 points as in 0.21.
 
+## 2026-11-17 07:20–07:45 (offline) – M3 0.23: low-battery warning, key output and restart text on the display
+
+The user asked for all three display steps of the handover at once. Choices made here (conservative defaults, the
+user can change them): details in [firmware/README.md](../firmware/README.md#the-display-by-itself-m3-021-023).
+
+- **`screen.rs`** replaces `gauge.rs`: one picture at a time, requests ranked (restart, key output, gauge); a higher
+  rank replaces a lower one, a lower one waits, the chain goes off after the last one, then the alert pixel is drawn
+  again.
+- **Low battery:** on battery the gauge shows as the charge falls below 20, 10 and 5 % (red below 20 %), each once
+  until USB power comes again, checked against the cell's latest reading (the history's, once a minute). No
+  repeating warning: each picture costs the LED chain's power for 3 s.
+- **Key output:** `2.4G` or `USB` in blue for 2 s after Fn+4/Fn+5, the output in effect afterwards (so a failed radio
+  start shows `USB`).
+- **Restart:** at start-up while the crash alert is set, `RST` over `TRAP`, `PANC` or `WDT` (`crash::Crash::label`)
+  in red for 5 s. Afterwards the red pixel with USB power until dismissed, as before; on battery no pixel any more
+  (0.17–0.22 showed it for the first 5 s, which the text now covers).
+
+**Build** (`tools/build-firmware.sh m3`, all checks pass; the crash check's third run now sends the restart picture):
+`work/fwbuild/m3-0.23/ctrl87-m3-abin.bin`, SHA-256 `c1483fff7cedb7792ac9083d88261e34da44569153de6fd7464103593c8999dc`;
+stack margin in the emulator 21 760 bytes. Not checked offline: the low-battery trigger (the emulator's charger pin
+reads USB power) and the key-output picture; both on the keyboard (the low-battery one only as the cell drains).
+
 ## Open questions
 
 Highest priority first:

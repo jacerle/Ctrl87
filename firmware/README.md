@@ -96,7 +96,7 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 - **Keymap:** the vendor's default layers 0 and 1. Holding Fn selects layer 1; each key keeps the action it got when pressed.
   Fn+F1–F12 send consumer usages (brightness, home, mail, calculator, media player, previous/play/next, mute, volume);
   Fn+`, . /` send PrtSc, ScrLk and Pause. Fn+4 and Fn+5 switch the key output to the radio or USB (0.9). Fn+B shows
-  the battery gauge (0.21, [below](#battery-gauge-on-the-display-m3-021); ours: the vendor's Fn+B is a plain B, and
+  the battery gauge (0.21, [below](#the-display-by-itself-m3-021-023); ours: the vendor's Fn+B is a plain B, and
   RMK keeps that). The other vendor functions (lighting, BLE and the like) do nothing.
 - **USB (`1209:0001`, "CTRL87 M3 (test)"):**
 
@@ -399,25 +399,34 @@ Before 0.17 a trap or panic halted the firmware for good: no keys over the radio
   timeout (89 s) and restart it; the start-up does the same for one a reset left running (none so far). The reset
   itself stops it, and nothing in the ROM loader or NationalChip's stages restarts it, so a loader session has no
   time limit ([docs/hardware.md](../docs/hardware.md#watchdog-stage-2-static-2026-11-16), static).
-- **Alert** (M3): each automatic restart (trap, panic, no recorded end) counts up the record's alert; while it is not
-  zero, the display's **top-left pixel** lights red (`0x20 0 0`). Lighting it powers the whole LED chain, so on battery
-  it shows only for the first 5 s after start-up; with USB power (charger pin 2) it stays on. **Dismiss** with
-  **Fn+Backspace held 2 s** (the vendor's undecoded `v09`) or the console's `crash clear`. The alert lives in SRAM: a
-  power-off clears it too. The first frame after the LED chain is powered is misread (the red pixel showed green), so
-  `led::show` waits 10 ms after the enables and sends the first frame twice, 1 ms apart.
+- **Alert** (M3): each automatic restart (trap, panic, no recorded end) counts up the record's alert. While it is not
+  zero, the display shows **`RST` over the cause** (`TRAP`, `PANC` = panic, `WDT` = no recorded end) in red for 5 s
+  at start-up (0.23, [below](#the-display-by-itself-m3-021-023)), and afterwards, with USB power (charger pin 2), its
+  **top-left pixel** lights red (`0x20 0 0`) until dismissed. Lighting it powers the whole LED chain, so on battery
+  it stays dark after the text (0.17–0.22: the pixel for the first 5 s). **Dismiss** with **Fn+Backspace held 2 s**
+  (the vendor's undecoded `v09`) or the console's `crash clear`. The alert lives in SRAM: a power-off clears it too.
+  The first frame after the LED chain is powered is misread (the red pixel showed green), so `led::show` waits 10 ms
+  after the enables and sends the first frame twice, 1 ms apart.
 - **Emulator check** (`tools/build-firmware.sh m3`): three runs of `tools/emu-firmware.py` with `.noinit` carried
   over: a trap on purpose (its `mepc` must lie in `crash::test_trap`), a panic on purpose, each ending in a reset
   request; the third run must report the panic and an alert of 2, start the watchdog against the model's counter and
-  send the alert pixel.
+  start an LED frame (the restart picture).
 - **On silicon (2026-11-16, [docs/analysis-log.md](../docs/analysis-log.md)):** `crash test trap` (mepc in
   `crash::test_trap`, `mtval` `0xC0001073`), `crash test panic` and `crash test hang` (reset 5.6 s later) all restart
   the keyboard and are recorded; the record survives soft resets, watchdog resets and a ROM-loader session; the pixel
   shows red and Fn+Backspace dismisses it. AON `+04`/`+78`/`+88` after a watchdog reset: `0x0`/`0x2`/`0x41`. The
   T-Head core's `mcause` carries CLIC state in bits 27–29 (`0x30000002`), so the cause is bits 11:0.
 
-### Battery gauge on the display (M3 0.21)
+### The display by itself (M3 0.21, 0.23)
 
-`src/bin/m3/gauge.rs`, drawn by `display::gauge`. For 3 s the display shows:
+`src/bin/m3/screen.rs`. One picture at a time, each for a few seconds, then the LED chain goes off again
+(`led::off`). A request waits while a picture of a higher rank shows (restart, then key output, then gauge) and
+replaces one of the same or a lower rank. The crash alert's pixel waits meanwhile and is drawn again after.
+
+- **Restart** (0.23): `RST` over the cause in red for 5 s at start-up while the crash alert is set (above).
+- **Key output** (0.23): `2.4G` or `USB` in blue for 2 s after Fn+4 or Fn+5: the output in effect afterwards, also
+  when it did not change or the radio could not start (no pairing record).
+- **Battery gauge** (0.21), drawn by `display::gauge`, for 3 s:
 
 ```
 #.#.#.#########.    rows 0-4: the antenna (key output = the 2.4 GHz radio) or a lightning bolt (USB power),
@@ -434,10 +443,10 @@ Before 0.17 a trap or panic halted the firmware for good: no keys over the radio
 ..###.###.#.#...
 ```
 
-- **When:** Fn+B; at start-up on battery; when USB power comes or goes (charger pin 2: the cable in or out). A
-  picture waits for a pass on which the radio is clear (a reading of 4 × 3 conversions, as the history's), then the
-  chain is powered for it and turned off again after (`led::off`). The crash alert's pixel waits meanwhile and is
-  drawn again after.
+- **When:** Fn+B; at start-up on battery; when USB power comes or goes (charger pin 2: the cable in or out); on
+  battery when the charge falls below 20, 10 and 5 % (0.23; each once until USB power comes again; checked against
+  the cell's latest reading, which the history takes once a minute). The gauge waits for a pass on which the radio
+  is clear (a reading of 4 × 3 conversions, as the history's).
 - **The charge:** `battery::level`, a typical Li-ion curve from 4.20 V = 100 % to 3.30 V = 0 %, stretched (0.22) so
   that 4115 mV reads 100 %: this keyboard reads 4118–4129 mV just off the charger (on the plain curve 91 %, in 0.21).
   Not the vendor's table (100 % above 3934 mV, so it would read 100 % for days). Neither the curve nor the ADC's
