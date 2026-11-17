@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-17, about 17:00. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-17, about 17:20. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -51,9 +51,13 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   The user's choice (2026-11-17): hotkeys are placeholders until RMK can configure them (RMK 0.9 and upstream Rynk
   have no lighting); fw 1.13's display modes stay out of our image (a later flashing tool for stock keyboards may
   extract them from the keyboard).
-- **Not flashed:** **M4 0.5** (`work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin`, `e6eda94f…1102`, `0x37000` bytes): RMK with
-  the flash clock of M3 0.14. RMK still builds and passes its checks after 0.21's keymap change (Fn+B transparent to
-  layer 0's B in RMK, the same key as before; `e51f477b…83ab`, `0x38000` bytes, not kept as a version).
+- **Not flashed:** **M3 0.29** (`work/fwbuild/m3-0.29/`, `476238fd…0e74`, `0x33000` bytes; all emulator checks pass):
+  0.28 plus **temporal dithering for the lights next to Esc** (analysis-log.md 17:00–17:20; firmware/README.md "Logo
+  dithering"): in logo modes 1–3 and in mode 5 while the keys move, each channel carries its fraction of an output
+  step to the next frame, frames every 10 ms then; `backlight logo dither on|off` (RAM only) to compare. `.bss` ends
+  1.4 KiB below the stack limit. **M4 0.5** (`work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin`, `e6eda94f…1102`, `0x37000`
+  bytes): RMK with the flash clock of M3 0.14. RMK still builds and passes its checks after 0.21's keymap change (Fn+B
+  transparent to layer 0's B in RMK, the same key as before; `e51f477b…83ab`, `0x38000` bytes, not kept as a version).
 - **Kernel driver `kernel/hid-rdmctmzt.c`** (battery as a `power_supply` for UPower; [kernel/README.md](../kernel/README.md)):
   builds against 7.3.4, checkpatch clean in upstream form (`work/linux-hid`, the HID `for-next` tree with Kconfig,
   Makefile and hid-ids.h entries and the current driver, uncommitted there); signed with the user's own MOK key
@@ -69,12 +73,14 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
 
-0. **Lighting follow-ups on 0.28** (analysis-log.md 16:36–16:55): the user to try logo mode 5 (Fn+; until the display
-   shows `L5 ESC`, with a moving key mode and with the custom mode); the stepped slow logo modes at a higher logo level
-   (Fn+= to level 5); if still stepped, temporal dithering is the remaining idea (the user declined it before, for the
-   flicker risk; ask). The loop rate in `info` with a mode running (0.27 right after the start: 19 260 passes/s,
-   lighting off; 0.24: 21 600). SRAM: `.bss` ends 1.6 KiB below the stack limit; the next SRAM growth needs more
-   code in XIP.
+0. **Flash M3 0.29 and judge the dithering** (needs the user's approval and the cable secured): `tools/c87-console.py
+   loader`, then `tools/xloader.py write 0x2000 work/fwbuild/m3-0.29/ctrl87-m3-abin.bin --yes --reboot`. Then on the
+   keyboard: logo mode 3 (breathing) at level 2 and speed 4 (the 0.28 setting), look at the dark end of the breath for
+   flicker; compare with `tools/c87-console.py "backlight logo dither off"` / `on`; also level 5 (Fn+=), mode 1 and 2,
+   and logo mode 5 (Fn+; until `L5 ESC`, with a moving key mode). If the dark end flickers: options are dithering only
+   above the lowest output steps, or fewer fractional bits (shorter patterns); the user decides. Also the loop rate in
+   `info` with the logo dithering (0.27, lighting off: 19 260 passes/s). SRAM: `.bss` ends 1.4 KiB below the stack
+   limit; the next SRAM growth needs more code in XIP.
 
    Then the backlight's current (a USB power meter, or the multimeter in series with the cell): level 5 white against
    off.

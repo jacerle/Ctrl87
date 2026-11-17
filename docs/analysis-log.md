@@ -3167,6 +3167,26 @@ over. The console log of the test is in `work/console/2026-11-17.txt` (the `--lo
   a higher logo level (Fn+=, 81 values at level 5) or temporal dithering.
 - Also in the log: Fn+5 to USB during the test (the radio closed cleanly, 1770 events ok, 140 failed, no link loss).
 
+## 2026-11-17 17:00–17:20 (offline) – M3 0.29: temporal dithering for the lights next to Esc
+
+The user's choice after the 0.28 test: temporal dithering on the logo (earlier declined for the flicker risk).
+
+- **`backlight::dither`:** each logo channel's `c · cap / 255` in 256ths of an output step plus the remainder carried
+  from the last frame; the frame shows the whole steps, the new remainder is kept (first-order sigma-delta). Never above
+  `cap`; over frames the mean equals the exact value (Python replica of the integer arithmetic: every colour value at
+  caps 2–80 and the dimmed caps, 1024 frames, mean within 0.002 of a step). The five lights start with remainders 0,
+  51, 102, 153, 204, so they do not step up in the same frame; a light's three channels share one start (no hue
+  flicker).
+- **When:** logo modes 1–3 and mode 5 while the keys move; not mode 4 (static), not under Caps Lock, not for the keys.
+  Frames go out every 10 ms then (`DITHER_FRAME_MS`; a frame takes 9 ms plus the 1 ms `LATCH_US`), so half a step
+  alternates at 50 Hz and 1/16 of a step adds one step in 16 frames (6 Hz): the flicker risk is at the dark end of
+  breathing at low levels (inference; to be judged on silicon).
+- **`backlight::poll`** now composes only when `led::ready` (before: composed, then dropped the frame if the chain was
+  busy), so the remainders advance only for frames that are shown.
+- **`backlight logo dither on|off`** on the console (RAM only, on after a start) for a comparison on silicon.
+- **Build:** all emulator checks pass (the emulator does not run the logo); `work/fwbuild/m3-0.29/` (`476238fd…0e74`,
+  `0x33000` bytes), `.bss` ends at `0x20023980`, 1.4 KiB below the stack limit. Not flashed.
+
 ## Open questions
 
 Highest priority first:

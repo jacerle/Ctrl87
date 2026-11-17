@@ -12,6 +12,10 @@
 //! - **Rendering:** `ctrl87_fw::effects` steps the modes once per millisecond as fw 1.13 does and gives colours at
 //!   full brightness; here they are scaled by the zone's level (`CAPS`) and the idle dimming, and a frame goes out at
 //!   most every `FRAME_MS` and only when it changed, without waiting for the chain (`led::ready`).
+//! - **Logo dithering** (0.29): while the lights next to Esc move (logo modes 1–3, and mode 5 while the keys move),
+//!   each channel's scaled value keeps its fraction of an output step and carries it to the next frame (`dither`), so
+//!   over frames the output averages the exact value instead of jumping between the cap's few steps. Frames then go
+//!   out every `DITHER_FRAME_MS`. `backlight logo dither on|off` switches it (RAM only, on after a start).
 //! - **Caps Lock:** LEDs 0–4 white `0x50` while the host's Caps Lock is on (fw 1.13's indicator), whatever the zones;
 //!   the limit blink shows over it.
 //! - **Idle:** `DIM_AFTER_S` after the last key press everything lit dims to `DIM_PERCENT`, `OFF_AFTER_S` after it
@@ -65,6 +69,9 @@ const TOGGLE_MAX_MS: u64 = 2000;
 
 /// A frame goes out at most this often (fw 1.13: every 20 ms).
 const FRAME_MS: u64 = 20;
+/// While the logo dithers, a frame this often: as fast as the chain takes them (a frame takes 9 ms, then `LATCH_US`
+/// low), so a carried step shows for 10 ms.
+const DITHER_FRAME_MS: u64 = 10;
 /// At most this many 1 ms effect steps per pass; a longer gap (the loop blocked) is skipped.
 const MAX_CATCH_UP_MS: u64 = 100;
 
@@ -114,6 +121,17 @@ impl Zone {
 const KEYS_DEFAULT: Zone = Zone { on: false, level: 3, mode: 1, speed: 1, rainbow: true, colour: 0 };
 const LOGO_DEFAULT: Zone = Zone { on: false, level: 3, mode: 1, speed: 3, rainbow: true, colour: 0 };
 const WHITE: [u8; 3] = [0xFF; 3];
+/// The logo's dither remainders at start-up (256ths of an output step): spread over the five lights, so they do not
+/// step up in the same frame; the three channels of a light together, so its hue does not flicker.
+const DITHER_START: [[u8; 3]; LOGO_LEDS] = {
+    let mut r = [[0; 3]; LOGO_LEDS];
+    let mut i = 0;
+    while i < LOGO_LEDS {
+        r[i] = [(i * 256 / LOGO_LEDS) as u8; 3];
+        i += 1;
+    }
+    r
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Idle {
@@ -134,6 +152,9 @@ struct State {
     /// What the chain shows of LEDs 0..N (the last frame sent), and whether any of it is lit.
     sent: [[u8; 3]; N],
     lit: bool,
+    /// Dither the logo while it moves (`backlight logo dither`), and each logo channel's carried remainder.
+    dither: bool,
+    rest: [[u8; 3]; LOGO_LEDS],
     /// Caps Lock and the idle stage as the last composed frame showed them.
     shown_caps: bool,
     shown_idle: Idle,
@@ -166,6 +187,8 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     stepped: 0,
     last_frame: 0,
     sent: [[0; 3]; N],
+    dither: true,
+    rest: DITHER_START,
     lit: false,
     shown_caps: false,
     shown_idle: Idle::Active,
@@ -216,6 +239,23 @@ impl State {
 
     fn logo_animated(&self) -> bool {
         self.logo.on && self.logo.level > 0 && (1..=LOGO_MODES).contains(&self.logo.mode)
+    }
+
+    /// The logo's colours change over time, so its frames are dithered: logo modes 1–3 (4 is static), and mode 5
+    /// while the keys move.
+    fn logo_dithered(&self) -> bool {
+        self.dither
+            && self.logo.on
+            && self.logo.level > 0
+            && match self.logo.mode {
+                LOGO_FOLLOW => self.keys_animated(),
+                m => (1..LOGO_MODES).contains(&m),
+            }
+    }
+
+    /// How often a frame goes out while something moves; Caps Lock covers the logo.
+    fn frame_ms(&self, caps: bool) -> u64 {
+        if self.logo_dithered() && !caps { DITHER_FRAME_MS } else { FRAME_MS }
     }
 
     fn idle(&self, now: u64) -> Idle {
@@ -269,12 +309,16 @@ impl State {
         }
         if self.logo.on && self.logo.level > 0 {
             let cap = cap(self.logo.level);
-            if self.logo.mode == LOGO_FOLLOW {
-                out[..LOGO_LEDS].fill(scale(self.key_colour(0), cap));
-            } else if self.logo_animated() {
-                for (o, &c) in out[..LOGO_LEDS].iter_mut().zip(self.fx_logo.colours()) {
-                    *o = scale(c, cap);
-                }
+            let dithered = self.logo_dithered();
+            for i in 0..LOGO_LEDS {
+                let c = if self.logo.mode == LOGO_FOLLOW {
+                    self.key_colour(0)
+                } else if self.logo_animated() {
+                    self.fx_logo.colours()[i]
+                } else {
+                    continue;
+                };
+                out[i] = if dithered { dither(c, cap, &mut self.rest[i]) } else { scale(c, cap) };
             }
         }
         let indicator = scale(INDICATOR, 255 * percent / 100);
@@ -290,6 +334,17 @@ impl State {
 /// `c · cap / 255` per channel, rounded.
 fn scale(rgb: [u8; 3], cap: u32) -> [u8; 3] {
     rgb.map(|c| ((c as u32 * cap + 127) / 255) as u8)
+}
+
+/// `c · cap / 255` per channel plus the remainder carried in `rest` (256ths of an output step), rounded down; the new
+/// remainder goes back to `rest`. Over frames the output averages `c · cap / 255` (first-order sigma-delta) and never
+/// exceeds `cap`.
+fn dither(rgb: [u8; 3], cap: u32, rest: &mut [u8; 3]) -> [u8; 3] {
+    core::array::from_fn(|i| {
+        let v = (rgb[i] as u32 * cap * 256 + 127) / 255 + rest[i] as u32;
+        rest[i] = v as u8;
+        (v >> 8) as u8
+    })
 }
 
 fn crc32(data: &[u8]) -> u32 {
@@ -646,7 +701,7 @@ pub fn wake_at() -> u64 {
         if s.dirty {
             0
         } else if lit && (s.keys_animated() || s.logo_animated() || s.blink.is_some()) {
-            s.last_frame + ticks(FRAME_MS)
+            s.last_frame + ticks(s.frame_ms(s.shown_caps))
         } else if lit {
             match s.idle(rt::mtime()) {
                 Idle::Active => s.activity + ticks(DIM_AFTER_S * 1000),
@@ -680,33 +735,34 @@ pub fn poll() {
             let look = s.logo.look();
             (0..steps).for_each(|_| s.fx_logo.tick_ms(&look));
         }
-        // A new frame when a setting changed, every `FRAME_MS` while something moves, and when Caps Lock or the idle
+        // A new frame when a setting changed, every `frame_ms` while something moves, and when Caps Lock or the idle
         // stage changed.
         let moving = s.keys_animated() || s.logo_animated() || s.blink.is_some();
-        let due = moving && now.saturating_sub(s.last_frame) >= ticks(FRAME_MS);
+        let due = moving && now.saturating_sub(s.last_frame) >= ticks(s.frame_ms(caps));
         if !(s.dirty || due || caps != s.shown_caps || idle != s.shown_idle) {
+            return None;
+        }
+        // Compose only when the frame can go out at once (the chain is between transfers), so that every dithered
+        // frame is shown; until then try again on the next pass.
+        if !led::ready() {
+            s.dirty = true;
             return None;
         }
         let out = s.compose(now, caps);
         (s.shown_caps, s.shown_idle, s.last_frame) = (caps, idle, now);
-        // Stays dirty until the frame is out.
-        s.dirty = out != s.sent;
-        s.dirty.then_some(out)
+        s.dirty = false;
+        (out != s.sent).then_some(out)
     });
     if let Some(out) = frame {
-        // Change the frame only between transfers; until then try again on the next pass.
-        if led::ready() {
-            for (i, &c) in out.iter().enumerate() {
-                let _ = led::set(i, i, c);
-            }
-            let lit = out.iter().any(|c| *c != [0; 3]);
-            with_state(|s| {
-                s.sent = out;
-                s.lit = lit;
-                s.dirty = false;
-            });
-            if lit { led::show() } else { release() }
+        for (i, &c) in out.iter().enumerate() {
+            let _ = led::set(i, i, c);
         }
+        let lit = out.iter().any(|c| *c != [0; 3]);
+        with_state(|s| {
+            s.sent = out;
+            s.lit = lit;
+        });
+        if lit { led::show() } else { release() }
     }
     let due = with_state(|s| s.save_due.is_some_and(|t| now >= t));
     if due && battery::radio_clear_for(SAVE_GUARD_US) {
@@ -778,7 +834,8 @@ pub fn selftest() -> bool {
 }
 
 const USAGE: &str = "usage: backlight [on|off | level N | mode N|custom | speed N | colour N|rainbow | I[-J]|all R G B | \
-                     paint R G B | paint off | logo on|off|level N|mode N|speed N|colour N|rainbow]";
+                     paint R G B | paint off | logo on|off|level N|mode N|speed N|colour N|rainbow | \
+                     logo dither on|off]";
 
 fn number(s: &str) -> Option<u32> {
     match s.strip_prefix("0x") {
@@ -846,6 +903,11 @@ pub async fn command(args: &str) {
             })),
             None => Err(USAGE),
         },
+        // RAM only: for comparing the logo with and without dithering on silicon.
+        ["logo", "dither", v @ ("on" | "off")] => Ok(with_state(|s| {
+            s.dither = *v == "on";
+            s.dirty = true;
+        })),
         ["logo", w @ ..] => with_state(|s| {
             let r = set_zone(&mut s.logo, w, LOGO_FOLLOW, 0);
             if r.is_ok() {
@@ -882,9 +944,15 @@ pub async fn command(args: &str) {
         return outln!("{e}");
     }
     let now = rt::mtime();
-    let (keys, logo, idle, quiet, tables) =
-        with_state(|s| (s.keys, s.logo, s.idle(now), now.saturating_sub(s.activity), effects::tables_loaded()));
-    outln!("keys: {}; logo: {}", ZoneText(&keys, CUSTOM), ZoneText(&logo, 0));
+    let (keys, logo, dither, idle, quiet, tables) = with_state(|s| {
+        (s.keys, s.logo, s.dither, s.idle(now), now.saturating_sub(s.activity), effects::tables_loaded())
+    });
+    outln!(
+        "keys: {}; logo: {}, dither {}",
+        ZoneText(&keys, CUSTOM),
+        ZoneText(&logo, 0),
+        if dither { "on" } else { "off" }
+    );
     outln!(
         "idle: {} ({} s since the last key; dim after {DIM_AFTER_S} s to {DIM_PERCENT} %, dark after {OFF_AFTER_S} s); \
          caps lock {}; effect tables {}; LEDs 0-88 lit: {}",

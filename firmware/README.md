@@ -537,8 +537,16 @@ the hue wheel). **Off by default.** fw 1.13's lighting is described in [docs/lig
   also over the radio. **Difference:** fw 1.13's intensity effects peak at `0x50`/256 of the colour; here at the full
   colour, so all modes are equally bright at a level. **Logo modes, 0.28:** fw 1.13 jumps from step to step (every 15
   logo ticks in modes 2 and 3, 60 ms at the slowest speed); ours blend towards the next step every millisecond, for the
-  user's "like 2 frames per second" on 0.27 (not yet seen on silicon). The output still has only as many levels per
-  channel as the level's cap (33 at level 3).
+  user's "like 2 frames per second" on 0.27 (no clear difference on silicon at level 2). The output has only as many
+  levels per channel as the level's cap (17 at level 2, 33 at level 3), hence the dithering below.
+- **Logo dithering** (0.29): while the lights next to Esc move (logo modes 1–3, and mode 5 while the keys move), each
+  channel's value `c · cap / 255` is kept to 1/256 of an output step; a frame shows the whole steps and carries the
+  rest to the next frame (first-order sigma-delta, `backlight::dither`), so over frames the output averages the exact
+  value. Frames go out every 10 ms then (`DITHER_FRAME_MS`, as fast as the chain takes them), so a value between two
+  steps alternates at up to 50 Hz; near a whole step the extra step comes rarely (1/16 of a step: one frame in 16).
+  The five lights start with their remainders spread over the step, so they do not step up in the same frame; the
+  channels of one light step together (no hue flicker). Not while Caps Lock covers the logo, not in the static
+  mode 4, not for the keys. `backlight logo dither on|off` switches it for a comparison (RAM only, on after a start).
 - **Custom mode:** our per-key colours (0.25). On the console `backlight I[-J]|all R G B` (key LEDs 5–88) or
   `backlight paint R G B` (the custom mode comes on; every key pressed afterwards takes the colour and is not sent to the
   host, until Esc (not painted) or 60 s without a key; `backlight paint off` ends it). The key under a matrix position
@@ -550,9 +558,10 @@ the hue wheel). **Off by default.** fw 1.13's lighting is described in [docs/lig
   from the boot keyboard's output report on USB, from the dongle's host data `00 xx` over the radio.
 - **Idle:** 60 s after the last key press everything lit dims to 25 %, after 120 s it goes dark (the chain powers
   down; `DIM_AFTER_S`, `OFF_AFTER_S`, `DIM_PERCENT`); the next key press lights it again and is typed as usual.
-- **Frames:** composed when a setting changed, every 20 ms (fw 1.13's rate) while something moves, and when Caps Lock
-  or the idle stage changed; sent only when they differ, without waiting for the chain (`led::ready`); the idle sleep
-  wakes for the next frame while something moves (`backlight::wake_at`).
+- **Frames:** composed when a setting changed, every 20 ms (fw 1.13's rate; 10 ms while the logo dithers) while
+  something moves, and when Caps Lock or the idle stage changed, only when the chain can take a frame at once
+  (`led::ready`, so every dithered frame is shown); sent only when they differ; the idle sleep wakes for the next
+  frame while something moves (`backlight::wake_at`).
 - **On silicon** (0.25, 2026-11-17): five visibly brighter steps; a save takes 3 ms; the display's gauge over a lit
   backlight leaves the keys lit. Painting quickly (frames back to back) once left a stray blue pixel on the display:
   since **0.26** `led::show` keeps the line low for 1 ms between two frames (`LATCH_US`; the cause is an inference).
@@ -606,7 +615,7 @@ the hue wheel). **Off by default.** fw 1.13's lighting is described in [docs/lig
 | `battery history [clear]` | M3 only (0.10): the history, one entry a minute since start-up, oldest first; `clear` empties it | `clear`: the history (RAM) |
 | `led I[-J]\|all\|group\|keys\|display R G B`, `led pixel ROW COL R G B`, `led off`, `led delay N`, `led` | M3 only (since 0.15; on silicon 2026-11-16, default delay 3 since 0.16): the LED chain through IODMA (`src/led.rs`; [docs/hardware.md](../docs/hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15)): LEDs 0–4 five lights under one diffuser next to Esc, 5–88 the keys, 89–280 the display (`pixel`: row 0–11 from the top, column 0–15); each channel 0 to `0x50`; the first `led` sets the block up and drives pins 4 and 17 high; `off` sends a dark frame and drives them low again; `delay` = IODMA clocks per sample − 1 (24 MHz, default 3 = 167 ns; 2 lit only some LEDs on silicon); without an argument the state, frames sent and frames whose done bit (`+0x1010` bit 0) was not seen | pins 3, 4, 17, clock ID `0x16`, the IODMA block (RAM only; off after a reset) |
 | `led text R G B LINE [LINE]`, `led image N R G B` | M3 only (0.20; on silicon 2026-11-17): pictures on the display (`src/display.rs`), drawn in one colour (each channel 0 to `0x50`), the rest of the display dark, the keys unchanged. `text`: up to 2 lines of up to 4 characters in a 3 × 5 font of our own (A–Z, lower case drawn as upper case, 0–9, space and `. - : % / + ! ? = _ < >`), each line centred; a line is one console word. `image`: fw 1.13's display image N (0–95: key labels, large digits 1–0 as images 17–26, arrows and symbols), read from fw 1.13 in bank B at `0xC6BA8` (`0x13050BA8` in its own image) after checking bank B's `ABIN` header, so nothing of the vendor's is in our image | as `led` |
-| `backlight on\|off\|level N\|mode N\|mode custom\|speed N\|colour N\|colour rainbow`, `backlight logo …` (the same words, modes 0–4), `backlight I[-J]\|all R G B`, `backlight paint R G B`, `backlight paint off`, `backlight` | M3 only (0.25, 0.27): the lighting ([above](#the-lighting-m3-025-027)): a zone's on/off, level (0–5), mode (keys 0 = dark to 20 or custom, logo 0–4), speed (0 fastest to 4), colour (0–7: red, orange, yellow, green, cyan, blue, purple, white) or the wheel, as the Fn keys; the custom colour of key LEDs I..J (5–88), 0–255 per channel at full brightness; `paint`: the custom mode on, keys pressed take the colour and are not typed, until Esc or 60 s without a key; without an argument both zones, idle state, Caps Lock, whether the effect tables loaded, the save state and counters | the settings (saved in the settings sector 5 s later) |
+| `backlight on\|off\|level N\|mode N\|mode custom\|speed N\|colour N\|colour rainbow`, `backlight logo …` (the same words, modes 0–5), `backlight logo dither on\|off`, `backlight I[-J]\|all R G B`, `backlight paint R G B`, `backlight paint off`, `backlight` | M3 only (0.25, 0.27; `logo dither` 0.29): the lighting ([above](#the-lighting-m3-025-027)): a zone's on/off, level (0–5), mode (keys 0 = dark to 20 or custom, logo 0–5), speed (0 fastest to 4), colour (0–7: red, orange, yellow, green, cyan, blue, purple, white) or the wheel, as the Fn keys; the logo's dithering on or off (RAM only); the custom colour of key LEDs I..J (5–88), 0–255 per channel at full brightness; `paint`: the custom mode on, keys pressed take the colour and are not typed, until Esc or 60 s without a key; without an argument both zones, idle state, Caps Lock, whether the effect tables loaded, the save state and counters | the settings (saved in the settings sector 5 s later; not `logo dither`) |
 | `radio [on\|off]`, `radio log`, `radio timer`, `radio delay [US]` | M3 only (0.7; `delay` 0.9; since 0.9 `on`/`off` switch the key output like Fn+4/Fn+5): the 2.4 GHz link through the vendor dongle ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); without an argument the output, the radio's state and counters | radio registers, radio clock, `0xB0700028`; reads the vendor's KV store; `delay` changes the event timing |
 | `keymap` | M4 only: the storage partition, a migration, flash operations at start-up and since, errors, the keymap's CRC | no |
 | `keymap reset` | M4 only: erase the storage partition (keymap and all Vial settings), then soft reset: the defaults | **yes** (flash) |
