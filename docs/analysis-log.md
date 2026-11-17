@@ -3015,7 +3015,7 @@ are stubs), and upstream Rynk (protocol 0.2) has no lighting or display commands
 with the Rynkbench configurator, MoErgo boards) has per-key lighting.
 
 - **Built** (`work/fwbuild/m3-0.25/`, `0de73c75…eb41`, `0x30000` bytes; not flashed): `src/bin/m3/backlight.rs`
-  ([firmware/README.md](../firmware/README.md#the-backlight-m3-025)). Fn+Up/Fn+Down (the vendor's `v0E`/`v0F`) step
+  ([firmware/README.md](../firmware/README.md#the-lighting-m3-025-027)). Fn+Up/Fn+Down (the vendor's `v0E`/`v0F`) step
   off and levels 1–5 (caps `0x08`–`0x50`); colours for LEDs 0–88 from the console (`backlight`, `backlight paint`);
   the level and colours in a new settings sector at `0x6F000` (`flash::settings_sector`, the 4 KiB before RMK's
   storage; `XIP_END_LIMIT` lowered to match), an append log of 8 CRC-checked records, saved 5 s after the last change.
@@ -3085,6 +3085,35 @@ and confidence marks there):
 
 M3 0.27 is written apart from `firmware/src/effects.rs` (handover.md, "Work in progress"); nothing built or flashed.
 The keyboard stays on 0.26.
+
+## 2026-11-17 13:10–16:30 (offline) – M3 0.27 builds: fw 1.13's lighting modes in `effects.rs`
+
+- **`firmware/src/effects.rs`** written to the contract in the handover: our own implementation of the 20 key modes
+  and 4 logo modes from [lighting-fw113.md](lighting-fw113.md), stepped once per millisecond; the tables (wheel,
+  breath, grid, both serpentines, the permutation, rings, spokes, the two fountains) read from fw 1.13 in bank B
+  after the `ABIN` header check, every LED number checked (the grid and both serpentines must hold each key LED once).
+- **Second look at the decompiled renderer and key handler** while writing it (corrections in lighting-fw113.md):
+  mode 9's state 0 pins the bottom lines of the serpentine, one more per run (it indexes back from the end of
+  `0x13048884`; the table after it is not read); mode 16's masks are the cells at grid distance 1 and 2; mode 14 also
+  seeds a wave on release (no `break` before the mask code). The grow step `0x1301D3AE`: each quadrant mask keeps its
+  cells shifted one row outward and takes the neighbour column's, so the union is a diamond ring.
+- **Host check** (throwaway harness, `work/fxharness/`, not committed): `effects.rs` compiled for the host with stubs
+  for `flash`, `led` and `display`, the tables from `work/fw/c87_keyboard_0113.bin`; all tables passed the checks;
+  every mode and speed ran 10 minutes with random key events (also non-key LEDs) in a debug build: no overflow or
+  bounds panic. The first 10 s of each mode, rendered on the key grid, look as described (waves, pinwheel, rings,
+  ripples from the pressed keys, the two snakes, mode 9's five stages over 40 s).
+- **SRAM was full:** with the effects inlined into the polling loop the link failed (`RAM full: less than 16 KiB left
+  for the stack`, about 10 KB over). The effects and the lighting's cold paths (settings read, Fn keys, console
+  helpers) now run from XIP (`link/m3/xip-sections.x`, entry points `#[inline(never)]`); `.bss` ends at `0x20023660`,
+  2.2 KiB below the limit. check-xip passes (no flash command or start-up path reaches them).
+- **The full-speed emulator check failed at first**: its 40 M instruction budget ended before the next full-speed bus
+  reset. Measured in the same run: 0.26 handled a reset every about 8 M instructions, the first 0.27 build every 12 M
+  (still correct at 80 M, 3 more resets). Cause: `backlight::poll` composed and compared an 89-LED frame on every
+  pass (every 20 ms, and the emulator's clock runs fast, so every pass), looped through up to 100 empty catch-up steps
+  with the lighting off, and `wake_at` scanned the frame for a lit LED. Now a frame is composed only when a setting
+  changed, every 20 ms while something moves, or when Caps Lock or the idle stage changed; the steps run only for a
+  zone that animates; whether the frame is lit is kept. Back to a reset every 8.3 M instructions; **all emulator
+  checks pass**. Image `work/fwbuild/m3-0.27/` (`28a90f6b…2158`, `0x33000` bytes), not flashed.
 
 ## Open questions
 

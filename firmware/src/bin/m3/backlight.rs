@@ -128,9 +128,13 @@ struct State {
     /// `mtime` up to which the effects have been stepped (whole ms).
     stepped: u64,
     last_frame: u64,
-    /// What the chain shows of LEDs 0..N (the last frame sent).
+    /// What the chain shows of LEDs 0..N (the last frame sent), and whether any of it is lit.
     sent: [[u8; 3]; N],
-    /// Compose a frame on the next pass (a setting changed).
+    lit: bool,
+    /// Caps Lock and the idle stage as the last composed frame showed them.
+    shown_caps: bool,
+    shown_idle: Idle,
+    /// Compose a frame on the next pass (a setting changed, or a frame is waiting for the chain).
     dirty: bool,
     /// `mtime` of the last key press.
     activity: u64,
@@ -159,6 +163,9 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     stepped: 0,
     last_frame: 0,
     sent: [[0; 3]; N],
+    lit: false,
+    shown_caps: false,
+    shown_idle: Idle::Active,
     dirty: true,
     activity: 0,
     blink: None,
@@ -238,7 +245,7 @@ impl State {
             Idle::Dimmed => DIM_PERCENT,
             Idle::Active => 100,
         };
-        let cap = |level: u8| (CAPS[level.clamp(1, LEVELS) as usize - 1] as u32 * percent / 100) as u8;
+        let cap = |level: u8| CAPS[level.clamp(1, LEVELS) as usize - 1] as u32 * percent / 100;
         if self.keys.on && self.keys.level > 0 {
             let cap = cap(self.keys.level);
             for (k, o) in out[led::FIRST_KEY..].iter_mut().enumerate() {
@@ -339,11 +346,12 @@ fn decode(r: &[u8; RECORD_1]) -> Option<Stored> {
 
 /// At start-up: fw 1.13's effect tables from bank B, the last valid record of the settings sector, and where the next
 /// one goes. Logs what it found.
+#[inline(never)]
 pub fn load() {
     let mut l = Line::new();
     let _ = match effects::load_tables() {
         Ok(()) => write!(l, "lighting: fw 1.13's effect tables read from bank B"),
-        Err(e) => write!(l, "lighting: no effect tables ({e:?}): modes 1-20 stay dark, custom works"),
+        Err(e) => write!(l, "lighting: no effect tables ({e}): modes 1-20 stay dark, custom works"),
     };
     console::log_line(&l);
     let now = rt::mtime();
@@ -412,7 +420,7 @@ impl core::fmt::Display for ZoneText<'_> {
 
 /// Something of LEDs 0..N is lit in the frame.
 pub fn shown() -> bool {
-    with_state(|s| s.sent.iter().any(|c| *c != [0; 3]))
+    with_state(|s| s.lit)
 }
 
 /// A picture or the alert pixel was taken away (its LEDs already dark in the frame): send the frame if anything is
@@ -457,6 +465,7 @@ fn next_colour(z: &mut Zone) {
 
 /// A vendor function key of the Fn layer went down or up: the lighting functions (`keymap::VENDOR_LIGHT_*`,
 /// `VENDOR_LOGO_*`); others are ignored.
+#[inline(never)]
 pub fn vendor_key(func: u8, down: bool) {
     let now = rt::mtime();
     let what = with_state(|s| -> Option<&'static str> {
@@ -587,7 +596,7 @@ pub fn paint_key(e: &Event) -> bool {
 /// while something moves, the next idle step while something is lit, else never.
 pub fn wake_at() -> u64 {
     with_state(|s| {
-        let lit = s.sent.iter().any(|c| *c != [0; 3]);
+        let lit = s.lit;
         if s.dirty {
             0
         } else if lit && (s.keys_animated() || s.logo_animated() || s.blink.is_some()) {
@@ -615,27 +624,28 @@ pub fn poll() {
         let ms = ticks(1).max(1);
         let n = now.saturating_sub(s.stepped) / ms;
         s.stepped = if n > MAX_CATCH_UP_MS { now } else { s.stepped + n * ms };
-        if s.idle(now) != Idle::Dark {
-            let (keys, logo) = (s.keys.look(), s.logo.look());
-            for _ in 0..n.min(MAX_CATCH_UP_MS) {
-                if s.keys_animated() {
-                    s.fx_keys.tick_ms(&keys);
-                }
-                if s.logo_animated() {
-                    s.fx_logo.tick_ms(&logo);
-                }
-            }
+        let idle = s.idle(now);
+        let steps = if idle == Idle::Dark { 0 } else { n.min(MAX_CATCH_UP_MS) };
+        if s.keys_animated() {
+            let look = s.keys.look();
+            (0..steps).for_each(|_| s.fx_keys.tick_ms(&look));
         }
-        if !s.dirty && now.saturating_sub(s.last_frame) < ticks(FRAME_MS) {
+        if s.logo_animated() {
+            let look = s.logo.look();
+            (0..steps).for_each(|_| s.fx_logo.tick_ms(&look));
+        }
+        // A new frame when a setting changed, every `FRAME_MS` while something moves, and when Caps Lock or the idle
+        // stage changed.
+        let moving = s.keys_animated() || s.logo_animated() || s.blink.is_some();
+        let due = moving && now.saturating_sub(s.last_frame) >= ticks(FRAME_MS);
+        if !(s.dirty || due || caps != s.shown_caps || idle != s.shown_idle) {
             return None;
         }
         let out = s.compose(now, caps);
-        if out == s.sent {
-            s.dirty = false;
-            s.last_frame = now;
-            return None;
-        }
-        Some(out)
+        (s.shown_caps, s.shown_idle, s.last_frame) = (caps, idle, now);
+        // Stays dirty until the frame is out.
+        s.dirty = out != s.sent;
+        s.dirty.then_some(out)
     });
     if let Some(out) = frame {
         // Change the frame only between transfers; until then try again on the next pass.
@@ -646,8 +656,8 @@ pub fn poll() {
             let lit = out.iter().any(|c| *c != [0; 3]);
             with_state(|s| {
                 s.sent = out;
+                s.lit = lit;
                 s.dirty = false;
-                s.last_frame = now;
             });
             if lit { led::show() } else { release() }
         }
@@ -797,7 +807,7 @@ pub async fn command(args: &str) {
             }
             r
         }),
-        w @ [("on" | "off" | "level" | "mode" | "speed" | "colour"), ..] => with_state(|s| {
+        w @ ["on" | "off" | "level" | "mode" | "speed" | "colour", ..] => with_state(|s| {
             let r = set_zone(&mut s.keys, w, CUSTOM, CUSTOM);
             if r.is_ok() {
                 s.restart_keys();

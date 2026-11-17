@@ -26,9 +26,9 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   ([code in XIP](#code-in-xip-m4-03)); typing, Vial saves and the stored keymap work, and 34 KB of stack stay unused.
   **0.4 runs on the keyboard since 2026-11-14 08:23:** it replaces our keymap store by RMK's own storage, so all Vial
   settings survive a restart (tested with a key and a tap dance) ([settings storage](#settings-storage-m4-04)), and migrates a keymap saved by 0.2/0.3.
-- Neither has a motor. M3 drives the LED chain (0.15 on): the display's pictures (0.20–0.23) and a backlight (0.25,
-  [below](#the-backlight-m3-025)); M4 has no lighting. Of the wireless modes only M3 (0.7–0.9) has the vendor's 2.4 GHz
-  link (no pairing).
+- Neither has a motor. M3 drives the LED chain (0.15 on): the display's pictures (0.20–0.23) and the lighting (0.25,
+  fw 1.13's modes since 0.27, [below](#the-lighting-m3-025-027)); M4 has no lighting. Of the wireless modes only M3
+  (0.7–0.9) has the vendor's 2.4 GHz link (no pairing).
 - **RAM probe** (`src/bin/probe`): a USB console that the mask ROM's loader runs from SRAM (`tools/xloader.py run`), so
   nothing is written to flash. It is meant for the 2.4 GHz dongle, which has no verified way back once its flash holds
   code of ours ([docs/safety.md](../docs/safety.md)). **0.1 ran on the dongle on 2026-11-14 10:43** and enumerated at
@@ -61,7 +61,8 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 | `src/usb.rs` | Wraps `embassy-usb-synopsys-otg` 0.4.0: DWC2 core reset and PHY set-up, endpoint numbers from GHWCFG1/2 (this core has IN-only endpoints 1–6 and OUT-only 7–12), OUT endpoints re-armed with EPENA, high-speed `bInterval` encoding, full speed unless the clock switch succeeded. Back-ports two upstream fixes made after 0.4.0: queued IN transfers are stopped properly on a bus reset (and when an endpoint is disabled or stalled), and control-transfer stages end on a bus reset. Logs bus events to the console |
 | `src/bin/m3/main.rs` | M3: start-up, then the USB session: HID interfaces, console, scan and report tasks, the radio link task (`radio on`, the emulator's `SRF_SELFTEST`), remote wake-up, in a polling loop without interrupts |
 | `src/bin/m3/power.rs` | M3: the idle sleep in `wfi` between the polling loop's passes, its modes and counters (`power`) |
-| `src/bin/m3/backlight.rs` | M3 (0.25): the backlight's level and colours, Fn+Up/Fn+Down, painting keys, the record in the settings sector (`backlight`) |
+| `src/bin/m3/backlight.rs` | M3 (0.25, 0.27): the lighting's two zones (keys, the five lights next to Esc) with fw 1.13's Fn keys, the custom mode and painting keys, Caps Lock, idle dimming, the record in the settings sector (`backlight`) |
+| `src/effects.rs` | fw 1.13's 20 key modes and 4 logo modes (our own code from docs/lighting-fw113.md), stepped per millisecond; its tables read from fw 1.13 in bank B. Runs from XIP (`link/m3/xip-sections.x`) |
 | `src/bin/m3/keyboard.rs` | M3: layer choice per key at press time; the boot, NKRO and consumer reports; the NKRO/consumer report descriptor |
 | `src/bin/rmk/main.rs` | M4: the vendor keymap converted to RMK actions, the matrix scan as an RMK input device, RMK's USB transport plus our console, all in the same busy-polling loop |
 | `src/bin/rmk/store.rs` | M4: the flash partition as a `NorFlash` for RMK's storage, and the reader that migrates a keymap record of 0.2/0.3 |
@@ -99,8 +100,8 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
   Fn+F1–F12 send consumer usages (brightness, home, mail, calculator, media player, previous/play/next, mute, volume);
   Fn+`, . /` send PrtSc, ScrLk and Pause. Fn+4 and Fn+5 switch the key output to the radio or USB (0.9). Fn+B shows
   the battery gauge (0.21, [below](#the-display-by-itself-m3-021-023); ours: the vendor's Fn+B is a plain B, and
-  RMK keeps that). Fn+Up and Fn+Down step the backlight's brightness (0.25, [below](#the-backlight-m3-025)). The
-  other vendor functions (lighting, BLE and the like) do nothing.
+  RMK keeps that). Fn+Backspace, Fn+\, Fn+Enter, Fn+arrows and the logo's keys are fw 1.13's lighting keys (0.27,
+  [below](#the-lighting-m3-025-027)). The other vendor functions (BLE, the display's modes and the like) do nothing.
 - **USB (`1209:0001`, "CTRL87 M3 (test)"):**
 
   | Interface | Endpoint | Contents |
@@ -482,36 +483,65 @@ replaces one of the same or a lower rank. The crash alert's pixel waits meanwhil
   battery (`emu-firmware.py --gpio-low 2`) with a cell code of 2050 (about 3600 mV) must switch the low gauge on and
   start a frame; the default run (USB power, about 3920 mV) must not.
 
-### The backlight (M3 0.25)
+### The lighting (M3 0.25, 0.27)
 
-`src/bin/m3/backlight.rs`. The 84 key LEDs and the five lights next to Esc (LEDs 0–88 of the chain), each in a colour
-of its own, at one of five brightness levels or off. **Off by default.**
+`src/bin/m3/backlight.rs` with `src/effects.rs`. Two zones: the 84 key LEDs (5–88) and the five lights next to Esc
+(0–4, fw 1.13's "logo"), each with its own on/off, mode, level (1–5), speed (0–4) and colour (one of fw 1.13's 8, or
+the hue wheel). **Off by default.** fw 1.13's lighting is described in [docs/lighting-fw113.md](../docs/lighting-fw113.md).
 
-- **Brightness:** Fn+Up one level brighter, Fn+Down one dimmer; below level 1 is off. These are the vendor's functions
-  `v0E`/`v0F` (not decoded; lighting by their position, a hypothesis), so RMK leaves them doing nothing. A colour
-  channel `c` (0–255) lights at `c · cap / 255`, with `cap` = `0x08`, `0x10`, `0x20`, `0x38`, `0x50` for levels 1–5;
-  `0x50` is `led::MAX_LEVEL`, as bright as the vendor's effects go. The current at level 5 in white is not measured.
-- **Colours** (console): `backlight I[-J]|all|group|keys R G B` sets LEDs I..J (indices as `led`) to a colour at full
-  brightness, 0–255 per channel; the default is white. `backlight paint R G B`: every key pressed afterwards takes the
-  colour and is not sent to the host, until Esc (not painted itself) or 60 s without a key; `backlight paint off` ends
-  it early. Painting needs the backlight on. The key under a matrix position is `led::key_led`: the chain order of
-  fw 1.13's grid read against the keymap, confirmed on silicon for all 84 keys (2026-11-17).
+- **Keys** (fw 1.13's Fn layer, `keymap::VENDOR_LIGHT_*`/`VENDOR_LOGO_*`): Fn+Backspace keys on/off (on release; held
+  2 s it dismisses the crash alert instead), Fn+\ next mode (1–20, then custom, then 0 = dark, then 1), Fn+Enter next
+  colour (8 colours, then the wheel), Fn+Up/Fn+Down level, Fn+Right/Fn+Left faster/slower. The logo: Fn+RShift on/off,
+  Fn+; next mode (0–4), Fn+' colour, Fn+=/Fn+- level, Fn+]/Fn+[ speed. As in fw 1.13 a key does nothing while its zone
+  is off, the colour key nothing in modes 2, 12 and custom, and a step that reaches a limit blinks LEDs 0–4 white three
+  times (200 ms on, 200 ms off). Not included: fw 1.13's display modes (Fn+PgDn and so on) and its custom modes 1–5.
+- **Modes** (`effects.rs`, 0.27): fw 1.13's 20 key modes and 4 logo modes, re-implemented from the analysis (none of
+  its code); the tables (hue wheel, breathing curve, key grid, serpentines, rings, spokes) are read from fw 1.13 in bank
+  B at start-up after the `ABIN` header check, and every LED number in them is checked. Without them (bank B not
+  1.13) modes 1–20 stay dark and the custom mode works. The effects step once per elapsed millisecond (at most 100 per
+  pass), each mode every speed + 2 ms as in fw 1.13. The reactive modes (5, 6, 14–16, 18, 20) take every key press,
+  also over the radio. **Difference:** fw 1.13's intensity effects peak at `0x50`/256 of the colour; here at the full
+  colour, so all modes are equally bright at a level.
+- **Custom mode:** our per-key colours (0.25). On the console `backlight I[-J]|all R G B` (key LEDs 5–88) or
+  `backlight paint R G B` (the custom mode comes on; every key pressed afterwards takes the colour and is not sent to the
+  host, until Esc (not painted) or 60 s without a key; `backlight paint off` ends it). The key under a matrix position
+  is `led::key_led`, confirmed on silicon for all 84 keys (2026-11-17).
+- **Brightness:** a channel `c` (0–255) lights at `c · cap / 255`, with `cap` = `0x08`, `0x10`, `0x20`, `0x38`, `0x50`
+  for levels 1–5; `0x50` is `led::MAX_LEVEL`, as bright as the vendor's effects go. The current at level 5 in white is
+  not measured.
+- **Caps Lock:** LEDs 0–4 white `0x50` while the host's Caps Lock is on, whatever the zones (fw 1.13's indicator);
+  from the boot keyboard's output report on USB, from the dongle's host data `00 xx` over the radio.
+- **Idle:** 60 s after the last key press everything lit dims to 25 %, after 120 s it goes dark (the chain powers
+  down; `DIM_AFTER_S`, `OFF_AFTER_S`, `DIM_PERCENT`); the next key press lights it again and is typed as usual.
+- **Frames:** composed when a setting changed, every 20 ms (fw 1.13's rate) while something moves, and when Caps Lock
+  or the idle stage changed; sent only when they differ, without waiting for the chain (`led::ready`); the idle sleep
+  wakes for the next frame while something moves (`backlight::wake_at`).
 - **On silicon** (0.25, 2026-11-17): five visibly brighter steps; a save takes 3 ms; the display's gauge over a lit
   backlight leaves the keys lit. Painting quickly (frames back to back) once left a stray blue pixel on the display:
   since **0.26** `led::show` keeps the line low for 1 ms between two frames (`LATCH_US`; the cause is an inference).
-- **Stored in flash:** the level and the colours, 5 s after the last change, on a pass with the radio's next deadline
-  at least 20 ms away. The settings sector is the 4 KiB before RMK's storage (bank A `0x6F000`, `flash::settings_sector`),
-  an append log of 8 records of `0x200` bytes: `C87L`, format 1, the level, two zero bytes, 89 × R G B, and zlib's
-  CRC-32 of all that. At start-up the last valid record counts; the sector is erased when all 8 slots are used, and
-  after a failed save (retried 60 s later). A power loss during that erase loses the settings (the backlight starts
-  off and white), during a program only the change being written. RMK's storage (`0x70000`–`0x78000`) is not touched.
-- **The chain:** the backlight, the display's pictures and the crash alert's pixel draw only their own LEDs. When one
+  0.27 has not run on the keyboard yet.
+- **Stored in flash:** both zones and the custom colours, 5 s after the last change, on a pass with the radio's next
+  deadline at least 25 ms away. The settings sector is the 4 KiB before RMK's storage (bank A `0x6F000`,
+  `flash::settings_sector`), an append log of 8 records of `0x200` bytes. Format 2 (0.27): `C87L`, 2, flags (bit 0 keys
+  on, 1 keys wheel, 2 logo on, 3 logo wheel), per zone level, mode, speed and colour, two zero bytes, 84 × R G B (the
+  custom colours of LEDs 5–88), zlib's CRC-32 of all that. Format 1 (0.25/0.26: `C87L`, 1, the level, two zero bytes,
+  89 × R G B, the CRC) is read as the custom mode at its level. At start-up the last valid record counts; the sector is
+  erased when all 8 slots are used, and after a failed save (retried 60 s later). A power loss during that erase loses
+  the settings (the lighting starts off), during a program only the change being written. RMK's storage
+  (`0x70000`–`0x78000`) is not touched.
+- **The chain:** the lighting, the display's pictures and the crash alert's pixel draw only their own LEDs. When one
   of them goes dark, the chain stays powered while another still shows something and goes off otherwise
-  (`backlight::release`). `led off` on the console darkens everything, the backlight too, until its next change.
-- **Emulator check** (`tools/build-firmware.sh m3`): the first start from an erased flash finds the settings sector
-  empty and sends no LED frame. `BACKLIGHT_SELFTEST` = 1 sets level 3 with LED 5 orange and saves at once: the sector
-  must hold exactly that record (CRC-32 checked against zlib), and a start from that flash must read it back and
-  start an LED frame.
+  (`backlight::release`). `led off` on the console darkens everything, the lighting too, until its next change.
+- **Size:** the effects (about 8 KB) and the lighting's cold paths (settings read, Fn keys, console helpers) run from
+  XIP (`link/m3/xip-sections.x`), since SRAM had no room left for them next to the 16 KiB stack reserve; the tables
+  (1.7 KiB) are in SRAM.
+- **Checks:** `tools/build-firmware.sh m3` in the emulator: the first start from an erased settings sector finds it
+  empty and sends no LED frame; `BACKLIGHT_SELFTEST` = 1 turns the keys on in the custom mode at level 3 with LED 5
+  orange and saves at once: the sector must hold exactly that format-2 record (CRC-32 checked against zlib), a start
+  from that flash must read it back and start a frame, and a format-1 record must be read as the custom mode. The
+  modes themselves were checked on the host only (2026-11-17): a throwaway harness ran `effects.rs` against the tables
+  of the vendor file (every mode and speed for 10 minutes with random key events, overflow checks on, no panic) and
+  rendered every mode's first 10 s for a look.
 
 ### Console commands
 
@@ -537,7 +567,7 @@ of its own, at one of five brightness levels or off. **Off by default.**
 | `battery history [clear]` | M3 only (0.10): the history, one entry a minute since start-up, oldest first; `clear` empties it | `clear`: the history (RAM) |
 | `led I[-J]\|all\|group\|keys\|display R G B`, `led pixel ROW COL R G B`, `led off`, `led delay N`, `led` | M3 only (since 0.15; on silicon 2026-11-16, default delay 3 since 0.16): the LED chain through IODMA (`src/led.rs`; [docs/hardware.md](../docs/hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15)): LEDs 0–4 five lights under one diffuser next to Esc, 5–88 the keys, 89–280 the display (`pixel`: row 0–11 from the top, column 0–15); each channel 0 to `0x50`; the first `led` sets the block up and drives pins 4 and 17 high; `off` sends a dark frame and drives them low again; `delay` = IODMA clocks per sample − 1 (24 MHz, default 3 = 167 ns; 2 lit only some LEDs on silicon); without an argument the state, frames sent and frames whose done bit (`+0x1010` bit 0) was not seen | pins 3, 4, 17, clock ID `0x16`, the IODMA block (RAM only; off after a reset) |
 | `led text R G B LINE [LINE]`, `led image N R G B` | M3 only (0.20; on silicon 2026-11-17): pictures on the display (`src/display.rs`), drawn in one colour (each channel 0 to `0x50`), the rest of the display dark, the keys unchanged. `text`: up to 2 lines of up to 4 characters in a 3 × 5 font of our own (A–Z, lower case drawn as upper case, 0–9, space and `. - : % / + ! ? = _ < >`), each line centred; a line is one console word. `image`: fw 1.13's display image N (0–95: key labels, large digits 1–0 as images 17–26, arrows and symbols), read from fw 1.13 in bank B at `0xC6BA8` (`0x13050BA8` in its own image) after checking bank B's `ABIN` header, so nothing of the vendor's is in our image | as `led` |
-| `backlight level N`, `backlight I[-J]\|all\|group\|keys R G B`, `backlight paint R G B`, `backlight paint off`, `backlight` | M3 only (0.25): the backlight ([above](#the-backlight-m3-025)): the level (0 = off to 5, as Fn+Down/Fn+Up); the colour of LEDs I..J (0–4 next to Esc, 5–88 keys), 0–255 per channel at full brightness; `paint`: keys pressed take the colour and are not typed, until Esc or 60 s without a key; without an argument the level, the save state and counters | the level and colours (saved in the settings sector 5 s later) |
+| `backlight on\|off\|level N\|mode N\|mode custom\|speed N\|colour N\|colour rainbow`, `backlight logo …` (the same words, modes 0–4), `backlight I[-J]\|all R G B`, `backlight paint R G B`, `backlight paint off`, `backlight` | M3 only (0.25, 0.27): the lighting ([above](#the-lighting-m3-025-027)): a zone's on/off, level (0–5), mode (keys 0 = dark to 20 or custom, logo 0–4), speed (0 fastest to 4), colour (0–7: red, orange, yellow, green, cyan, blue, purple, white) or the wheel, as the Fn keys; the custom colour of key LEDs I..J (5–88), 0–255 per channel at full brightness; `paint`: the custom mode on, keys pressed take the colour and are not typed, until Esc or 60 s without a key; without an argument both zones, idle state, Caps Lock, whether the effect tables loaded, the save state and counters | the settings (saved in the settings sector 5 s later) |
 | `radio [on\|off]`, `radio log`, `radio timer`, `radio delay [US]` | M3 only (0.7; `delay` 0.9; since 0.9 `on`/`off` switch the key output like Fn+4/Fn+5): the 2.4 GHz link through the vendor dongle ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); without an argument the output, the radio's state and counters | radio registers, radio clock, `0xB0700028`; reads the vendor's KV store; `delay` changes the event timing |
 | `keymap` | M4 only: the storage partition, a migration, flash operations at start-up and since, errors, the keymap's CRC | no |
 | `keymap reset` | M4 only: erase the storage partition (keymap and all Vial settings), then soft reset: the defaults | **yes** (flash) |

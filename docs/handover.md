@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-17, about 13:10. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-17, about 16:30. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -35,7 +35,7 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   mV/h; idle stretches B −3.8, C −4.1 mV/h at the same voltages. So 99 % `wfi` (B 65 %) did not lower the drain, but
   B (0.10) and C (0.18) also differ in the flash clock (PLL since 0.14), the `kscan` block's own clock, and the radio's
   retries (0.9 against 2.5 per event, environment): analysis-log.md, 2026-11-16 18:42–2026-11-17 05:22.
-- **The backlight (M3 0.25/0.26, on the keyboard since 12:09)** ([firmware/README.md](../firmware/README.md#the-backlight-m3-025)):
+- **The backlight (M3 0.25/0.26, on the keyboard since 12:09)** ([firmware/README.md](../firmware/README.md#the-lighting-m3-025-027)):
   a colour per key and for the five lights next to Esc, off by default, Fn+Up/Fn+Down step off and levels 1–5, colours
   from the console (`backlight I[-J]|all|keys R G B`, `backlight paint R G B` = press keys to colour them, Esc ends),
   level and colours saved in flash at `0x6F000` (a new 4 KiB settings sector before RMK's storage, which stays
@@ -54,38 +54,32 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   `70-ctrl87-vendor.rules` is installed (hidraw access without sudo).
 - **Dongle:** vendor firmware `0x0102`, unchanged, in the PC; replugged at 11:00.
 - Builds overwrite `work/fwbuild/ctrl87-<app>-abin.bin`; keep a copy per version in `work/fwbuild/<app>-<version>/`
-  (M3 0.10–0.26, RMK 0.5 are there).
-- **Work in progress, does not build: M3 0.27, the lighting modes** (committed as WIP at the session's end). The user
-  asked (2026-11-17): dim after 1 min and dark after 2 min without a key (easy to change), keys to change mode with
-  fw 1.13's modes, a key to switch the lighting off/on, and a Caps Lock indicator. fw 1.13's lighting is analysed in
-  [lighting-fw113.md](lighting-fw113.md) (keys, state, engine, all 20 key modes and 4 logo modes; modes 9 and 16 and
-  the directions of 1/8/10/11/19 partly inference). Written and uncompiled: `firmware/src/bin/m3/backlight.rs`
-  (rewritten: both zones with fw 1.13's Fn keys, custom mode = the painted colours, limit blink, Caps Lock on LEDs
-  0–4, idle `DIM_AFTER_S` 60 / `OFF_AFTER_S` 120 / `DIM_PERCENT` 25, settings format 2 with format 1 read as custom,
-  frames every 20 ms without blocking via the new `led::ready`), `keymap.rs` (`VENDOR_LIGHT_*`, `VENDOR_LOGO_*`),
-  `srf.rs` (`Device::host_leds` from the dongle's host data `00 xx`), `main.rs` (`USB_LEDS` from the boot keyboard's
-  output report, `host_leds()`, vendor keys to `backlight::vendor_key`, `backlight::key_event`, idle sleep wakes at
-  `backlight::wake_at`, version 0.27), and the emulator check (format 2 record, format 1 migration). **Missing:
-  `firmware/src/effects.rs`** (`lib.rs` already has `pub mod effects;`; `display.rs`'s `VENDOR_BANK`/`VENDOR_HEADER`
-  made `pub(crate)` for it). Its contract is what `backlight.rs` calls: `KEYS` 84, `LOGO_LEDS` 5, `MODES` 20,
-  `LOGO_MODES` 4, `SPEEDS` 5, `COLOURS: [[u8; 3]; 8]` (fw 1.13's `0x13048FBC`), `Look { mode, speed, rainbow, colour }`,
-  `load_tables() -> Result<(), Error>` (tables read from fw 1.13 in bank B after the `ABIN` header check, as
-  `display.rs` does; nothing of the vendor's in our image), `tables_loaded()`, `Keys`/`Logo` with `const fn new()`,
-  `reset(&Look)`, `key(led, down, &Look)` (Keys only), `tick_ms(&Look)` (one of fw 1.13's 1 ms passes) and
-  `colours()` at full brightness (intensity effects scaled so `0x50` = full colour). Dark output without tables, no
-  panics.
+  (M3 0.10–0.27, RMK 0.5 are there).
+- **Built, not flashed: M3 0.27, the lighting modes** (`work/fwbuild/m3-0.27/`, `28a90f6b…2158`, `0x33000` bytes;
+  [firmware/README.md](../firmware/README.md#the-lighting-m3-025-027), analysis-log.md 13:10–16:30). What the user
+  asked for (2026-11-17): fw 1.13's 20 key modes and 4 modes for the lights next to Esc on fw 1.13's Fn keys
+  (Fn+Backspace on/off, Fn+\ mode, Fn+Enter colour, Fn+Up/Down level, Fn+Right/Left speed; logo: Fn+RShift, Fn+;,
+  Fn+', Fn+=/-, Fn+]/[), the painted colours as the custom mode (after mode 20 on Fn+\), Caps Lock as LEDs 0–4 white,
+  dim to 25 % after 60 s and dark after 120 s without a key (`DIM_AFTER_S`/`OFF_AFTER_S`/`DIM_PERCENT` in
+  `backlight.rs`). The effects are `firmware/src/effects.rs` (our code from [lighting-fw113.md](lighting-fw113.md));
+  their tables are read from fw 1.13 in bank B at start-up (log `lighting: fw 1.13's effect tables read from bank B`).
+  They and the lighting's cold paths run from XIP: SRAM was full (`.bss` now ends 2.2 KiB below the stack limit).
+  All emulator checks pass; the modes were checked only on the host (a throwaway harness in `work/fxharness/`: every
+  mode and speed for 10 minutes with random keys, no panic; renders of each mode in `work/fxharness/mode*.png`). The
+  keyboard's saved record (format 1, level 5 and the painted colours) will come up as the custom mode at level 5, on.
 
 ## Next steps, in order
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
 
-0. **Finish M3 0.27:** write `firmware/src/effects.rs` to the contract above from [lighting-fw113.md](lighting-fw113.md)
-   (our own code; the decompiled scratch is in `work/out/all113.c`, `le250.c`, `k800a.c`, tables in
-   `lr-tables.txt`), with a throwaway host harness under `work/` that renders each mode from the vendor file to check
-   it. Then `tools/build-firmware.sh m3` (fix compile errors in the new `backlight.rs`; the emulator checks expect
-   the new log lines), keep `work/fwbuild/m3-0.27/`, flash with approval, and on the keyboard: each mode on Fn+\,
-   Fn+Enter/Up/Down/Left/Right, the logo keys, Fn+Backspace, Caps Lock over USB and over the radio, dimming at 60 s
-   and dark at 120 s, and the painted colours still there as the custom mode. Undecided: fw 1.13's display modes
+0. **M3 0.27 on the keyboard** (with approval, cable secured): `tools/c87-console.py loader`, then `tools/xloader.py
+   write 0x2000 work/fwbuild/m3-0.27/ctrl87-m3-abin.bin --yes --reboot`. Expect in the log `lighting: fw 1.13's
+   effect tables read from bank B` and `backlight: record N of 8 (format 1) …: keys on, mode custom level 5`. Then, on
+   the keyboard: every mode on Fn+\ (the reactive ones 5, 6, 14–16, 18, 20 with key presses), Fn+Enter colours and the
+   wheel, Fn+Up/Down and Fn+Right/Left with the limit blink, the logo keys, Fn+Backspace (and held 2 s it still
+   dismisses the crash alert), Caps Lock over USB and over the radio (Fn+4), dimming at 60 s and dark at 120 s and the
+   next key lighting it again, the painted colours as the custom mode, the settings back after a reset, and the loop
+   rate in `info` with a mode running (the effects run from XIP) against 0.26's. Undecided: fw 1.13's display modes
    (Fn+PgDn etc.) are not included; ask the user.
 
    Then the backlight's current (a USB power meter, or the multimeter in series with the cell): level 5 white against

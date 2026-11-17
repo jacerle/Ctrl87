@@ -175,7 +175,8 @@ After the key part: Win-lock LED (`0x1301CF34`), display (`C1E1`/`C1E2`), then t
   outermost keys. `0x13048B74` = the same with a 12-byte lead (index 1–9).
 - `0x13048BEC` 17 spokes × 12 slots, each starting at LED 46 (I) and running to an edge key: a pinwheel.
 - `0x13048D20` 5 levels × 28 slots: two 14-slot halves, rings around LED 42 (R) and LED 50 (]).
-- `0x130488EA` 6 masks × 17 column bytes (bit r = row r), pictures for mode 9.
+- `0x130488EA` 6 × 17 column bytes (bit r = row r) right after the serpentine; mode 9 does not read it (its index
+  arithmetic ends just before it), and no other reader was looked for.
 - `0x13048A4C` per grid cell an RGB value (colour-picker palette, `v12`).
 - `0x13048FD8` key-matrix index (row·16 + col) → LED number (5–88, `0xFF` none).
 
@@ -210,7 +211,7 @@ cases inline; state reset per mode is `0x1301E124`, key reactions are a second s
 | 6 | 泛起涟漪 | case 6 → `0x1301D004(6)`, `0x1301D152`, `0x1301D3AE` | grid, wheel | `0x13023CC6` | – |
 | 7 | 旋转乾坤 | case 7 | `0x13048BEC`, breath, wheel | – | – |
 | 8 | 流星赶月 | case 8 | grid, breath, wheel | – | – |
-| 9 | 龙腾虎跃 | case 9 (5-state show) | `0x13048884`, `0x130488EA`, `0x13048B74`, `0x13048B80`, breath, wheel | – | – |
+| 9 | 龙腾虎跃 | case 9 (5-state show) | `0x13048884`, `0x13048B74`, `0x13048B80`, breath, wheel | – | – |
 | 10 | 泉涌奔流 | case 10 | `0x13048B80`, breath, wheel | – | – |
 | 11 | 大鹏展翅 | case 11 | grid, masks | – | seeds masks at column 6 |
 | 12 | 百花齐放 | case 12 | `0x13048884`, `0x13048CB8`, wheel | – | `0x1301DF2C` |
@@ -255,11 +256,15 @@ All [C] unless marked.
 - **8 流星赶月 (vertical wave):** as mode 1, but per row r (0–5) instead of per column: `i = p + 7r` (mix 0) or
   `p + 12r` (mix 1); moves top → bottom [I].
 - **9 龙腾虎跃 (show, 5 states in `AD2D`):** 0) fade every 6; every 6 a "snake" lights the next LED of `0x13048884`
-  (intensity `0x4F`, hue = colour index or a hue rising by 16); at row ends it also pins (`0x50`) the cells of the next
-  picture from `0x130488EA`; after 6 pictures → 1) fade every 4, every 10 the snake runs back; when all faded → 2) every
-  18 the rings 9…1 of `0x13048B74` light inward; → 3) every 8 breathing (breath table) on rings 0–1 only, other rings
-  dark, hue += 35 per breath, for 3 breaths; → 4) a ripple from LED 59 (J) (`0x13023CC6(0x3B)`), fade every 6, grow every
-  12, until the edge cells are dark; → 0. **Partial**: the picture timing in state 0 needs a second look.
+  (intensity `0x4F`, hue = colour index or a hue rising by 16). Run q (`AD2E`, 0–5) ends after slot 100 − 17q; then the
+  last q + 1 serpentine lines (slots 102 − 17(q+1) … 101, the bottom rows) are pinned (`0x50`) and the snake starts
+  again from slot 0, so each run is one line shorter and the bottom fills up line by line. (The code indexes
+  `0x130488EA − 17(q+1)`, and `0x130488EA` is the end of the 102-byte `0x13048884`: the "mode 9 rows" table itself is
+  not read here [C, 2026-11-17 second look].) After the 6th run → 1) fade every 4, every 10 the snake runs back from
+  slot 101, releasing the pinned keys to fade; when the top line has faded → 2) every 18 the rings 9…1 of `0x13048B74`
+  light inward; when I (LED 46) is dark → 3) every 8 breathing (breath table) on rings 0–1 only, other rings dark, hue
+  += 35 per breath, for 3 breaths; → 4) a ripple from LED 59 (J) (`0x13023CC6(0x3B)`), fade every 6, grow every 12,
+  after 17 steps until the corner keys (LEDs 5, 20, 78, 88) are dark; → 0.
 - **10 泉涌奔流 (fountain):** every 2: `p` −= 1; ring k (0–8) of `0x13048B80` uses `p + 7k` (mix 0: breath, wrap) or
   `p + 14k` (mix 1: wheel). Waves move **outward** from U-I-J-K [I from the sign].
 - **11 大鹏展翅 (wings):** init seeds all four masks at column 6, row 0 (bit 0). Fade every 2 (`0x1301D004(2)`); every
@@ -273,19 +278,22 @@ All [C] unless marked.
 - **13 落雨纷纷 (rain):** fade every 6; every 8: the next two entries of the permutation (`p`, `p+1` mod 102) map
   through `0x13048884` to two LEDs, which get intensity `0x4F` and hue `AD29` (+7 for the second); `p` += 2.
 - **14 一触即发 (hair trigger):** press: all key LEDs and masks cleared, the key seeded in all four masks, hold flag
-  `AD2E` = 1 (release: 0). Own fade every 4 (−4 / −5 / −6 / −1 by level; see `0x1301F560`). Every 6: mark the ring —
-  while the key is held at `0x50` (pinned) with hue = colour index (mix 0) or a hue base +6 per 8 columns (mix 1); after
-  release at `0x4F` (fading) without a new hue — then grow the diamond. So holding a key spreads a solid wave; releasing it
-  lets it fade.
+  `AD2E` = 1. Release: `AD2E` = 0, and the key is seeded again (the case has no `break` before the mask code, and falls
+  through into mode 15's, which only repeats the seed) [C]. Own fade every 4 (−4 / −5 / −6 / −1 by level; see
+  `0x1301F560`). Every 6: mark the ring — while the key is held at `0x50` (pinned) with hue = colour index (mix 0) or a
+  hue base +6 per 8 columns (mix 1); after release at `0x4F` (fading) without a new hue — then grow the diamond. So
+  holding a key spreads a solid wave; releasing it lets it fade, and a fading ring leaves the key.
 - **15 横扫千军 (sweep):** press sets the key's cell in the "left" (`B2B3`) and "right" (`B2C4`) masks. Fade every 4;
   every 6: mark (intensity `0x4F`, hue `AD29` +7 per LED), then shift the left mask one column left and the right mask
   one column right (rows unchanged): a streak runs from the key to both ends of its row.
 - **16 收放自如 (expand/contract):** press: clears keys and masks, then writes three masks around the key (`B2B3` =
-  the key cell, `B2C4` = the ring at distance 1, `B2D5` = distance 2, built bit by bit in `0x3000800A`); `AD2D` = 0,
-  `p` = 0. Every 26: frame `p` (0–2) shows mask `p` (`AD2D` = 0: order `B2B3, B2C4, B2D5` from `0x130452A0`) in C ×
-  bri (mix 1: wheel(h), h += `AD29` + 24 per frame); cells outside the mask are cleared only if they hold exactly
-  `4F 4F 4F`. After 3 frames `AD2D` = 1: the same masks in reverse order (`0x130452AC`) are cleared one by one; then all
-  masks reset. So: grow from the key to radius 2, then shrink back. **Partial** (mask building not fully checked).
+  the key cell, `B2C4` = the cells at grid (Manhattan) distance 1, `B2D5` = distance 2, clipped to the grid; built bit
+  by bit in `0x3000800A`, which writes `B2C4[c±1]` row r and `B2C4[c]` rows r±1, `B2D5[c±2]` row r, `B2D5[c±1]` rows
+  r±1 and `B2D5[c]` rows r±2, each only inside the grid [C, 2026-11-17 second look]); `AD2D` = 0, `p` = 0. Every 26:
+  frame `p` (0–2) shows mask `p` (`AD2D` = 0: order `B2B3, B2C4, B2D5` from `0x130452A0`) in C × bri (mix 1: wheel(h),
+  h += `AD29` + 24 per frame); cells outside the mask are cleared only if they hold exactly `4F 4F 4F` (only white at
+  full brightness; no effective case found). After 3 frames `AD2D` = 1: the same masks in reverse order (`0x130452AC`)
+  are cleared one by one; then all masks and keys reset. So: grow from the key to radius 2, then shrink back.
 - **17 双龙出海 (two dragons):** init: hues along `0x13048884` = h + 24·i, `p` = 7. Every 8: clear intensities; mark
   the 8 slots `p−7 … p` (wrapping at 102) of both `0x13048884` and `0x130489E4` (`0xFF` = on) and add 1 to their hue;
   draw: marked LEDs = C (mix 1: wheel(hue[led])) × bri, others dark; `p` += 1 mod 102. Two 8-key snakes, one starting at
@@ -319,7 +327,8 @@ frames, bytes stored B, G, R); 3 黑客代码雨: frames from `0x13048F44` (30 f
 (`0x2001B890`, starts at 140); 4 custom: the RGB565 image at `0x20010420` (record 12, `0xFC000`) every 20; 5 GIF: frame
 n read from flash `0xFD000 + n·0x180` (RGB565), `C1FF` frames, every 30. All × display bri.
 
-Not reached: the mode 9 picture schedule and mode 16 mask construction in detail, and the custom edit colour cycle.
+Not reached: the custom edit colour cycle. Mode 9's runs and mode 16's masks were read again on 2026-11-17 for M3's
+`firmware/src/effects.rs` (above).
 
 ## 6. Caps Lock indicator
 
