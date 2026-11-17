@@ -2948,11 +2948,36 @@ Approved by the user (the battery test sequence, cable secured). Kernel module r
   `rdmctmzt-0003:36B0:2002.0016-battery` by itself (present 1, Full, 100 %, model `RDMCTMZT wireless 2.4G Dongle`)
   and UPower listed it: `keyboard`, 100 %, `fully-charged`. **M3 0.24's vendor replies over the radio pass on
   silicon, and the whole path keyboard → dongle → `hid-rdmctmzt` → UPower works.**
-- **Hypothesis (not confirmed):** the dongle's interface-1 IN path stops for good when a bus reset (the PC's restart)
-  comes while a transfer is pending (the busy flag `gp+168` never cleared), until the dongle loses power. This would
-  also explain 1.13's silence over the air. To check: 1.13 in 2.4 GHz mode through the dongle now that it was
-  replugged, and a deliberate USB reset of the dongle (`usbreset`) with a pending `AA D0` (no host reading interface 1,
-  a link change) followed by a query.
+- Hypothesis at that point: the dongle's interface-1 IN path stops for good after a bus reset during a pending
+  transfer. Checked in the next entry.
+
+## 2026-11-17 11:05–11:12 – the dongle hang reproduced: a USB reset with an unread `AA D0`
+
+Approved by the user; keyboard on M3 0.24 (radio), dongle `0x0102`. The user ran the `sudo` steps.
+
+- **The dongle's `AA D0` on a link change (read only, 11:05, driver loaded):** Fn+5 (our radio closes) →
+  `aa d0 00 00 18 00 00 55 01 b0 36 20 02 02 00 00` on interface 1; Fn+4 (connected again) → the same with byte 13 = 00.
+  The driver answered the second with a query 165 ms later (`AA 10/30/11`, 100 % full). Bytes past the payload are
+  stale (`36 20 02 00 e4 ad` in every report): the dongle always sends its 32-byte buffer `0x2000D680`.
+- **Reproduced (11:07):** `sudo rmmod hid_rdmctmzt` (no reader on interface 1), Fn+5, Fn+4 (the dongle now has `AA D0`
+  waiting to be read), `sudo usbreset 36b0:2002`. Then `vendor-battery.py`: no answer within 3 s, while M3's `radio`
+  showed the request and its reply (`vendor requests 35, last reply: aa 10 … 55`).
+- **Why (dongle `0x0102`, static):** the busy flag `gp+168` is set when an interface-1 IN transfer starts
+  (`0x1300BE5A`) and cleared only in that transfer's completion `0x1300B72A` (`0x1300B746`); nothing in the reset or
+  configuration paths touches it. A bus reset drops the pending transfer without its completion, so the flag stays 1
+  and every later `AA` payload (the dongle's own `AA D0` answers included) only fills the ring buffer.
+- **No host-side rescue found:** `usbreset` does not clear it (it caused it), and switching the root port off (`echo
+  1 > /sys/bus/usb/devices/3-0:1.0/usb3-port2/disable`, 3 s, `0`) re-enumerated the dongle without cutting its power
+  (the keyboard's radio link was never lost) and the dongle stayed hung. A replug cleared it.
+- **With the driver loaded it does not happen (11:12):** replug, `insmod`, Fn+5, Fn+4, `usbreset` → `vendor-battery.py`
+  answered at once (100 % full) and the battery stayed in UPower. The driver keeps interface 1 open (`hid_hw_open`), so
+  the host reads each transfer at once and a reset finds none pending.
+- So the morning's hang came from the PC's restart at 08:20 (the bus reset at boot, with an `AA D0` from a link change
+  unread since nobody had interface 1 open) [inference: the exact moment was not observed]. The risk remains with the
+  driver: from its unload at shutdown to its probe at boot, nobody reads interface 1, and a link change in that window
+  (the keyboard sleeping or switching mode) followed by the boot's bus reset hangs the dongle until it is replugged.
+  Not tested: a reset with nothing pending (expected harmless).
+- Probably also why vendor 1.13 did not answer over the radio at 10:43 (the same hung dongle; inference, not retried).
 
 ## Open questions
 

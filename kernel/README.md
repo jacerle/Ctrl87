@@ -11,9 +11,13 @@ battery whose `capacity` cannot be read when it appears, hence the registration 
 triggers a query at once.
 
 Checked on 2026-11-17 with vendor fw 1.13 over USB and with our firmware M3 0.24 over the radio (UPower lists the
-keyboard's battery in both cases). Vendor 1.13 in 2.4 GHz mode did not answer, but at that time the dongle forwarded
-no answer at all, ours neither, until it was replugged ([analysis-log.md](../docs/analysis-log.md)); not tried since.
-The goal is to submit it upstream (linux-input), so that owners of the keyboard need no extra software.
+keyboard's battery in both cases). Vendor 1.13 in 2.4 GHz mode did not answer at a time when the dongle was hung (below);
+not tried since. The goal is to submit it upstream (linux-input), so that owners of the keyboard need no extra software.
+
+**Dongle `0x0102` hang:** a USB reset (a PC restart, `usbreset`) while the dongle holds an unread report on its
+interface 1 (its `AA D0` link status after the keyboard connects, sleeps or changes mode) stops that interface until
+the dongle loses power: keys still work, but no answer reaches the host. Replug the dongle. While this driver is loaded
+it reads the interface all the time, and a reset did no harm (2026-11-17, [analysis-log.md](../docs/analysis-log.md)).
 
 ## Build and load (out of tree)
 

@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-17, about 11:05. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-17, about 11:15. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -19,8 +19,10 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 - **The battery in UPower works end to end** (2026-11-17 11:00): M3 0.24 → dongle → `kernel/hid-rdmctmzt.ko` (loaded
   with `insmod`, not installed; gone after a reboot) → UPower `keyboard`, 100 %, `fully-charged`. Two findings on the
   way (analysis-log.md 10:37–11:01): UPower ignored the battery at hotplug (fixed in the driver, commit `0d89f95`:
-  registered after the first answer), and **the dongle forwarded no answer at all until it was replugged**
-  (hypothesis: its interface-1 IN path hangs after a bus reset, e.g. the PC's restart, until it loses power).
+  registered after the first answer), and **the dongle forwarded no answer at all until it was replugged**:
+  reproduced at 11:07. A USB reset while the dongle has an unread report on interface 1 hangs that interface until
+  the dongle loses power (its busy flag `gp+168` is only cleared by a completed transfer). The loaded driver keeps the
+  interface read, and a reset then did no harm (11:12). Driver loaded now, dongle replugged at 11:10.
 - **Bank B: vendor 1.13.** RMK's storage `0x70000`–`0x78000` holds the user's Vial settings (CapsLock = Win, J =
   `TD0`), untouched since RMK 0.4.
 - **Battery runs A, B, C are done** (copies `work/console/run-a-…`, `run-b-…`, `run-c-power-auto-kscan-20261116.txt`).
@@ -44,16 +46,16 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
 
-0. **The dongle hang and vendor 1.13 over the radio** (each keyboard step needs the user's approval, cable secured):
-   1. Is the dongle hang real, and what causes it? Without a reader on interface 1 (`sudo rmmod hid_rdmctmzt`, no
-      `vendor-battery.py` running), a link change (Fn+5, then Fn+4: the dongle queues `AA D0`), then `sudo usbreset
-      36b0:2002` (a bus reset without power loss), then `tools/vendor-battery.py`. If it hangs: the driver cannot
-      count on the dongle after a PC restart; look for a host-side way to free it (a clear-halt on its IN endpoint,
-      `SET_CONFIGURATION`, `SET_IDLE`) before the upstream patch, or document "replug the dongle".
-   2. Vendor 1.13 in 2.4 GHz mode through the freshly replugged dongle: `c87-console.py loader`, `xloader.py write
-      0x2000 work/xloader/ff-4k.bin --yes --reboot`, Fn+4, `tools/vendor-battery.py`, the driver's `power_supply`,
-      `upower -d`; back with Fn+5, `tools/vendor-loader.py --yes`, `xloader.py write 0x2000
-      work/fwbuild/m3-0.24/ctrl87-m3-abin.bin --yes --reboot`. This decides what the upstream patch may claim.
+0. **Vendor 1.13 over the radio, then upstream** (each keyboard step needs the user's approval, cable secured):
+   1. Vendor 1.13 in 2.4 GHz mode through the dongle (not hung now: check first with `tools/vendor-battery.py` on M3):
+      `c87-console.py loader`, `xloader.py write 0x2000 work/xloader/ff-4k.bin --yes --reboot`, Fn+4,
+      `tools/vendor-battery.py`, the driver's `power_supply`, `upower -d`; back with Fn+5, `tools/vendor-loader.py
+      --yes`, `xloader.py write 0x2000 work/fwbuild/m3-0.24/ctrl87-m3-abin.bin --yes --reboot`. This decides what
+      the upstream patch may claim.
+   2. The dongle hang (analysis-log.md 11:05–11:12) is the dongle firmware's; the driver cannot clear it (`usbreset`
+      and the root port's `disable` do not). Possible: the driver sends `AA D0` (answered by the dongle itself) when
+      the keyboard does not answer and logs "replug the dongle" if that gets no answer either; the user decides.
+      Watch whether it happens after a PC restart with the driver installed.
    3. Then the upstream patch: `git -C work/linux-hid diff` plus the new file as one patch, `Signed-off-by:` with the
       user's chosen name and e-mail (git has `Assgoblin <erlendj@gmail.com>`; ask), a MAINTAINERS entry if the user
       wants to maintain it, to linux-input@vger.kernel.org (Jiri Kosina, Benjamin Tissoires).
