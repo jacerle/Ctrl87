@@ -2713,6 +2713,27 @@ and [hardware.md](hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15).
   `led text 0 0x10 0 abcd 1234`, `led image 0 0x10 0x10 0x10` (ESC), `led image 17 0 0x10 0`, `led image 96 1 1 1`
   (expected: the range error), `led off`. Check: upright, centred, no pixel off by one; the keys stay dark.
 
+## 2026-11-17 05:46–05:55 – M3 0.20 on the keyboard: text and fw 1.13's images on the display pass
+
+With the user's approval, cable in. `c87-console.py loader`, `xloader.py write 0x2000
+work/fwbuild/m3-0.20/ctrl87-m3-abin.bin --yes --reboot`: download and read-back verify OK (`410a3300…1f10`, log
+`work/xloader/20261117-054632-write.txt`). Start-up: `M3 0.20`, crash record start 15 ("the previous run asked for the
+ROM loader after 41247.353 s"), flash clock 160 MHz, watchdog on (5592 ms), `scan: hw`, radio connected after 4
+requests; `info`: stack 25 060 of 37 984 bytes never used (emulator: 25 040).
+
+The user, by eye, after each command:
+
+- `led text 0x10 0 0 M3 0.20`: "M3" over "0.20" in dim red, upright, centred; keys and the five lights by Esc dark.
+- `led text 0 0x10 0 abcd 1234`: "ABCD" over "1234" in green, every character whole.
+- `led image 0 0x10 0x10 0x10`: fw 1.13's "ESC", upright, as under the vendor firmware.
+- `led image 17 0 0x10 0`: a large "1", upright, not cut.
+- `led image 96 1 1 1`: `led image: image 0 to 95`, no frame sent (frames stayed 5).
+- `led off`: all dark (frames 6); crash record afterwards start 15, alert 0, no restart.
+
+So the font, the line placement, the bank-B check and the image offset `0xC6BA8` are right on silicon. **The user keeps
+0.20** instead of going back to 0.18 (0.20 = 0.18 without the unused latency probe, plus the display code in XIP, which
+runs only on request).
+
 ## Open questions
 
 Highest priority first:
