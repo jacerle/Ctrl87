@@ -16,8 +16,9 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   `TD0`), untouched since RMK 0.4.
 - **Battery runs A, B, C are done** (copies `work/console/run-a-…`, `run-b-…`, `run-c-power-auto-kscan-20261116.txt`).
   Over 4087–4122 mV: A (`power off`) −7.1, B (`power auto`, GPIO scan) −5.3, C (`power auto`, `kscan` block) −5.9
-  mV/h; idle stretches B −3.8, C −4.1 mV/h at the same voltages. So the `kscan` block's 99 % `wfi` (B 65 %) does not
-  lower the drain: the rest of the board dominates (analysis-log.md, 2026-11-16 18:42–2026-11-17 05:22).
+  mV/h; idle stretches B −3.8, C −4.1 mV/h at the same voltages. So 99 % `wfi` (B 65 %) did not lower the drain, but
+  B (0.10) and C (0.18) also differ in the flash clock (PLL since 0.14), the `kscan` block's own clock, and the radio's
+  retries (0.9 against 2.5 per event, environment): analysis-log.md, 2026-11-16 18:42–2026-11-17 05:22.
 - **Built, not flashed:**
   - **M3 0.20** (`work/fwbuild/m3-0.20/`, `410a3300…1f10`): 0.19 plus text and fw 1.13's images on the display (`led
     text`, `led image`); all emulator checks pass.
@@ -45,10 +46,10 @@ Everything on the keyboard needs the user's approval for that action and the cab
    input registers read all matrix pins 0 while the block scans).
 4. **Open, not urgent:**
    - the cause of the morning hang of 2026-11-16 (the crash record will tell next time, below);
-   - what draws the idle current, now that the core sleeps 99 %: the radio's receive windows (about 9.7 events/s),
-     the LED chain's driver, regulators, charger; and why run C's radio had 1.3 % failed events and a 1085 ms
-     latency peak (B 0.4 %, 151 ms); a future battery run should compare idle stretches, not the first hours after
-     the unplug (the cell relaxes after a charge);
+   - what draws the idle current, now that the core sleeps 99 %: candidates the `kscan` block (8 MHz, a scan every
+     20 µs; a ~65 kHz clock exists), the flash controller on the PLL, the radio's retries; isolate with a run D on
+     0.18 with `scan gpio` over an idle night; also why run C's radio had 1.3 % failed events and a 1085 ms latency
+     peak (B 0.4 %, 151 ms); compare idle stretches, not the first hours after the unplug (the cell relaxes);
    - the one-off USB typing stop at 05:23 on 2026-11-16 after `radio off` (not reproduced);
    - the `kscan` timing fields `+0x08`–`+0x14` (constants in fw 1.13; only by experiment);
    - channel 16's failed first tries on the radio; a distance test with the cable out;

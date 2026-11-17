@@ -2617,13 +2617,34 @@ Split like B (least-squares fits of the entries, a throwaway script; not a tool 
 | idle, PC off or suspended | −3.8 mV/h, 4099 → 4066 | −4.1 mV/h (t ≥ 12 241 s), 4097 → 4068, wfi 99.1 % |
 
 The idle stretches cover nearly the same voltages, so that row is the fairest comparison: C is not better than B
-although the core sleeps 99 % of the time instead of 65 %. So once the loop sleeps at all (A → B), the core's active
-time is no longer a visible part of the drain; the rest is elsewhere (inference: the radio's receive windows, about
-9.7 events/s with a receive timeout on almost every try, the LED chain's driver, regulators and the charger's
-quiescent current). The first stretch of every run falls faster than the rest whatever the use (the cell relaxing
-after the charge, inference), so the 4087–4122 mV window, which lies in that stretch, says little about modes; the
-next run should start some hours after the unplug or compare idle stretches only. The `kscan` block stays: it costs
-nothing in power and frees the core.
+although the core sleeps 99 % of the time instead of 65 %. The first stretch of every run falls faster than the rest
+whatever the use (the cell relaxing after the charge, inference), so the 4087–4122 mV window, which lies in that
+stretch, says little about modes; the next run should start some hours after the unplug or compare idle stretches
+only. **B and C differ in more than the scan** (M3 0.10 against 0.18), so the run does not show what the `kscan` block
+itself costs (review of `git diff 7783882 ca79ebb -- firmware/` and the console logs, 2026-11-17):
+
+- **LED chain (0.15, 0.16): off in both runs.** `led off` at 18:39:01 on the same start, before the run
+  (`work/console/2026-11-16.txt`: pins 4 and 17 low, the IODMA clock gated off), crash alert 0, so no pixel; 0.10's
+  `soc::safe_pins` drives 4 and 17 low as well.
+- **Watchdog and crash record (0.17):** a counter on the 24 MHz crystal and one register write per feed (132 664 feeds,
+  3.3/s); no wake-ups of its own. Negligible (inference).
+- **Flash clock (0.14):** clock ID 6 moved from the 24 MHz crystal to the 160 MHz PLL (SCLK 12 → 80 MHz). The PLL ran
+  for the CPU in B already, but the flash controller's input now toggles at 160 MHz, also during `wfi` unless the
+  hardware gates it (not known). A candidate.
+- **The `kscan` block (0.12, start-up default in 0.18):** its 8 MHz clock and a scan of 23 lines every 20 µs run
+  while the core sleeps; its own current is unknown (open since 06:15 on 2026-11-16). Clock ID `0x17` also has a
+  ~65 kHz low-power source (bit 0 = 0), which fw 1.13 may use while idle (not followed). A candidate.
+- **`MAX_SLEEP_US` 100 ms (with the `kscan` sleep):** at most 10 extra wake-ups/s; C slept 19 times/s in all.
+  Negligible.
+- **Radio, not a firmware change** (`radio.rs` lost only its cache helpers): tries per event A 3.8 (654 607 retries,
+  daytime), B 0.9 (403 096), C 2.5 (986 917), almost all receive timeouts, so C ran about 25 tries/s against B's 6.
+  Each try is a transmission and a receive window; the radio environment varies about fourfold between runs and is
+  not recorded per history entry.
+- Temperature and the cell's history are not controlled either; the idle difference (−3.8 against −4.1 mV/h, 8 %)
+  may lie within run-to-run variation.
+
+To isolate the block: a run D on 0.18 with `scan gpio` (RAM only; back to `kscan` at the next reset), compared over an
+idle night with C, retries per event alongside.
 
 - **After the replug:** `battery` 4256 mV, pins `11`; 0 failed readings, 33 920 deferrals for the radio (B: 2941).
 - **`power`:** auto; 98.3 % in `wfi` since the last status, 757 452 sleeps, 2443 early wake-ups (all by `kscan`'s
