@@ -10,9 +10,10 @@ battery whose `capacity` cannot be read when it appears, hence the registration 
 `hid-logitech-hidpp`). The other interfaces work as with `hid-generic`. A link change reported by the dongle (`AA D0`)
 triggers a query at once.
 
-It works with vendor fw 1.13 over USB (in 2.4 GHz mode 1.13 did not answer through the dongle, 2026-11-17) and with
-our firmware from M3 0.24 on, which answers the same query over the radio. The goal is to submit it upstream
-(linux-input), so that owners of the keyboard need no extra software.
+Checked on 2026-11-17 with vendor fw 1.13 over USB and with our firmware M3 0.24 over the radio (UPower lists the
+keyboard's battery in both cases). Vendor 1.13 in 2.4 GHz mode did not answer, but at that time the dongle forwarded
+no answer at all, ours neither, until it was replugged ([analysis-log.md](../docs/analysis-log.md)); not tried since.
+The goal is to submit it upstream (linux-input), so that owners of the keyboard need no extra software.
 
 ## Build and load (out of tree)
 

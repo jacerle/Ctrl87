@@ -2911,6 +2911,49 @@ Read-only afterwards, `tools/c87-console.py crash` (M3 0.23, start 21, up 110 s 
   never sets it. The same run is now a build check (`tools/build-firmware.sh`, "full speed"); it fails on 0.23's run
   as it should. The build with the fix was stopped at the session's end, so the check has not yet run on 0.24.
 
+## 2026-11-17 10:37–11:01 – the battery in UPower: M3 0.24 through the dongle, after a dongle replug
+
+Approved by the user (the battery test sequence, cable secured). Kernel module rebuilt and signed for 7.3.4.
+
+- **M3 0.24 built** (all checks pass, the new one too: `full speed: one switch to full-speed descriptors, then 1 more
+  full-speed bus resets handled, no restart`), `work/fwbuild/m3-0.24/ctrl87-m3-abin.bin`, SHA-256
+  `b5e3837f0111076a36f62a57c5a9396f8cdfb92b71365235ad11e23916111b2b`; the pre-fix copy `dd9dce92…` replaced.
+- **Vendor 1.13 wired** (10:41, `ff-4k.bin` at `0x2000`): `vendor-battery.py --keyboard` → `AA 30` answer 100 %,
+  charging, each answer within 1 ms.
+- **Vendor 1.13 in 2.4 GHz mode (Fn+4): no answer through the dongle**, nor on interfaces 0 and 2, with timeouts of 1,
+  5 and 20 s and with `AA 10` repeated every 0.5 s for 15 s while the user pressed Shift (typing worked). The only
+  reports were the dongle's all-zero reports on interface 2 (report IDs 6, 3, 4, 2), once per run, when the keyboard
+  woke and reconnected. `emu-vendor.py --srf-host` cannot tell why: its dongle model answers 1.13 with the previous
+  PID, so 1.13 never sends a new packet and the host data is never delivered (`duplicate-PID drops 913`).
+- **The driver over USB** (`36b0:2009`, user ran `sudo insmod`): `rdmctmzt-0003:36B0:2009.0011-battery` present 1,
+  Charging, 100 %; the dongle's battery present 0, capacity `-ENODATA`. **UPower did not list either** until `sudo
+  systemctl restart upower`, then the keyboard's: `keyboard`, 100 %, `fully-charged`. Cause (UPower 1.91 source,
+  `up_device_supply_coldplug`): a device-scope supply without a readable `capacity` or `capacity_level` is taken for
+  a device's AC and ignored, and a later `change` event does not bring it back; our driver registered the battery at
+  probe and could only answer `capacity` after its first poll 2 s later. **Fix:** the driver registers the battery
+  from its poll work after the first answer (as `hid-logitech-hidpp` does); `rmmod`/`insmod` then gave UPower `device
+  removed` / `device added` (100 %, fully-charged) without a restart of upowerd. Commit `0d89f95`.
+- **M3 0.24 flashed** (10:54, from 1.13 through `vendor-loader.py`; verify OK): start 22, radio connected, watchdog on,
+  no new restarts. `vendor-battery.py` through the dongle: **no answer, yet M3's `radio` showed the request and its
+  reply** (`host data 4; last host data: 02 aa 10 00 00 20 …; vendor requests 1, last reply: aa 10 00 00 20 00 00 55
+  00 00`; the reply went out as a report between events and was answered, latency 162 µs). So the dongle took the
+  reply over the air and did not put it on interface 1.
+- Dongle `0x0102`, static: `0x1300BEDC` dispatches a received payload by its first byte (the type); `AA` goes to
+  `0x1300BDD8`, which needs the USB state 7 (configured), puts the bytes into a ring buffer (`gp+1080`) and starts a
+  32-byte IN transfer (`0x1300B6C2`, buffer `0x2000D680`) only if the busy flag `gp+168` is clear; the completion
+  `0x1300B72A` sends the next one. No AA report had come out of interface 1 all morning (not even the dongle's `AA
+  D0`), and the dongle had been powered since before the PC's restart at 08:20.
+- **11:00 the user replugged the dongle; at once everything worked:** `vendor-battery.py` → `AA 10` in 10 ms, `AA 30`
+  100 %, full (state 2) in 101 ms, `AA 11` in 101 ms; the driver (loaded) registered
+  `rdmctmzt-0003:36B0:2002.0016-battery` by itself (present 1, Full, 100 %, model `RDMCTMZT wireless 2.4G Dongle`)
+  and UPower listed it: `keyboard`, 100 %, `fully-charged`. **M3 0.24's vendor replies over the radio pass on
+  silicon, and the whole path keyboard → dongle → `hid-rdmctmzt` → UPower works.**
+- **Hypothesis (not confirmed):** the dongle's interface-1 IN path stops for good when a bus reset (the PC's restart)
+  comes while a transfer is pending (the busy flag `gp+168` never cleared), until the dongle loses power. This would
+  also explain 1.13's silence over the air. To check: 1.13 in 2.4 GHz mode through the dongle now that it was
+  replugged, and a deliberate USB reset of the dongle (`usbreset`) with a pending `AA D0` (no host reading interface 1,
+  a link change) followed by a query.
+
 ## Open questions
 
 Highest priority first:
