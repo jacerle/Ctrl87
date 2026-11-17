@@ -2789,3 +2789,17 @@ Highest priority first:
    heard (not timing); what the dongle does with held keys on a link loss, what its transport event 9 after a
    disconnect does, the vendor's long press on Fn+1–4 (pairing?), and whether pin 2 is USB power (a pulled cable
    already shows as a USB suspend, 2026-11-15; pin 2 would tell it from a suspended host).
+9. **Battery life** (deferred by the user on 2026-11-17, to follow later): run C (2026-11-16 18:42–2026-11-17 05:22)
+   showed that 99 % `wfi` instead of 65 % did not lower the idle drain (about 20–80 mA, a rough inference from −4 mV/h
+   on 8000 mAh). The `kscan` block and the flash controller on the PLL are probably a few % each at most (inference),
+   and fw 1.13 never clocks `kscan` from its ~65 kHz source. The probable large consumers, not yet examined:
+   - **The 160 MHz PLL runs all the time**, also during `wfi`. fw 1.13's idle hook takes a deeper path when its wake-lock
+     sum at `gp+484` is zero (`0x1301A750`, not followed): `0x1301A9B8` writes a resume address (`0x10002180` | bit 31)
+     to `0xB071002C` before its `wfi` at `0x1301AA08`, and the regulator-mode routine `0x100021E0` (our copy in
+     `clock.rs`) writes the mode and waits for the PMU. Such a sleep could cut the drain several times.
+   - **The radio block between events:** whether we gate its clock (`CLK_RADIO`, `CLK_RADIO_EN`) and the synthesizer
+     between events or leave them running; several mA if they run.
+   - **The matrix in sleep:** fw 1.13 makes the 7 rows wake-up pins and the 16 columns the other kind (`0x1303212A`
+     through `0x1301AA26`, AON wake masks; meaning a hypothesis) and stops scanning altogether (inference).
+   Needed first: a current measurement (a USB-C power meter with the cell full, or a multimeter in series with the
+   cell), so a variant takes minutes instead of a night.

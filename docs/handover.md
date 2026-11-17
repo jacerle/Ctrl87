@@ -46,16 +46,25 @@ Everything on the keyboard needs the user's approval for that action and the cab
    input registers read all matrix pins 0 while the block scans).
 4. **Open, not urgent:**
    - the cause of the morning hang of 2026-11-16 (the crash record will tell next time, below);
-   - what draws the idle current, now that the core sleeps 99 %: candidates the `kscan` block (8 MHz, a scan every
-     20 µs; a ~65 kHz clock exists), the flash controller on the PLL, the radio's retries; isolate with a run D on
-     0.18 with `scan gpio` over an idle night; also why run C's radio had 1.3 % failed events and a 1085 ms latency
-     peak (B 0.4 %, 151 ms); compare idle stretches, not the first hours after the unplug (the cell relaxes);
    - the one-off USB typing stop at 05:23 on 2026-11-16 after `radio off` (not reproduced);
    - the `kscan` timing fields `+0x08`–`+0x14` (constants in fw 1.13; only by experiment);
    - channel 16's failed first tries on the radio; a distance test with the cable out;
    - the battery scale against a voltmeter (optional);
    - a direct check that a loader session has no watchdog limit (statically answered: none; [analysis-log.md](analysis-log.md)).
-5. **M4 (RMK)** whenever RMK is tried next:
+5. **Battery life, deferred** (the user, 2026-11-17: not now, but to follow later; details in
+   [analysis-log.md](analysis-log.md#open-questions), item 9). The large consumers are probably not the `kscan` block
+   or the flash clock (a few % each at most, inference; 65 kHz for `kscan` dropped, fw 1.13 does not use it):
+   1. **The 160 MHz PLL runs all the time,** also while the core sleeps. fw 1.13's deeper idle path (`0x1301A750`,
+      not followed) writes the regulator mode to the PMU and sets a resume address; that kind of sleep could cut the
+      drain several times.
+   2. **The radio block between events:** check whether we gate its clock and synthesizer between events or leave
+      them on (several mA if on).
+   3. **The vendor's way with the matrix in sleep** (inference): the rows as wake-up pins (`0x1303212A`, AON wake
+      masks) and no scanning at all.
+   First a way to measure current (a USB-C power meter with the cell full, or a multimeter in series with the cell),
+   so each variant takes minutes instead of a night; also run C's 1.3 % failed radio events and 1085 ms latency peak
+   (B 0.4 %, 151 ms), and compare idle stretches, not the first hours after an unplug (the cell relaxes).
+6. **M4 (RMK)** whenever RMK is tried next:
    - flash M4 0.5 as in step 1: the storage must be read without a reset (log `storage: 0 sectors erased, 0
      writes`), the start faster than 0.4's 236 ms, `xip` and `info` (0.4: 29 670 passes/s);
    - from Vial: the `Reboot` and `QK_CLEAR_EEPROM` keys, the tap dance on J, a macro and a combo;
@@ -68,10 +77,10 @@ Everything on the keyboard needs the user's approval for that action and the cab
    RMK is built with `firmware/patches/rmk-0.9.0.patch`: its storage `BUILD_HASH` is fixed at `0x308d1ad9`, so a new
    image keeps the storage; changing `RMK_BUILD_HASH` in `firmware/.cargo/config.toml` resets it on purpose, `keymap
    reset` erases it ([firmware/README.md](../firmware/README.md#settings-storage-m4-04)).
-6. **Radio and dongle, optional:** listen on channels 16/44/68 with the RAM probe on the dongle; the BLE block's clock
+7. **Radio and dongle, optional:** listen on channels 16/44/68 with the RAM probe on the dongle; the BLE block's clock
    ID and version registers; the vendor's long press on Fn+1–4 (pairing?). **Our own firmware on the dongle is not
    safe** (no known `BOOT` pad, so an image that hangs before its loader entry bricks it; [safety.md](safety.md)).
-7. Ideas: decode the vendor functions in layer 1; a released `embassy-usb-synopsys-otg` would let us drop the two
+8. Ideas: decode the vendor functions in layer 1; a released `embassy-usb-synopsys-otg` would let us drop the two
    back-ported DWC2 fixes in `firmware/src/usb.rs`.
 
 ## If the keyboard stops
