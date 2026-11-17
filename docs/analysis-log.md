@@ -2633,7 +2633,10 @@ itself costs (review of `git diff 7783882 ca79ebb -- firmware/` and the console 
   hardware gates it (not known). A candidate.
 - **The `kscan` block (0.12, start-up default in 0.18):** its 8 MHz clock and a scan of 23 lines every 20 µs run
   while the core sleeps; its own current is unknown (open since 06:15 on 2026-11-16). Clock ID `0x17` also has a
-  ~65 kHz low-power source (bit 0 = 0), which fw 1.13 may use while idle (not followed). A candidate.
+  ~65 kHz low-power source (bit 0 = 0), but fw 1.13 does not use it: its only calls of `0x30003842` with ID 23
+  (`0x13031F9C` in the PM re-init `0x13031F5C`, `0x1303240A` in the set-up) both pass source 0, the crystal, and its
+  PM suspend/resume (`0x13031E7A`/`0x13031EAE`) only set and clear pad bit 15 on the matrix lines through
+  `0x13010AB4` (`work/out/app113_flash.asm`, 2026-11-17). A candidate.
 - **`MAX_SLEEP_US` 100 ms (with the `kscan` sleep):** at most 10 extra wake-ups/s; C slept 19 times/s in all.
   Negligible.
 - **Radio, not a firmware change** (`radio.rs` lost only its cache helpers): tries per event A 3.8 (654 607 retries,
