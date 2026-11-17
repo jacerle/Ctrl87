@@ -3238,6 +3238,27 @@ on, the lights fade over about a second.
   checked with check-xip): `power::status` (1.9 KB, console), `<keymap::Action as Debug>::fmt` (1.2 KB),
   `screen::gauge_picture` (0.8 KB, Fn+B). The 23 KB `Join5` session future is most of `.text` (inlined async code).
 
+## 2026-11-17 21:15–22:00 – The tilt: one motor, no end stop; M3 0.32 drives it with a run-time limit
+
+- **From the user** (with the producer's answer and a photo, `work/pictures/20261113_163804.jpg`): only the left
+  piston has a motor; the right one is passive, and the producer says that is normal for this model. On the
+  daughterboard `M1` holds the motor's red/black cable and `M2` is fitted but empty. The buttons are two dedicated
+  ones to the right of the display, above the arrow keys. With fw 1.13 the motor **stalls** at the end of travel while
+  a button is held (no end stop); full travel takes about 5 s.
+- **TC118S datasheet** (ChipSourceTek V1.1): one H-bridge, `INA`/`INB` with about 1 MΩ pull-downs, L L = standby
+  (outputs Hi-Z), H L / L H = the two directions, H H = brake; no enable pin. So pins 40/43 switch something else
+  (perhaps the motor supply). One driver for one motor fits the user's report.
+- **Static, fw 1.13:** the tilt buttons' dispatcher cases (function − 9: `0x4F` → `0x46` → pin 41, `0x50` → `0x47` →
+  pin 36), the init, button and sleep sequences, and the PWM channel registers: [hardware.md](hardware.md#tilt-motor-2026-11-17).
+  The PWM is 1 µs (1 MHz) with the compare at 90 %; no timer limits a run.
+- **M3 0.32** (`src/motor.rs`, `src/bin/m3/tilt.rs`; [firmware/README.md](../firmware/README.md#the-tilt-m3-032)):
+  fw 1.13's drive, but a run stops at release, after 6 s, or when a tilt button goes down while it runs; every run is
+  logged with its length. `tilt 36|41 MS` runs it from the console. `soc::safe_pins` now also drives 36 and 41 low.
+  SRAM was full again: `power::status` and `screen::gauge_picture` moved to XIP.
+- **Build:** all emulator checks pass, the new tilt check included (a 2 ms run on pin 41 stopped by its limit, writes in
+  fw 1.13's order); `work/fwbuild/m3-0.32/` (`10d3c538…99ca`, `0x35000` bytes), `.bss` ends at `0x200234A0`, 2.6 KiB
+  below the stack limit. **Not flashed.**
+
 ## Open questions
 
 Highest priority first:
@@ -3276,8 +3297,8 @@ Highest priority first:
      and the M3 0.10 loop-rate drop (27 660 against 31 530 passes/s). fw 1.13 reads no NTC; is the `N` pin wired only
      to the charger?
    - CC pull-down resistors on the USB-C port.
-   - Tilt mechanism: end-stop switches, a position sensor, or motor current sensing? The vendor runs the motor only while a
-     button is held and has no time limit in that handler.
+   - Tilt mechanism: answered 2026-11-17 by the user: one motor (left piston), no end stop, no sensor; the motor stalls
+     at the end of travel. Open: which pin raises it, the travel times up and down, the current (stall included).
    - The display driver and bus, the per-key LED type, and how the Esc LED is driven.
    - Radio: can BLE and 2.4 GHz be driven without the vendor's proprietary stacks? (2026-11-14: BLE is a RivieraWaves
      core with the vendor's controller in the image; SmartRF is a BLE-like link of NationalChip's own. Next: the

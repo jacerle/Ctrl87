@@ -14,7 +14,8 @@ pub enum Action {
     /// Layer 1 while held.
     Fn,
     /// A vendor function (entry type `0x50`: function, argument). Lighting, wireless modes and the like. M3 implements
-    /// `VENDOR_OUTPUT_*`, `VENDOR_ALERT_DISMISS`, `VENDOR_LIGHT_*` and `VENDOR_LOGO_*`; the others do nothing.
+    /// `VENDOR_OUTPUT_*`, `VENDOR_ALERT_DISMISS`, `VENDOR_LIGHT_*`, `VENDOR_LOGO_*` and `VENDOR_TILT_*`; the others do
+    /// nothing.
     Vendor(u8, u8),
     /// Ours, not the vendor's: show the battery gauge on the display (M3). On Fn+B, where fw 1.13's layer 1 sends a
     /// plain B; RMK, without the display, keeps that B (its layer 1 is transparent there).
@@ -46,6 +47,11 @@ pub const VENDOR_LOGO_UP: u8 = 0x1D;
 pub const VENDOR_LOGO_DOWN: u8 = 0x1E;
 pub const VENDOR_LOGO_FASTER: u8 = 0x1F;
 pub const VENDOR_LOGO_SLOWER: u8 = 0x20;
+/// fw 1.13's tilt buttons, to the right of the display above the arrow keys, at key indices (3,14) and (3,15) in both
+/// layers: the motor runs while one is held, `0x50` with the PWM on pin 36, `0x4F` on pin 41 (dispatcher `0x13020B40`,
+/// cases `0x47`/`0x46`; docs/hardware.md, "Tilt motor").
+pub const VENDOR_TILT_PIN36: u8 = 0x50;
+pub const VENDOR_TILT_PIN41: u8 = 0x4F;
 
 const NO: Action = Action::None;
 const FN: Action = Action::Fn;
@@ -73,7 +79,7 @@ pub const LAYERS: [[[Action; COLS]; ROWS]; 2] = [
         [k(0x35), k(0x1E), k(0x1F), k(0x20), k(0x21), k(0x22), k(0x23), k(0x24), k(0x25), k(0x26), k(0x27), k(0x2D), k(0x2E), k(0x2A), k(0x4C), k(0x4D)],
         // Tab Q W E R T Y U I O P [ ] \ . PgDn
         [k(0x2B), k(0x14), k(0x1A), k(0x08), k(0x15), k(0x17), k(0x1C), k(0x18), k(0x0C), k(0x12), k(0x13), k(0x2F), k(0x30), k(0x31), NO, k(0x4E)],
-        // Caps A S D F G H J K L ; ' (no key) Enter (no key) (no key)
+        // Caps A S D F G H J K L ; ' (no key) Enter, the two tilt buttons
         [k(0x39), k(0x04), k(0x16), k(0x07), k(0x09), k(0x0A), k(0x0B), k(0x0D), k(0x0E), k(0x0F), k(0x33), k(0x34), v(0x2B, 0), k(0x28), v(0x50, 0), v(0x4F, 0)],
         // LShift ISO\ Z X C V B N M , . / Ro RShift Up .
         [k(0xE1), k(0x64), k(0x1D), k(0x1B), k(0x06), k(0x19), k(0x05), k(0x11), k(0x10), k(0x36), k(0x37), k(0x38), k(0x87), k(0xE5), k(0x52), NO],

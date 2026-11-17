@@ -25,6 +25,8 @@
 //!   Fn+4/Fn+5 (0.23); `RST` and the cause for 5 s at start-up after an automatic restart (0.23).
 //! - The lighting (`backlight.rs`; 0.25, modes 0.27): fw 1.13's 20 key modes and 4 logo modes on its Fn keys, our own
 //!   per-key colours as a custom mode, its Caps Lock indicator, dimming and darkness when idle, all stored in flash.
+//! - The tilt (`tilt.rs`, 0.32): the two tilt buttons run the motor in the left piston while held, at most 6 s per
+//!   press (no end stop: the motor stalls at the end of travel).
 
 #![no_std]
 #![no_main]
@@ -35,6 +37,7 @@ mod battery;
 mod keyboard;
 mod power;
 mod screen;
+mod tilt;
 
 use core::cell::{Cell, RefCell};
 use core::fmt::Write;
@@ -60,7 +63,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.31";
+const VERSION: &str = "M3 0.32";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -212,6 +215,11 @@ static CRASH_SELFTEST: AtomicU8 = AtomicU8::new(0);
 /// with LED 5 (Esc) in `0xFF 0x80 0x00` and saves it at once (`backlight::selftest`); M3 sets 2 once it is saved.
 #[unsafe(no_mangle)]
 static BACKLIGHT_SELFTEST: AtomicU8 = AtomicU8::new(0);
+
+/// For the emulator (tools/build-firmware.sh): writing 1 here starts the tilt motor on pin 41 as its button would,
+/// with a 2 ms limit (`tilt::selftest_start`); M3 sets 2 once the limit has stopped it.
+#[unsafe(no_mangle)]
+static TILT_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
 /// `radio on`: the keyboard's radio start as the vendor runs it (fw 1.13: the early step once, then the PHY start at
 /// 2 Mbit/s and at 4 Mbit/s, both on channel 24 in the transmit direction), then connect requests with the pairing
@@ -744,8 +752,8 @@ impl Handler for DeviceEvents {
     }
 }
 
-/// The M3 part of the console: HID, radio and power state in `info`, the `hid`, `nkro`, `radio`, `power` and
-/// `battery` commands.
+/// The M3 part of the console: HID, radio and power state in `info`, the `hid`, `nkro`, `radio`, `power`, `battery`,
+/// `led`, `backlight` and `tilt` commands.
 struct M3;
 
 impl App for M3 {
@@ -771,6 +779,7 @@ impl App for M3 {
             "battery" => xip::cold(battery::command(args)).await,
             "led" => xip::cold(led_command(args)).await,
             "backlight" => xip::cold(backlight::command(args)).await,
+            "tilt" => xip::cold(tilt::command(args)).await,
             _ => return self.command(cmd, args.split_ascii_whitespace().next()).await,
         }
         true
@@ -822,7 +831,10 @@ impl App for M3 {
                    colour; Fn+RShift, Fn+;, Fn+=/-, Fn+]/[, Fn+')\r\n\
   backlight I[-J]|all R G B   the custom mode's colour of key LEDs I..J (5-88), each 0 to 255 at full brightness\r\n\
   backlight paint R G B   the custom mode on; every key pressed takes this colour (not typed) until Esc or 60 s\r\n\
-                   without a key; paint off ends it. Settings are saved in flash 5 s after the last change\r\n"
+                   without a key; paint off ends it. Settings are saved in flash 5 s after the last change\r\n\
+  tilt [36|41 MS|stop]  the tilt motor: a run with the PWM on pin 36 or 41 for MS ms (1 to 6000), or stop it;\r\n\
+                   without an argument: state, last run and PWM registers. The tilt buttons run it while held, at\r\n\
+                   most 6 s per press; every run is logged\r\n"
     }
 }
 
@@ -1000,6 +1012,7 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                             _ => {}
                         }
                         backlight::vendor_key(f, e.down);
+                        tilt::key(f, e.down);
                     }
                     Action::Battery if e.down => screen::gauge(),
                     _ => {}
@@ -1175,9 +1188,10 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
 
     // Last in each pass, after every task has run: a battery history entry when one is due and the radio is clear;
     // every `BEAT_MS` the crash record's heartbeat, the watchdog and the alert; then the idle sleep, up to the next
-    // matrix scan at most.
+    // matrix scan, lighting frame or end of a tilt run at most.
     let idle = async {
         let mut next_beat = 0u64;
+        let mut tilt_test = false;
         loop {
             battery::poll();
             screen::poll();
@@ -1185,6 +1199,15 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                 BACKLIGHT_SELFTEST.store(2, Ordering::Relaxed);
             }
             backlight::poll();
+            tilt::poll();
+            if TILT_SELFTEST.load(Ordering::Relaxed) == 1 {
+                if !tilt_test {
+                    tilt::selftest_start();
+                    tilt_test = true;
+                } else if !tilt::running() {
+                    TILT_SELFTEST.store(2, Ordering::Relaxed);
+                }
+            }
             let now = rt::mtime();
             if now >= next_beat {
                 next_beat = now + BEAT_MS * rt::mtime_hz() as u64 / 1000;
@@ -1197,7 +1220,7 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                     _ => {}
                 }
             }
-            power::idle(next_scan.get().min(backlight::wake_at()));
+            power::idle(next_scan.get().min(backlight::wake_at()).min(tilt::wake_at()));
             yield_now().await;
         }
     };

@@ -36,8 +36,8 @@ link of NationalChip's own.
 
 | ID | Feature | Notes |
 |---|---|---|
-| T1 | Protect the tilt mechanism, so that it cannot be damaged by holding the buttons too long. | Motor driver `U6` (`TC118S`) for motors `M1`/`M2`. To find out: are there end-stop switches, a position sensor, or a current-sense resistor to an ADC? If not, the firmware has to limit motor run time. The vendor firmware runs the motor only while a tilt button is held (PWM on pin 41 or 36, enables on 40/43) and stops it on release; we found no time limit in that handler ([hardware.md](hardware.md#gpio-and-board-pins-fw-113-2026-11-13)). |
-| T2 | *(proposed)* Hotkeys and preset positions for the tilt (for example flat / mid / max). | Needs a way to know the position, see T1. |
+| T1 | Protect the tilt mechanism, so that it cannot be damaged by holding the buttons too long. | One motor (left piston, on `M1`; the right piston is passive) driven by `U6` (`TC118S`). **No end stop and no sensor** (the user, 2026-11-17: with fw 1.13 the motor stalls at the end while the button is held; travel about 5 s), and fw 1.13 has no time limit, so the firmware has to limit the run time ([hardware.md](hardware.md#tilt-motor-2026-11-17)). M3 0.32: a run stops at release or after `tilt::MAX_RUN_MS`. |
+| T2 | *(proposed)* Hotkeys and preset positions for the tilt (for example flat / mid / max). | No position sensor: the position can only be estimated from run times, re-zeroed at an end of travel. Needs the measured travel times up and down (M3 0.32 logs each run). |
 
 ## Lighting and display
 

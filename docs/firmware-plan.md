@@ -16,7 +16,7 @@ It must also keep the hardware we do not drive in a safe state:
 | Pins | Vendor "off" state | What we do |
 |---|---|---|
 | 40, 43 (tilt motor enables) | GPIO output, low | the same, first thing after reset |
-| 36, 41 (tilt motor PWM) | pinmux mode 0 (code 8) | leave untouched, or set code 8 |
+| 36, 41 (tilt motor direction, PWM) | stopped PWM channels (init), pinmux code 8 after sleep | GPIO output, low, first thing after reset (since M3 0.32; the TC118S's standby) |
 | 4, 17 (LED power enables, hypothesis) | GPIO output, low | the same |
 | 3 (LED data) | IODMA | leave untouched |
 

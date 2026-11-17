@@ -26,8 +26,9 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
   ([code in XIP](#code-in-xip-m4-03)); typing, Vial saves and the stored keymap work, and 34 KB of stack stay unused.
   **0.4 runs on the keyboard since 2026-11-14 08:23:** it replaces our keymap store by RMK's own storage, so all Vial
   settings survive a restart (tested with a key and a tap dance) ([settings storage](#settings-storage-m4-04)), and migrates a keymap saved by 0.2/0.3.
-- Neither has a motor. M3 drives the LED chain (0.15 on): the display's pictures (0.20–0.23) and the lighting (0.25,
-  fw 1.13's modes since 0.27, [below](#the-lighting-m3-025-027)); M4 has no lighting. Of the wireless modes only M3
+- M4 has no motor. M3 drives the tilt motor since 0.32 ([below](#the-tilt-m3-032)) and the LED chain (0.15 on): the
+  display's pictures (0.20–0.23) and the lighting (0.25, fw 1.13's modes since 0.27,
+  [below](#the-lighting-m3-025-027)); M4 has no lighting. Of the wireless modes only M3
   (0.7–0.9) has the vendor's 2.4 GHz link (no pairing).
 - **RAM probe** (`src/bin/probe`): a USB console that the mask ROM's loader runs from SRAM (`tools/xloader.py run`), so
   nothing is written to flash. It is meant for the 2.4 GHz dongle, which has no verified way back once its flash holds
@@ -596,6 +597,31 @@ the hue wheel). **Off by default.** fw 1.13's lighting is described in [docs/lig
   of the vendor file (every mode and speed for 10 minutes with random key events, overflow checks on, no panic) and
   rendered every mode's first 10 s for a look.
 
+### The tilt (M3 0.32)
+
+One motor in the left piston lifts the back of the case; the right piston is passive. There is no end stop and no
+sensor: with fw 1.13 the motor stalls at the end of travel for as long as a button is held (the user, 2026-11-17;
+[docs/hardware.md](../docs/hardware.md#tilt-motor-2026-11-17)). `src/motor.rs` starts and stops it as fw 1.13 does,
+`src/bin/m3/tilt.rs` decides when.
+
+- **Buttons:** the two tilt buttons to the right of the display (fw 1.13's vendor functions `0x50` and `0x4F` at
+  (3,14)/(3,15), in both layers) run the motor while held, **at most `tilt::MAX_RUN_MS` = 6 s per press** (full travel
+  is about 5 s). Pressing a tilt button while it runs stops it (fw 1.13 would drive both inputs); after that or after
+  the limit, nothing runs until both buttons are up. Which button raises the keyboard is not known yet: the code names
+  the directions by the pin with the PWM (`0x50` → pin 36, `0x4F` → pin 41).
+- **Drive:** both enables (pins 40, 43) high, then PWM channel 1 (pin 41) or 2 (pin 36) at fw 1.13's 1 µs period with
+  its compare at 90 % (24 and 21 ticks of the PWM clock, ID `0x0A`, set to the 24 MHz crystal). Stop: both direction
+  pins to GPIO low at once (the TC118S's standby), the channels off, the enables low. At start-up `soc::safe_pins`
+  drives 36, 40, 41 and 43 low.
+- **Log:** every run, e.g. `tilt: pin 41 ran 4873 ms, button released` or `… stopped at its 6000 ms limit`: the
+  material for the travel times up and down (preset positions, wishlist T2).
+- **Not covered:** a hang of the polling loop while the motor runs leaves it running until the watchdog restarts the
+  chip (about 5.6 s; the reset releases both direction pins and the TC118S pulls them low).
+- **Checks:** `tools/build-firmware.sh m3` in the emulator: the smoke test never drives an enable high;
+  `TILT_SELFTEST` = 1 starts a run on pin 41 as its button would with a 2 ms limit, and the writes must show the
+  enables, PWM channel 1 (period 24, compare 21) and the pin's function in that order, then the limit's stop by itself
+  (pin low and back on GPIO, channel off, enables low) and the logged run.
+
 ### Console commands
 
 `tools/c87-console.py` finds the `ttyACM` device of `1209:0001`. Any serial terminal also works; the firmware echoes input.
@@ -622,6 +648,7 @@ the hue wheel). **Off by default.** fw 1.13's lighting is described in [docs/lig
 | `led text R G B LINE [LINE]`, `led image N R G B` | M3 only (0.20; on silicon 2026-11-17): pictures on the display (`src/display.rs`), drawn in one colour (each channel 0 to `0x50`), the rest of the display dark, the keys unchanged. `text`: up to 2 lines of up to 4 characters in a 3 × 5 font of our own (A–Z, lower case drawn as upper case, 0–9, space and `. - : % / + ! ? = _ < >`), each line centred; a line is one console word. `image`: fw 1.13's display image N (0–95: key labels, large digits 1–0 as images 17–26, arrows and symbols), read from fw 1.13 in bank B at `0xC6BA8` (`0x13050BA8` in its own image) after checking bank B's `ABIN` header, so nothing of the vendor's is in our image | as `led` |
 | `backlight on\|off\|level N\|mode N\|mode custom\|speed N\|colour N\|colour rainbow`, `backlight logo …` (the same words, modes 0–5), `backlight logo dither on\|off`, `backlight I[-J]\|all R G B`, `backlight paint R G B`, `backlight paint off`, `backlight` | M3 only (0.25, 0.27; `logo dither` 0.29): the lighting ([above](#the-lighting-m3-025-027)): a zone's on/off, level (0–5), mode (keys 0 = dark to 20 or custom, logo 0–5), speed (0 fastest to 4), colour (0–7: red, orange, yellow, green, cyan, blue, purple, white) or the wheel, as the Fn keys; the logo's dithering on or off (RAM only); the custom colour of key LEDs I..J (5–88), 0–255 per channel at full brightness; `paint`: the custom mode on, keys pressed take the colour and are not typed, until Esc or 60 s without a key; without an argument both zones, idle state, Caps Lock, whether the effect tables loaded, the save state and counters | the settings (saved in the settings sector 5 s later; not `logo dither`) |
 | `radio [on\|off]`, `radio log`, `radio timer`, `radio delay [US]` | M3 only (0.7; `delay` 0.9; since 0.9 `on`/`off` switch the key output like Fn+4/Fn+5): the 2.4 GHz link through the vendor dongle ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); without an argument the output, the radio's state and counters | radio registers, radio clock, `0xB0700028`; reads the vendor's KV store; `delay` changes the event timing |
+| `tilt [36\|41 MS\|stop]`, `tilt` | M3 only (0.32): a run of the tilt motor with the PWM on pin 36 or 41 for MS ms (1 to 6000), or stop it ([above](#the-tilt-m3-032)); without an argument the state, the buttons held, the last run and the PWM registers | **yes: the motor moves** |
 | `keymap` | M4 only: the storage partition, a migration, flash operations at start-up and since, errors, the keymap's CRC | no |
 | `keymap reset` | M4 only: erase the storage partition (keymap and all Vial settings), then soft reset: the defaults | **yes** (flash) |
 | `reboot` | soft reset through CSR `0x7E1`; boot-mode register untouched | **yes** |

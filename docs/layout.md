@@ -81,8 +81,8 @@ the 2026-11-13 backup they equal the defaults. Default layer 0 (`.` = none):
 
 - The 84 keys of the layout table above all appear exactly once.
 - *Italic* entries have no key in the ANSI layout: ISO `\` (`0x64`) and JIS Ro (`0x87`) are probably unpopulated ISO/JIS
-  positions on a shared PCB (hypothesis). The vendor functions `0x2B`, `0x50` and `0x4F` at (3,12), (3,14) and (3,15) are
-  unknown.
+  positions on a shared PCB (hypothesis). The vendor function `0x2B` at (3,12) is unknown; `0x50` and `0x4F` at (3,14) and
+  (3,15) are the two tilt buttons to the right of the display (the motor's PWM on pin 36 and 41; [hardware.md](hardware.md#tilt-motor-2026-11-17)).
 - Row 6 (pad 29) has no entries in any layer. Entries 112–114 (beyond the 7 × 16 matrix) hold Volume Down, Volume Up and Mute,
   perhaps for an encoder or the dongle (hypothesis).
 - Layer 1 is the Fn layer (below). Layers 2 and 3 equal layer 0 without the Fn key (purpose unknown, perhaps the macOS mode).

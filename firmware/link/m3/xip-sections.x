@@ -24,3 +24,15 @@
 *(.text.*9ctrl87_m39backlight*7compose*)
 *(.text.*9ctrl87_m39backlight6dither*)
 *(.text.*9ctrl87_m39backlight5scale*)
+
+/* The tilt (0.32): the motor's start and stop and the tilt buttons' handling run once per press; the per-pass check
+ * (`tilt::poll`, `tilt::wake_at`) stays in SRAM. */
+*(.text.*9ctrl87_fw5motor*)
+*(.text.*9ctrl87_m34tilt3key*)
+*(.text.*9ctrl87_m34tilt5start*)
+*(.text.*9ctrl87_m34tilt6finish*)
+
+/* Room for the above (0.32): `power`'s status output (console only) and the battery gauge's picture (Fn+B, the
+ * low-battery gauge), the candidates of docs/analysis-log.md 2026-11-17 17:25. */
+*(.text.*9ctrl87_m35power6status*)
+*(.text.*9ctrl87_m36screen13gauge_picture*)

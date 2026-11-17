@@ -36,6 +36,8 @@ const ID_SAR: Id = Id { id: 0x19, offset: 0xF4, flags: 0x3F };
 const ID_KSCAN: Id = Id { id: 0x17, offset: 0xE8, flags: 0x7F };
 /// The IODMA block of the LEDs (`led.rs`).
 const ID_IODMA: Id = Id { id: 0x16, offset: 0xE4, flags: 0x7F };
+/// The PWM/timer channels at `0xB0101000` (the tilt motor, `motor.rs`).
+const ID_PWM: Id = Id { id: 0x0A, offset: 0xA0, flags: 0x3F };
 
 const F_SOURCE: u32 = 0x01;
 const F_DIV8: u32 = 0x02;
@@ -169,6 +171,15 @@ pub fn kscan_clock_on() {
 pub fn iodma_clock_on() {
     select_source(ID_IODMA, false);
     soc::clock_on(soc::CLK_IODMA);
+}
+
+/// The PWM channels' input clock (ID `0x0A`) at 24 MHz: the crystal, ÷1. fw 1.13 only gates it on
+/// (`0x30003CCE(10, 1)` in its timer init `0x13015738`) and reads the rate back; setting source and divider makes the
+/// rate `motor.rs` computes with certain.
+pub fn pwm_clock_on() {
+    select_source(ID_PWM, false);
+    set_divider_on_crystal(ID_PWM, 1);
+    soc::clock_on(soc::CLK_PWM);
 }
 
 /// The bus clock (clock IDs 0x28/0x29) in MHz, as `0x30003F54(0x29)` computes it: the CPU clock divided by the field in
