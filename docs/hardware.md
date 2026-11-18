@@ -1938,8 +1938,10 @@ Photos are in `work/photos/` (not committed). Some had to be rotated to read the
 - **`U6`: `TC118S`** (SOP-8, marked `TC118S CSC41T1`): a single-channel brushed **DC motor driver** (H-bridge) for the
   tilt motor on `M1` ([Tilt motor](#tilt-motor-2026-11-17), datasheet facts there). Its two direction inputs come from
   the SoC over the FPC (pins 36/41).
-- `U5` (SOT-23-6, marked **`LP5314`**, confirmed from a close-up photo by the user): function not verified.
-  It probably handles battery charging or protection (hypothesis).
+- `U5` (SOT-23-6, marked **`LP5314 AFT2`**): **LowPowerSemi LP5314, an over-voltage and over-current protection
+  switch** for the USB input (datasheet LP5314-01: OVP/OCP IC), **not a charger** (identified 2026-11-18 from the
+  marking). So no charger IC sits on this board: the charger is on the main PCB (not yet seen), and whether the SoC
+  can stop charging (wishlist B4) depends on how it is wired there.
 - `D7` (marked `K14`): diode. `EC5`: 100 µF 6.3 V bulk capacitor.
 - `M1`, `M2`: 3-position connectors with two pins each. `M1` holds the cable of the **only tilt motor** (the left
   piston); `M2` is empty by design (the producer, 2026-11-17).
