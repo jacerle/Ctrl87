@@ -113,13 +113,14 @@ Everything on the keyboard needs the user's approval for that action and the cab
       new build. Left: the same check with vendor 1.13 (optional), and **rebuild and reinstall the RPM**
       (`kernel/build-rpm.sh`, then `rpm-ostree` as in kernel/README.md); until then a reboot loads the old module.
    1a. **Driver: missed answers and a keyboard that is off** (plan agreed 2026-11-18): (1) static: done, the dongle
-      can report `00` ("connected") again after a failed reconnect (analysis-log.md 2026-11-18, offline); (2) observe,
-      read-only, with M3 0.35 and the cable out: power switch off ≥ 5 min and back on, then out of range; log byte 13
-      (`wireless_status`, the driver's `hid_dbg` via dynamic debug, `upower --monitor-detail`); (3) driver: retry 5 s
-      after a failed poll, mark not present after **3** failures in a row (the user's choice), wait for the `AA D0`
-      answer and skip the query while `disconnected`; whether 3 failures also set `disconnected` is decided after (2);
-      the vendor 1.13 test (needs flash writes) also waits for (2); (4) test with a `/dev/uhid` fake device, then on
-      the hardware.
+      can report `00` ("connected") again after a failed reconnect (analysis-log.md 2026-11-18, offline); (2) observed,
+      done 2026-11-18 20:44–21:36 (analysis-log.md): power-off gives `02` at once and keeps it ≥ 7.5 min, but **a
+      dongle powered up without the keyboard reports `00` (38 min)** and sends no `AA D0` when the keyboard connects;
+      M3 refuses `AA 30` (`0x0F`) after a start with USB power (firmware gap); (3) driver: retry 5 s after a failed
+      poll, mark not present after **3** failures in a row (the user's choice), wait for the `AA D0` answer and skip
+      the query while `disconnected`; open for the user: whether 3 timeouts set `disconnected` (the evidence says yes),
+      the poll interval while the keyboard is missing, the vendor 1.13 test; (4) test with a `/dev/uhid` fake device,
+      then on the hardware. `work/link-watch.py` is the read-only logger.
    2. The dongle hang (analysis-log.md 11:05–11:12): not in the first submission (the user, 2026-11-17: no "replug
       the dongle" message for now); describe it in the commit message as a known dongle issue. Seen again after the
       PC restart of 2026-11-17 20:48 without the driver loaded (above); with the driver loaded at boot it did not

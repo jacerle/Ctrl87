@@ -3366,9 +3366,32 @@ Sources: `work/out/dongle0102_flash.asm`, the 1.05 SRAM code decompiled into `wo
 - **The periodic `AA D0`** goes out every fifth 2-s tick only when the byte changed (`0x1300FBE2`); a host `AA D0`
   gets the byte at once (`0x1300FAF4`).
 - **Conclusion:** keyboard off → `DISCONNECTED` (`02`) after the missed-event limit → reconnect attempts → possibly
-  `CONNECTE_FAILED` (`00`) at an unknown deadline. Whether and when `00` comes back has to be measured (handover.md,
-  the driver's link step 2). If it does, the driver cannot tell "connected" from "gave up" by byte 13 alone and has to
-  use the keyboard's answers.
+  `CONNECTE_FAILED` (`00`) at an unknown deadline. Measured the same evening (next entry): not within 7.5 min, but a
+  freshly powered dongle reports `00` without a keyboard.
+
+## 2026-11-18 20:44–21:36 – the dongle's link byte with the keyboard off (observed, read-only)
+
+Keyboard M3 0.35 on the radio, dongle `0x0102`, driver loaded (its usual poll: `AA D0`, `AA 10`, `AA 30`, `AA 11`
+once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's interface-1 `AA` reports from hidraw, plus
+`wireless_status` and the battery's sysfs values; nothing sent) and `upower --monitor-detail`; logs
+`work/link-watch-20261118-2044*.txt` and `-2053*.txt`. The user switched and plugged.
+
+- **Power switch off with the link up** (20:45:22, cable out): the dongle sent its own `AA D0` with byte 13 = `02`
+  at once; `disconnected`, UPower removed the battery 27 ms later. **Byte 13 stayed `02` for 7.5 min** (every poll). On
+  at 20:52:47: an `AA D0` with `00`, the query right after, 98 % discharging in UPower 0.4 s later. So the
+  `CONNECTE_FAILED` → `00` path (static entry above) did not show within 7.5 min.
+- **Dongle replugged with the keyboard off** (off 20:55:02, `02` at once as above; replug 20:56:00–20:56:08): the
+  fresh dongle answered **`00` for 38 min** (20:56:10–21:34:04, 38 polls) with no keyboard: `wireless_status` =
+  `connected` the whole time. The battery stayed unregistered, since the keyboard never answered, so UPower showed
+  nothing. This is the "never started" `00` (bss).
+- **Keyboard on again** (21:33:49, it enumerated on USB: the cable was in): the dongle sent **no** `AA D0` (the byte
+  did not change), so the driver found the keyboard only at its next poll (21:34:04). `AA 10` was answered (`55`),
+  but **`AA 30` was refused (byte 7 = `0x0F`) at 21:34, 21:35 and 21:36**: M3 has no charge to report after a start
+  with USB power (`battery::cell_now` is `None` "with USB power since start-up", `battery::status`), so the battery
+  does not appear while the cable stays in. Firmware gap, not the driver's.
+- **Consequences for the driver:** byte 13 = `00` does not mean the keyboard is there (after a dongle power-up it
+  never does until a link has come and gone). A keyboard that appears in that state is only seen by polling. A
+  refused command (`0x0F`) still proves the link; only a missing answer does not.
 
 ## Open questions
 
