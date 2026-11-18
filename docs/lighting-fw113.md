@@ -57,7 +57,7 @@ Keys from the default Fn layer (layout.md); "release"/"press" = the edge the act
 | Fn+Space | `v39` | While held (`0x2001AD18`): keys go dark and keys 1–0 show the battery gauge (known table `0x13045294`). | press/release |
 | Fn+A / Fn+S | `v3B` arg 0/1 | Win/Mac layout mode `0x2000C1EB` = arg; Mac clears Win-lock. | release |
 | Fn+LGui | `v3C` | Win-key lock `0x2000C1EC` toggle (in Mac mode it can only be cleared). While locked, the LGui LED (79) is white `0x4F` (`0x1301CF34`) [C]. | release |
-| (3,12) layer 1 | `v51` | Toggles `0x2000C203`, a display drawing option (two image-draw paths in `0x1301CBCE`; probably flip/orientation [I]). | release |
+| (3,12) layer 1 | `v51` | Toggles `0x2000C203`: 1 = no key labels on the display at key presses ([display-fw113.md](display-fw113.md#how-fw-113-draws-them); corrected 2026-11-18, earlier guessed as an orientation flag). | release |
 | Fn+LShift | `v52` | While held, releasing Enter makes the keyboard type the vendor's URL as Alt-codes (`0x3000800A`) [C]. Not lighting. | |
 
 Other lighting-related functions, not in the default layers [C]: `v3D` toggles `0x2000C1ED` and releases W/A/S/D and the
@@ -320,12 +320,9 @@ All [C] unless marked.
 - 4 (static): every 30, C × logo bri (mix 1: wheel 0, 15, 30, 45, 60 for LEDs 0–4).
 - 0 / logo off / all-off: LEDs 0–4 cleared every 30 (`0x130233A2`). Indicators (section 6) are drawn on top.
 
-**Display (`C1E2`, in `0x1301E250` after the keys)** [C, outline only]: 1 眨眼睛: every 6 display ticks, 1-bit frames
-(24 bytes, table of image numbers `0x130452C4`, 13 entries, images at `0x13048E3C`), each held 10 steps, lit pixels C or
-a wheel gradient per row; 2 恐龙喷火: every 30, full-colour 16 × 12 frames from the pointer table `0x13048EE4` (24
-frames, bytes stored B, G, R); 3 黑客代码雨: frames from `0x13048F44` (30 frames) with a variable interval
-(`0x2001B890`, starts at 140); 4 custom: the RGB565 image at `0x20010420` (record 12, `0xFC000`) every 20; 5 GIF: frame
-n read from flash `0xFD000 + n·0x180` (RGB565), `C1FF` frames, every 30. All × display bri.
+**Display (`C1E2`, in `0x1301E250` after the keys)** [C]: 1 眨眼睛 (blinking eyes), 2 恐龙喷火 (dinosaur), 3 黑客代码雨 (code
+rain), 4 custom picture, 5 GIF; the data, formats, timing and the key labels and status pictures are in
+[display-fw113.md](display-fw113.md) (2026-11-18).
 
 Not reached: the custom edit colour cycle. Mode 9's runs and mode 16's masks were read again on 2026-11-17 for M3's
 `firmware/src/effects.rs` (above).

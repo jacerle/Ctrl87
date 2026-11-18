@@ -21,8 +21,7 @@ flash offsets. The CPU sees raw flash at `0x13000000` + offset; the app remaps i
 | `0xEE000`–`0xF0000` | 8 KiB | **EasyFlash KV store** (settings/NVS), RAM-cached at `0x20018D00` | Confirmed (`ef_port_load`/`sync`, address `0xEE000`, cache size `0x2000`) |
 | `0xF0000`–`0xFD000` | 13 × 4 KiB | **Settings records, one sector per record type**, see below. | Confirmed (loader `0x13024AD6`, dump) |
 | `0xFA000` | 0x400 | Config block, magic `AA 55` (older note; the sector is erased in the 2026-11-13 dump) | Weak |
-| `0xFD000` | 0x180 records | Lighting / profile config | Strong |
-| `0xFE000`–`0x100000` | 8 KiB | Erased in the dump; no flash-offset constant in 1.13 points there (`lui` survey, 2026-11-14) | Probably unused |
+| `0xFD000`–`0x100000` | 12 KiB | **Display mode 5's GIF frames**: frame n at `0xFD000` + n · `0x180`, RGB565, n < `C1FF` (at most 32, which fills the area to `0x100000`); one default frame written when blank ([display-fw113.md](display-fw113.md)). Corrected 2026-11-18: was "lighting / profile config", and `0xFE000`–`0x100000` ("erased, probably unused") holds frames 11–31 when there are that many. | Confirmed (renderer `0x1301E250`, `0x130251AA`, dump) |
 
 The flash is a Puya P25Q80L, **1 MiB** (JEDEC ID `85 60 14`, read by our `flash` console command on 2026-11-14; the vendor's
 part table lists it as `p25q80l`, size `0x100000`).
@@ -39,7 +38,7 @@ ends there, or the first one if the counter is below one record size.
 | `0xF1000`–`0xF4000` | 2–5 | `0x180` | `0x200105A0`, `0x200109C0`, `0x20010B40`, `0x20010CC0` | **Keymap layers 0–3**, format in [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13). In the backup they equal the firmware defaults. |
 | `0xF5000`–`0xF9000` | 6–10 | `0x180` | `0x20010260`, `0x20010E40`, `0x20010FC0`, `0x20011140`, `0x200112C0` | 128 × 3 bytes per table, indexed like the keymap. Default = `0x2000A8DC` (mostly zero, `FF FF FF` on 8 entries). Hypothesis: per-key RGB colours of five custom lighting profiles. |
 | `0xFB000` | 11 | 4 | `0x2000E12C` | **Battery percentage** (2026-11-15: the battery code requests this save whenever the percentage changes, `0x13025484(11, 1)`, see [hardware.md](hardware.md#battery-voltage-adc-fw-113-static-2026-11-15)). Appended many times; `0x32`, `0x33`, … in the backup = 50 %, 51 %. |
-| `0xFC000` | 12 | `0x180` | `0x20010420` | Looks like RGB565 pixels (`F8 00` = red). Hypothesis: a custom image for the dot-matrix display. |
+| `0xFC000` | 12 | `0x180` | `0x20010420` | **Display mode 4's custom picture**, RGB565 little-endian; default a red heart from `0x2000D05C` ([display-fw113.md](display-fw113.md)). Confirmed 2026-11-18 by rendering. |
 
 ## Boot flow (bootloader `BINH`, confirmed by disassembly 2026-11-13)
 

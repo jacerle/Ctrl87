@@ -15,8 +15,8 @@ const GLYPH_H: usize = 5;
 pub const MAX_LINES: usize = 2;
 pub const MAX_CHARS: usize = (DISPLAY_COLS + 1) / (GLYPH_W + 1);
 
-/// fw 1.13 in bank B: the first 16 bytes of its `ABIN` header (magic, header version, payload CRC 0x6A9925C3, payload
-/// length 0x51964), as in the vendor's update file and in both flash dumps.
+/// fw 1.13 in bank B: the first 16 bytes of its `ABIN` header (magic, header version, a word 0x6A9925C3, payload length
+/// 0x51964; the payload CRC-32 follows at 0x10), as in the vendor's update file and in both flash dumps.
 pub(crate) const VENDOR_BANK: u32 = 0x78000;
 pub(crate) const VENDOR_HEADER: [u8; 16] = *b"ABIN\x01\x00\x00\x00\xc3\x25\x99\x6a\x64\x19\x05\x00";
 /// Its images, 24 bytes each (`0x13050BA8` with the image at `0x13002000`, i.e. image offset `0x4EBA8`). Images 0–95

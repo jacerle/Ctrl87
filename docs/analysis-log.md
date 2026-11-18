@@ -3294,6 +3294,29 @@ on, the lights fade over about a second.
   `tilt: position 0 %, kept across the restart`: the estimate survived the loader entry and the flash write (SRAM
   stays powered); limits 19000 ms up, 1000 ms down.
 
+## 2026-11-18 09:30–10:25 (offline, static) – fw 1.13's display pictures and animations located and extracted
+
+Details in [display-fw113.md](display-fw113.md); tool `tools/c87-display-images.py` (renders into `work/`, not
+committed).
+
+- **Read:** the display part of the renderer `0x1301E250`, the mode set-up `0x1301DDC2`, the one-colour draw
+  `0x1301CE68`, the label draws `0x1301CBCE`/`0x3000800A`, the scheduler's display counters in `0x1302C642`, the vendor
+  dispatcher's display cases (`0x13020B40`, switch on function − 9), and the default writes of `0xFC000`/`0xFD000`.
+- **Found:** modes 1–3 are in the image (mode 1: 7 mono frames at `0x13048E3C` in the order `0x130452C4`; modes 2
+  and 3: 24 and 30 BGR frames of 576 bytes behind the pointer tables `0x13048EE4`/`0x13048F44`); 11 status pictures
+  (start-up heart, USB, 2.4 GHz, BT1–3, battery ×3, Windows, Apple); the 96 key labels at `0x13050BA8` (image n = key
+  index n); mode 4's picture and mode 5's GIF are RGB565 (little-endian) in flash at `0xFC000`/`0xFD000`, with
+  defaults in `.data` (`0x2000D05C`: a heart; `0x2000D1DC`: one pink frame). `flash-1.bin` holds the defaults.
+- **Checked:** every group rendered as a recognisable picture (dinosaur with fire, green code rain, eyes, icons,
+  heart), so the formats, byte order (B, G, R; RGB565 LE) and frame tables are right; the pixel map `0x130482A0` is
+  `89 + 16 r + c` for all 192 entries; the bytes after key label 95 are not pictures; the APNG output decodes (ffprobe:
+  24 frames for mode 2).
+- **Corrections:** `C203` is "no key labels", not an orientation flag (lighting-fw113.md); flash `0xFD000`–`0x100000`
+  is the GIF area, not "lighting / profile config" (flash-map.md); the `ABIN` header word at `0x08` is not the payload
+  CRC (that is word `0x10`; comment in `firmware/src/display.rs`).
+- **Noted:** the display-mode keys `v2B`/`v2C` are on no physical key (layer 0 (3,12), and nowhere), so on fw 1.13 the
+  mode is chosen through the web driver (inference).
+
 ## Open questions
 
 Highest priority first:

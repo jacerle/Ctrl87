@@ -124,6 +124,19 @@ It only reads files. See [docs/layout.md](../docs/layout.md#firmware-key-matrix-
 tools/c87-keymap.py work/fw/c87_keyboard_0113.bin --dump work/xloader/flash-1.bin
 ```
 
+## Display pictures and animations
+
+`c87-display-images.py` extracts fw 1.13's display pictures (key labels, status pictures) and the frames of display
+modes 1–3, plus the custom picture and GIF frames (defaults from the firmware; the user's own from a flash dump), and
+renders them as PNG contact sheets, one PNG per image, and APNG animations. It only reads the input and writes into the
+output directory; the output is vendor artwork, so keep it under `work/`. Where the data is and how to find it in
+another version: [docs/display-fw113.md](../docs/display-fw113.md).
+
+```sh
+tools/c87-display-images.py list   work/fw/c87_keyboard_0113.bin
+tools/c87-display-images.py render work/xloader/flash-1.bin work/display-flash1 [--scale 24]
+```
+
 ## Open firmware: build and offline smoke test (Linux)
 
 The firmware in [`firmware/`](../firmware/README.md) is Rust for `riscv32imafc-unknown-none-elf`. The host and the GNOME SDK
