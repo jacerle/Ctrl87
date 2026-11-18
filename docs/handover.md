@@ -116,9 +116,11 @@ Everything on the keyboard needs the user's approval for that action and the cab
       the dongle" message for now); describe it in the commit message as a known dongle issue. Seen again after the
       PC restart of 2026-11-17 20:48 without the driver loaded (above); with the driver loaded at boot it did not
       happen (2026-11-18 08:57).
-   3. Then the upstream patch: `git -C work/linux-hid diff` plus the new file as one patch, `Signed-off-by:` with the
-      user's chosen name and e-mail (git has `Assgoblin <erlendj@gmail.com>`; ask), a MAINTAINERS entry if the user
-      wants to maintain it, to linux-input@vger.kernel.org (Jiri Kosina, Benjamin Tissoires).
+   3. Then the upstream patch: `git -C work/linux-hid diff` plus the new file as one patch,
+      `Signed-off-by: Erlend Jacobsen <erlendj@gmail.com>` (the user's real name, 2026-11-18; the git default e-mail is
+      a GitHub noreply address, which cannot receive review mail, so pass the Gmail address explicitly), the
+      MAINTAINERS entry `HID RDMCTMZT DRIVER` (the user, `S: Maintained`; already in `work/linux-hid`, 2026-11-18), to
+      linux-input@vger.kernel.org (Jiri Kosina, Benjamin Tissoires).
    4. ~~Install the module so it loads at boot~~: done 2026-11-18 as a layered RPM (above).
 
 2. **Watch the battery display in daily use:** the gauge's percentage over the next days against `battery history`,
