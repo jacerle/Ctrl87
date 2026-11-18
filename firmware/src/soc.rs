@@ -122,6 +122,9 @@ pub const CLK_KSCAN: Clock = Clock { offset: 0xE8, bit30: true, bit31: true };
 pub const CLK_IODMA: Clock = Clock { offset: 0xE4, bit30: true, bit31: true };
 /// Clock ID 0x0B, the watchdog at `0xB0000000` (descriptor `0x3F0_A40B` in NationalChip's stage 2; `wdt.rs`).
 pub const CLK_WDT: Clock = Clock { offset: 0xA4, bit30: true, bit31: false };
+/// Clock ID 0x0A, the PWM/timer channels at `0xB0101000` (descriptor `0x3F0_A00A`; `clock::pwm_clock_on` also sets its
+/// source and divider).
+pub const CLK_PWM: Clock = Clock { offset: 0xA0, bit30: true, bit31: false };
 
 /// Gate a clock on, the way the vendor's `0x30003CCE(id, 1)` does: bit 28 or 29 by the source in bit 0, then bits 30
 /// and 31 from the clock's descriptor, one read-modify-write each.
@@ -235,11 +238,12 @@ pub fn gpio_output_low(pin: usize) {
     pinmux(pin, 3);
 }
 
-/// Put the hardware we do not drive into the vendor firmware's "off" state (docs/firmware-plan.md):
-/// tilt-motor enables 40 and 43 and the LED power enables 4 and 17 as outputs driving low.
+/// Put the hardware we do not drive into its "off" state (docs/firmware-plan.md): the tilt-motor enables 40 and 43,
+/// the motor's direction pins 36 and 41 (the TC118S's standby, `motor.rs`) and the LED power enables 4 and 17 as
+/// outputs driving low.
 pub fn safe_pins() {
     clock_on(CLK_GPIO);
-    for pin in [40, 43, 4, 17] {
+    for pin in [40, 43, 36, 41, 4, 17] {
         gpio_output_low(pin);
     }
 }

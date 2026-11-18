@@ -12,6 +12,7 @@ What we know about the Focus Lab CTRL87 and its vendor firmware.
 | [xloader-protocol.md](xloader-protocol.md) | NationalChip Sagitta USB boot ROM protocol (`JP1` BOOT mode) and flash dump. |
 | [update-protocol.md](update-protocol.md) | How the vendor web driver updates the keyboard over WebHID. |
 | [layout.md](layout.md) | Key matrix (firmware 7 × 16 key index, default keymap) and the vendor web driver's layout. |
+| [lighting-fw113.md](lighting-fw113.md) | fw 1.13's lighting (static analysis, 2026-11-17): Fn keys, settings, engine, the 20 key modes and 4 logo modes, Caps Lock, idle. |
 | [firmware-plan.md](firmware-plan.md) | Plan for a first minimal own firmware (USB keyboard in bank A), with milestones. |
 | [wishlist.md](wishlist.md) | Features we want in the open firmware, with notes on what they depend on. |
 | [analysis-log.md](analysis-log.md) | Dated log of findings, and the list of open questions. |

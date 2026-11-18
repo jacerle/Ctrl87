@@ -2911,6 +2911,389 @@ Read-only afterwards, `tools/c87-console.py crash` (M3 0.23, start 21, up 110 s 
   never sets it. The same run is now a build check (`tools/build-firmware.sh`, "full speed"); it fails on 0.23's run
   as it should. The build with the fix was stopped at the session's end, so the check has not yet run on 0.24.
 
+## 2026-11-17 10:37–11:01 – the battery in UPower: M3 0.24 through the dongle, after a dongle replug
+
+Approved by the user (the battery test sequence, cable secured). Kernel module rebuilt and signed for 7.3.4.
+
+- **M3 0.24 built** (all checks pass, the new one too: `full speed: one switch to full-speed descriptors, then 1 more
+  full-speed bus resets handled, no restart`), `work/fwbuild/m3-0.24/ctrl87-m3-abin.bin`, SHA-256
+  `b5e3837f0111076a36f62a57c5a9396f8cdfb92b71365235ad11e23916111b2b`; the pre-fix copy `dd9dce92…` replaced.
+- **Vendor 1.13 wired** (10:41, `ff-4k.bin` at `0x2000`): `vendor-battery.py --keyboard` → `AA 30` answer 100 %,
+  charging, each answer within 1 ms.
+- **Vendor 1.13 in 2.4 GHz mode (Fn+4): no answer through the dongle**, nor on interfaces 0 and 2, with timeouts of 1,
+  5 and 20 s and with `AA 10` repeated every 0.5 s for 15 s while the user pressed Shift (typing worked). The only
+  reports were the dongle's all-zero reports on interface 2 (report IDs 6, 3, 4, 2), once per run, when the keyboard
+  woke and reconnected. `emu-vendor.py --srf-host` cannot tell why: its dongle model answers 1.13 with the previous
+  PID, so 1.13 never sends a new packet and the host data is never delivered (`duplicate-PID drops 913`).
+- **The driver over USB** (`36b0:2009`, user ran `sudo insmod`): `rdmctmzt-0003:36B0:2009.0011-battery` present 1,
+  Charging, 100 %; the dongle's battery present 0, capacity `-ENODATA`. **UPower did not list either** until `sudo
+  systemctl restart upower`, then the keyboard's: `keyboard`, 100 %, `fully-charged`. Cause (UPower 1.91 source,
+  `up_device_supply_coldplug`): a device-scope supply without a readable `capacity` or `capacity_level` is taken for
+  a device's AC and ignored, and a later `change` event does not bring it back; our driver registered the battery at
+  probe and could only answer `capacity` after its first poll 2 s later. **Fix:** the driver registers the battery
+  from its poll work after the first answer (as `hid-logitech-hidpp` does); `rmmod`/`insmod` then gave UPower `device
+  removed` / `device added` (100 %, fully-charged) without a restart of upowerd. Commit `0d89f95`.
+- **M3 0.24 flashed** (10:54, from 1.13 through `vendor-loader.py`; verify OK): start 22, radio connected, watchdog on,
+  no new restarts. `vendor-battery.py` through the dongle: **no answer, yet M3's `radio` showed the request and its
+  reply** (`host data 4; last host data: 02 aa 10 00 00 20 …; vendor requests 1, last reply: aa 10 00 00 20 00 00 55
+  00 00`; the reply went out as a report between events and was answered, latency 162 µs). So the dongle took the
+  reply over the air and did not put it on interface 1.
+- Dongle `0x0102`, static: `0x1300BEDC` dispatches a received payload by its first byte (the type); `AA` goes to
+  `0x1300BDD8`, which needs the USB state 7 (configured), puts the bytes into a ring buffer (`gp+1080`) and starts a
+  32-byte IN transfer (`0x1300B6C2`, buffer `0x2000D680`) only if the busy flag `gp+168` is clear; the completion
+  `0x1300B72A` sends the next one. No AA report had come out of interface 1 all morning (not even the dongle's `AA
+  D0`), and the dongle had been powered since before the PC's restart at 08:20.
+- **11:00 the user replugged the dongle; at once everything worked:** `vendor-battery.py` → `AA 10` in 10 ms, `AA 30`
+  100 %, full (state 2) in 101 ms, `AA 11` in 101 ms; the driver (loaded) registered
+  `rdmctmzt-0003:36B0:2002.0016-battery` by itself (present 1, Full, 100 %, model `RDMCTMZT wireless 2.4G Dongle`)
+  and UPower listed it: `keyboard`, 100 %, `fully-charged`. **M3 0.24's vendor replies over the radio pass on
+  silicon, and the whole path keyboard → dongle → `hid-rdmctmzt` → UPower works.**
+- Hypothesis at that point: the dongle's interface-1 IN path stops for good after a bus reset during a pending
+  transfer. Checked in the next entry.
+
+## 2026-11-17 11:05–11:12 – the dongle hang reproduced: a USB reset with an unread `AA D0`
+
+Approved by the user; keyboard on M3 0.24 (radio), dongle `0x0102`. The user ran the `sudo` steps.
+
+- **The dongle's `AA D0` on a link change (read only, 11:05, driver loaded):** Fn+5 (our radio closes) →
+  `aa d0 00 00 18 00 00 55 01 b0 36 20 02 02 00 00` on interface 1; Fn+4 (connected again) → the same with byte 13 = 00.
+  The driver answered the second with a query 165 ms later (`AA 10/30/11`, 100 % full). Bytes past the payload are
+  stale (`36 20 02 00 e4 ad` in every report): the dongle always sends its 32-byte buffer `0x2000D680`.
+- **Reproduced (11:07):** `sudo rmmod hid_rdmctmzt` (no reader on interface 1), Fn+5, Fn+4 (the dongle now has `AA D0`
+  waiting to be read), `sudo usbreset 36b0:2002`. Then `vendor-battery.py`: no answer within 3 s, while M3's `radio`
+  showed the request and its reply (`vendor requests 35, last reply: aa 10 … 55`).
+- **Why (dongle `0x0102`, static):** the busy flag `gp+168` is set when an interface-1 IN transfer starts
+  (`0x1300BE5A`) and cleared only in that transfer's completion `0x1300B72A` (`0x1300B746`); nothing in the reset or
+  configuration paths touches it. A bus reset drops the pending transfer without its completion, so the flag stays 1
+  and every later `AA` payload (the dongle's own `AA D0` answers included) only fills the ring buffer.
+- **No host-side rescue found:** `usbreset` does not clear it (it caused it), and switching the root port off (`echo
+  1 > /sys/bus/usb/devices/3-0:1.0/usb3-port2/disable`, 3 s, `0`) re-enumerated the dongle without cutting its power
+  (the keyboard's radio link was never lost) and the dongle stayed hung. A replug cleared it.
+- **With the driver loaded it does not happen (11:12):** replug, `insmod`, Fn+5, Fn+4, `usbreset` → `vendor-battery.py`
+  answered at once (100 % full) and the battery stayed in UPower. The driver keeps interface 1 open (`hid_hw_open`), so
+  the host reads each transfer at once and a reset finds none pending.
+- So the morning's hang came from the PC's restart at 08:20 (the bus reset at boot, with an `AA D0` from a link change
+  unread since nobody had interface 1 open) [inference: the exact moment was not observed]. The risk remains with the
+  driver: from its unload at shutdown to its probe at boot, nobody reads interface 1, and a link change in that window
+  (the keyboard sleeping or switching mode) followed by the boot's bus reset hangs the dongle until it is replugged.
+  Not tested: a reset with nothing pending (expected harmless).
+- Probably also why vendor 1.13 did not answer over the radio at 10:43 (the same hung dongle); answered at 11:19, below.
+
+## 2026-11-17 11:17–11:24 – vendor 1.13 answers over the radio; UPower hides the dongle's battery as a duplicate
+
+Approved by the user, cable in; driver loaded, dongle not hung (`vendor-battery.py` on M3 0.24: 100 %, full).
+
+- **Vendor 1.13 in 2.4 GHz mode** (11:18 `ff-4k.bin`, then Fn+4): `vendor-battery.py` through the dongle → `AA 10`
+  in 98 ms, `AA 30` 100 %, full (state 2), `AA 11`. So **1.13 answers the battery query over the radio**; at 10:43 the
+  dongle was hung. The driver's dongle battery: present 1, Full, 100 %.
+- **UPower 1.91.5 no longer listed that battery.** Cause (UPower source, `src/linux/up-backend.c`): it takes a device
+  battery's `serial` from the sibling input device's `uniq` (the USB serial), and the keyboard (`36b0:2009`) and the
+  dongle (`36b0:2002`) both have `199712170414`. When 1.13 came up on USB, `update_added_duplicate_device` hid the
+  dongle's battery (state unknown while present 0) in favour of the keyboard's. Hiding emits `device-removed`, and
+  `up_daemon_device_removed_cb` drops it from the daemon's list, so `update_removed_duplicate_device` can never find it
+  again when the wired battery goes away: it stays hidden until it is added anew (`rmmod`/`insmod`, replug). A UPower
+  bug, the same as [upower#326](https://gitlab.freedesktop.org/upower/upower/-/issues/326) (Logitech G502, wired and
+  wireless entries); the code is unchanged on `master`.
+- **The kernel's mechanism for this:** the USB interface attribute `wireless_status` (`usb_set_wireless_status()`, used
+  by `hid-logitech-hidpp`, `hid-corsair-void`, `hid-steelseries-arctis`). UPower reads it from the battery's sibling
+  (`up_device_supply_sibling_discovered_handle_wireless_status`): `disconnected` unregisters the battery, `connected`
+  registers it again (`up_device_disconnected_cb`), a path that works. A battery hidden as disconnected is also out of
+  the daemon's list, so the wired one does not take it for a duplicate.
+- **The dongle's link state in `AA D0`** (the dongle answers a host `AA D0` itself, 1 ms; approved): byte 13 = `00`
+  with 1.13 or M3 0.24 on the radio, `02` with 1.13 on USB (twice, 5 s apart); the same values as its spontaneous
+  reports at 11:05. Bytes 8–12: `01` (keyboards?), `b0 36`, `20 02`; byte 7 is `00` in the answer to a query, `55` in
+  the spontaneous report. Other states (keyboard off, asleep) not seen.
+- 11:23 back to M3 0.24 (`vendor-loader.py`, verify OK `b5e3837f…`): start 23, radio connected, 100 % full through the
+  dongle; the battery in sysfs, still hidden in UPower.
+
+## 2026-11-17 (offline) – M3 0.25: the backlight, per-key colours stored in flash
+
+The user's choices (11:4x): off by default, a colour per key, the setting survives a power-off; hotkeys need not be
+final (configurable later in RMK). Checked first: RMK 0.9 has no lighting (Vial's backlight/RGB keycodes
+`0x7800`–`0x783F` become `KeyAction::No`, `Action::Light` only logs "not supported", Via `CustomSetValue`/`Get`/`Save`
+are stubs), and upstream Rynk (protocol 0.2) has no lighting or display commands; only a fork (`colonelpanic8/rmk`
+with the Rynkbench configurator, MoErgo boards) has per-key lighting.
+
+- **Built** (`work/fwbuild/m3-0.25/`, `0de73c75…eb41`, `0x30000` bytes; not flashed): `src/bin/m3/backlight.rs`
+  ([firmware/README.md](../firmware/README.md#the-lighting-m3-025-027)). Fn+Up/Fn+Down (the vendor's `v0E`/`v0F`) step
+  off and levels 1–5 (caps `0x08`–`0x50`); colours for LEDs 0–88 from the console (`backlight`, `backlight paint`);
+  the level and colours in a new settings sector at `0x6F000` (`flash::settings_sector`, the 4 KiB before RMK's
+  storage; `XIP_END_LIMIT` lowered to match), an append log of 8 CRC-checked records, saved 5 s after the last change.
+  The display's pictures and the alert pixel no longer turn the chain off under a lit backlight (`backlight::release`).
+- **Key → LED map** (`led::key_led`): fw 1.13's chain order read against the keymap (Del/End in matrix row 1, PgDn at
+  (2,15), Enter (3,13), Space (5,5)). Only Esc, Up and Space are confirmed on silicon; `backlight paint` shows any
+  error at once (the wrong key lights).
+- **Emulator** (`build-firmware.sh m3`, all checks pass): off at the first start (empty sector, no frame); the
+  self-test's record at `0x6F000` byte for byte (zlib CRC-32); read back at the next start and lit. A one-off run
+  with that record under `emu-vendor.py` dumped the frame: level 3 = cap `0x20`, white keys `32 32 32`, LED 5
+  (`FF 80 00`) `32 16 0`, the display dark. RMK still builds and passes its storage checks with the shared changes.
+- **Not known yet:** the chain's current at level 5 (white), so the cost on battery; how long the P25Q80L's sector
+  erase blocks the loop (the save logs its time).
+
+## 2026-11-17 12:09–12:25 – M3 0.25 on the keyboard: the backlight works, saves take 3 ms
+
+**Flashed 12:09 with approval** (`c87-console.py loader`, `xloader.py write`, verify OK `0de73c75…eb41`): start 24,
+radio connected, `backlight: settings sector 0x6f000 empty: off, white`; `flash` lists the settings sector `0x6f000`.
+
+- **Brightness (the user, by eye):** Fn+Up five times gave five visibly brighter steps, white, every key and the
+  Esc lights lit; Fn+Down back to dark. Fn+B over a lit backlight: the gauge showed, the keys stayed lit, the display
+  cleared after 3 s.
+- **Saves:** records 1–4 of 8 written, **3 ms each** (3516 µs for the last; a page program, no erase yet).
+- **Painting** (`backlight paint 255 0 0`, ended with Esc): 39 keys painted, logged as matrix position → LED, all as
+  the map predicts: F1–F5 = 6–10, `` ` ``…Backspace (1,0–13) = 21–34, Tab…`\` (2,0–13) = 38–51, (3,2–5) = 54–57,
+  LGui (5,1) = 79. The user: each pressed key turned red under itself.
+- **Second pass** (`backlight paint 0 0 255`): every other key, so all 84 key positions have now been painted, each
+  logged as the map predicts and, per the user, lit blue under itself: **the key → LED map (`led::key_led`) is
+  confirmed for all 84 keys.** Saves 5 and 6 at 3 ms each.
+- **A stray blue pixel on the display** (the user): it showed up while several keys were pressed at once, and went
+  away when several keys were pressed at once again. Each painted key redraws the backlight and sends a frame, so
+  keys a few ms apart send frames back to back: `led::show` started the next frame as soon as the block's done bit
+  was set. Reading (inference): without a pause after the done bit, the LEDs do not all latch, and the ones that have
+  not yet latched forward the next frame's bits as a continuation of the last, so a display LED takes a key's colour.
+  It fits 2026-11-16 (a frame sent again right after the first one did not fix a misread pixel; 1 ms later it did).
+  **M3 0.26** keeps the line low for 1 ms (`LATCH_US`) after every frame before the next starts. The user placed the
+  pixel at the display's **bottom right**, LED 280, the chain's last: that points to the frame's tail being cut off
+  (inference): `start` disables the block right after the done bit, before its last bits are out, so LED 280 is
+  short of its blue byte and completes it from the next frame's first bits.
+
+## 2026-11-17 12:25–12:35 – M3 0.26 on the keyboard: no stray pixel; a save with an erase takes 20 ms
+
+**Flashed 12:25 with approval** (verify OK `2fbeaa41…8708`), start 25: `backlight: level 5 of 5 from record 6 of 8`,
+so the level and colours came back from flash after the reset (the backlight's state is not in `.noinit`).
+
+- **Painting quickly** (`backlight paint 0 255 0`, several keys at once, 349 keys painted): **no stray pixel** (the user).
+- **Saves:** records 7 and 8 at 3 ms, then **record 1 with the sector erased first: 20 ms**, record 2 at 3 ms.
+- **Radio** over the session: 1008 events ok, 16 failed, no link loss (channel 16's known first-try failures; no
+  sign of the saves).
+
+## 2026-11-17 12:40–13:10 (offline, static) – fw 1.13's lighting; M3 0.27 started (does not build yet)
+
+The user asked for idle dimming (1 min) and darkness (2 min), fw 1.13's modes on keys, an on/off key and a Caps Lock
+indicator. **fw 1.13's lighting, analysed statically** (a subagent; [lighting-fw113.md](lighting-fw113.md), addresses
+and confidence marks there):
+
+- **Keys:** Fn+Backspace on/off, Fn+\ next mode (1–20, then 0), Fn+Enter next colour (8 fixed, then rainbow),
+  Fn+Up/Down brightness ±20 (0–80), Fn+Right/Left speed 0–4; the five lights next to Esc are a "logo" zone with its own
+  keys (Fn+RShift, Fn+;, Fn+', Fn+=/-, Fn+]/[) and 4 modes; the display has its own (Fn+PgDn, PgUp, Ins/Del,
+  Home/End). Reaching a limit blinks LEDs 0–4 white three times.
+- **Engine:** settings in the 64-byte general record (`0x2000C1C4`, sector `0xF0000`); effects step every speed + 2 ms,
+  a frame every 20 ms; brightness `c · bri >> 8`; tables in fw 1.13 (hue wheel `0x13048420`, breath `0x13048964`,
+  serpentine, rings, spokes, …). All 20 modes are cases of one switch in `0x1301E250`; key reactions in `0x3000800A`.
+- **Caps Lock:** LEDs 0–4 white `0x50`, also with the lighting off; the Caps key is not lit. `0x2001AD02` is written
+  by the USB output-report callback `0x130235FE`, BLE `0x13015D8A`, 2.4 GHz `0x30008E46`.
+- **Idle:** no dimming in fw 1.13; in wireless modes it sleeps after 180 s (LED power off).
+
+M3 0.27 is written apart from `firmware/src/effects.rs` (handover.md, "Work in progress"); nothing built or flashed.
+The keyboard stays on 0.26.
+
+## 2026-11-17 13:10–16:30 (offline) – M3 0.27 builds: fw 1.13's lighting modes in `effects.rs`
+
+- **`firmware/src/effects.rs`** written to the contract in the handover: our own implementation of the 20 key modes
+  and 4 logo modes from [lighting-fw113.md](lighting-fw113.md), stepped once per millisecond; the tables (wheel,
+  breath, grid, both serpentines, the permutation, rings, spokes, the two fountains) read from fw 1.13 in bank B
+  after the `ABIN` header check, every LED number checked (the grid and both serpentines must hold each key LED once).
+- **Second look at the decompiled renderer and key handler** while writing it (corrections in lighting-fw113.md):
+  mode 9's state 0 pins the bottom lines of the serpentine, one more per run (it indexes back from the end of
+  `0x13048884`; the table after it is not read); mode 16's masks are the cells at grid distance 1 and 2; mode 14 also
+  seeds a wave on release (no `break` before the mask code). The grow step `0x1301D3AE`: each quadrant mask keeps its
+  cells shifted one row outward and takes the neighbour column's, so the union is a diamond ring.
+- **Host check** (throwaway harness, `work/fxharness/`, not committed): `effects.rs` compiled for the host with stubs
+  for `flash`, `led` and `display`, the tables from `work/fw/c87_keyboard_0113.bin`; all tables passed the checks;
+  every mode and speed ran 10 minutes with random key events (also non-key LEDs) in a debug build: no overflow or
+  bounds panic. The first 10 s of each mode, rendered on the key grid, look as described (waves, pinwheel, rings,
+  ripples from the pressed keys, the two snakes, mode 9's five stages over 40 s).
+- **SRAM was full:** with the effects inlined into the polling loop the link failed (`RAM full: less than 16 KiB left
+  for the stack`, about 10 KB over). The effects and the lighting's cold paths (settings read, Fn keys, console
+  helpers) now run from XIP (`link/m3/xip-sections.x`, entry points `#[inline(never)]`); `.bss` ends at `0x20023660`,
+  2.2 KiB below the limit. check-xip passes (no flash command or start-up path reaches them).
+- **The full-speed emulator check failed at first**: its 40 M instruction budget ended before the next full-speed bus
+  reset. Measured in the same run: 0.26 handled a reset every about 8 M instructions, the first 0.27 build every 12 M
+  (still correct at 80 M, 3 more resets). Cause: `backlight::poll` composed and compared an 89-LED frame on every
+  pass (every 20 ms, and the emulator's clock runs fast, so every pass), looped through up to 100 empty catch-up steps
+  with the lighting off, and `wake_at` scanned the frame for a lit LED. Now a frame is composed only when a setting
+  changed, every 20 ms while something moves, or when Caps Lock or the idle stage changed; the steps run only for a
+  zone that animates; whether the frame is lit is kept. Back to a reset every 8.3 M instructions; **all emulator
+  checks pass**. Image `work/fwbuild/m3-0.27/` (`28a90f6b…2158`, `0x33000` bytes), not flashed.
+
+## 2026-11-17 16:11–16:25 – M3 0.27 on the keyboard: the lighting modes work
+
+**Flashed 16:11 with approval** (`c87-console.py loader`, `xloader.py write`, verify OK `28a90f6b…2158`), start 26:
+`lighting: fw 1.13's effect tables read from bank B`; `backlight: record 4 of 8 (format 1) …: keys off, mode custom
+level 1` (the user had last turned the 0.26 backlight off, so a format-1 level 0 came up as off at level 1, as
+designed). Log of the test: `work/console/m3-027-lighting-test.txt`.
+
+- **The user, by eye: everything in the test list worked**: Fn+Backspace on/off, Fn+\ through modes 1–20, custom and
+  dark (every mode logged), the reactive modes with key presses, Fn+Enter colours, Fn+Up/Down and Fn+Right/Left with
+  the limit blink, the logo keys, Caps Lock on LEDs 0–4, dim at 60 s, dark at 120 s, the next key lighting it again.
+- **Saves:** format-2 records at 3 ms, the one after a full sector with the erase at 20 ms.
+- **Nitpick (the user):** the lights next to Esc look stepped at slow speeds, "like 2 frames per second". Frames go
+  out every 20 ms while something moves; reading (inference): at the logo's level a channel has few output steps
+  (0–32 at level 3, 0–80 at level 5) and fw 1.13's logo modes step only every 15 logo ticks (60 ms at speed 4), so a
+  dim channel changes by one visible step every few hundred ms.
+- **Asked by the user:** whether fw 1.13 can make the lights next to Esc follow the keys: not found; the vendor
+  driver's CTRL87 layout (`36b0_2009`) lists logo modes 1–4 only, and the code has no such mode. Wished: the mode's
+  number and name on the display.
+- `info` right after the start (lighting off, radio output, not sleeping): 19 260 passes/s, 8307 cycles per pass
+  (0.24: about 21 600).
+
+## 2026-11-17 16:30–17:00 (offline) – M3 0.28: logo follows Esc, the mode on the display, smoother logo modes
+
+The user's choices after the 0.27 test: the five lights next to Esc following **Esc's colour**, the mode's number and
+name on the display, and the logo modes moving every millisecond instead of in fw 1.13's steps (no dithering).
+
+- **Logo mode 5** (`LOGO_FOLLOW` in `backlight.rs`, after fw 1.13's 1–4 on Fn+;): LEDs 0–4 take Esc's colour as the
+  keys show it, at the logo's level; dark while the keys are off. Saved as logo mode 5 in the format-2 record (0.27
+  rejects such a record, so after a downgrade the settings sector reads as defaults until the next save).
+- **The mode on the display:** Fn+\ and Fn+; request a picture of the lowest rank in `screen.rs`: the number (`L` and
+  the number for the logo) over a four-letter name, white `0x10`, 2 s (names in firmware/README.md).
+- **Logo blending:** `effects::Logo` renders every millisecond and blends towards the next step by the fraction of
+  the step's ticks gone by (modes 1–3). Host harness: no panic over every mode and speed; logo mode 3 in orange now
+  rises by about 9 per 100 ms at speed 3 instead of jumping.
+- **Build:** all emulator checks pass; `work/fwbuild/m3-0.28/` (`2a9e7d81…a98a`, `0x33000` bytes), `.bss` ends at
+  `0x200238C0`, 1.6 KiB below the stack limit. Not flashed.
+
+## 2026-11-17 16:36–16:55 – M3 0.28 on the keyboard: the mode names work; logo mode 5 not reached
+
+**Flashed 16:36 with approval** (verify OK `2a9e7d81…a98a`), start 27: `backlight: record 3 of 8 (format 2) …: keys
+on, mode 2 level 5 speed 1 colour 3, logo on, mode 3 level 2 speed 4 colour 1`, so 0.27's format-2 record carried
+over. The console log of the test is in `work/console/2026-11-17.txt` (the `--log` capture file stayed empty).
+
+- **The mode on the display works** (the user): number and name after Fn+\.
+- **Logo mode 5 was not tried:** the log has no `logo mode (Fn+;)` line in this test, only logo speed (Fn+]/[),
+  on/off and colour (Fn+'); the user did not find how to reach it. (In the 0.27 test Fn+; was used and logged.)
+- **Logo smoothness:** "maybe" smoother at the slowest speed, no clear difference. The logo was at **level 2** (cap
+  `0x10`, 17 output values per channel) in mode 3 (breathing) at speed 4: a step of the breathing curve is 4/255, so
+  the output changes by one of 16 levels about every 240 ms whether or not the steps are blended (inference). Left:
+  a higher logo level (Fn+=, 81 values at level 5) or temporal dithering.
+- Also in the log: Fn+5 to USB during the test (the radio closed cleanly, 1770 events ok, 140 failed, no link loss).
+
+## 2026-11-17 16:46–16:54 (offline) – M3 0.29: temporal dithering for the lights next to Esc
+
+The user's choice after the 0.28 test: temporal dithering on the logo (earlier declined for the flicker risk).
+
+- **`backlight::dither`:** each logo channel's `c · cap / 255` in 256ths of an output step plus the remainder carried
+  from the last frame; the frame shows the whole steps, the new remainder is kept (first-order sigma-delta). Never above
+  `cap`; over frames the mean equals the exact value (Python replica of the integer arithmetic: every colour value at
+  caps 2–80 and the dimmed caps, 1024 frames, mean within 0.002 of a step). The five lights start with remainders 0,
+  51, 102, 153, 204, so they do not step up in the same frame; a light's three channels share one start (no hue
+  flicker).
+- **When:** logo modes 1–3 and mode 5 while the keys move; not mode 4 (static), not under Caps Lock, not for the keys.
+  Frames go out every 10 ms then (`DITHER_FRAME_MS`; a frame takes 9 ms plus the 1 ms `LATCH_US`), so half a step
+  alternates at 50 Hz and 1/16 of a step adds one step in 16 frames (6 Hz): the flicker risk is at the dark end of
+  breathing at low levels (inference; to be judged on silicon).
+- **`backlight::poll`** now composes only when `led::ready` (before: composed, then dropped the frame if the chain was
+  busy), so the remainders advance only for frames that are shown.
+- **`backlight logo dither on|off`** on the console (RAM only, on after a start) for a comparison on silicon.
+- **Build:** all emulator checks pass (the emulator does not run the logo); `work/fwbuild/m3-0.29/` (`476238fd…0e74`,
+  `0x33000` bytes), `.bss` ends at `0x20023980`, 1.4 KiB below the stack limit.
+
+## 2026-11-17 16:55–16:57 – M3 0.29 on the keyboard: the logo's breathing is smooth
+
+**Flashed 16:55 with approval** (verify OK `476238fd…0e74`), start 28: `backlight: record 3 of 8 (format 2) …: keys
+on, mode 14 level 5 speed 1 colour 3, logo on, mode 3 level 2 speed 4 colour 0`; `backlight` shows `dither on`.
+
+- **The user, by eye:** logo mode 3 (breathing) at level 2 and speed 4, the setting that looked stepped on 0.27 and
+  0.28: **smooth, no visible steps; no flicker**, also not at the dark end. No A/B with `dither off` (not needed, the
+  user).
+- **Frames:** `led` 958, then 1892 about 11 s later: about 85 frames/s (frames equal to the last one are not sent);
+  done bit not seen 0. `info`: 17 870 passes/s, 8953 cycles per pass (0.27, lighting off: 19 260).
+- **Logo mode 5 works** (the user, about 17:00): Fn+; to `L5 ESC`; the five lights follow Esc's colour as described.
+
+## 2026-11-17 17:02–17:25 – M3 0.30: the idle dim and dark fade over 1 s
+
+The user (on 0.29): at the 60 s dim the animation seems to restart, which is jarring; wanted: the animation carries
+on, the lights fade over about a second.
+
+- **Cause, as far as found:** nothing resets an effect at the dim (no `reset` on the idle path; the effects step on
+  while dimmed). The brightness fell to 25 % in one frame; that jump is the likely "restart" (inference; with the
+  fade the user no longer sees one).
+- **`State::brightness`:** the idle level in 256ths: full, a linear fade over `FADE_MS` (1000) to 25 % from 60 s, a
+  fade to 0 from 120 s; `Idle::Dark` (effects stop, chain off) only after that fade. Caps (`scale`, `dither`) now in
+  256ths of an output step. During a fade (`fading`) frames every 10 ms and every LED dithered (remainders for all 89
+  LEDs, start `51 i mod 256`), else a key at level 1 would fall through 6 steps. A key press still restores at once.
+- **SRAM:** the fade first left `.bss` 416 bytes below the stack limit; `compose` (with `dither`, `scale`) moved to
+  XIP (`link/m3/xip-sections.x`; it runs once per frame): `.bss` ends at `0x20023920`, 1.5 KiB below.
+- **Build:** all emulator checks pass; `work/fwbuild/m3-0.30/` (`0e472869…a633`). **Flashed 17:17 with approval**
+  (verify OK). `info`: 16 680 passes/s, 9592 cycles per pass (keys mode 7, logo mode 5).
+- **The user, by eye:** the dim at 60 s is a smooth fade and the animation carries on; the fade to dark is good.
+
+## 2026-11-17 17:25–17:37 – M3 0.31: cheaper per-pass lighting checks
+
+- **Change:** `backlight::ticks` converts with a 32-bit division (`mtime_hz / 1000`, off by at most 6 ppm at 160
+  MHz) instead of a 64-bit library call; the fade checks (`fading`, `brightness`) run only while something is lit and
+  `brightness` only when a frame is composed; the effect step divides only when at least 1 ms has passed.
+- **Build:** all emulator checks pass; `work/fwbuild/m3-0.31/` (`4dfb86ed…9bb0`), `.bss` ends at `0x20023A20`, 1.2
+  KiB below the stack limit. **Flashed 17:33 with approval** (verify OK).
+- **`info`, same settings** (keys mode 12 level 5, logo mode 5 level 5, USB, loop not sleeping), cycles per pass:
+
+  | State | 0.30 | 0.31 |
+  |---|---|---|
+  | dimmed (about 90 s) | 10 043 | 9 163 |
+  | dark (about 130 s) | 9 603 | 8 501 |
+
+  0.31 active (3 s after the start): 8 888.
+- **Flash wear (asked by the user):** reads (XIP code, the effect tables) do not wear NOR flash; only programs and
+  erases do. Ours: the settings saves (a 0x200 slot each, one sector erase per 8 saves) and firmware updates.
+- **SRAM candidates for XIP** when the room is needed (cold, not on the flash-command or start-up paths; to be
+  checked with check-xip): `power::status` (1.9 KB, console), `<keymap::Action as Debug>::fmt` (1.2 KB),
+  `screen::gauge_picture` (0.8 KB, Fn+B). The 23 KB `Join5` session future is most of `.text` (inlined async code).
+
+## 2026-11-17 21:15–22:00 – The tilt: one motor, no end stop; M3 0.32 drives it with a run-time limit
+
+- **From the user** (with the producer's answer and a photo, `work/pictures/20261113_163804.jpg`): only the left
+  piston has a motor; the right one is passive, and the producer says that is normal for this model. On the
+  daughterboard `M1` holds the motor's red/black cable and `M2` is fitted but empty. The buttons are two dedicated
+  ones to the right of the display, above the arrow keys. With fw 1.13 the motor **stalls** at the end of travel while
+  a button is held (no end stop); full travel takes about 5 s.
+- **TC118S datasheet** (ChipSourceTek V1.1): one H-bridge, `INA`/`INB` with about 1 MΩ pull-downs, L L = standby
+  (outputs Hi-Z), H L / L H = the two directions, H H = brake; no enable pin. So pins 40/43 switch something else
+  (perhaps the motor supply). One driver for one motor fits the user's report.
+- **Static, fw 1.13:** the tilt buttons' dispatcher cases (function − 9: `0x4F` → `0x46` → pin 41, `0x50` → `0x47` →
+  pin 36), the init, button and sleep sequences, and the PWM channel registers: [hardware.md](hardware.md#tilt-motor-2026-11-17).
+  The PWM is 1 µs (1 MHz) with the compare at 90 %; no timer limits a run.
+- **M3 0.32** (`src/motor.rs`, `src/bin/m3/tilt.rs`; [firmware/README.md](../firmware/README.md#the-tilt-m3-032-033)):
+  fw 1.13's drive, but a run stops at release, after 6 s, or when a tilt button goes down while it runs; every run is
+  logged with its length. `tilt 36|41 MS` runs it from the console. `soc::safe_pins` now also drives 36 and 41 low.
+  SRAM was full again: `power::status` and `screen::gauge_picture` moved to XIP.
+- **Build:** all emulator checks pass, the new tilt check included (a 2 ms run on pin 41 stopped by its limit, writes in
+  fw 1.13's order); `work/fwbuild/m3-0.32/` (`10d3c538…99ca`, `0x35000` bytes), `.bss` ends at `0x200234A0`, 2.6 KiB
+  below the stack limit. **Flashed 21:42 with approval** (verify OK).
+
+## 2026-11-17 21:42–22:10 – M3 0.32 on the keyboard: the tilt works; travel is about 15 s; M3 0.33 estimates the position
+
+- **Start-up:** `tilt`: stopped, PWM not set up. **`tilt 41 300`:** the status printed during the run shows the clock
+  register `0x60C0C000` (crystal, ÷1, gated on), enable `0x2`, channel 1 control `0x7`, counter 14, compare 21, period
+  24; stopped by its limit after 300 ms. The user heard the motor but saw no movement (it was at the top, see below).
+  **`tilt 36 300`:** channel 2 the same; the user felt it go down. So **pin 41 = up, pin 36 = down**.
+- **Buttons, with `log on`:** (3,15) `Vendor(0x4F)` drives pin 41 and is the upper button (up); (3,14) `Vendor(0x50)`
+  pin 36, the lower one (down). Releases ended runs (294–5819 ms), and holds were stopped at 6000 ms by the limit.
+- **Travel:** from flat, up took three 6 s holds with the top reached in the third; then down 6000 + 6000 + 2672 ms,
+  released at flat. The user's stopwatch (pauses included): up 23 s, down 19 s. The speed is the same as with fw 1.13
+  (the user), so the first guess of 5 s was off: **about 15 s each way**, and 0.32's 6 s per press is too short.
+- **M3 0.33** (the user's choice of the options offered): an interval that surely holds the piston, moved by each run's
+  time at the travel times (up 16 s by default, down 14.7 s); each run may last the time to the end from the far side of
+  the interval plus a 1 s margin (the user's choice); a run that lasts its whole limit has reached the end, which
+  re-zeroes the interval. Kept across restarts in `.noinit` after the crash record (`link.x` now places `.noinit`
+  before `.noinit.*`, so the crash record keeps its address). Console: `tilt up|down [MS]`, `tilt travel UP DOWN`
+  (RAM), `tilt forget`. Directions renamed up/down in `motor.rs` and `keymap.rs`.
+- **Build:** all emulator checks pass (the smoke test starts with the position unknown; the crash record runs carry
+  `.noinit` and still find the record at `0x20027F00`; the estimate's record sits at `0x20027F68`);
+  `work/fwbuild/m3-0.33/` (`d19b798e…086d`, `0x35000` bytes), `.bss` ends at `0x20023960`, 1.4 KiB below the stack
+  limit. **Flashed 22:05 with approval** (verify OK).
+
+## 2026-11-17 22:05–22:25 – M3 0.33 on the keyboard: the travel times measured; M3 0.34 builds them in
+
+- **Start-up:** `tilt: position 0-100 % (not known: no record from before)`; limits 17000 ms up, 15700 ms down.
+- **Holds, from flat** (`log on`): up 17000 ms, stopped by its limit (the estimate then said 100 %), short of the top
+  (the user); an 851 ms press took it the rest of the way. Down 14879 ms, released at flat. So 16 s up was too short.
+- **With `tilt travel 17600 14800` (RAM):** up 17789 ms, released, the user saw it stop just short of the top; 72 ms
+  and 399 ms presses took it up, with about 0.3 s of strain. Down 15191 ms, released at flat. Release times include
+  the user's reaction.
+- **M3 0.34:** `UP_MS` 18000, `DOWN_MS` 15000; nothing else changed. All emulator checks pass; `work/fwbuild/m3-0.34/`
+  (`9cbc189f…7716`, `0x35000` bytes), `.bss` as 0.33. **Flashed 22:18 with approval** (verify OK). At start-up:
+  `tilt: position 0 %, kept across the restart`: the estimate survived the loader entry and the flash write (SRAM
+  stays powered); limits 19000 ms up, 1000 ms down.
+
 ## Open questions
 
 Highest priority first:
@@ -2949,8 +3332,8 @@ Highest priority first:
      and the M3 0.10 loop-rate drop (27 660 against 31 530 passes/s). fw 1.13 reads no NTC; is the `N` pin wired only
      to the charger?
    - CC pull-down resistors on the USB-C port.
-   - Tilt mechanism: end-stop switches, a position sensor, or motor current sensing? The vendor runs the motor only while a
-     button is held and has no time limit in that handler.
+   - Tilt mechanism: answered 2026-11-17 by the user: one motor (left piston), no end stop, no sensor; the motor stalls
+     at the end of travel. Open: which pin raises it, the travel times up and down, the current (stall included).
    - The display driver and bus, the per-key LED type, and how the Esc LED is driven.
    - Radio: can BLE and 2.4 GHz be driven without the vendor's proprietary stacks? (2026-11-14: BLE is a RivieraWaves
      core with the vendor's controller in the image; SmartRF is a BLE-like link of NationalChip's own. Next: the

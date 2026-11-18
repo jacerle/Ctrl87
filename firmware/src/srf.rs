@@ -137,6 +137,9 @@ const REPORT_VENDOR: u8 = 0xAA;
 /// callback `0x30008E46` copies it to its vendor command buffer `0x2001B322` (docs/hardware.md, "Battery status to
 /// the host").
 const HOST_VENDOR: u8 = 2;
+/// Byte 1 of an answer that carries the host's keyboard LED state in byte 2 (bit 0 Num Lock, bit 1 Caps Lock, as in a
+/// HID LED report; fw 1.13's callback `0x30008E46` stores it at `0x2001AD02`; `00 01` seen with Num Lock on).
+const HOST_LEDS: u8 = 0;
 /// Bytes of a vendor request or reply that we use: `AA`, the command, five bytes the reply repeats, the status, and
 /// two of data.
 pub const VENDOR_LEN: usize = 10;
@@ -581,6 +584,8 @@ pub struct Device {
     channels: [ChannelCount; CHANNEL_INDICES],
     /// The last vendor request from the host (`AA` ...) not yet taken (`take_vendor_request`).
     vendor_request: Option<[u8; VENDOR_LEN]>,
+    /// The host's keyboard LED state from the last answer that carried it (`HOST_LEDS`).
+    host_leds: Option<u8>,
 }
 
 impl Device {
@@ -625,6 +630,7 @@ impl Device {
             logged: 0,
             channels: [ChannelCount { ok: 0, failed: 0 }; CHANNEL_INDICES],
             vendor_request: None,
+            host_leds: None,
         }
     }
 
@@ -692,6 +698,11 @@ impl Device {
     /// The host's last vendor request on the dongle's interface 1 (`AA`, the command, ...), once.
     pub fn take_vendor_request(&mut self) -> Option<[u8; VENDOR_LEN]> {
         self.vendor_request.take()
+    }
+
+    /// The host's keyboard LED state (bit 1 = Caps Lock), once an answer has carried it.
+    pub fn host_leds(&self) -> Option<u8> {
+        self.host_leds
     }
 
     /// Start connecting with `pair`. The radio must have run the keyboard's start (`Radio::start` with
@@ -1120,6 +1131,9 @@ impl Device {
                 let n = (info.len() - 2).min(VENDOR_LEN);
                 request[..n].copy_from_slice(&self.rx[2..2 + n]);
                 self.vendor_request = Some(request);
+            }
+            if info.len() > 2 && self.rx[1] == HOST_LEDS {
+                self.host_leds = Some(self.rx[2]);
             }
         }
         true

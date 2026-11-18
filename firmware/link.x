@@ -18,7 +18,7 @@ ALIAS_CODE_TO_LOAD = 0x20000000;   /* 0x3000_xxxx - 0x1000_xxxx */
 ALIAS_DATA_TO_LOAD = 0x10000000;   /* 0x2000_xxxx - 0x1000_xxxx */
 _stack_top = 0x20027F00;           /* the vendor firmware's initial sp */
 XIP_IMAGE_OFFSET = 0x28000;        /* past the end of SRAM (0x28000 - 0x2000 bytes from 0x10002000) */
-XIP_END_LIMIT = 0x13070000;        /* bank A's keymap partition starts at flash 0x70000 (src/flash.rs) */
+XIP_END_LIMIT = 0x1306F000;        /* bank A's settings sector starts at flash 0x6F000 (src/flash.rs) */
 
 PHDRS
 {
@@ -82,10 +82,12 @@ SECTIONS
 
   /* The crash record (src/crash.rs): the 256 bytes above the initial stack pointer, which neither the mask ROM nor the
    * bootloader touches (they held random contents after a power-on, docs/hardware.md "Memory map"). Not loaded and
-   * not zeroed, so the record survives a reset that keeps SRAM powered. */
+   * not zeroed, so the record survives a reset that keeps SRAM powered. The crash record (`.noinit`) first, so that it
+   * keeps its address; then the others (`.noinit.*`: M3's tilt estimate). */
   .noinit _stack_top (NOLOAD) :
   {
-    *(.noinit .noinit.*)
+    *(.noinit)
+    *(.noinit.*)
     __noinit_end = .;
   } :NONE
 

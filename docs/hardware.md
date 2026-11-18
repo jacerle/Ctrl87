@@ -452,17 +452,75 @@ handler is registered on interrupt 23 (`0x30003354(0x17, handler, 0)`).
 | 17 | Second enable, active high, used with the LEDs (probably their supply) | output, high in the LED init (`0x13028D1A`); low on "enter sleep" and "enter deepsleep" (`0x1301DB16`, `0x1301DC44`) | Hypothesis |
 | 22, 23 | Probably **USB D+/D−** (pinmux function 1); wake-up is refused on them | `0x13010E90`, called right before both USB start-ups | Supported |
 | 25 | Input with pull (mode 3) in main init; returned to mode 0 when the block at `0xB5000000` is shut down (`0x13028E48`) | read with pin 2 high: low = charge state "full" (`0x1302D4CE`) | **Charger "full" status, low = full**: supported by observation (2026-11-15: 0 with USB and full cells, 1 while charging and on battery) |
-| 36, 41 | **Tilt motor**, PWM: one pin per direction | vendor key functions `0x4F`/`0x50` start PWM on 41 or 36 while held, and stop it on release (`0x13020B40`, cases `0x46`/`0x47`) | Supported |
-| 40, 43 | Tilt motor enables, active high, both set while the motor runs | same code | Supported |
+| 36, 41 | **Tilt motor**, the driver's two direction inputs (`U6` TC118S `INA`/`INB`, which side is which not traced): one carries a PWM while a tilt button is held, the other stays low. **41 = up, 36 = down** | vendor key functions `0x4F`/`0x50` start PWM on 41 or 36 while held, and stop it on release (`0x13020B40`, cases `0x46`/`0x47`); directions on silicon (M3 0.32, 2026-11-17) | Confirmed |
+| 40, 43 | Tilt motor enables, active high, both set while the motor runs. Not on the TC118S (it has no enable pin): perhaps the motor supply (hypothesis) | same code | Supported |
 | 0–1, 10–16, 18–21, 26–32, 34, 37, 38 | Key matrix | `kscan` configuration above | Confirmed |
 
-The keymap places functions `0x50` and `0x4F` at key index (3,14) and (3,15), where the layout has no key. They are probably the
-two tilt buttons (up/down). In the vendor code the motor runs only while the button is held; we found no timer or end-stop
-check in that handler (relevant for [wishlist](wishlist.md) T1).
+The keymap places functions `0x50` and `0x4F` at key index (3,14) and (3,15), where the layout has no key. They are the two
+dedicated tilt buttons to the right of the display, above the arrow keys: **(3,15) `0x4F` is the upper button, up; (3,14)
+`0x50` the lower one, down** (confirmed on silicon with M3 0.32's key log, 2026-11-17). The dispatcher `0x13020B40`
+switches on the function minus 9: `0x4F` → case `0x46` → PWM on pin 41, `0x50` → case `0x47` → PWM on pin 36. In the
+vendor code the motor runs only while the button is held; we found no timer or end-stop check in that handler (relevant
+for [wishlist](wishlist.md) T1). See [Tilt motor](#tilt-motor-2026-11-17).
 
 **PWM.** `0x13029D0A(pin)` takes a free one of 8 channels (table at RAM `0x2000BBFC`, base `0xB0101000` + 0x1000·channel), sets
 pinmux code `0x18` + channel, and reads the input clock with `0x30003F54(10)`. `0x13029080(pin, freq)` sets a period and a 90 %
 compare value (from 1000 and 900 × clock / 10⁹). `0x13028F80`/`0x13028FF4` stop or free the channel.
+
+### Tilt motor (2026-11-17)
+
+**From the user (2026-11-17, with the producer's answer and a photo of the daughterboard, `work/pictures/20261113_163804.jpg`):**
+
+- Two pistons lift the back of the case, but **only the left one has a motor**. The right one is passive (it stabilises).
+  The user asked the producer whether the right one had been left unconnected by mistake; the answer was that this is
+  normal for this model.
+- On the daughterboard, **`M1` (top left) holds the motor's 2-wire cable (red, black). `M2` (top right) is fitted but
+  empty.** Both are 3-position housings with two pins (from the photo). One driver `U6` serves both connectors, so they
+  are probably in parallel (inference, not traced).
+- **Buttons:** two dedicated buttons to the right of the display, above the arrow keys; the upper one raises the back.
+- **No end stop:** with fw 1.13, holding a button at the end of travel keeps the motor **stalled** (humming, straining).
+  The firmware is the only limit.
+- **Travel** (measured with M3 0.32/0.33, 2026-11-17; same speed as fw 1.13, the user; the user's first guess was
+  5 s): **up about 18 s, down about 15 s** of motor time. Up: 17000 + 851 ms to the top; 17789 + 72 + 399 ms with
+  about 0.3 s of strain at the top. Down: 6000 + 6000 + 2672, 14879 and 15191 ms, released at flat by feel. Release
+  times include the user's reaction.
+
+**`U6` TC118S** (ChipSourceTek/Fuman datasheet V1.1): a single H-bridge, 2.4–7.2 V, 1.5 A continuous (1.8 A in the
+absolute ratings), 2.5 A peak, R<sub>on</sub> ≤ 1.6 Ω, thermal shutdown with hysteresis. Pins: `INA` 2, `INB` 3, `VDD`
+4, `OUTB` 5, `AGND` 6, `PGND` 7, `OUTA` 8. `INA`/`INB` have about 1 MΩ pull-downs. Logic: L L = both outputs Hi-Z
+(standby, under 10 µA), H L = forward, L H = reverse, H H = brake (both outputs low). So with pins 36/41 floating or
+low the motor coasts, whatever 40/43 do.
+
+**The vendor's sequence** (fw 1.13; names ours):
+
+- **Init** (`0x1301D9BE`, from the main init `0x1302CAC4` and on leaving sleep): pins 43 and 40 GPIO outputs, low; a PWM
+  channel each for 41 and 36 (`0x13029D0A`: pinmux `0x18` + channel, the channel's clock rate as its frequency, so the
+  prescaler is 0), both stopped. The PWM input clock (ID `0x0A`, register `+0xA0`, descriptor flags `0x3F`) is gated
+  on by the timer init `0x13015738`; its source and dividers are not set by fw 1.13.
+- **Button down** (`0x13021D0E`/`0x13021D6C`): 40 high, 43 high, then `0x13029080(pin)` on 41 or 36.
+- **Button up** (`0x13021D3A`): both channels stopped (`0x13028F80`), then 40 low, 43 low.
+- **Enter sleep / deep sleep** (`0x1301DB1E`, `0x1301DC4C` → `0x1301DA0E`): channels freed, 40/43 low, pins 41/36 back
+  to pinmux code 8.
+- **Holding both buttons** starts the second channel as well: both inputs PWM together, which the TC118S reads as
+  brake while both are high (inference).
+
+**PWM channel registers** (base `0xB0100000` + 0x1000 · (n + 1), n = 0–7; static, from the functions above):
+
+| Offset | Use |
+|---|---|
+| `+0x00` | control: the set-up writes 8, then 1 (`0x130103F4`); bit 2 = PWM mode, bit 1 = run |
+| `+0x08` | written 1 at start, 0 at stop (`0x130287D8`/`0x130287AC`); an interrupt enable? (hypothesis) |
+| `+0x0C` | prescaler: input clock / channel frequency − 1 (0 for the motor) |
+| `+0x10` | compare: input clock × 900 ns |
+| `+0x14` | the counter (fw 1.13's 1 µs time base reads channel 0's, `0xB0101014`) |
+| `+0x1C` | written 0 at start |
+| `+0x20` | period: input clock × 1000 ns |
+| `0xB0100004` | bit n set while channel n runs in PWM mode |
+
+So the motor PWM has a **1 µs period (1 MHz) and a compare at 90 %** of it. `0x1302A666` is a 64-bit unsigned division
+(`__udivdi3`) and `.insn 0xF0AA1577` the 32 × 32 → 64-bit multiply before it (inference from its use). At a 24 MHz input
+the period is 24 and the compare 21 (87.5 %). Whether the output is high up to the compare or after it is not known: the
+motor runs either way, so M3 copies the values.
 
 **Not found yet:** the dot-matrix display (`0xFC000` holds a 16 × 12 RGB565 image; most likely 192 LEDs of the key LED
 chain, [below](#led-chain-and-iodma-fw-113-static-2026-11-15)), the Esc/side/logo lights, and the chain order.
@@ -1877,13 +1935,14 @@ Photos are in `work/photos/` (not committed). Some had to be rotated to read the
 
 - `USB1`: USB-C receptacle. `ESD1`: ESD protection (marked `A7`). `CON1`: FPC to the main PCB.
 - **`U7`: `LD1117AG` 3.3 V LDO** (marked `LD1117AG 33ACSLT-S`, SOT-223). Produces the 3.3 V rail, which is also the `3V3` pin on `JP1`.
-- **`U6`: `TC118S`** (SOP-8, marked `TC118S CSC41T1`). This is most likely a single-channel brushed **DC motor
-  driver** (H-bridge) for the tilt mechanism (`M1`/`M2`). Not checked against a datasheet. The two direction inputs
-  must come from the SoC over the FPC.
+- **`U6`: `TC118S`** (SOP-8, marked `TC118S CSC41T1`): a single-channel brushed **DC motor driver** (H-bridge) for the
+  tilt motor on `M1` ([Tilt motor](#tilt-motor-2026-11-17), datasheet facts there). Its two direction inputs come from
+  the SoC over the FPC (pins 36/41).
 - `U5` (SOT-23-6, marked **`LP5314`**, confirmed from a close-up photo by the user): function not verified.
   It probably handles battery charging or protection (hypothesis).
 - `D7` (marked `K14`): diode. `EC5`: 100 µF 6.3 V bulk capacitor.
-- `M1`, `M2`: 2/3-pin connectors to the **two tilt motors**.
+- `M1`, `M2`: 3-position connectors with two pins each. `M1` holds the cable of the **only tilt motor** (the left
+  piston); `M2` is empty by design (the producer, 2026-11-17).
 - `PH1`, `PH2`: 3-pin battery connectors labelled `B-`, `N`, `B+`. `N` is probably an NTC thermistor.
   There are **two battery packs**. The plugs sit very tightly; the user could not pull them without risking the
   board-side receptacles (2026-11-13). Use `JP1` `RST` to reboot instead.

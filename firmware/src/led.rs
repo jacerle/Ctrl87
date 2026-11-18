@@ -11,7 +11,8 @@
 //!   random; with delay 3 (167 ns per sample: a bit lasts 1.33 µs, high for 667 or 333 ns) all of them did.
 //! - **Power:** pin 17 (the LEDs' supply enable, hypothesis) and pin 4 (an enable the vendor sets only while it lights
 //!   them) are driven high from the first `show` until `off`, which sends a dark frame and drives both low again, the
-//!   state `soc::safe_pins` sets at start-up. Nothing lights the LEDs unless asked (console `led`).
+//!   state `soc::safe_pins` sets at start-up. Nothing lights the LEDs unless asked (console `led`; M3's backlight and
+//!   display pictures).
 //! - **Brightness:** every channel is capped at `MAX_LEVEL` (the vendor's effects use up to `0x50`): the whole chain at
 //!   full white could draw several amperes.
 //! - **Completion:** the block sets `+0x1010` bit 0 when its one buffer block is done (write 1 to clear; the vendor's
@@ -37,6 +38,32 @@ pub const FIRST_KEY: usize = 5;
 pub const FIRST_PIXEL: usize = 89;
 pub const DISPLAY_COLS: usize = 16;
 pub const DISPLAY_ROWS: usize = 12;
+/// The lights next to Esc and the keys: the part of the chain before the display (M3's backlight).
+pub const BACKLIGHT_LEDS: usize = FIRST_PIXEL;
+
+/// No LED under this matrix position (`KEY_LEDS`).
+const NONE: u8 = 0xFF;
+
+/// The LED under each key, by matrix position (row, column; `matrix::ROWS` × `matrix::COLS`), `NONE` where the matrix
+/// has no key. The chain runs along the physical rows, left to right (fw 1.13's grid `0x13048720`, docs/hardware.md);
+/// read against the keymap (docs/layout.md): Del and End sit in matrix row 1 after Backspace, PgDn in row 2 after `\`,
+/// Enter at (3, 13), Space at (5, 5). Confirmed on silicon for all 84 keys (2026-11-17, `backlight paint`).
+#[rustfmt::skip]
+const KEY_LEDS: [[u8; 16]; 7] = [
+    [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+    [21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36],
+    [38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, NONE, 37],
+    [52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, NONE, 64, NONE, NONE],
+    [65, NONE, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, NONE, 76, 77, NONE],
+    [78, 79, 80, NONE, NONE, 81, NONE, NONE, NONE, 82, 83, 84, 85, 86, 87, 88],
+    [NONE; 16],
+];
+
+/// The LED under the key at matrix position (`row`, `col`), if there is one.
+pub fn key_led(row: usize, col: usize) -> Option<usize> {
+    KEY_LEDS.get(row)?.get(col).copied().filter(|&i| i != NONE).map(usize::from)
+}
+
 const BYTES_PER_LED: usize = 24;
 const WORDS: usize = LEDS * BYTES_PER_LED / 4;
 const BIT_ONE: u8 = 0x0F;
@@ -49,6 +76,11 @@ pub const DEFAULT_DELAY: u32 = 3;
 pub const MAX_DELAY: u32 = 0xF_FFFF;
 /// A frame takes 281 × 32 µs ≈ 9 ms at the default delay; give up waiting for the done bit after this.
 const DONE_TIMEOUT_US: u32 = 50_000;
+/// The line stays low this long between two frames, so that every LED latches the first and takes the second from its
+/// start (the 1 ms of the first-use pause, which worked on silicon). Without it, painting keys quickly (frames back to
+/// back) left a stray blue pixel on the display (2026-11-17, M3 0.25): a frame that follows too soon is shifted on as
+/// the continuation of the one before by the LEDs that have not latched yet (inference).
+const LATCH_US: u32 = 1000;
 
 #[repr(align(32))]
 struct Frame(UnsafeCell<[u8; LEDS * BYTES_PER_LED]>);
@@ -77,12 +109,15 @@ struct State {
     filled: bool,
     /// A transfer was started and its done bit not yet seen.
     running: bool,
+    /// `mtime` at which the last transfer was seen done (`LATCH_US` runs from there).
+    done_at: u64,
 }
 
 static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     status: Status { on: false, delay: DEFAULT_DELAY, frames: 0, timeouts: 0 },
     filled: false,
     running: false,
+    done_at: 0,
 }));
 
 #[derive(Clone, Copy, Debug)]
@@ -194,12 +229,37 @@ fn wait_done() -> bool {
     done
 }
 
+fn latch_ticks() -> u64 {
+    LATCH_US as u64 * crate::rt::mtime_hz() as u64 / 1_000_000
+}
+
+/// Without waiting: no frame is in flight and the line has been low for `LATCH_US` (or the chain is off), so the frame
+/// may be changed and `show` starts the next one at once. For animations, which must not block the polling loop for
+/// the 9 ms of a frame.
+pub fn ready() -> bool {
+    critical_section::with(|cs| {
+        let mut s = STATE.borrow_ref_mut(cs);
+        if !s.status.on {
+            return true;
+        }
+        if s.running {
+            if read(BASE + 0x1010) & 1 == 0 {
+                return false;
+            }
+            write(BASE + 0x1010, 1);
+            s.running = false;
+            s.done_at = crate::rt::mtime();
+        }
+        crate::rt::mtime().wrapping_sub(s.done_at) >= latch_ticks()
+    })
+}
+
 /// Send the frame: on first use the clock, the block reset, the data pin and both enables (as `0x13028C02`), then the
 /// vendor's start sequence (`0x13029A98`, mode 0, one block). Waits for the previous frame first (at most
-/// `DONE_TIMEOUT_US`, counted in `timeouts`), so the frame is never changed under the block. The first frame after
-/// the enables go high is misread (2026-11-16: a red pixel `0x20 0 0` showed green; the same frame sent again seconds
-/// later showed red, but not when sent again right after the first). So on first use the chain gets 10 ms to power
-/// up, the frame goes out, and after a 1 ms pause (well over the chain's latch time) it goes out again.
+/// `DONE_TIMEOUT_US`, counted in `timeouts`), so the frame is never changed under the block, and then `LATCH_US`. The
+/// first frame after the enables go high is misread (2026-11-16: a red pixel `0x20 0 0` showed green; the same frame
+/// sent again seconds later showed red, but not when sent again right after the first). So on first use the chain gets
+/// 10 ms to power up, the frame goes out, and after `LATCH_US` it goes out again.
 pub fn show() {
     critical_section::with(|cs| {
         let mut s = STATE.borrow_ref_mut(cs);
@@ -222,11 +282,17 @@ pub fn show() {
                 s.status.timeouts = s.status.timeouts.wrapping_add(1);
             }
             s.running = false;
-            crate::rt::delay_us(1000);
+            s.done_at = crate::rt::mtime();
         }
-        if s.running && !wait_done() {
-            s.status.timeouts = s.status.timeouts.wrapping_add(1);
+        if s.running {
+            if !wait_done() {
+                s.status.timeouts = s.status.timeouts.wrapping_add(1);
+            }
+            s.running = false;
+            s.done_at = crate::rt::mtime();
         }
+        let latch = latch_ticks();
+        while crate::rt::mtime().wrapping_sub(s.done_at) < latch {}
         start(s.status.delay);
         s.running = true;
         s.status.frames = s.status.frames.wrapping_add(1);

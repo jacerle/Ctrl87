@@ -1,2 +1,39 @@
-/* M3 fits into SRAM with plenty of room: nothing but the `.xip.*` sections (src/xip.rs: the console commands through
- * xip::Cold, the cache probe) runs from flash. */
+/* Code of M3 that runs from flash (link.x includes this inside the .xip output section), besides the `.xip.*` sections
+ * (src/xip.rs: the console commands through xip::Cold, the cache probe).
+ *
+ * The patterns match the input section names, `.text.<v0-mangled symbol>`; in v0 mangling every path segment is
+ * <length><name>. Never list anything that the flash commands or the start-up call: tools/check-xip.py fails the build
+ * if they reach XIP.
+ */
+
+/* The lighting effects (0.27): stepped once per elapsed millisecond from the polling loop, at most `FRAME_MS` worth
+ * per pass while the lighting moves, so they run at the speed of the flash cache without holding up the loop. Too
+ * large for the SRAM next to everything else. */
+*(.text.*9ctrl87_fw7effects*)
+
+/* The lighting's cold paths: the settings read at start-up, the Fn keys, the console command's helpers. */
+*(.text.*9ctrl87_m39backlight4load*)
+*(.text.*9ctrl87_m39backlight6decode*)
+*(.text.*9ctrl87_m39backlight10vendor_key*)
+*(.text.*9ctrl87_m39backlight8set_zone*)
+*(.text.*9ctrl87_m39backlight3rgb*)
+*(.text.*9ctrl87_m39backlight6number*)
+*(.text.*9ctrl87_m39backlight8ZoneText*)
+
+/* The frame composition (0.30): once per frame (every 10 or 20 ms), not on every pass; with the dither helpers. */
+*(.text.*9ctrl87_m39backlight*7compose*)
+*(.text.*9ctrl87_m39backlight6dither*)
+*(.text.*9ctrl87_m39backlight5scale*)
+
+/* The tilt (0.32, 0.33): the motor's start and stop, the tilt buttons' handling and the estimate's start-up read run
+ * once per press or once; the per-pass check (`tilt::poll`, `tilt::wake_at`) stays in SRAM. */
+*(.text.*9ctrl87_fw5motor*)
+*(.text.*9ctrl87_m34tilt3key*)
+*(.text.*9ctrl87_m34tilt4load*)
+*(.text.*9ctrl87_m34tilt5start*)
+*(.text.*9ctrl87_m34tilt6finish*)
+
+/* Room for the above (0.32): `power`'s status output (console only) and the battery gauge's picture (Fn+B, the
+ * low-battery gauge), the candidates of docs/analysis-log.md 2026-11-17 17:25. */
+*(.text.*9ctrl87_m35power6status*)
+*(.text.*9ctrl87_m36screen13gauge_picture*)

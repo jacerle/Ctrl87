@@ -1,23 +1,44 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-17, about 08:45. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-18. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **Keyboard: M3 0.23 in bank A** (`0x2000`–`0x31000`, SHA-256 `2d32eb17…79ca`, flashed 2026-11-17 07:29; `.nm`/`.asm`
-  in `work/fwbuild/m3-0.23/`). The `kscan` block scans from start-up (`scan gpio` goes back to the GPIO scan until a
-  reset); the radio through the vendor dongle is the key output (Fn+5 = USB, Fn+4 = radio, RAM only); idle sleep
-  (`power auto`); battery history in RAM; watchdog on (5592 ms); **crash record: start 21, alert 2 not dismissed**
-  (two automatic restarts at the PC's restart 08:20: a panic in the full-speed USB fallback, fixed in 0.24 source;
-  analysis-log.md 08:20–08:40; the red pixel stays until Fn+Backspace held 2 s or `crash clear`). **The display by
+- **Keyboard: M3 0.34 in bank A** (`0x2000`–`0x37000`, SHA-256 `9cbc189f…7716`, flashed 2026-11-17 22:18; `.nm`/`.asm`
+  in `work/fwbuild/m3-0.34/`): 0.31 plus **the tilt** (below); 0.31 is 0.24 plus **the lighting** (below). 0.24
+  brought the full-speed fallback fix (emulator
+  check passes; not yet seen on silicon: needs a PC firmware/BIOS enumeration or a USB 1.1 hub) and **the answer to
+  the vendor's battery query over the radio,
+  which passed on silicon at 11:00**. The `kscan` block scans from start-up (`scan gpio` goes back to the GPIO scan
+  until a reset); the radio through the vendor dongle is the key output (Fn+5 = USB, Fn+4 = radio, RAM only); idle
+  sleep (`power auto`); battery history in RAM; watchdog on (5592 ms); crash record start 26, alert 0. **The display by
   itself** (`screen.rs`): the battery gauge on Fn+B, at start-up on battery and when the cable goes in or out (100 %
   off the charger, an estimate while charging); once below 20 %; constantly red at 10 % or less (not yet seen: the
-  cell is full); `2.4G`/`USB` after Fn+4/Fn+5 and `RST`/cause after a restart (both passed on silicon,
-  07:29–07:33). Cable in (charger full). **Until 0.24 is flashed, every full-speed enumeration (PC firmware/BIOS,
-  MokManager, a USB 1.1 hub) restarts the keyboard.**
+  cell is full); `2.4G`/`USB` after Fn+4/Fn+5 and `RST`/cause after a restart. Cable in (charger full).
+- **The battery in UPower works end to end** (2026-11-17 11:00): M3 0.24 → dongle → `kernel/hid-rdmctmzt.ko` (loaded
+  with `insmod`, not installed; gone after a reboot) → UPower `keyboard`, 100 %, `fully-charged`. Two findings on the
+  way (analysis-log.md 10:37–11:01): UPower ignored the battery at hotplug (fixed in the driver, commit `0d89f95`:
+  registered after the first answer), and **the dongle forwarded no answer at all until it was replugged**:
+  reproduced at 11:07. A USB reset while the dongle has an unread report on interface 1 hangs that interface until
+  the dongle loses power (its busy flag `gp+168` is only cleared by a completed transfer). The loaded driver keeps the
+  interface read, and a reset then did no harm (11:12). **Vendor 1.13 answers over the radio too** (11:19). **Since
+  the PC restart (down 17:37, up 20:48) the driver is not loaded** (`insmod` only; the dongle is on `hid-generic`, no
+  battery in sysfs or UPower), **and the dongle's interface 1 hangs again** (22:25: no answer to `AA 10` from
+  `tools/vendor-battery.py`, nor to a host `AA D0`, which the dongle answers itself): the restart's USB reset with no
+  reader on interface 1, as above; the dongle apparently kept standby power through the shutdown (inference). To
+  restore: `sudo insmod kernel/hid-rdmctmzt.ko` (needs the user's password), then replug the dongle. Earlier finding:
+  UPower hid the dongle's battery (in sysfs: present, Full, 100 %): keyboard and dongle share the USB serial
+  `199712170414`, UPower hid the dongle's battery as a duplicate while 1.13 was on USB and never shows it again (a
+  UPower bug, upower#326; analysis-log.md 11:17–11:24). `rmmod`/`insmod` brings it back.
+- **The driver is layered with rpm-ostree and loads at boot** (2026-11-18): `kernel/build-rpm.sh` packages the signed
+  `.ko` unchanged as `kmod-hid-rdmctmzt-0.1-1.git02c1634` (`work/kmod-rpm/`), installed with `rpm-ostree install`.
+  **First boot with it (08:57): udev loaded `hid_rdmctmzt`, the dongle answered without a replug, and UPower shows
+  `keyboard` at 97 %, discharging** (the hang question in step 1.2: no hang with the driver loaded at boot). Ways
+  back: `rpm-ostree uninstall kmod-hid-rdmctmzt`, or the previous deployment in the boot menu. A base-image kernel
+  update needs a rebuilt, re-signed module and package ([kernel/README.md](../kernel/README.md#load-at-boot-on-an-rpm-ostree-host-bazzite)).
 - **Bank B: vendor 1.13.** RMK's storage `0x70000`–`0x78000` holds the user's Vial settings (CapsLock = Win, J =
   `TD0`), untouched since RMK 0.4.
 - **Battery runs A, B, C are done** (copies `work/console/run-a-…`, `run-b-…`, `run-c-power-auto-kscan-20261116.txt`).
@@ -25,56 +46,95 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   mV/h; idle stretches B −3.8, C −4.1 mV/h at the same voltages. So 99 % `wfi` (B 65 %) did not lower the drain, but
   B (0.10) and C (0.18) also differ in the flash clock (PLL since 0.14), the `kscan` block's own clock, and the radio's
   retries (0.9 against 2.5 per event, environment): analysis-log.md, 2026-11-16 18:42–2026-11-17 05:22.
-- **Not flashed:**
-  - **M3 0.24 (source, commit of this session):** 0.23 plus the answer to the vendor's battery query over the radio
-    (`AA 10`/`AA 30`/`AA 11`, as fw 1.13) and the fix of the full-speed fallback panic. **It must be rebuilt**
-    (`tools/build-firmware.sh m3`; the build with the fix was stopped at the session's end, so neither the image nor
-    the new "full speed" emulator check has run). The copy in `work/fwbuild/m3-0.24/` (`dd9dce92…d41f`) is from
-    before the fix: do not flash it; replace it with the new build.
-  - **M4 0.5** (`work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin`, `e6eda94f…1102`, `0x37000` bytes): RMK with the flash
-    clock of M3 0.14. RMK still builds and passes its checks after 0.21's keymap change (Fn+B transparent to layer 0's
-    B in RMK, the same key as before; `e51f477b…83ab`, `0x38000` bytes, not kept as a version).
+- **The lighting (M3 0.27 since 16:11, 0.28 16:36, 0.29 16:55, 0.30 17:17, 0.31 17:33; per-key colours since 12:09)**
+  ([firmware/README.md](../firmware/README.md#the-lighting-m3-025-027)): fw 1.13's 20 key modes and 4 modes for the
+  lights next to Esc on fw 1.13's Fn keys (Fn+Backspace on/off, Fn+\ mode, Fn+Enter colour, Fn+Up/Down level,
+  Fn+Right/Left speed; logo: Fn+RShift, Fn+;, Fn+', Fn+=/-, Fn+]/[), the painted colours as the custom mode (after mode
+  20 on Fn+\), Caps Lock as LEDs 0–4 white, dim to 25 % after 60 s and dark after 120 s without a key
+  (`DIM_AFTER_S`/`OFF_AFTER_S`/`DIM_PERCENT` in `backlight.rs`). The effects are `firmware/src/effects.rs` (our code
+  from [lighting-fw113.md](lighting-fw113.md)); their tables are read from fw 1.13 in bank B at start-up. They and the
+  lighting's cold paths run from XIP: SRAM was full (`.bss` ends 1.4 KiB below the stack limit in 0.29). **On silicon
+  (the user, 0.27, 16:11–16:25): everything in the test list worked** (every mode, the reactive modes, colours,
+  levels, speeds, limit blinks, the logo keys, Caps Lock, dim/dark/wake); saves 3 ms, 20 ms with the erase. **0.28**
+  (16:36–16:43) adds logo mode 5 = Esc's colour (Fn+; after mode 4), the mode's number and name on the display after
+  Fn+\ and Fn+; (works, the user), and logo modes that blend between steps (no clear difference seen; the logo was at
+  level 2, only 17 output values). **0.29** (16:55) adds **temporal dithering for the lights next to Esc** (logo
+  modes 1–3, mode 5 while the keys move; frames every 10 ms then; `backlight logo dither on|off`, RAM only): **the
+  user, 16:57: logo breathing at level 2 speed 4 is smooth, no flicker.** **Logo mode 5 works** (the user, about
+  17:00). **0.30** (17:17): the idle dim (60 s) and dark (120 s) **fade over 1 s** with the effects moving on and
+  every LED dithered during the fade; the user: smooth, good. **0.31** (17:33): cheaper per-pass lighting checks
+  (about 900–1100 cycles per pass less, analysis-log.md 17:25–17:37). Current settings: see `backlight` on the console.
+  The user's choice (2026-11-17): hotkeys are placeholders until RMK can configure them (RMK 0.9 and upstream Rynk
+  have no lighting); fw 1.13's display modes stay out of our image (a later flashing tool for stock keyboards may
+  extract them from the keyboard).
+- **The tilt** ([firmware/README.md](../firmware/README.md#the-tilt-m3-032-033), [hardware.md](hardware.md#tilt-motor-2026-11-17)):
+  one motor in the left piston (the right one is passive, normal per the producer), no end stop (fw 1.13 stalls it).
+  On silicon (0.32 from 21:42, 0.33 from 22:05): the upper button (3,15) = pin 41 = up, the lower (3,14) = pin 36 =
+  down; the speed is fw 1.13's; **travel about 18 s up, 15 s down** (analysis-log.md 22:05–22:25). 0.33 limits each
+  run by a position estimate (the time to the estimated end plus 1 s; re-zeroed at each end; kept across restarts in
+  `.noinit`); 0.34 builds in the measured travel times. The piston was left flat.
+- **Not flashed:** **M4 0.5** (`work/fwbuild/rmk-0.5/ctrl87-rmk-abin.bin`,
+  `e6eda94f…1102`, `0x37000` bytes): RMK with the flash clock of M3 0.14. RMK still builds and passes its checks after
+  0.21's keymap change (Fn+B transparent to layer 0's B in RMK, the same key as before; `e51f477b…83ab`, `0x38000`
+  bytes, not kept as a version).
 - **Kernel driver `kernel/hid-rdmctmzt.c`** (battery as a `power_supply` for UPower; [kernel/README.md](../kernel/README.md)):
   builds against 7.3.4, checkpatch clean in upstream form (`work/linux-hid`, the HID `for-next` tree with Kconfig,
-  Makefile and hid-ids.h entries, uncommitted there); signed with the user's own MOK key
-  (`~/.local/share/ctrl87-mok/MOK.{priv,der}`, never in the repo), **which is now enrolled** (08:20). Not loaded yet.
-  The udev rule `70-ctrl87-vendor.rules` is installed (hidraw access without sudo).
-- **Dongle:** vendor firmware `0x0102`, unchanged, in the PC.
+  Makefile and hid-ids.h entries and the current driver, uncommitted there); signed with the user's own MOK key
+  (`~/.local/share/ctrl87-mok/MOK.{priv,der}`, never in the repo, enrolled). **Not loaded since the PC restart at
+  20:48** (the `.ko` still matches the kernel: vermagic `7.3.4-ogc6.1.fc45.x86_64`, signed). The udev rule
+  `70-ctrl87-vendor.rules` is installed (hidraw access without sudo).
+- **Dongle:** vendor firmware `0x0102`, unchanged, in the PC; interface 1 hung since the restart at 20:48 (needs a
+  replug, after the `insmod`).
 - Builds overwrite `work/fwbuild/ctrl87-<app>-abin.bin`; keep a copy per version in `work/fwbuild/<app>-<version>/`
-  (M3 0.10–0.24, RMK 0.5 are there).
+  (M3 0.10–0.27, RMK 0.5 are there).
+- The modes were checked on the host with a throwaway harness (`work/fxharness/`, not committed: `effects.rs` against
+  the vendor file's tables, renders in `work/fxharness/mode*.png`).
 
 ## Next steps, in order
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
 
-0. **The battery in UPower (approved by the user 2026-11-17 08:1x; ask again to confirm, cable secured):** first
-   rebuild M3 0.24 (above) and copy it to `work/fwbuild/m3-0.24/`. The MOK key is enrolled and the udev rule is
-   installed (both checked 08:22). Before step 1, `make -C kernel` and sign the module again if the kernel changed.
-   Then:
-   1. `tools/c87-console.py loader`, `tools/xloader.py write 0x2000 work/xloader/ff-4k.bin --yes --reboot`: vendor
-      1.13 boots from bank B in wired mode. `tools/vendor-battery.py --keyboard`.
-   2. The user presses Fn+4 (2.4 GHz); `tools/vendor-battery.py`; `make -C kernel`, sign (kernel/README.md), `sudo
-      insmod kernel/hid-rdmctmzt.ko`, `cat /sys/class/power_supply/rdmctmzt-*/{present,capacity,status}`, `upower -d`.
-   3. The user presses Fn+5; `tools/vendor-loader.py --yes`; `tools/xloader.py write 0x2000
-      work/fwbuild/m3-0.24/ctrl87-m3-abin.bin --yes --reboot`; M3 0.24 on the radio: `tools/vendor-battery.py`, the
-      driver's `power_supply` and `upower -d`, and `radio` on the console (vendor requests, last reply).
-   4. Then the upstream patch: `git -C work/linux-hid diff` plus the new file as one patch, `Signed-off-by:` with the
+0. **The tilt in daily use (M3 0.34):** watch that a hold through an end stops by itself about 1 s after it (the
+   strain the user hears); after a restart the estimate is kept, after a power loss the first run gets the full travel
+   plus 1 s. If an end is missed or the strain is long, adjust `UP_MS`/`DOWN_MS` (try with `tilt travel UP DOWN`).
+   Then, if the user wants: preset positions or a hotkey (wishlist T2), and the motor's current with a meter.
+
+   **Lighting follow-ups** (analysis-log.md 16:55–17:37): the dithering at other settings if the user wants (logo
+   modes 1 and 2 at level 2). SRAM: `.bss` ends 1.4 KiB below the stack limit (0.33); the next growth needs more code
+   in XIP: the remaining candidate in analysis-log.md 17:25–17:37 is `Action`'s `Debug`.
+
+   Then the backlight's current (a USB power meter, or the multimeter in series with the cell): level 5 white against
+   off. The tilt motor's current too, the stall included.
+
+1. **Upstream preparation** (each keyboard step needs the user's approval, cable secured):
+   1. **`wireless_status` on the dongle (the user decides):** the kernel's way to tell user space that a device behind
+      a receiver is connected (`usb_set_wireless_status()`; `hid-logitech-hidpp`, `hid-corsair-void`,
+      `hid-steelseries-arctis`). UPower hides a `disconnected` battery and shows it again on `connected`, which avoids
+      the duplicate bug above. The link state is byte 13 of the dongle's `AA D0` (`00` connected, `02` not; the dongle
+      answers a host `AA D0` itself and sends one on each link change). Driver change: on the dongle, query `AA D0` at
+      probe, set the status from each `AA D0`. Check on the keyboard: Fn+5/Fn+4 with 1.13 and M3, UPower each time.
+   2. The dongle hang (analysis-log.md 11:05–11:12): not in the first submission (the user, 2026-11-17: no "replug
+      the dongle" message for now); describe it in the commit message as a known dongle issue. Seen again after the
+      PC restart of 2026-11-17 20:48 without the driver loaded (above); with the driver loaded at boot it did not
+      happen (2026-11-18 08:57).
+   3. Then the upstream patch: `git -C work/linux-hid diff` plus the new file as one patch, `Signed-off-by:` with the
       user's chosen name and e-mail (git has `Assgoblin <erlendj@gmail.com>`; ask), a MAINTAINERS entry if the user
       wants to maintain it, to linux-input@vger.kernel.org (Jiri Kosina, Benjamin Tissoires).
+   4. ~~Install the module so it loads at boot~~: done 2026-11-18 as a layered RPM (above).
 
-1. **Watch the battery display in daily use:** the gauge's percentage over the next days against `battery history`,
+2. **Watch the battery display in daily use:** the gauge's percentage over the next days against `battery history`,
    the one-off gauge below 20 %, and the red gauge that stays on at 10 % or less (with the bolt while charging). Then
    next for the display, the user's choice.
-2. **The `kscan` key latency against the contact:** needs a logic analyser on a row and a column line (the GPIO
+3. **The `kscan` key latency against the contact:** needs a logic analyser on a row and a column line (the GPIO
    input registers read all matrix pins 0 while the block scans).
-3. **Open, not urgent:**
+4. **Open, not urgent:**
    - the cause of the morning hang of 2026-11-16 (the crash record will tell next time, below);
    - the one-off USB typing stop at 05:23 on 2026-11-16 after `radio off` (not reproduced);
    - the `kscan` timing fields `+0x08`–`+0x14` (constants in fw 1.13; only by experiment);
    - channel 16's failed first tries on the radio; a distance test with the cable out;
    - the battery scale against a voltmeter (optional);
    - a direct check that a loader session has no watchdog limit (statically answered: none; [analysis-log.md](analysis-log.md)).
-4. **Battery life, deferred** (the user, 2026-11-17: not now, but to follow later; details in
+5. **Battery life, deferred** (the user, 2026-11-17: not now, but to follow later; details in
    [analysis-log.md](analysis-log.md#open-questions), item 9). The large consumers are probably not the `kscan` block
    or the flash clock (a few % each at most, inference; 65 kHz for `kscan` dropped, fw 1.13 does not use it):
    1. **The 160 MHz PLL runs all the time,** also while the core sleeps. fw 1.13's deeper idle path (`0x1301A750`,
@@ -87,25 +147,25 @@ Everything on the keyboard needs the user's approval for that action and the cab
    First a way to measure current (a USB-C power meter with the cell full, or a multimeter in series with the cell),
    so each variant takes minutes instead of a night; also run C's 1.3 % failed radio events and 1085 ms latency peak
    (B 0.4 %, 151 ms), and compare idle stretches, not the first hours after an unplug (the cell relaxes).
-5. **M4 (RMK)** whenever RMK is tried next:
+6. **M4 (RMK)** whenever RMK is tried next:
    - flash M4 0.5 like M3 (`c87-console.py loader`, `xloader.py write 0x2000 <image> --yes --reboot`): the storage
      must be read without a reset (log `storage: 0 sectors erased, 0 writes`), the start faster than 0.4's 236 ms,
      `xip` and `info` (0.4: 29 670 passes/s);
    - from Vial: the `Reboot` and `QK_CLEAR_EEPROM` keys, the tap dance on J, a macro and a combo;
    - whether the battery charges under our firmware;
    - M3's later work is not in RMK yet: the `kscan` block, the idle sleep, the watchdog and crash record, the radio,
-     the LEDs and the display, the battery gauge; the user wants the gauge's hotkey configurable in Vial (a custom
-     keycode, wishlist B2; 2026-11-17);
+     the LEDs and the display, the battery gauge, the backlight; the user wants the gauge's and the backlight's
+     hotkeys configurable in Vial (custom keycodes, wishlist B2/L2; 2026-11-17);
    - NKRO and consumer usage `0x183` are missing in RMK 0.9 (its `MediaSelect` sends `0xB2`): candidates upstream;
    - the full-speed fallback (RMK's USB stack is built once; it would need a flag that survives the soft reset);
      untested behind a USB 1.1 hub (this PC has none).
    RMK is built with `firmware/patches/rmk-0.9.0.patch`: its storage `BUILD_HASH` is fixed at `0x308d1ad9`, so a new
    image keeps the storage; changing `RMK_BUILD_HASH` in `firmware/.cargo/config.toml` resets it on purpose, `keymap
    reset` erases it ([firmware/README.md](../firmware/README.md#settings-storage-m4-04)).
-6. **Radio and dongle, optional:** listen on channels 16/44/68 with the RAM probe on the dongle; the BLE block's clock
+7. **Radio and dongle, optional:** listen on channels 16/44/68 with the RAM probe on the dongle; the BLE block's clock
    ID and version registers; the vendor's long press on Fn+1–4 (pairing?). **Our own firmware on the dongle is not
    safe** (no known `BOOT` pad, so an image that hangs before its loader entry bricks it; [safety.md](safety.md)).
-7. Ideas: decode the vendor functions in layer 1; a released `embassy-usb-synopsys-otg` would let us drop the two
+8. Ideas: decode the vendor functions in layer 1; a released `embassy-usb-synopsys-otg` would let us drop the two
    back-ported DWC2 fixes in `firmware/src/usb.rs`.
 
 ## If the keyboard stops

@@ -187,6 +187,92 @@ PY
       ! grep -q "log: battery low" "$out/emu-$app.txt" ||
       { grep "log: battery" "$out/emu-$app-low.txt"; echo "low battery check FAILED" >&2; exit 1; }
     echo "low battery: the red gauge goes on at $(grep -o 'battery low ([0-9]* %)' "$out/emu-$app-low.txt") on battery"
+    # The lighting (M3 0.25's backlight.rs, format 2 since 0.27): the smoke test above started from an erased flash,
+    # so the settings sector must be reported empty and nothing lit (no LED frame). BACKLIGHT_SELFTEST = 1 turns the
+    # keys on in the custom mode at level 3 with LED 5 in 0xFF 0x80 0x00 and saves at once: the settings sector
+    # (0x6F000) must then hold exactly one format-2 record (zlib's CRC-32), and a start from that flash must read it
+    # back and light the chain. A record of 0.25/0.26 (format 1, level 5) must be read as the custom mode at level 5.
+    grep -q "log: backlight: settings sector 0x6f000 empty: defaults (off)" "$out/emu-$app.txt" &&
+      ! grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app.txt" ||
+      { grep "backlight\|b0d00004" "$out/emu-$app.txt"; echo "backlight check FAILED: not off at the first start" >&2; exit 1; }
+    sym=$(awk '$4 == "BACKLIGHT_SELFTEST" { print $1 }' "$out/$name.nm")
+    emu --poke "0x$sym=1" --flash-out "$out/emu-flash-backlight.bin" > "$out/emu-$app-backlight-1.txt" &&
+      grep -q "log: backlight: saved (record 1 of 8, " "$out/emu-$app-backlight-1.txt" ||
+      { grep "backlight" "$out/emu-$app-backlight-1.txt"; echo "backlight check FAILED: no save" >&2; exit 1; }
+    emu --flash "$out/emu-flash-backlight.bin" > "$out/emu-$app-backlight-2.txt" &&
+      grep -q "log: backlight: record 1 of 8 (format 2) in the settings sector 0x6f000: keys on, mode custom level 3" \
+        "$out/emu-$app-backlight-2.txt" &&
+      grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app-backlight-2.txt" ||
+      { grep "backlight" "$out/emu-$app-backlight-2.txt"; echo "backlight check FAILED: not read back" >&2; exit 1; }
+    python3 - "$out/emu-flash-backlight.bin" "$out/emu-flash-backlight-v1.bin" <<'PY' || { echo "backlight check FAILED: the record" >&2; exit 1; }
+import sys, zlib
+
+f = open(sys.argv[1], "rb").read()
+rec = f[0x6F000:0x6F000 + 16 + 3 * 84 + 4]
+custom = [bytes([0xFF, 0x80, 0x00]) if i == 0 else b"\xff\xff\xff" for i in range(84)]
+# Keys on and rainbow, logo off and rainbow; keys level 3, mode 21 (custom), speed 1, colour 0; logo 3, 1, 3, 0.
+want = b"C87L" + bytes([2, 0x0B, 3, 21, 1, 0, 3, 1, 3, 0, 0, 0]) + b"".join(custom)
+want += zlib.crc32(want).to_bytes(4, "little")
+rest = f[0x6F000 + 0x200:0x70000]
+if rec != want or rest != b"\xff" * len(rest):
+    sys.exit(f"backlight: record {rec[:24].hex()}... differs, or more than one slot used")
+# A format-1 record as 0.25/0.26 wrote it: level 5, LED 5 orange, the rest white.
+old = bytearray(b"\xff" * 0x100000)
+v1 = b"C87L" + bytes([1, 5, 0, 0]) + b"".join(bytes([0xFF, 0x80, 0x00]) if i == 5 else b"\xff\xff\xff" for i in range(89))
+v1 += zlib.crc32(v1).to_bytes(4, "little")
+old[0x6F000:0x6F000 + len(v1)] = v1
+open(sys.argv[2], "wb").write(old)
+print("backlight: off at the first start; the custom mode with LED 5's colour saved as a format-2 record at 0x6f000 "
+      "(CRC-32 ok), read back at the next start and lit")
+PY
+    emu --flash "$out/emu-flash-backlight-v1.bin" > "$out/emu-$app-backlight-v1.txt" &&
+      grep -q "log: backlight: record 1 of 8 (format 1) in the settings sector 0x6f000: keys on, mode custom level 5" \
+        "$out/emu-$app-backlight-v1.txt" &&
+      grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app-backlight-v1.txt" ||
+      { grep "backlight" "$out/emu-$app-backlight-v1.txt"; echo "backlight check FAILED: format 1 not read" >&2; exit 1; }
+    echo "backlight: a format-1 record (0.25/0.26) is read as the custom mode at its level"
+    # The tilt motor (M3 0.32's tilt.rs, ctrl87_fw::motor): the smoke test must never drive the motor's enables (pins 40
+    # and 43: GPIO port 1 bits 8 and 11, drive-high register 0xB0201018), and must find no position kept from before
+    # (the emulated SRAM starts zeroed). TILT_SELFTEST = 1 runs the motor up for 2 ms as its button would: both enables
+    # high, then PWM channel 1 (0xB0102000) with fw 1.13's period and compare at a 24 MHz input (24, 21) and pin 41 on
+    # its function (pinmux 0x19: extended code 0x11); the limit must stop it by itself: pin 41 low (bit 9 of the
+    # drive-low register 0xB020101C) and back on GPIO (function 3), then both enables low, and the run logged.
+    ! grep -qE "write 0xb0201018 = 0x00000(100|800)" "$out/emu-$app.txt" &&
+      grep -qF "log: tilt: position 0-100 % (not known: no record from before)" "$out/emu-$app.txt" ||
+      { grep "tilt" "$out/emu-$app.txt"; echo "tilt check FAILED: an enable driven high, or a position at the start" >&2; exit 1; }
+    sym=$(awk '$4 == "TILT_SELFTEST" { print $1 }' "$out/$name.nm")
+    emu --poke "0x$sym=1" > "$out/emu-$app-tilt.txt" ||
+      { tail -20 "$out/emu-$app-tilt.txt"; echo "tilt check FAILED: the run did not settle" >&2; exit 1; }
+    python3 - "$out/emu-$app-tilt.txt" <<'PY' || { echo "tilt check FAILED" >&2; exit 1; }
+import re
+import sys
+
+text = open(sys.argv[1]).read()
+writes = [(int(a, 16), int(v, 16)) for a, v in re.findall(r"write (0x[0-9a-f]+) = (0x[0-9a-f]+)", text)]
+
+
+def first(addr, pred, after=-1):
+    return next((i for i, (a, v) in enumerate(writes) if i > after and a == addr and pred(v)), None)
+
+
+steps = [("enable 40 high", 0xB0201018, lambda v: v == 0x100), ("enable 43 high", 0xB0201018, lambda v: v == 0x800),
+         ("compare 21", 0xB0102010, lambda v: v == 21), ("period 24", 0xB0102020, lambda v: v == 24),
+         ("channel 1 in PWM mode and running", 0xB0102000, lambda v: v & 6 == 6),
+         ("pin 41 on PWM channel 1", 0xB09000A4, lambda v: v & 0xFF == 0x11),
+         ("pin 41 low", 0xB020101C, lambda v: v == 0x200), ("pin 41 on GPIO", 0xB09100A4, lambda v: v & 7 == 3),
+         ("channel 1 stopped", 0xB0102000, lambda v: v & 2 == 0),
+         ("enable 40 low", 0xB020101C, lambda v: v == 0x100), ("enable 43 low", 0xB020101C, lambda v: v == 0x800)]
+at = -1
+for name, addr, pred in steps:
+    at = first(addr, pred, at)
+    if at is None:
+        sys.exit(f"tilt: '{name}' missing or out of order")
+m = re.search(r"log: tilt: up ran (\d+) ms, stopped after its 2 ms; position 0-100 %", text)
+if not m or not 2 <= int(m.group(1)) <= 3:
+    sys.exit(f"tilt: run not logged as stopped at its limit: {re.findall(r'log: tilt.*', text)}")
+print(f"tilt: a run up drove both enables and PWM channel 1 (period 24, compare 21), and its limit stopped it "
+      f"after {m.group(1)} ms (pin low, enables low)")
+PY
   fi
   if [[ "$app" == m3 && -f "$root/work/xloader/flash-1.bin" ]]; then
     # The SmartRF device role against the modelled dongle (emu-vendor.py --srf-host): M3 in bank A of a copy of the
