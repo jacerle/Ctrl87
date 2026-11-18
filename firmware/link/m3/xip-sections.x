@@ -37,3 +37,12 @@
  * low-battery gauge), the candidates of docs/analysis-log.md 2026-11-17 17:25. */
 *(.text.*9ctrl87_m35power6status*)
 *(.text.*9ctrl87_m36screen13gauge_picture*)
+
+/* The stored cell reading (0.36): read at start-up, the once-a-minute decision whether to store, and the store (the
+ * flash commands it calls stay in SRAM, as for every caller). */
+*(.text.*9ctrl87_m37battery4load*)
+*(.text.*9ctrl87_m37battery9record_mv*)
+*(.text.*9ctrl87_m37battery*10plan_store*)
+*(.text.*9ctrl87_m37battery5store*)
+/* Room for it: the ADC's description for the log and the console (the first history entry, `battery`). */
+*(.text.*9ctrl87_m37battery9write_adc*)
