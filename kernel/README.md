@@ -44,3 +44,18 @@ and enroll it in MokManager):
 ```
 
 `tools/vendor-battery.py` sends the same query from user space (hidraw), to check the protocol without the driver.
+
+## Load at boot on an rpm-ostree host (Bazzite)
+
+`/usr/lib/modules` is read-only there, so the signed `.ko` goes in as a layered package:
+
+```sh
+kernel/build-rpm.sh                                  # rpmbuild in a Fedora container -> work/kmod-rpm/*.rpm
+rpm-ostree install work/kmod-rpm/kmod-hid-rdmctmzt-*.rpm
+systemctl reboot
+```
+
+The package (`kmod-hid-rdmctmzt.spec`) holds the module unchanged (no strip, so the signature stays) in
+`extra/hid-rdmctmzt/` and runs `depmod` for that kernel; udev then loads it by its `hid:` aliases. It requires
+`kernel-uname-r` = the module's vermagic, so a new kernel in the base image makes the next upgrade fail to resolve:
+rebuild and re-sign the module for the new kernel, `rpm-ostree uninstall kmod-hid-rdmctmzt`, and install the new RPM.

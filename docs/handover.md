@@ -29,6 +29,13 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   100 %): keyboard and dongle share the USB serial `199712170414`, UPower hid the dongle's battery as a duplicate while
   1.13 was on USB and never shows it again (a UPower bug, upower#326; analysis-log.md 11:17–11:24). `rmmod`/`insmod`
   brings it back.
+- **The driver is layered with rpm-ostree** (2026-11-18, staged, takes effect at the next boot): `kernel/build-rpm.sh`
+  packages the signed `.ko` unchanged as `kmod-hid-rdmctmzt-0.1-1.git02c1634` (`work/kmod-rpm/`), installed with
+  `rpm-ostree install`; `depmod` in the staged deployment lists its two `hid:` aliases. To check after the reboot:
+  `lsmod | grep rdmctmzt`, `/sys/class/power_supply/rdmctmzt-*`, `upower -d`, and whether the dongle's interface 1
+  still answers without a replug (the hang question in step 1.2). Ways back: `rpm-ostree uninstall
+  kmod-hid-rdmctmzt`, or the previous deployment in the boot menu. A base-image kernel update needs a rebuilt,
+  re-signed module and package ([kernel/README.md](../kernel/README.md#load-at-boot-on-an-rpm-ostree-host-bazzite)).
 - **Bank B: vendor 1.13.** RMK's storage `0x70000`–`0x78000` holds the user's Vial settings (CapsLock = Win, J =
   `TD0`), untouched since RMK 0.4.
 - **Battery runs A, B, C are done** (copies `work/console/run-a-…`, `run-b-…`, `run-c-power-auto-kscan-20261116.txt`).
@@ -107,8 +114,7 @@ Everything on the keyboard needs the user's approval for that action and the cab
    3. Then the upstream patch: `git -C work/linux-hid diff` plus the new file as one patch, `Signed-off-by:` with the
       user's chosen name and e-mail (git has `Assgoblin <erlendj@gmail.com>`; ask), a MAINTAINERS entry if the user
       wants to maintain it, to linux-input@vger.kernel.org (Jiri Kosina, Benjamin Tissoires).
-   4. Optional: install the module so it loads at boot (DKMS or `/lib/modules/.../extra` + `depmod`; on this Bazzite
-      (ostree) host `/lib/modules` is read-only, so DKMS through `akmods` or a layered package; ask the user).
+   4. ~~Install the module so it loads at boot~~: done 2026-11-18 as a layered RPM (above).
 
 2. **Watch the battery display in daily use:** the gauge's percentage over the next days against `battery history`,
    the one-off gauge below 20 %, and the red gauge that stays on at 10 % or less (with the bolt while charging). Then
