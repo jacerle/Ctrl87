@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-17, about 22:20. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-18. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -24,18 +24,21 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   registered after the first answer), and **the dongle forwarded no answer at all until it was replugged**:
   reproduced at 11:07. A USB reset while the dongle has an unread report on interface 1 hangs that interface until
   the dongle loses power (its busy flag `gp+168` is only cleared by a completed transfer). The loaded driver keeps the
-  interface read, and a reset then did no harm (11:12). **Vendor 1.13 answers over the radio too** (11:19). Driver
-  loaded now, dongle replugged at 11:10. **UPower hides the dongle's battery right now** (in sysfs: present, Full,
-  100 %): keyboard and dongle share the USB serial `199712170414`, UPower hid the dongle's battery as a duplicate while
-  1.13 was on USB and never shows it again (a UPower bug, upower#326; analysis-log.md 11:17–11:24). `rmmod`/`insmod`
-  brings it back.
-- **The driver is layered with rpm-ostree** (2026-11-18, staged, takes effect at the next boot): `kernel/build-rpm.sh`
-  packages the signed `.ko` unchanged as `kmod-hid-rdmctmzt-0.1-1.git02c1634` (`work/kmod-rpm/`), installed with
-  `rpm-ostree install`; `depmod` in the staged deployment lists its two `hid:` aliases. To check after the reboot:
-  `lsmod | grep rdmctmzt`, `/sys/class/power_supply/rdmctmzt-*`, `upower -d`, and whether the dongle's interface 1
-  still answers without a replug (the hang question in step 1.2). Ways back: `rpm-ostree uninstall
-  kmod-hid-rdmctmzt`, or the previous deployment in the boot menu. A base-image kernel update needs a rebuilt,
-  re-signed module and package ([kernel/README.md](../kernel/README.md#load-at-boot-on-an-rpm-ostree-host-bazzite)).
+  interface read, and a reset then did no harm (11:12). **Vendor 1.13 answers over the radio too** (11:19). **Since
+  the PC restart (down 17:37, up 20:48) the driver is not loaded** (`insmod` only; the dongle is on `hid-generic`, no
+  battery in sysfs or UPower), **and the dongle's interface 1 hangs again** (22:25: no answer to `AA 10` from
+  `tools/vendor-battery.py`, nor to a host `AA D0`, which the dongle answers itself): the restart's USB reset with no
+  reader on interface 1, as above; the dongle apparently kept standby power through the shutdown (inference). To
+  restore: `sudo insmod kernel/hid-rdmctmzt.ko` (needs the user's password), then replug the dongle. Earlier finding:
+  UPower hid the dongle's battery (in sysfs: present, Full, 100 %): keyboard and dongle share the USB serial
+  `199712170414`, UPower hid the dongle's battery as a duplicate while 1.13 was on USB and never shows it again (a
+  UPower bug, upower#326; analysis-log.md 11:17–11:24). `rmmod`/`insmod` brings it back.
+- **The driver is layered with rpm-ostree and loads at boot** (2026-11-18): `kernel/build-rpm.sh` packages the signed
+  `.ko` unchanged as `kmod-hid-rdmctmzt-0.1-1.git02c1634` (`work/kmod-rpm/`), installed with `rpm-ostree install`.
+  **First boot with it (08:57): udev loaded `hid_rdmctmzt`, the dongle answered without a replug, and UPower shows
+  `keyboard` at 97 %, discharging** (the hang question in step 1.2: no hang with the driver loaded at boot). Ways
+  back: `rpm-ostree uninstall kmod-hid-rdmctmzt`, or the previous deployment in the boot menu. A base-image kernel
+  update needs a rebuilt, re-signed module and package ([kernel/README.md](../kernel/README.md#load-at-boot-on-an-rpm-ostree-host-bazzite)).
 - **Bank B: vendor 1.13.** RMK's storage `0x70000`–`0x78000` holds the user's Vial settings (CapsLock = Win, J =
   `TD0`), untouched since RMK 0.4.
 - **Battery runs A, B, C are done** (copies `work/console/run-a-…`, `run-b-…`, `run-c-power-auto-kscan-20261116.txt`).
@@ -77,9 +80,11 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 - **Kernel driver `kernel/hid-rdmctmzt.c`** (battery as a `power_supply` for UPower; [kernel/README.md](../kernel/README.md)):
   builds against 7.3.4, checkpatch clean in upstream form (`work/linux-hid`, the HID `for-next` tree with Kconfig,
   Makefile and hid-ids.h entries and the current driver, uncommitted there); signed with the user's own MOK key
-  (`~/.local/share/ctrl87-mok/MOK.{priv,der}`, never in the repo, enrolled). Loaded now (`sudo insmod`). The udev rule
+  (`~/.local/share/ctrl87-mok/MOK.{priv,der}`, never in the repo, enrolled). **Not loaded since the PC restart at
+  20:48** (the `.ko` still matches the kernel: vermagic `7.3.4-ogc6.1.fc45.x86_64`, signed). The udev rule
   `70-ctrl87-vendor.rules` is installed (hidraw access without sudo).
-- **Dongle:** vendor firmware `0x0102`, unchanged, in the PC; replugged at 11:00.
+- **Dongle:** vendor firmware `0x0102`, unchanged, in the PC; interface 1 hung since the restart at 20:48 (needs a
+  replug, after the `insmod`).
 - Builds overwrite `work/fwbuild/ctrl87-<app>-abin.bin`; keep a copy per version in `work/fwbuild/<app>-<version>/`
   (M3 0.10–0.27, RMK 0.5 are there).
 - The modes were checked on the host with a throwaway harness (`work/fxharness/`, not committed: `effects.rs` against
@@ -109,8 +114,9 @@ Everything on the keyboard needs the user's approval for that action and the cab
       answers a host `AA D0` itself and sends one on each link change). Driver change: on the dongle, query `AA D0` at
       probe, set the status from each `AA D0`. Check on the keyboard: Fn+5/Fn+4 with 1.13 and M3, UPower each time.
    2. The dongle hang (analysis-log.md 11:05–11:12): not in the first submission (the user, 2026-11-17: no "replug
-      the dongle" message for now); describe it in the commit message as a known dongle issue. Watch whether it
-      happens after a PC restart with the driver installed.
+      the dongle" message for now); describe it in the commit message as a known dongle issue. Seen again after the
+      PC restart of 2026-11-17 20:48 without the driver loaded (above); with the driver loaded at boot it did not
+      happen (2026-11-18 08:57).
    3. Then the upstream patch: `git -C work/linux-hid diff` plus the new file as one patch, `Signed-off-by:` with the
       user's chosen name and e-mail (git has `Assgoblin <erlendj@gmail.com>`; ask), a MAINTAINERS entry if the user
       wants to maintain it, to linux-input@vger.kernel.org (Jiri Kosina, Benjamin Tissoires).
