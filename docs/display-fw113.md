@@ -87,9 +87,10 @@ The display brightness `C1E3` (0–80 in steps of 20, default 40) scales each ch
 | 5 GIF | RGB565 `0xFD000` | Frame n every 30 ticks, n = 0 … `C1FF` − 1, read from flash into `0x20010420` for each frame. × bri. |
 
 Mode keys and settings: [lighting-fw113.md](lighting-fw113.md#1-lighting-keys) (Fn+PgDn on/off, Fn+PgUp colour, Fn+Ins/Del
-brightness, Fn+Home/End speed). Only `v2B` (next) and `v2C` (previous) change the mode; `v2B` sits at matrix (3,12)
-on layer 0, where the CTRL87 has no key, and `v2C` on no key at all. So on the keyboard the display mode is changed
-only through the web driver (inference from the keymap; not tried).
+brightness, Fn+Home/End speed). `v2B` (next mode) sits at matrix (3,12) on layer 0: **the display button**, a capless,
+unlit button left of the tilt buttons, just below the display's lower left corner (confirmed on M3 0.34, 2026-11-18
+10:40: `log on` showed `key (3,12) down Vendor(43, 0)` for each press). `v2C` (previous mode) is on no key. With Fn the
+same button is `v51`, the key-label switch.
 
 **Key labels** (`0x3000800A`, the key handler, and `0x1301CBCE`): on a key press, in display modes 0, 1, 2, 4 and 5,
 when the display is on, `C203` = 0 and nothing of higher rank shows (battery, start-up, connection status except on USB), the display

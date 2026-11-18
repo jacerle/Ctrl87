@@ -3314,8 +3314,11 @@ committed).
 - **Corrections:** `C203` is "no key labels", not an orientation flag (lighting-fw113.md); flash `0xFD000`–`0x100000`
   is the GIF area, not "lighting / profile config" (flash-map.md); the `ABIN` header word at `0x08` is not the payload
   CRC (that is word `0x10`; comment in `firmware/src/display.rs`).
-- **Noted:** the display-mode keys `v2B`/`v2C` are on no physical key (layer 0 (3,12), and nowhere), so on fw 1.13 the
-  mode is chosen through the web driver (inference).
+- **The display button (10:40, on the keyboard, with the user):** the inference above that `v2B` is on no key was
+  wrong. Cable in, `tools/c87-console.py "log on" --log 45`; the user pressed a capless, unlit button left of the tilt
+  buttons, below the display's lower left corner: `key (3,12) down Vendor(43, 0)` / `up` each time, then Esc as
+  `key (0,0) down Key(41)`. So (3,12) is fw 1.13's display-mode button (`v2B`; with Fn `v51`, labels on/off).
+  layout.md and display-fw113.md corrected.
 
 ## Open questions
 
