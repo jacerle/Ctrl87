@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-18 20:17. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-18 21:00. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -112,6 +112,14 @@ Everything on the keyboard needs the user's approval for that action and the cab
       with M3 0.35 (Fn+5 → `disconnected`, the battery gone from UPower; Fn+4 → back) by a temporary `insmod` of the
       new build. Left: the same check with vendor 1.13 (optional), and **rebuild and reinstall the RPM**
       (`kernel/build-rpm.sh`, then `rpm-ostree` as in kernel/README.md); until then a reboot loads the old module.
+   1a. **Driver: missed answers and a keyboard that is off** (plan agreed 2026-11-18): (1) static: done, the dongle
+      can report `00` ("connected") again after a failed reconnect (analysis-log.md 2026-11-18, offline); (2) observe,
+      read-only, with M3 0.35 and the cable out: power switch off ≥ 5 min and back on, then out of range; log byte 13
+      (`wireless_status`, the driver's `hid_dbg` via dynamic debug, `upower --monitor-detail`); (3) driver: retry 5 s
+      after a failed poll, mark not present after **3** failures in a row (the user's choice), wait for the `AA D0`
+      answer and skip the query while `disconnected`; whether 3 failures also set `disconnected` is decided after (2);
+      the vendor 1.13 test (needs flash writes) also waits for (2); (4) test with a `/dev/uhid` fake device, then on
+      the hardware.
    2. The dongle hang (analysis-log.md 11:05–11:12): not in the first submission (the user, 2026-11-17: no "replug
       the dongle" message for now); describe it in the commit message as a known dongle issue. Seen again after the
       PC restart of 2026-11-17 20:48 without the driver loaded (above); with the driver loaded at boot it did not

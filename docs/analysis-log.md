@@ -3343,6 +3343,33 @@ committed).
   investigated).
 - The layered RPM still holds the old module: the next reboot loads it until the RPM is rebuilt (`kernel/build-rpm.sh`).
 
+## 2026-11-18 (offline, static) – what the dongle's `AA D0` link byte shows when the keyboard goes away
+
+For the driver's link handling (kernel/README.md): can `wireless_status` stay `connected` while the keyboard is off?
+Sources: `work/out/dongle0102_flash.asm`, the 1.05 SRAM code decompiled into `work/out/d105-sram-all.c`
+(`DecompByName.java FUN_ram_3000`), the earlier `work/out/dongle-0102-vs-0105.md` §3.
+
+- **0102's SmartRF event handler** (flash `0x13007510`, the SRF event strings at `0x13012EF0`–`0x13012F70`) [C]:
+  event 0 `PAIR_START` → link byte `gp+116` = 1; 2 `PAIR_FAILED` → 0; 3 `CONNECTE_START` → 2; 5 `CONNECTE_FAILED` → 0;
+  7 `CONNECTED` → 0; 11 `DISCONNECTED` → 2 and a type-3 message to the main loop; event 1 sets the flag `gp+114`.
+  This is the byte 13 that `AA D0` reports. So **after a failed (re)connect the dongle reports `00`, the same as
+  connected**; the handler for event 5 starts nothing new.
+- **The SmartRF state machine (1.05, `0x3000AF60`, next to `srf_link_layer_host.c` asserts)** [C for 1.05; H that
+  0102 does the same, it has the same SmartRF files]: event 3 starts a connect attempt with a deadline (start time plus
+  a 16-bit configured value); while the attempt runs and the deadline has not passed, it retries every 1000 ticks; at
+  the deadline it returns event 5 (`CONNECTE_FAILED`). A link is dropped after a count of missed connection events
+  (the limit from bits 20–27 of a connection parameter, `0x3000AF60`/`0x3000B188`). The deadline's value was not found.
+- **0102's main loop, `0x1300F94C`–`0x1300F96A` and `0x1300FAA8`** [C for the code, H for the meaning]: when `gp+114`
+  is set (event 1), it asks the link layer whether a link is up (`0x30009F98`, link-layer state 8 or 9): yes →
+  byte `00`; no → byte `02` and a call to `0x13011CC6` (probably a new connect attempt). So `00` can also be corrected
+  back to `02`, but only on event 1, whose source was not found.
+- **The periodic `AA D0`** goes out every fifth 2-s tick only when the byte changed (`0x1300FBE2`); a host `AA D0`
+  gets the byte at once (`0x1300FAF4`).
+- **Conclusion:** keyboard off → `DISCONNECTED` (`02`) after the missed-event limit → reconnect attempts → possibly
+  `CONNECTE_FAILED` (`00`) at an unknown deadline. Whether and when `00` comes back has to be measured (handover.md,
+  the driver's link step 2). If it does, the driver cannot tell "connected" from "gave up" by byte 13 alone and has to
+  use the keyboard's answers.
+
 ## Open questions
 
 Highest priority first:

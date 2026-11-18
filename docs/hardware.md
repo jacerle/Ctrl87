@@ -212,6 +212,10 @@ match exactly in shape, and 68 more by similarity.
   - Its `AA D0` reply carries the **raw** link state: 0 means connected, failed or never started. 1.05 maps it (connected
     → `4`).
   - So the web driver probably never sees `0x0102` as linked, and it gets no version from `D1` (hypothesis).
+  - **What the raw byte shows when the keyboard goes away** (static, 2026-11-18, analysis-log.md): `DISCONNECTED` → 2,
+    a reconnect attempt (`CONNECTE_START`) → 2, and a failed attempt (`CONNECTE_FAILED`, at a deadline in the SmartRF
+    connect state machine) → **0, the same as connected** [C for the mapping; H that 0102's SmartRF has the deadline
+    of 1.05's]. Not yet observed.
 - **SmartRF:** the same files and PHY defaults. 1.05 adds a `txen_sync_offset_us` computed in the PHY init and used by the
   link-layer host to shift a timer; `0x0102` lacks it. This is probably the 1.05 note "improve receiver connection / driver
   lag" (hypothesis). 1.05 also logs the CPU and XIP clocks at start.
