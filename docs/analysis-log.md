@@ -3409,6 +3409,21 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   on → found at the 21:59:00 poll: `connected`, 100 %. Before that (21:43, cable in since its start) M3 refused
   `AA 30`; the driver retried twice after 5 s, kept `connected` (the keyboard answered `AA 10`) and went to the minute.
 
+## 2026-11-18 22:20–22:43 – M3 0.36: the last cell reading kept in flash, on the keyboard
+
+- **Why:** after a start with USB power M3 had no cell reading, refused the host's `AA 30` (`0x0F`) and showed `CHG`
+  (entry 20:44–21:36 above). Fw 1.13 keeps its percentage in flash for this (hardware.md, "When the vendor samples").
+- **Change** (firmware/README.md, "The stored cell reading"): battery sector `0x6E000` (erased in the vendor dump
+  `flash-1.bin`, as bank B's `0xE4000`); `flash.rs` allows writes from there, the XIP limit moved to `0x1306E000`.
+  Writes: once per plug-in, on battery at ≥ 10 mV change and at most every 30 min; 16-byte records, one erase per 256.
+  SRAM was full: the new code and `write_adc` run from XIP; 128 bytes left above the 16 KiB stack reserve.
+- **Emulator:** all checks pass; the new one stores 3919 mV on battery as record 1 and reads it back at a start with
+  USB power without writing.
+- **On the keyboard** (approved by the user, cable in; `c87-console.py loader`, `xloader.py write 0x2000 … --yes
+  --reboot`, verify OK `63c779ab…3082`, 22:38): started with the cable in, nothing stored. Cable out 2 min → record 1
+  4114 mV; back in → record 2 4112 mV (the reading before the replug); off/on with the cable in → Fn+B 99 % with the
+  bolt (the user), and over the radio `AA 30` = `55 63 01` (99 %, charging) at 22:42; UPower 99 %, charging.
+
 ## Open questions
 
 Highest priority first:

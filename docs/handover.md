@@ -7,7 +7,11 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 ## Where things are now
 
-- **Keyboard: M3 0.35 in bank A** (SHA-256 `83f4cf19…7c76`, flashed 2026-11-18 10:51; `work/fwbuild/m3-0.35/`): 0.34
+- **Keyboard: M3 0.36 in bank A** (SHA-256 `63c779ab…3082`, flashed 2026-11-18 22:38; `work/fwbuild/m3-0.36/`): 0.35
+  plus **the stored cell reading** (`0x6E000`, firmware/README.md): after a start with the cable in it answers `AA 30`
+  (checked 22:42: 99 %, charging, in UPower) and Fn+B shows 99 % (the user). Records 1 (4114 mV, on battery) and 2
+  (4112 mV, at the replug). SRAM: 128 bytes left above the 16 KiB stack reserve (0.35: 384); move code to XIP before
+  the next addition. **Before: M3 0.35** (SHA-256 `83f4cf19…7c76`, flashed 2026-11-18 10:51; `work/fwbuild/m3-0.35/`): 0.34
   plus **fw 1.13's display modes and key labels** (`dotmatrix.rs`; display button = next mode, Fn+PgDn on/off, Fn+PgUp
   colour, Fn+Ins/Del brightness, Fn+Home/End speed, Fn+display button labels; firmware/README.md). **The user,
   10:55: everything works.** Pictures read from bank B / `0xFC000` / `0xFD000` at run time
@@ -117,9 +121,8 @@ Everything on the keyboard needs the user's approval for that action and the cab
       taken from the keyboard's answers; retry 5 s, not present after 3 failures, 10 s polls while the keyboard is
       missing (the user's choices). Tested with a `/dev/uhid` fake keyboard (`work/uhid-rdm-test.py`) and on the
       hardware (`work/link-watch.py`, the read-only logger). The vendor 1.13 check is skipped (the user).
-   1b. **M3 firmware gap (queued, the user 2026-11-18):** M3 refuses `AA 30` (`0x0F`) after a start with USB power
-      (`battery::cell_now` is `None` until the cable has been out), so no battery shows while it charges from a cold
-      start. Fw 1.13 answers; give an estimate or the charger state in the next firmware build.
+   1b. **M3 refusing `AA 30` after a start with USB power: fixed in M3 0.36** (the stored cell reading, flashed
+      2026-11-18 22:38; analysis-log.md).
    2. The dongle hang (analysis-log.md 11:05–11:12): not in the first submission (the user, 2026-11-17: no "replug
       the dongle" message for now); describe it in the commit message as a known dongle issue. Seen again after the
       PC restart of 2026-11-17 20:48 without the driver loaded (above); with the driver loaded at boot it did not

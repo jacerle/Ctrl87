@@ -57,7 +57,7 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 | `src/clock.rs` | Core voltage (PMU, eFuse trims, the regulator change in `wfi`), PLL and clock selectors for 160 MHz |
 | `src/matrix.rs` | Matrix scan (columns drive, rows read) with the vendor's debounce |
 | `src/keymap.rs` | The vendor's default layers 0 and 1 (Fn) as actions: key, consumer usage, Fn, vendor function |
-| `src/flash.rs` | SPI NOR flash through the DWC_ssi controller ([docs/hardware.md](../docs/hardware.md#spi-flash-controller-dwc_ssi-2026-11-14)): reads through the cached XIP window, status/erase/program commands with the XIP set-up saved and restored, writes only inside the boot bank's last 32 KiB (the storage partition) and the 4 KiB before it (the settings sector, M3 0.25), every write read back. The commands run from SRAM and block while the flash is busy |
+| `src/flash.rs` | SPI NOR flash through the DWC_ssi controller ([docs/hardware.md](../docs/hardware.md#spi-flash-controller-dwc_ssi-2026-11-14)): reads through the cached XIP window, status/erase/program commands with the XIP set-up saved and restored, writes only inside the boot bank's last 32 KiB (the storage partition), the 4 KiB before it (the settings sector, M3 0.25) and the 4 KiB before that (the battery sector, M3 0.36), every write read back. The commands run from SRAM and block while the flash is busy |
 | `src/console.rs` | Log ring buffer (3.75 KiB in `.lowram`), the console commands, the CDC-ACM console task; applications add commands through `console::App` |
 | `src/usb.rs` | Wraps `embassy-usb-synopsys-otg` 0.4.0: DWC2 core reset and PHY set-up, endpoint numbers from GHWCFG1/2 (this core has IN-only endpoints 1–6 and OUT-only 7–12), OUT endpoints re-armed with EPENA, high-speed `bInterval` encoding, full speed unless the clock switch succeeded. Back-ports two upstream fixes made after 0.4.0: queued IN transfers are stopped properly on a bus reset (and when an endpoint is disabled or stalled), and control-transfer stages end on a bus reset. Logs bus events to the console |
 | `src/bin/m3/main.rs` | M3: start-up, then the USB session: HID interfaces, console, scan and report tasks, the radio link task (`radio on`, the emulator's `SRF_SELFTEST`), remote wake-up, in a polling loop without interrupts |
@@ -507,9 +507,16 @@ replaces one of the same or a lower rank. The crash alert's pixel waits meanwhil
 - **With USB power** the ADC reads the charger's power-path node, not the cell. Since 0.22 the firmware takes the
   node's lead over the cell's last reading without USB power at the first reading 60 s after USB power came (in 0.21
   at once, which read about 90 mV high), shows the cell's last reading until then, and afterwards the node minus the
-  lead as an estimate, at most 99 %, until the charger's pin 25 says full (`FULL`); with USB power since start-up
-  there is no estimate (`CHG`). The lead was 174–344 mV at four replugs (2026-11-15 to 2026-11-17); it probably falls
-  with the charge current near the end, so the estimate runs low there (inference).
+  lead as an estimate, at most 99 %, until the charger's pin 25 says full (`FULL`). The lead was 174–344 mV at four
+  replugs (2026-11-15 to 2026-11-17); it probably falls with the charge current near the end, so the estimate runs low
+  there (inference).
+- **The stored cell reading (0.36):** the last cell reading without USB power goes to the battery sector (bank A
+  `0x6E000`, `flash::battery_sector`): 16-byte records (`C87B`, mV, zero, CRC-32), appended, the sector erased when
+  its 256 slots are full. Written once when USB power comes, and on battery when the cell is 10 mV or more from the
+  stored value, at most every 30 min. At start-up the last valid record is the cell's last reading, so a start with USB
+  power gives an estimate (before 0.36: `CHG`, and the host's battery query `AA 30` was refused). `battery` shows it
+  (`stored: cell … mV (n of 256 slots used)`). Emulator check: stored on battery as record 1, read back at a start
+  with USB power, nothing more written.
 - **Colour:** green above 50 %, yellow 20–50 %, red below 20 %, each channel `0x10`.
 - **Emulator check** (`tools/build-firmware.sh m3`): `LED_SELFTEST` = 7 draws the gauge for 3990 mV on battery with
   the radio: the frame must equal the picture above (83 %, 6 columns) in green, the rest of the chain dark. A run on
