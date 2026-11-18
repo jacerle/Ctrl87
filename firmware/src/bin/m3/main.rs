@@ -34,6 +34,7 @@
 mod alert;
 mod backlight;
 mod battery;
+mod dotmatrix;
 mod keyboard;
 mod power;
 mod screen;
@@ -63,7 +64,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.34";
+const VERSION: &str = "M3 0.35";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -202,7 +203,8 @@ static SCAN_SELFTEST: AtomicU8 = AtomicU8::new(0);
 /// display's last pixel) to `1 2 3` and sends the frame, as `led 5 16 32 48` and `led 280 1 2 3` would; M3 sets 2.
 /// Writing 3 draws the text `M3` / `0.20` in `0x10 0 0` (`led text 0x10 0 0 M3 0.20`), writing 5 fw 1.13's image 17
 /// in `0 0x10 0` (`led image 17 0 0x10 0`), writing 7 the battery gauge for a cell of 3990 mV on battery with the radio
-/// as the key output (`screen::gauge_picture`); M3 sets 4, 6 and 8.
+/// as the key output (`screen::gauge_picture`); M3 sets 4, 6 and 8. Writing 9 draws display mode 2's first frame,
+/// 11 mode 4's custom picture, both at level 4 (`dotmatrix::selftest`); M3 sets 10 and 12.
 #[unsafe(no_mangle)]
 static LED_SELFTEST: AtomicU8 = AtomicU8::new(0);
 
@@ -779,6 +781,7 @@ impl App for M3 {
             "battery" => xip::cold(battery::command(args)).await,
             "led" => xip::cold(led_command(args)).await,
             "backlight" => xip::cold(backlight::command(args)).await,
+            "display" => xip::cold(dotmatrix::command(args)).await,
             "tilt" => xip::cold(tilt::command(args)).await,
             _ => return self.command(cmd, args.split_ascii_whitespace().next()).await,
         }
@@ -981,6 +984,11 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                     led::show();
                     LED_SELFTEST.store(8, Ordering::Relaxed);
                 }
+                v @ (9 | 11) => {
+                    // The display's modes (dotmatrix.rs): mode 2's first frame, or mode 4's custom picture.
+                    dotmatrix::selftest(if v == 9 { 2 } else { 4 });
+                    LED_SELFTEST.store(v + 1, Ordering::Relaxed);
+                }
                 _ => {}
             }
             let hw = matrix::hw();
@@ -997,6 +1005,7 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
             let mut kb = keys.borrow_mut();
             matrix::scan(|e| {
                 backlight::key_event(&e);
+                dotmatrix::key_event(&e);
                 if backlight::paint_key(&e) {
                     return;
                 }
@@ -1013,6 +1022,7 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                             _ => {}
                         }
                         backlight::vendor_key(f, e.down);
+                        dotmatrix::vendor_key(f, e.down);
                         tilt::key(f, e.down);
                     }
                     Action::Battery if e.down => screen::gauge(),
@@ -1200,6 +1210,7 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                 BACKLIGHT_SELFTEST.store(2, Ordering::Relaxed);
             }
             backlight::poll();
+            dotmatrix::poll();
             tilt::poll();
             if TILT_SELFTEST.load(Ordering::Relaxed) == 1 {
                 if !tilt_test {
@@ -1221,7 +1232,8 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                     _ => {}
                 }
             }
-            power::idle(next_scan.get().min(backlight::wake_at()).min(tilt::wake_at()));
+            let wake = backlight::wake_at().min(dotmatrix::wake_at()).min(tilt::wake_at());
+            power::idle(next_scan.get().min(wake));
             yield_now().await;
         }
     };

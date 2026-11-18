@@ -204,6 +204,16 @@ pub fn tables_loaded() -> bool {
     LOADED.load(Ordering::Acquire)
 }
 
+/// fw 1.13's hue wheel at `i`, or dark before the tables are read (the display's modes use it too).
+pub fn wheel(i: u8) -> [u8; 3] {
+    tables().map_or([0; 3], |t| t.wheel[i as usize])
+}
+
+/// fw 1.13's breathing curve at `i` (0–127), or 0 before the tables are read.
+pub fn breath(i: u8) -> u8 {
+    tables().map_or(0, |t| t.breath[i as usize & 0x7F])
+}
+
 /// Index into the key arrays of a (checked) key LED.
 fn k(led: u8) -> usize {
     led as usize - led::FIRST_KEY

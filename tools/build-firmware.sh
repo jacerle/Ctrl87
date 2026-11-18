@@ -210,8 +210,9 @@ import sys, zlib
 f = open(sys.argv[1], "rb").read()
 rec = f[0x6F000:0x6F000 + 16 + 3 * 84 + 4]
 custom = [bytes([0xFF, 0x80, 0x00]) if i == 0 else b"\xff\xff\xff" for i in range(84)]
-# Keys on and rainbow, logo off and rainbow; keys level 3, mode 21 (custom), speed 1, colour 0; logo 3, 1, 3, 0.
-want = b"C87L" + bytes([2, 0x0B, 3, 21, 1, 0, 3, 1, 3, 0, 0, 0]) + b"".join(custom)
+# Keys on and rainbow, logo off and rainbow; keys level 3, mode 21 (custom), speed 1, colour 0; logo 3, 1, 3, 0; the
+# display's defaults (0.35, dotmatrix::packed: off, mode 1, level 2, rainbow, speed 2, colour 0, labels off) = 0x82A2.
+want = b"C87L" + bytes([2, 0x0B, 3, 21, 1, 0, 3, 1, 3, 0, 0xA2, 0x82]) + b"".join(custom)
 want += zlib.crc32(want).to_bytes(4, "little")
 rest = f[0x6F000 + 0x200:0x70000]
 if rec != want or rest != b"\xff" * len(rest):
@@ -532,8 +533,10 @@ PY
     # image 17 in 0 0x10 0, read from bank B of the emulated flash (flash-1.bin's 1.13), 7 the battery gauge (M3's
     # gauge.rs) for a cell of 3990 mV on battery with the radio as the key output: 83 % by the Li-ion curve stretched
     # to 4115 mV = 100 %, 6 of 7 columns filled, green. Each frame must hold the picture on LEDs 89-280 (pixel (r, c)
-    # = 89 + 16 r + c, bit c of the row word) and nothing else lit.
-    for sel in 3 5 7; do
+    # = 89 + 16 r + c, bit c of the row word) and nothing else lit. 9 and 11 (0.35, dotmatrix.rs): display mode 2's
+    # frame (fw 1.13's B, G, R frames behind 0x13048EE4) and mode 4's custom picture (RGB565 at flash 0xFC000, the
+    # heart in flash-1.bin), at level 4: each channel c · 80 >> 8.
+    for sel in 3 5 7 9 11; do
       "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
         --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
         --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
@@ -599,6 +602,28 @@ for sel, rows, rgb, what in ((3, text_rows, (0x10, 0, 0), "text M3 / 0.20"), (5,
     if len(data) != 281 * 24 or wrong or not any(rows):
         sys.exit(f"display: {what}: frame {len(data)} bytes, LEDs with wrong bytes: {wrong[:10]}")
     print(f"display: {what} on LEDs 89-280 as drawn, the rest dark")
+import struct
+def scaled(rgb):
+    return led(tuple(min(c * 80 >> 8, 0x50) for c in rgb))
+def check_rgb(sel, frames, what):
+    text = open(f"{out}/emu-{app}-display-{sel}.txt").read()
+    m = re.search(r"^dump 0x[0-9a-f]+: (.*)$", text, re.M)
+    data = bytes.fromhex(m.group(1).replace(" ", "")) if m else b""
+    for n, px in enumerate(frames):
+        want = [led((0, 0, 0))] * 89 + [scaled(p) for p in px]
+        if len(data) == 281 * 24 and all(data[24 * i:24 * i + 24] == want[i] for i in range(281)) and any(map(any, px)):
+            return print(f"display: {what} (frame {n}) on LEDs 89-280 at level 4, the rest dark")
+    sys.exit(f"display: {what}: the frame matches none of the expected pictures")
+fw = open(vendor, "rb").read()
+ptrs = struct.unpack("<24I", fw[0x46EE4:0x46EE4 + 96])
+dino = [[(fw[a + 3 * i + 2], fw[a + 3 * i + 1], fw[a + 3 * i]) for i in range(192)]
+        for a in (p - 0x13002000 for p in ptrs)]
+check_rgb(9, dino, "mode 2 (dinosaur)")
+flash = open(f"{out}/emu-{app}-flash-srf.bin", "rb").read()
+def rgb565(raw):
+    vs = struct.unpack("<192H", raw)
+    return [(v >> 8 & 0xF8, (v >> 5 << 2) & 0xFF, (v << 3) & 0xFF) for v in vs]
+check_rgb(11, [rgb565(flash[0xFC000:0xFC180])], "mode 4 (custom picture at 0xfc000)")
 PY
   fi
   if [[ "$app" == rmk ]]; then
