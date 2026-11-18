@@ -3332,6 +3332,17 @@ committed).
 - The console log of the morning (`work/console/2026-11-18.txt`, which held the user's typing from `log on`) was
   deleted at the user's request.
 
+## 2026-11-18 20:00–20:17 – the driver reports the dongle's link as `wireless_status`
+
+- **Change** (`kernel/hid-rdmctmzt.c`, copied into `work/linux-hid`): on the dongle (`36b0:2002`), each poll first
+  sends `AA D0`; the dongle's answer and its own `AA D0` on a link change set the USB interface's `wireless_status`
+  from byte 13 (`00` connected, anything else disconnected). checkpatch `--strict` clean; builds against 7.3.4.
+- **On the hardware (the user, temporary `rmmod`/`insmod` of the new build, M3 0.35):** after loading, `connected`
+  and the battery in UPower; Fn+5 → `disconnected`, the battery gone from `upower -e`; Fn+4 → `connected`, the battery
+  back. UPower named it `battery_…` at first and `keyboard_…` after it came back (UPower's type detection; not
+  investigated).
+- The layered RPM still holds the old module: the next reboot loads it until the RPM is rebuilt (`kernel/build-rpm.sh`).
+
 ## Open questions
 
 Highest priority first:

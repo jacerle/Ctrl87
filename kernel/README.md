@@ -10,13 +10,22 @@ battery whose `capacity` cannot be read when it appears, hence the registration 
 `hid-logitech-hidpp`). The other interfaces work as with `hid-generic`. A link change reported by the dongle (`AA D0`)
 triggers a query at once.
 
-Checked on 2026-11-17 with vendor fw 1.13 over USB and over the radio, and with our firmware M3 0.24 over the radio.
+**Link status (`wireless_status`):** on the dongle the driver also sends `AA D0` with each poll (the dongle answers it
+itself; byte 13 `00` = keyboard connected over the radio, `02` = not) and reads the dongle's own `AA D0` on each link
+change. It sets the USB interface attribute `wireless_status` (`connected`/`disconnected`, as `hid-logitech-hidpp`,
+`hid-corsair-void`, `hid-steelseries-arctis`). UPower removes the battery while `disconnected` and adds it back on
+`connected`.
+
+Checked on 2026-11-17 with vendor fw 1.13 over USB and over the radio, and with our firmware M3 0.24 over the radio;
+`wireless_status` on 2026-11-18 with M3 0.35 (Fn+5 → `disconnected`, battery gone from UPower; Fn+4 → `connected`,
+battery back).
 The goal is to submit it upstream (linux-input), so that owners of the keyboard need no extra software.
 
 **UPower and the shared serial number:** the keyboard and the dongle report the same USB serial (`199712170414`), and
 UPower hides one of two batteries with the same serial. A dongle battery hidden while the keyboard was on USB does not
 come back in UPower 1.91.5 ([upower#326](https://gitlab.freedesktop.org/upower/upower/-/issues/326)) until the driver
-is reloaded or the dongle replugged.
+is reloaded or the dongle replugged. With `wireless_status` the dongle's battery is gone from UPower while the keyboard
+is on USB, so it is not hidden as a duplicate.
 
 **Dongle `0x0102` hang:** a USB reset (a PC restart, `usbreset`) while the dongle holds an unread report on its
 interface 1 (its `AA D0` link status after the keyboard connects, sleeps or changes mode) stops that interface until

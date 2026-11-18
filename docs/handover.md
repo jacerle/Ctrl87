@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-18. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-18 20:17. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -30,13 +30,10 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   registered after the first answer), and **the dongle forwarded no answer at all until it was replugged**:
   reproduced at 11:07. A USB reset while the dongle has an unread report on interface 1 hangs that interface until
   the dongle loses power (its busy flag `gp+168` is only cleared by a completed transfer). The loaded driver keeps the
-  interface read, and a reset then did no harm (11:12). **Vendor 1.13 answers over the radio too** (11:19). **Since
-  the PC restart (down 17:37, up 20:48) the driver is not loaded** (`insmod` only; the dongle is on `hid-generic`, no
-  battery in sysfs or UPower), **and the dongle's interface 1 hangs again** (22:25: no answer to `AA 10` from
-  `tools/vendor-battery.py`, nor to a host `AA D0`, which the dongle answers itself): the restart's USB reset with no
-  reader on interface 1, as above; the dongle apparently kept standby power through the shutdown (inference). To
-  restore: `sudo insmod kernel/hid-rdmctmzt.ko` (needs the user's password), then replug the dongle. Earlier finding:
-  UPower hid the dongle's battery (in sysfs: present, Full, 100 %): keyboard and dongle share the USB serial
+  interface read, and a reset then did no harm (11:12). **Vendor 1.13 answers over the radio too** (11:19). Without
+  the driver the hang came back after the PC restart of 2026-11-17 20:48 (no answer to `AA 10` or `AA D0` at 22:25);
+  with the driver loaded at boot (below) it has not. Earlier finding: UPower hid the dongle's battery (in sysfs:
+  present, Full, 100 %): keyboard and dongle share the USB serial
   `199712170414`, UPower hid the dongle's battery as a duplicate while 1.13 was on USB and never shows it again (a
   UPower bug, upower#326; analysis-log.md 11:17–11:24). `rmmod`/`insmod` brings it back.
 - **The driver is layered with rpm-ostree and loads at boot** (2026-11-18): `kernel/build-rpm.sh` packages the signed
@@ -86,11 +83,9 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 - **Kernel driver `kernel/hid-rdmctmzt.c`** (battery as a `power_supply` for UPower; [kernel/README.md](../kernel/README.md)):
   builds against 7.3.4, checkpatch clean in upstream form (`work/linux-hid`, the HID `for-next` tree with Kconfig,
   Makefile and hid-ids.h entries and the current driver, uncommitted there); signed with the user's own MOK key
-  (`~/.local/share/ctrl87-mok/MOK.{priv,der}`, never in the repo, enrolled). **Not loaded since the PC restart at
-  20:48** (the `.ko` still matches the kernel: vermagic `7.3.4-ogc6.1.fc45.x86_64`, signed). The udev rule
-  `70-ctrl87-vendor.rules` is installed (hidraw access without sudo).
-- **Dongle:** vendor firmware `0x0102`, unchanged, in the PC; interface 1 hung since the restart at 20:48 (needs a
-  replug, after the `insmod`).
+  (`~/.local/share/ctrl87-mok/MOK.{priv,der}`, never in the repo, enrolled). Loaded at boot from the layered RPM
+  (above). The udev rule `70-ctrl87-vendor.rules` is installed (hidraw access without sudo).
+- **Dongle:** vendor firmware `0x0102`, unchanged, in the PC; answering since the boot of 2026-11-18 08:57.
 - Builds overwrite `work/fwbuild/ctrl87-<app>-abin.bin`; keep a copy per version in `work/fwbuild/<app>-<version>/`
   (M3 0.10–0.27, RMK 0.5 are there).
 - The modes were checked on the host with a throwaway harness (`work/fxharness/`, not committed: `effects.rs` against
@@ -100,25 +95,23 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
 
-0. **The tilt in daily use (M3 0.34):** watch that a hold through an end stops by itself about 1 s after it (the
+0. **The tilt in daily use (M3 0.35, same tilt code as 0.34):** watch that a hold through an end stops by itself about 1 s after it (the
    strain the user hears); after a restart the estimate is kept, after a power loss the first run gets the full travel
    plus 1 s. If an end is missed or the strain is long, adjust `UP_MS`/`DOWN_MS` (try with `tilt travel UP DOWN`).
    Then, if the user wants: preset positions or a hotkey (wishlist T2), and the motor's current with a meter.
 
    **Lighting follow-ups** (analysis-log.md 16:55–17:37): the dithering at other settings if the user wants (logo
-   modes 1 and 2 at level 2). SRAM: `.bss` ends 1.4 KiB below the stack limit (0.33); the next growth needs more code
-   in XIP: the remaining candidate in analysis-log.md 17:25–17:37 is `Action`'s `Debug`.
+   modes 1 and 2 at level 2). SRAM: 3.7 KiB of headroom below the stack limit (0.35); the next growth may need more
+   code in XIP: the remaining candidate in analysis-log.md 17:25–17:37 is `Action`'s `Debug`.
 
    Then the backlight's current (a USB power meter, or the multimeter in series with the cell): level 5 white against
    off. The tilt motor's current too, the stall included.
 
 1. **Upstream preparation** (each keyboard step needs the user's approval, cable secured):
-   1. **`wireless_status` on the dongle (the user decides):** the kernel's way to tell user space that a device behind
-      a receiver is connected (`usb_set_wireless_status()`; `hid-logitech-hidpp`, `hid-corsair-void`,
-      `hid-steelseries-arctis`). UPower hides a `disconnected` battery and shows it again on `connected`, which avoids
-      the duplicate bug above. The link state is byte 13 of the dongle's `AA D0` (`00` connected, `02` not; the dongle
-      answers a host `AA D0` itself and sends one on each link change). Driver change: on the dongle, query `AA D0` at
-      probe, set the status from each `AA D0`. Check on the keyboard: Fn+5/Fn+4 with 1.13 and M3, UPower each time.
+   1. **`wireless_status` on the dongle: done 2026-11-18** (analysis-log.md 20:00–20:17; kernel/README.md). Checked
+      with M3 0.35 (Fn+5 → `disconnected`, the battery gone from UPower; Fn+4 → back) by a temporary `insmod` of the
+      new build. Left: the same check with vendor 1.13 (optional), and **rebuild and reinstall the RPM**
+      (`kernel/build-rpm.sh`, then `rpm-ostree` as in kernel/README.md); until then a reboot loads the old module.
    2. The dongle hang (analysis-log.md 11:05–11:12): not in the first submission (the user, 2026-11-17: no "replug
       the dongle" message for now); describe it in the commit message as a known dongle issue. Seen again after the
       PC restart of 2026-11-17 20:48 without the driver loaded (above); with the driver loaded at boot it did not
