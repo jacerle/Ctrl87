@@ -10,15 +10,24 @@ battery whose `capacity` cannot be read when it appears, hence the registration 
 `hid-logitech-hidpp`). The other interfaces work as with `hid-generic`. A link change reported by the dongle (`AA D0`)
 triggers a query at once.
 
-**Link status (`wireless_status`):** on the dongle the driver also sends `AA D0` with each poll (the dongle answers it
-itself; byte 13 `00` = keyboard connected over the radio, `02` = not) and reads the dongle's own `AA D0` on each link
-change. It sets the USB interface attribute `wireless_status` (`connected`/`disconnected`, as `hid-logitech-hidpp`,
-`hid-corsair-void`, `hid-steelseries-arctis`). UPower removes the battery while `disconnected` and adds it back on
-`connected`.
+**Link status (`wireless_status`):** on the dongle each poll first asks `AA D0` (the dongle answers it itself; byte 13
+`02` = no radio link) and the driver also reads the dongle's own `AA D0` on each link change. Byte 13 `00` is not
+proof of a link: a dongle powered up without the keyboard reports `00` and keeps it when the keyboard later connects
+([analysis-log.md](../docs/analysis-log.md), 2026-11-18). So the driver sets the USB interface attribute
+`wireless_status` (the attribute `hid-logitech-hidpp`, `hid-corsair-void` and `hid-steelseries-arctis` also set) to
+`connected` only once the keyboard answers (even a refusal), and to `disconnected` when byte 13 is not `00` or after 3
+polls in a row without any answer. UPower removes the battery while `disconnected` and adds it back on `connected`.
+
+**Polling:** once a minute after a battery status; 5 s after a poll without one; the battery is marked not present
+only after 3 such polls in a row (one lost answer does not hide it), or at once when the dongle reports no link. While
+the dongle reports `00` but the keyboard does not answer, every 10 s, since the dongle sends no `AA D0` when the
+keyboard then connects. While it reports no link, once a minute (its own `AA D0` wakes the driver). Each command waits
+at most 1 s; `get_property` only reads cached values.
 
 Checked on 2026-11-17 with vendor fw 1.13 over USB and over the radio, and with our firmware M3 0.24 over the radio;
 `wireless_status` on 2026-11-18 with M3 0.35 (Fn+5 → `disconnected`, battery gone from UPower; Fn+4 → `connected`,
-battery back).
+battery back); the retries and the link rules on 2026-11-18 with a `/dev/uhid` fake keyboard and on the hardware
+(power switch, dongle replugged with the keyboard off).
 The goal is to submit it upstream (linux-input), so that owners of the keyboard need no extra software.
 
 **UPower and the shared serial number:** the keyboard and the dongle report the same USB serial (`199712170414`), and

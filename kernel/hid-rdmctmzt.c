@@ -14,15 +14,23 @@
  *   0x30  battery status
  *   0x11  end the session
  * Byte 4 of a request is the report size. An answer repeats the request up to
- * byte 6; byte 7 is 0x55 when the command was carried out. The battery status
- * has the charge (0-100 %) in byte 8 and the charger state in byte 9 (0 on
- * battery, 1 charging, 2 full).
+ * byte 6; byte 7 is 0x55 when the command was carried out (0x0f when it was
+ * refused, for instance before the keyboard has measured its battery). The
+ * battery status has the charge (0-100 %) in byte 8 and the charger state in
+ * byte 9 (0 on battery, 1 charging, 2 full).
  *
- * The dongle answers 0xd0 itself, and sends one by itself when the radio link
- * comes or goes: byte 13 is 0x00 while the keyboard is connected over the air,
- * 0x02 while it is not (for instance, while it is on USB). The driver reports
- * this as the USB interface's wireless_status, so user space hides the battery
- * of a keyboard that is not connected.
+ * The dongle answers 0xd0 itself, and sends one by itself when its link state
+ * changes: byte 13 is 0x02 while it has no link to the keyboard (keyboard off,
+ * or on USB). 0x00 means connected, but also "never connected": a dongle that
+ * powers up without the keyboard reports 0x00 and keeps it when the keyboard
+ * later connects. So the driver takes the link as up only once the keyboard
+ * answers, and as down when byte 13 is not 0x00 or after RDM_MAX_FAILS polls
+ * without any answer. It reports this as the USB interface's wireless_status,
+ * so user space hides the battery of a keyboard that is not connected.
+ *
+ * A lost answer does not hide the battery: it is retried after RDM_RETRY_MS,
+ * and the battery is marked not present only after RDM_MAX_FAILS polls in a
+ * row without the battery status, or at once when the dongle reports no link.
  */
 
 #include <linux/completion.h>
@@ -49,13 +57,14 @@
 #define RDM_DONGLE_STATUS	0xd0
 #define RDM_LINK_BYTE		13
 #define RDM_LINK_CONNECTED	0x00
+#define RDM_LINK_UNKNOWN	0xff
 
 #define RDM_SIZE_BYTE		4
 #define RDM_STATUS_BYTE		7
 #define RDM_STATUS_OK		0x55
 #define RDM_CAPACITY_BYTE	8
 #define RDM_CHARGE_BYTE		9
-#define RDM_ANSWER_LEN		10
+#define RDM_ANSWER_LEN		(RDM_LINK_BYTE + 1)
 
 #define RDM_CHARGE_DISCHARGING	0
 #define RDM_CHARGE_CHARGING	1
@@ -64,7 +73,12 @@
 /* Over the air an answer takes up to two connection events of 100 ms */
 #define RDM_TIMEOUT_MS		1000
 #define RDM_FIRST_POLL_MS	2000
+/* After a poll without the battery status */
+#define RDM_RETRY_MS		5000
+/* While the dongle reports 0x00 but the keyboard does not answer */
+#define RDM_SEARCH_MS		10000
 #define RDM_POLL_MS		60000
+#define RDM_MAX_FAILS		3
 
 struct rdm_device {
 	struct hid_device *hdev;
@@ -75,17 +89,22 @@ struct rdm_device {
 	struct completion done;
 	/* The dongle: report the radio link as wireless_status */
 	bool dongle;
-	/* Protects expect, answer, present, capacity, charge, link, removed */
+	/* Protects expect, answer, link, present, capacity, charge, removed */
 	spinlock_t lock;
 	u8 *buf;
 	size_t len;
 	u8 expect;
 	u8 answer[RDM_ANSWER_LEN];
+	/* Byte 13 of the dongle's last 0xd0 */
+	u8 link;
 	bool present;
 	u8 capacity;
 	u8 charge;
-	enum usb_wireless_status link;
 	bool removed;
+	/* Only used by the work */
+	unsigned int fails;	/* polls in a row without the battery status */
+	unsigned int silent;	/* polls in a row without any answer */
+	enum usb_wireless_status wireless;
 };
 
 static const enum power_supply_property rdm_battery_props[] = {
@@ -152,8 +171,8 @@ static int rdm_send(struct rdm_device *rdm, u8 cmd)
 }
 
 /*
- * Send one command and wait for its answer: 0 if the keyboard carried it out,
- * the answer is then in rdm->answer.
+ * Send one command and wait for its answer: 0 once it is in rdm->answer
+ * (carried out or refused, see rdm_done()).
  */
 static int rdm_command(struct rdm_device *rdm, u8 cmd)
 {
@@ -166,19 +185,23 @@ static int rdm_command(struct rdm_device *rdm, u8 cmd)
 	spin_unlock_irqrestore(&rdm->lock, flags);
 
 	ret = rdm_send(rdm, cmd);
-	if (ret < 0)
-		goto out;
-	if (!wait_for_completion_timeout(&rdm->done,
-					 msecs_to_jiffies(RDM_TIMEOUT_MS))) {
-		ret = -ETIMEDOUT;
-		goto out;
+	if (ret >= 0) {
+		ret = 0;
+		if (!wait_for_completion_timeout(&rdm->done,
+						 msecs_to_jiffies(RDM_TIMEOUT_MS)))
+			ret = -ETIMEDOUT;
 	}
-	ret = rdm->answer[RDM_STATUS_BYTE] == RDM_STATUS_OK ? 0 : -EIO;
-out:
+
 	spin_lock_irqsave(&rdm->lock, flags);
 	rdm->expect = 0;
 	spin_unlock_irqrestore(&rdm->lock, flags);
 	return ret;
+}
+
+/* The keyboard carried out the command whose answer is in rdm->answer */
+static bool rdm_done(struct rdm_device *rdm)
+{
+	return rdm->answer[RDM_STATUS_BYTE] == RDM_STATUS_OK;
 }
 
 /*
@@ -202,47 +225,96 @@ static void rdm_battery_register(struct rdm_device *rdm)
 	rdm->battery = battery;
 }
 
+/* The dongle's link byte, asked for now: an 0xd0 may have been missed */
+static bool rdm_dongle_linked(struct rdm_device *rdm)
+{
+	unsigned long flags;
+	bool linked;
+	int ret;
+
+	ret = rdm_command(rdm, RDM_DONGLE_STATUS);
+	spin_lock_irqsave(&rdm->lock, flags);
+	if (!ret)
+		rdm->link = rdm->answer[RDM_LINK_BYTE];
+	linked = rdm->link == RDM_LINK_CONNECTED;
+	spin_unlock_irqrestore(&rdm->lock, flags);
+	if (ret)
+		hid_dbg(rdm->hdev, "no link status: %d\n", ret);
+	return linked;
+}
+
 static void rdm_battery_work(struct work_struct *work)
 {
 	struct rdm_device *rdm = container_of(to_delayed_work(work),
 					      struct rdm_device, work);
+	enum usb_wireless_status wireless = rdm->wireless;
+	bool linked = true, answered = false, got = false;
+	bool changed, present;
+	unsigned int delay;
 	unsigned long flags;
-	bool changed;
 	u8 capacity = 0, charge = 0;
-	int ret;
 
-	/* A link report may have been missed (e.g. at probe): ask the dongle */
-	if (rdm->dongle && rdm_send(rdm, RDM_DONGLE_STATUS) < 0)
-		hid_dbg(rdm->hdev, "cannot query the link status\n");
+	if (rdm->dongle)
+		linked = rdm_dongle_linked(rdm);
 
-	ret = rdm_command(rdm, RDM_CMD_START);
-	if (!ret) {
-		ret = rdm_command(rdm, RDM_CMD_BATTERY);
-		if (!ret) {
+	/* Any answer, even a refusal, shows that the keyboard is linked */
+	if (linked && !rdm_command(rdm, RDM_CMD_START)) {
+		answered = true;
+		if (rdm_done(rdm) && !rdm_command(rdm, RDM_CMD_BATTERY) &&
+		    rdm_done(rdm)) {
+			got = true;
 			capacity = min_t(u8, rdm->answer[RDM_CAPACITY_BYTE],
 					 100);
 			charge = rdm->answer[RDM_CHARGE_BYTE];
 		}
 		rdm_command(rdm, RDM_CMD_STOP);
 	}
-	if (ret)
-		hid_dbg(rdm->hdev, "no battery status: %d\n", ret);
+	if (!got)
+		hid_dbg(rdm->hdev, "no battery status (linked %d, answered %d)\n",
+			linked, answered);
+
+	rdm->silent = answered ? 0 : min(rdm->silent + 1, RDM_MAX_FAILS);
+	rdm->fails = got ? 0 : min(rdm->fails + 1, RDM_MAX_FAILS);
+	if (!linked) {
+		rdm->fails = RDM_MAX_FAILS;
+		wireless = USB_WIRELESS_STATUS_DISCONNECTED;
+	} else if (answered) {
+		wireless = USB_WIRELESS_STATUS_CONNECTED;
+	} else if (rdm->silent >= RDM_MAX_FAILS) {
+		wireless = USB_WIRELESS_STATUS_DISCONNECTED;
+	}
+
+	/* Without a link the dongle reports when it comes back */
+	if (got || !linked)
+		delay = RDM_POLL_MS;
+	else if (rdm->fails < RDM_MAX_FAILS)
+		delay = RDM_RETRY_MS;
+	else if (rdm->dongle && rdm->silent >= RDM_MAX_FAILS)
+		delay = RDM_SEARCH_MS;
+	else
+		delay = RDM_POLL_MS;
 
 	spin_lock_irqsave(&rdm->lock, flags);
-	changed = rdm->present != !ret ||
-		  (!ret && (rdm->capacity != capacity ||
-			    rdm->charge != charge));
-	rdm->present = !ret;
-	if (!ret) {
+	present = got || (rdm->present && rdm->fails < RDM_MAX_FAILS);
+	changed = rdm->present != present ||
+		  (got && (rdm->capacity != capacity ||
+			   rdm->charge != charge));
+	rdm->present = present;
+	if (got) {
 		rdm->capacity = capacity;
 		rdm->charge = charge;
 	}
 	if (!rdm->removed)
-		schedule_delayed_work(&rdm->work,
-				      msecs_to_jiffies(RDM_POLL_MS));
+		schedule_delayed_work(&rdm->work, msecs_to_jiffies(delay));
 	spin_unlock_irqrestore(&rdm->lock, flags);
 
-	if (!ret && !rdm->battery)
+	if (rdm->dongle && wireless != rdm->wireless) {
+		rdm->wireless = wireless;
+		usb_set_wireless_status(to_usb_interface(rdm->hdev->dev.parent),
+					wireless);
+	}
+
+	if (got && !rdm->battery)
 		rdm_battery_register(rdm);
 	else if (changed && rdm->battery)
 		power_supply_changed(rdm->battery);
@@ -252,7 +324,6 @@ static int rdm_raw_event(struct hid_device *hdev, struct hid_report *report,
 			 u8 *data, int size)
 {
 	struct rdm_device *rdm = hid_get_drvdata(hdev);
-	enum usb_wireless_status link = USB_WIRELESS_STATUS_NA;
 	unsigned long flags;
 
 	if (!rdm || size < RDM_ANSWER_LEN || data[0] != RDM_PREFIX)
@@ -264,23 +335,12 @@ static int rdm_raw_event(struct hid_device *hdev, struct hid_report *report,
 		rdm->expect = 0;
 		complete(&rdm->done);
 	} else if (data[1] == RDM_DONGLE_STATUS && rdm->dongle &&
-		   size > RDM_LINK_BYTE && !rdm->removed) {
-		link = data[RDM_LINK_BYTE] == RDM_LINK_CONNECTED ?
-		       USB_WIRELESS_STATUS_CONNECTED :
-		       USB_WIRELESS_STATUS_DISCONNECTED;
-		if (link != rdm->link) {
-			rdm->link = link;
-			/* The link to the keyboard came or went: ask now */
-			mod_delayed_work(system_wq, &rdm->work, 0);
-		} else {
-			link = USB_WIRELESS_STATUS_NA;
-		}
+		   data[RDM_LINK_BYTE] != rdm->link && !rdm->removed) {
+		/* The link to the keyboard came or went: ask now */
+		rdm->link = data[RDM_LINK_BYTE];
+		mod_delayed_work(system_wq, &rdm->work, 0);
 	}
 	spin_unlock_irqrestore(&rdm->lock, flags);
-
-	if (link != USB_WIRELESS_STATUS_NA)
-		usb_set_wireless_status(to_usb_interface(hdev->dev.parent),
-					link);
 	return 0;
 }
 
@@ -333,6 +393,8 @@ static int rdm_probe(struct hid_device *hdev, const struct hid_device_id *id)
 	rdm->hdev = hdev;
 	rdm->dongle = hid_is_usb(hdev) &&
 		      hdev->product == USB_DEVICE_ID_RDMCTMZT_DONGLE;
+	rdm->link = RDM_LINK_UNKNOWN;
+	rdm->wireless = USB_WIRELESS_STATUS_NA;
 	spin_lock_init(&rdm->lock);
 	init_completion(&rdm->done);
 	INIT_DELAYED_WORK(&rdm->work, rdm_battery_work);

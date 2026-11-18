@@ -3393,6 +3393,22 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   never does until a link has come and gone). A keyboard that appears in that state is only seen by polling. A
   refused command (`0x0F`) still proves the link; only a missing answer does not.
 
+## 2026-11-18 21:40–21:59 – the driver: retries, and the link taken from the keyboard's answers
+
+- **Change** (`kernel/hid-rdmctmzt.c`, copied into `work/linux-hid`; the user's choices: 3 failures, `disconnected`
+  after 3 silent polls, 10 s polls while the keyboard is missing): kernel/README.md "Link status" and "Polling".
+  checkpatch `--strict` clean, built against 7.3.4, signed with the MOK key; loaded by the user with `rmmod`/`insmod`.
+- **Fake keyboard** (`work/uhid-rdm-test.py`, `/dev/uhid`, `36b0:2009`; the user ran it with `sudo`): polls at
+  2.0 s (OK 85 %), 62.6 s (dropped, battery still 1/85), 68.7 s (OK, 1/80), 132.2 s (battery refused), 137.3 s
+  (dropped), 143.5 s (dropped; not present at 144.7 s), 205.9 s (OK, 1/75). Retries came 5.1–6.1 s apart (the 1 s
+  timeout included) and the minute polls 60.5–63.5 s apart (timer slack at 60 s). As designed.
+- **On the hardware** (M3 0.35, cable out, `work/link-watch-20261118-2155.txt`): power off 21:55:34 → `02`,
+  `disconnected` at once; on 21:55:47 → `connected`, 100 % 0.4 s later. Off 21:56:57 → `disconnected`, not present.
+  Dongle replugged 21:57:34 with the keyboard off: byte `00` again, no `wireless_status` at first, polls at 21:57:40,
+  :46, :53 without an answer → `disconnected` at 21:57:55; then a poll every 11.3 s (10 s + the 1 s timeout). Keyboard
+  on → found at the 21:59:00 poll: `connected`, 100 %. Before that (21:43, cable in since its start) M3 refused
+  `AA 30`; the driver retried twice after 5 s, kept `connected` (the keyboard answered `AA 10`) and went to the minute.
+
 ## Open questions
 
 Highest priority first:
