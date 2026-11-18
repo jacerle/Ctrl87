@@ -9,6 +9,11 @@
 //!   state, the key output and the two charger pins. The last `ENTRIES` entries are kept (about 17 hours).
 //! - Readings never run while the radio is busy or due within `RADIO_GUARD_US` (`srf::Device::next_deadline`); a due
 //!   entry waits for the next pass that is clear of the radio.
+//! - The last cell reading without USB power is kept in the battery sector (`flash::battery_sector`, bank A
+//!   `0x6E000`), so that a start with USB power has a cell voltage to estimate the charge from (`State::note`; fw 1.13
+//!   keeps its percentage in flash for the same reason). An append log of `STORE_SLOTS` records with a CRC-32; the
+//!   last valid one counts; the sector is erased when full. Written when USB power comes (the reading before it) and
+//!   on battery when the cell has moved `STORE_DELTA_MV` since the stored value, at most every `STORE_PERIOD_S`.
 
 use core::cell::RefCell;
 use core::fmt::Write;
@@ -17,9 +22,10 @@ use core::sync::atomic::Ordering;
 use critical_section::Mutex;
 use ctrl87_fw::battery::{self, Adc, Error, Reading};
 use ctrl87_fw::console::{self, Line};
-use ctrl87_fw::{outln, radio, rt};
+use ctrl87_fw::{flash, outln, radio, rt};
 use embassy_futures::yield_now;
 
+use crate::backlight::crc32;
 use crate::{RADIO_ON, RADIO_OUTPUT, SUSPENDED, USB_RESET, power, with_link};
 
 /// Seconds between history entries.
@@ -36,6 +42,16 @@ const WAIT_MS: u64 = 1000;
 /// With USB power, the charger's power-path node is read this long after it came before its lead over the cell is
 /// taken (s): a reading at the replug itself can come before the charger starts (`State::note`).
 const LEAD_SETTLE_S: u64 = 60;
+
+const STORE_MAGIC: [u8; 4] = *b"C87B";
+/// A record: magic, the cell voltage (mV, u32), four zero bytes, the CRC-32 of the twelve bytes before it.
+const STORE_SLOT: u32 = 16;
+const STORE_SLOTS: u32 = flash::SECTOR / STORE_SLOT;
+/// On battery, store again when the cell is this far from the stored value (mV), at most every `STORE_PERIOD_S`.
+const STORE_DELTA_MV: u32 = 10;
+const STORE_PERIOD_S: u64 = 1800;
+/// Store only with the radio clear for this long (µs): a page program takes a few ms, an erase tens.
+const STORE_GUARD_US: i32 = 25_000;
 
 const MODES: [&str; 3] = ["off", "auto", "test"];
 const USB_STATES: [&str; 3] = ["none", "active", "suspended"];
@@ -89,6 +105,15 @@ struct State {
     charge_lead: Option<u32>,
     /// What the last `note` returned: the cell voltage, measured or estimated.
     cell_now: Option<u32>,
+    /// The cell voltage in the battery sector's last valid record.
+    stored_mv: Option<u32>,
+    /// The battery sector's next free slot (`STORE_SLOTS`: full, erase first); `None` without a battery sector.
+    store_slot: Option<u32>,
+    /// A cell voltage waiting to be stored (on a pass with the radio clear).
+    store_due: Option<u32>,
+    /// `mtime` of the last store on battery.
+    stored_at: Option<u64>,
+    store_error: Option<flash::Error>,
 }
 
 static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
@@ -107,6 +132,11 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     powered_since: None,
     charge_lead: None,
     cell_now: None,
+    stored_mv: None,
+    store_slot: None,
+    store_due: None,
+    stored_at: None,
+    store_error: None,
 }));
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -178,7 +208,8 @@ impl State {
     /// cell; until then the estimate is the cell's last reading. A lead taken at the replug itself (0.21) read about
     /// 90 mV high, near the node's level without charging (2026-11-17 06:5x: 91 % at the replug, 80 % 30 s later).
     /// Inference: the lead falls with the charge current near the end, so the estimate runs low there, where the
-    /// charger's "full" pin takes over. No estimate with USB power since start-up.
+    /// charger's "full" pin takes over. After a start with USB power the cell's last reading is the stored one
+    /// (`load`), so the estimate starts from it; a cell charged after that reading makes the estimate run low.
     fn note(&mut self, mv: u32, power: bool, now: u64) -> Option<u32> {
         self.cell_now = if !power {
             self.cell_mv = Some(mv);
@@ -231,7 +262,8 @@ pub fn pins() -> Option<(bool, bool)> {
 }
 
 /// The cell voltage (mV) at the last reading (the history's, once a minute, or the gauge's): measured without USB
-/// power, estimated with it (`State::note`); `None` before the first, or with USB power since start-up.
+/// power, estimated with it (`State::note`); `None` before the first, or with USB power since start-up and nothing in
+/// the battery sector.
 pub fn cell_now() -> Option<u32> {
     with_state(|s| s.cell_now)
 }
@@ -265,9 +297,12 @@ pub fn sample() -> Option<Sample> {
     }))
 }
 
-/// Called on every pass of the polling loop, after the other tasks: record a history entry when one is due and the
-/// radio is clear.
+/// Called on every pass of the polling loop, after the other tasks: store a cell reading that is waiting for it, and
+/// record a history entry when one is due; both only when the radio is clear.
 pub fn poll() {
+    if with_state(|s| s.store_due.is_some()) && radio_clear_for(STORE_GUARD_US) {
+        store();
+    }
     let now = rt::mtime();
     let due = with_state(|s| {
         s.start.get_or_insert(now);
@@ -294,6 +329,7 @@ pub fn poll() {
         flags |= if power_pin { F_PIN_POWER } else { 0 } | if full_pin { F_PIN_FULL } else { 0 };
         if ok > 0 {
             s.note(mv, power_pin, now);
+            s.plan_store(power_pin, now);
         }
         let start = s.start.unwrap_or(now);
         let (t0, slept0) = s.prev.unwrap_or((start, slept));
@@ -322,6 +358,102 @@ pub fn poll() {
     if let Some(l) = log {
         console::log_line(&l);
     }
+}
+
+impl State {
+    /// Decide whether the cell's last reading without USB power should go to the battery sector (`store`). With USB
+    /// power the reading does not change, so it is stored once (the display's sample may see the replug first, so
+    /// this does not wait for the transition). After a failed store, the next try waits `STORE_PERIOD_S`.
+    #[inline(never)]
+    fn plan_store(&mut self, power: bool, now: u64) {
+        let Some(cell) = self.cell_mv else { return };
+        let period_over = self.stored_at.is_none_or(|t| now - t >= STORE_PERIOD_S * rt::mtime_hz() as u64);
+        let due = if power {
+            self.stored_mv != Some(cell) && (self.store_error.is_none() || period_over)
+        } else {
+            self.stored_mv.is_none_or(|v| v.abs_diff(cell) >= STORE_DELTA_MV) && period_over
+        };
+        if due {
+            self.store_due = Some(cell);
+        }
+    }
+}
+
+fn record_mv(r: &[u8; STORE_SLOT as usize]) -> Option<u32> {
+    let crc = u32::from_le_bytes([r[12], r[13], r[14], r[15]]);
+    (r[..4] == STORE_MAGIC && crc32(&r[..12]) == crc).then(|| u32::from_le_bytes([r[4], r[5], r[6], r[7]]))
+}
+
+/// At start-up: the battery sector's last valid record as the cell's last reading, and where the next record goes.
+#[inline(never)]
+pub fn load() {
+    let Some(sector) = flash::battery_sector() else {
+        console::log(b"battery: no battery sector (unknown boot bank): no stored cell reading\r\n");
+        return;
+    };
+    let mut buf = [0u8; STORE_SLOT as usize];
+    let (mut used, mut found) = (0, None);
+    for slot in 0..STORE_SLOTS {
+        if flash::read_raw(sector + slot * STORE_SLOT, &mut buf).is_err() || buf[..4] == [0xFF; 4] {
+            break;
+        }
+        used = slot + 1;
+        found = record_mv(&buf).or(found);
+    }
+    with_state(|s| {
+        s.store_slot = Some(used);
+        s.stored_mv = found;
+        s.cell_mv = found;
+    });
+    let mut l = Line::new();
+    let _ = match found {
+        Some(mv) => write!(l, "battery: stored cell reading {mv} mV ({used} of {STORE_SLOTS} slots used, {sector:#x})"),
+        None => write!(l, "battery: no stored cell reading ({used} of {STORE_SLOTS} slots used, {sector:#x})"),
+    };
+    console::log_line(&l);
+}
+
+/// Write the waiting cell reading as the next record (erasing the sector first when it is full). Runs from XIP
+/// (`link/m3/xip-sections.x`); the flash commands it calls are in SRAM.
+#[inline(never)]
+fn store() {
+    let Some((mv, slot)) = with_state(|s| s.store_due.take().zip(s.store_slot)) else { return };
+    let Some(sector) = flash::battery_sector() else { return };
+    let mut r = [0u8; STORE_SLOT as usize];
+    r[..4].copy_from_slice(&STORE_MAGIC);
+    r[4..8].copy_from_slice(&mv.to_le_bytes());
+    let crc = crc32(&r[..12]);
+    r[12..].copy_from_slice(&crc.to_le_bytes());
+    let erase = slot >= STORE_SLOTS;
+    let slot = if erase { 0 } else { slot };
+    let result = if erase { flash::erase_sector(sector) } else { Ok(()) }
+        .and_then(|()| flash::program(sector + slot * STORE_SLOT, &r));
+    let now = rt::mtime();
+    with_state(|s| match result {
+        Ok(()) => {
+            s.stored_mv = Some(mv);
+            s.stored_at = Some(now);
+            s.store_slot = Some(slot + 1);
+            s.store_error = None;
+        }
+        Err(e) => {
+            // Start over on a freshly erased sector at the next try.
+            s.store_error = Some(e);
+            s.stored_at = Some(now);
+            s.store_slot = Some(STORE_SLOTS);
+        }
+    });
+    let mut l = Line::new();
+    let _ = match result {
+        Ok(()) => write!(
+            l,
+            "battery: cell reading {mv} mV stored (record {} of {STORE_SLOTS}{})",
+            slot + 1,
+            if erase { ", sector erased first" } else { "" }
+        ),
+        Err(e) => write!(l, "battery: storing the cell reading failed ({e})"),
+    };
+    console::log_line(&l);
 }
 
 /// Reference, trim, calibration and set-up time.
@@ -394,6 +526,20 @@ async fn reading() {
     );
     if let Some(e) = last_error {
         let _ = write!(l, " (last: {e:?})");
+    }
+    console::out_line(&l).await;
+    let (stored, slot, due, error) = with_state(|s| (s.stored_mv, s.store_slot, s.store_due, s.store_error));
+    let mut l = Line::new();
+    let _ = match (stored, slot) {
+        (_, None) => write!(l, "stored: no battery sector"),
+        (Some(mv), Some(n)) => write!(l, "stored: cell {mv} mV ({n} of {STORE_SLOTS} slots used)"),
+        (None, Some(n)) => write!(l, "stored: nothing ({n} of {STORE_SLOTS} slots used)"),
+    };
+    if let Some(mv) = due {
+        let _ = write!(l, "; {mv} mV waiting");
+    }
+    if let Some(e) = error {
+        let _ = write!(l, "; last store failed ({e})");
     }
     console::out_line(&l).await;
 }

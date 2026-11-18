@@ -187,6 +187,32 @@ PY
       ! grep -q "log: battery low" "$out/emu-$app.txt" ||
       { grep "log: battery" "$out/emu-$app-low.txt"; echo "low battery check FAILED" >&2; exit 1; }
     echo "low battery: the red gauge goes on at $(grep -o 'battery low ([0-9]* %)' "$out/emu-$app-low.txt") on battery"
+    # The stored cell reading (M3 0.36's battery.rs): the smoke test above ran with USB power from an erased flash, so
+    # nothing may be stored. On battery the first history entry must store its reading as record 1 at 0x6E000 (magic,
+    # mV, zero, zlib's CRC-32; the rest of the sector erased), and a start with USB power from that flash must read
+    # it back and store nothing.
+    grep -q "log: battery: no stored cell reading (0 of 256 slots used, 0x6e000)" "$out/emu-$app.txt" &&
+      ! grep -q "cell reading [0-9]* mV stored" "$out/emu-$app.txt" ||
+      { grep "log: battery" "$out/emu-$app.txt"; echo "stored cell check FAILED: the first start" >&2; exit 1; }
+    emu --gpio-low 2 --flash-out "$out/emu-flash-battery.bin" > "$out/emu-$app-battery-1.txt" &&
+      grep -q "log: battery: cell reading [0-9]* mV stored (record 1 of 256)" "$out/emu-$app-battery-1.txt" ||
+      { grep "log: battery" "$out/emu-$app-battery-1.txt"; echo "stored cell check FAILED: not stored" >&2; exit 1; }
+    mv=$(grep -o "cell reading [0-9]* mV stored" "$out/emu-$app-battery-1.txt" | head -1 | tr -dc 0-9)
+    emu --flash "$out/emu-flash-battery.bin" > "$out/emu-$app-battery-2.txt" &&
+      grep -q "log: battery: stored cell reading $mv mV (1 of 256 slots used, 0x6e000)" "$out/emu-$app-battery-2.txt" &&
+      ! grep -q "cell reading [0-9]* mV stored" "$out/emu-$app-battery-2.txt" ||
+      { grep "log: battery" "$out/emu-$app-battery-2.txt"; echo "stored cell check FAILED: not read back" >&2; exit 1; }
+    python3 - "$out/emu-flash-battery.bin" "$mv" <<'PY' || { echo "stored cell check FAILED: the record" >&2; exit 1; }
+import sys, zlib
+
+f = open(sys.argv[1], "rb").read()
+want = b"C87B" + int(sys.argv[2]).to_bytes(4, "little") + bytes(4)
+want += zlib.crc32(want).to_bytes(4, "little")
+if f[0x6E000:0x6E010] != want or f[0x6E010:0x6F000] != b"\xff" * 0xFF0:
+    sys.exit(f"stored cell: {f[0x6E000:0x6E010].hex()} differs from {want.hex()}, or more than one slot used")
+print(f"stored cell: {sys.argv[2]} mV stored on battery as record 1 at 0x6e000 (CRC-32 ok), read back at a start "
+      "with USB power")
+PY
     # The lighting (M3 0.25's backlight.rs, format 2 since 0.27): the smoke test above started from an erased flash,
     # so the settings sector must be reported empty and nothing lit (no LED frame). BACKLIGHT_SELFTEST = 1 turns the
     # keys on in the custom mode at level 3 with LED 5 in 0xFF 0x80 0x00 and saves at once: the settings sector

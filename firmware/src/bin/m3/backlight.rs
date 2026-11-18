@@ -385,7 +385,8 @@ fn dither(rgb: [u8; 3], cap: u32, rest: &mut [u8; 3]) -> [u8; 3] {
     })
 }
 
-fn crc32(data: &[u8]) -> u32 {
+/// zlib's CRC-32 (also the battery sector's records, `battery.rs`).
+pub(crate) fn crc32(data: &[u8]) -> u32 {
     let mut crc = !0u32;
     for &b in data {
         crc ^= b as u32;

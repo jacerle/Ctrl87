@@ -64,7 +64,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.35";
+const VERSION: &str = "M3 0.36";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -1288,6 +1288,7 @@ extern "C" fn main() -> ! {
 
     backlight::load();
     tilt::load();
+    battery::load();
 
     let mut session = 0;
     loop {
