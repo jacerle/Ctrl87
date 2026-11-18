@@ -3320,6 +3320,18 @@ committed).
   `key (0,0) down Key(41)`. So (3,12) is fw 1.13's display-mode button (`v2B`; with Fn `v51`, labels on/off).
   layout.md and display-fw113.md corrected.
 
+## 2026-11-18 10:30–10:57 – M3 0.35: fw 1.13's display modes on the keyboard, all work
+
+- **Built** (`dotmatrix.rs`, firmware/README.md "The display's modes"): all emulator checks pass, including the new
+  `LED_SELFTEST` 9/11 (mode 2's dinosaur frame and mode 4's heart equal the vendor data at level 4). First link failed
+  "RAM full": functions with `link_section` were inlined into SRAM callers; `#[inline(never)]` fixed it.
+- **Flashed 10:51 with approval** (verify OK, `83f4cf19…7c76`). Start-up: `display: off, mode 1 …; custom picture at
+  0xfc000, 1 GIF frame(s)`. **The user: every mode, the keys, labels and the stored settings work.**
+- **Stack:** `info` 3780 of 16 768 bytes never used. The emulator's deepest SP is `0x20024C30` for both 0.34 and
+  0.35, so the peak did not grow; the margin shrank (4816 → 3760 bytes above `.bss`) because `.bss` ends 1 KiB later.
+- The console log of the morning (`work/console/2026-11-18.txt`, which held the user's typing from `log on`) was
+  deleted at the user's request.
+
 ## Open questions
 
 Highest priority first:

@@ -7,7 +7,13 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 ## Where things are now
 
-- **Keyboard: M3 0.34 in bank A** (`0x2000`–`0x37000`, SHA-256 `9cbc189f…7716`, flashed 2026-11-17 22:18; `.nm`/`.asm`
+- **Keyboard: M3 0.35 in bank A** (SHA-256 `83f4cf19…7c76`, flashed 2026-11-18 10:51; `work/fwbuild/m3-0.35/`): 0.34
+  plus **fw 1.13's display modes and key labels** (`dotmatrix.rs`; display button = next mode, Fn+PgDn on/off, Fn+PgUp
+  colour, Fn+Ins/Del brightness, Fn+Home/End speed, Fn+display button labels; firmware/README.md). **The user,
+  10:55: everything works.** Pictures read from bank B / `0xFC000` / `0xFD000` at run time
+  ([display-fw113.md](display-fw113.md), `tools/c87-display-images.py`). Stack: peak use unchanged from 0.34 (emulator
+  deepest SP `0x20024C30` in both), but `.bss` grew 1 KiB, so 3.7 KiB of headroom is left (0.34: 4.8 KiB).
+- **Before 0.35: M3 0.34 in bank A** (`0x2000`–`0x37000`, SHA-256 `9cbc189f…7716`, flashed 2026-11-17 22:18; `.nm`/`.asm`
   in `work/fwbuild/m3-0.34/`): 0.31 plus **the tilt** (below); 0.31 is 0.24 plus **the lighting** (below). 0.24
   brought the full-speed fallback fix (emulator
   check passes; not yet seen on silicon: needs a PC firmware/BIOS enumeration or a USB 1.1 hub) and **the answer to
