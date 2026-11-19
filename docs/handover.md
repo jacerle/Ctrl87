@@ -7,12 +7,13 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 ## Where things are now
 
-- **M3 0.37 built, not flashed** (`work/fwbuild/m3-0.37/`, SHA-256 `d77bd30a…b8b0`, all emulator checks pass): on
-  battery the cell is the highest reading of the last 10 minutes, so UPower (`AA 30`) and Fn+B show the same charge.
-  Why: 2026-11-19 UPower 94 % against Fn+B 88 %, UPower's history swinging 88–94 % minute to minute (analysis-log.md
-  2026-11-19 10:45; cause inferred: load after key presses). Waiting: the user's check (lighting off, 3 min idle,
-  Fn+B against UPower), then approval to flash.
-- **Keyboard: M3 0.36 in bank A** (SHA-256 `63c779ab…3082`, flashed 2026-11-18 22:38; `work/fwbuild/m3-0.36/`): 0.35
+- **Keyboard: M3 0.37 in bank A** (SHA-256 `d77bd30a…b8b0`, flashed 2026-11-19 11:25, verify OK, console reports
+  `M3 0.37`; `work/fwbuild/m3-0.37/`): on battery the cell is the highest reading of the last 10 minutes, so UPower
+  (`AA 30`) and Fn+B show the same charge. Why: UPower's own history swung 93–94 % with single-poll dips to 88 %;
+  the dips were Fn+B's reading, which reads about 5 points low even with the lighting off (analysis-log.md 2026-11-19).
+  Separately, the GNOME extension's popup was stale (extension bug; upstream issue #166, PR #167). Next: watch that
+  UPower no longer dips after Fn+B.
+- **Before 0.37: M3 0.36 in bank A** (SHA-256 `63c779ab…3082`, flashed 2026-11-18 22:38; `work/fwbuild/m3-0.36/`): 0.35
   plus **the stored cell reading** (`0x6E000`, firmware/README.md): after a start with the cable in it answers `AA 30`
   (checked 22:42: 99 %, charging, in UPower) and Fn+B shows 99 % (the user). Records 1 (4114 mV, on battery) and 2
   (4112 mV, at the replug). SRAM: 128 bytes left above the 16 KiB stack reserve (0.35: 384); move code to XIP before

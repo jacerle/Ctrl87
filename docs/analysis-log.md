@@ -3439,6 +3439,13 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   (the history's on-battery entries and the reading now, `State::rest`, from XIP); the host's query, the gauge, the
   low-battery gauge, the charge lead and the stored cell use it. It can rise after an idle stretch; under a load for the
   whole window it is the loaded cell. Alternatives not taken: fw 1.13's falling-only rule, or both.
+- **The user's check (11:17, M3 0.36, lighting off, 3 min idle):** Fn+B and UPower both 88 %. Not independent: the
+  Fn+B reading becomes `cell_now`, and UPower's history shows 88 at 11:17:24 only, 93 again at 11:18:26. So Fn+B reads
+  about 5 points low even with the lighting off; the load at the key press is not (only) the lighting (open: the
+  radio's report, the LED chain's supply). The GNOME extension's popup was also stale (its own bug: upstream issue
+  #166, PR #167), which explained the user's screenshot, but not the swing in UPower's D-Bus history.
+- **Flashed** (approved, cable secured; `c87-console.py loader`, `xloader.py write 0x2000 … --yes --reboot`) at
+  11:25: verify OK `d77bd30a…b8b0`; the console reports `M3 0.37`.
 
 ## Open questions
 
