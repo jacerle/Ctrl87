@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-19 11:00. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-19 12:05. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -91,10 +91,12 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   0.21's keymap change (Fn+B transparent to layer 0's B in RMK, the same key as before; `e51f477b…83ab`, `0x38000`
   bytes, not kept as a version).
 - **Kernel driver `kernel/hid-rdmctmzt.c`** (battery as a `power_supply` for UPower; [kernel/README.md](../kernel/README.md)):
-  builds against 7.3.4, checkpatch clean in upstream form (`work/linux-hid`, the HID `for-next` tree with Kconfig,
-  Makefile and hid-ids.h entries and the current driver, uncommitted there); signed with the user's own MOK key
-  (`~/.local/share/ctrl87-mok/MOK.{priv,der}`, never in the repo, enrolled). Loaded at boot from the layered RPM
-  (above). The udev rule `70-ctrl87-vendor.rules` is installed (hidraw access without sudo).
+  updated 2026-11-19 12:05 with upstream review fixes (unbind/hot-unplug completion wakeup, PM suspend/resume/reset_resume,
+  unnumbered report ID `0x00` prefix, dongle `0x0105` link byte `0x04`, `system_dfl_wq` + interruptible wait,
+  `MANUFACTURER` property, and `erlendj@gmail.com` in [0001-HID-rdmctmzt-add-driver-for-RDMCTMZT-keyboard-batter.patch](../kernel/0001-HID-rdmctmzt-add-driver-for-RDMCTMZT-keyboard-batter.patch));
+  builds with `W=1` against 7.3.4, `checkpatch.pl --strict` clean (`work/linux-hid` and `work/upstream-patch` synced).
+  The older build from 2026-11-18 is currently loaded/layered; re-sign, test with `rmmod`/`insmod`, and rebuild the RPM
+  when ready. The udev rule `70-ctrl87-vendor.rules` is installed (hidraw access without sudo).
 - **Dongle:** vendor firmware `0x0102`, unchanged, in the PC; answering since the boot of 2026-11-18 08:57.
 - Builds overwrite `work/fwbuild/ctrl87-<app>-abin.bin`; keep a copy per version in `work/fwbuild/<app>-<version>/`
   (M3 0.10–0.27, RMK 0.5 are there).

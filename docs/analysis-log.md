@@ -3447,6 +3447,29 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
 - **Flashed** (approved, cable secured; `c87-console.py loader`, `xloader.py write 0x2000 … --yes --reboot`) at
   11:25: verify OK `d77bd30a…b8b0`; the console reports `M3 0.37`.
 
+## 2026-11-19 12:05 – `hid-rdmctmzt`: upstream kernel review fixes (offline)
+
+- **Fixes in `kernel/hid-rdmctmzt.c` and `kernel/0001-HID-rdmctmzt-add-driver-for-RDMCTMZT-keyboard-batter.patch`:**
+  - **Unbind / hot-unplug / PM teardown:** wake `rdm->done` (`complete_all`) in `.remove` and `.suspend`, bail out of
+    in-flight polls on `stopping` / `-ENODEV` / `-ESHUTDOWN` (preventing multi-second stalls while `hid_device_remove()`
+    holds `driver_input_lock` and post-`stopping` `devm_power_supply_register()` / uevents), reset `wireless_status` to
+    `USB_WIRELESS_STATUS_NA` on unbind, and add `.suspend` / `.resume` / `.reset_resume` callbacks.
+  - **HID report framing & validation:** prepend report ID `0x00` (`raw_len = rdm->len + 1`) for `hid_hw_output_report`
+    so unnumbered reports match the HID/UHID/HID-BPF transport contract, reject short writes, validate both unnumbered
+    `HID_INPUT_REPORT` and `HID_OUTPUT_REPORT` (`RDM_ANSWER_LEN`..`U8_MAX`) before `hid_hw_start()`, and copy replies
+    out under `rdm->lock`.
+  - **Dongle `0x0105` & link/workqueue handling:** map `bcdDevice >= 0x0105` connected byte `0x04` alongside `0x0102`'s
+    raw `0x00`, abort pending RF waits on unsolicited link-down `AA D0`, report `disconnected` immediately on the first
+    unanswered poll while `wireless_status` is still `NA`, move delayed work from deprecated `system_wq` to
+    `system_dfl_wq`, and wait with `wait_for_completion_interruptible_timeout()` so idle 10 s searches do not add
+    `TASK_UNINTERRUPTIBLE` load.
+  - **Power supply & metadata:** add `POWER_SUPPLY_PROP_MANUFACTURER` (`"RDMCTMZT"`), strip the `"RDMCTMZT "` prefix
+    from `MODEL_NAME`, check `power_supply_powers()`, log with `%pe` / `hid_err_ratelimited()`, use `scoped_guard` /
+    `guard(spinlock_irqsave)`, and set `erlendj@gmail.com` in `From:`, `Signed-off-by:` and `MAINTAINERS`.
+- **Checked offline:** builds cleanly with `W=1` against `7.3.4-ogc6.1.fc45.x86_64`; `checkpatch.pl --strict --no-tree`
+  reports 0 errors, 0 warnings, 0 checks on both `kernel/hid-rdmctmzt.c` and the generated patch. Not yet reloaded on
+  the running host.
+
 ## Open questions
 
 Highest priority first:
