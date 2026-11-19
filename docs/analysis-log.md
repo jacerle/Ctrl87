@@ -3424,6 +3424,22 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   4114 mV; back in → record 2 4112 mV (the reading before the replug); off/on with the cable in → Fn+B 99 % with the
   bolt (the user), and over the radio `AA 30` = `55 63 01` (99 %, charging) at 22:42; UPower 99 %, charging.
 
+## 2026-11-19 10:45 – UPower and Fn+B disagree (94 % against 88 %): load on single readings; M3 0.37
+
+- **Observed** (the user, M3 0.36, on battery over the radio): UPower showed 94 %, Fn+B 88 %. UPower's history
+  (`GetHistory charge`, 09:59–10:45, one value per driver poll a minute) swung 94, 88, 93, 91, 88, 94, 89, 93, 94, 88;
+  the last 88 was probably the Fn+B's reading, which UPower got at its next poll.
+- **Cause (from the code):** both use `battery::level` through `Sample::percent`; neither smooths. `AA 30` answers
+  `level(cell_now)`, the latest single mean of 4 readings (the history's once a minute, or the gauge's); Fn+B takes a
+  fresh reading at the key press and also sets `cell_now`. On the curve near 90 % one point is about 6.5 mV (88 % =
+  4023–4028 mV, 94 % = 4063–4069 mV), so the swing is about 40 mV. **Inference:** the load after key presses (the
+  lighting woken from its idle dim or dark, the display, the radio). fw 1.13 hides this with its smoothing (on battery
+  its percentage only falls, 1 % per about 30 s; hardware.md).
+- **Fix (M3 0.37, the user's choice of three):** on battery the cell is the highest reading of the last 10 minutes
+  (the history's on-battery entries and the reading now, `State::rest`, from XIP); the host's query, the gauge, the
+  low-battery gauge, the charge lead and the stored cell use it. It can rise after an idle stretch; under a load for the
+  whole window it is the loaded cell. Alternatives not taken: fw 1.13's falling-only rule, or both.
+
 ## Open questions
 
 Highest priority first:

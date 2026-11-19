@@ -504,6 +504,11 @@ replaces one of the same or a lower rank. The crash alert's pixel waits meanwhil
   that 4115 mV reads 100 %: this keyboard reads 4118–4129 mV just off the charger (on the plain curve 91 %, in 0.21).
   Not the vendor's table (100 % above 3934 mV, so it would read 100 % for days). Neither the curve nor the ADC's
   scale is calibrated; 0 % at 3.30 V is untested. Examples: 4068 mV 94 %, 3990 mV 83 %, 3900 mV 72 %.
+- **The cell at rest (0.37):** on battery the cell voltage is the highest reading of the last 10 minutes (the
+  history's on-battery entries and the reading now), because a load only pulls the cell down. Before 0.37 the gauge
+  and the host's `AA 30` each used the latest single reading, and they swung between 88 and 94 % within minutes
+  (2026-11-19; inference: the lighting, display and radio after key presses). The gauge, the low-battery gauge, `AA
+  30`, the charge lead and the stored cell use it. Under a load for the whole 10 minutes it is the loaded cell.
 - **With USB power** the ADC reads the charger's power-path node, not the cell. Since 0.22 the firmware takes the
   node's lead over the cell's last reading without USB power at the first reading 60 s after USB power came (in 0.21
   at once, which read about 90 mV high), shows the cell's last reading until then, and afterwards the node minus the

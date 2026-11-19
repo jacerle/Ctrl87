@@ -42,6 +42,8 @@ const WAIT_MS: u64 = 1000;
 /// With USB power, the charger's power-path node is read this long after it came before its lead over the cell is
 /// taken (s): a reading at the replug itself can come before the charger starts (`State::note`).
 const LEAD_SETTLE_S: u64 = 60;
+/// On battery the cell voltage is the highest reading of this window (s) up to now (`State::rest`).
+const REST_WINDOW_S: u32 = 600;
 
 const STORE_MAGIC: [u8; 4] = *b"C87B";
 /// A record: magic, the cell voltage (mV, u32), four zero bytes, the CRC-32 of the twelve bytes before it.
@@ -97,7 +99,7 @@ struct State {
     last_error: Option<Error>,
     /// The last entry had no successful reading (failures are logged once per change).
     failing: bool,
-    /// The last mean reading without USB power: the cell.
+    /// The cell at the last reading without USB power, at rest (`rest`).
     cell_mv: Option<u32>,
     /// `mtime` of the first reading with USB power since the last one without.
     powered_since: Option<u64>,
@@ -201,21 +203,23 @@ impl State {
         (if ok > 0 { sum / ok } else { 0 }, ok)
     }
 
-    /// Follow the cell through a charge; returns the cell voltage, measured or estimated. With USB power the ADC reads
-    /// the charger's power-path node, not the cell, but while the charger works the node runs 170–350 mV above the
-    /// cell's last reading without USB power and rises with the charge (analysis-log, 2026-11-17). So the first
-    /// reading `LEAD_SETTLE_S` after USB power came fixes that lead, and later readings minus the lead estimate the
-    /// cell; until then the estimate is the cell's last reading. A lead taken at the replug itself (0.21) read about
-    /// 90 mV high, near the node's level without charging (2026-11-17 06:5x: 91 % at the replug, 80 % 30 s later).
-    /// Inference: the lead falls with the charge current near the end, so the estimate runs low there, where the
-    /// charger's "full" pin takes over. After a start with USB power the cell's last reading is the stored one
-    /// (`load`), so the estimate starts from it; a cell charged after that reading makes the estimate run low.
+    /// Follow the cell through a charge; returns the cell voltage, measured or estimated. On battery it is the cell at
+    /// rest (`rest`). With USB power the ADC reads the charger's power-path node, not the cell, but while the charger
+    /// works the node runs 170–350 mV above the cell's last reading without USB power and rises with the charge
+    /// (analysis-log, 2026-11-17). So the first reading `LEAD_SETTLE_S` after USB power came fixes that lead, and
+    /// later readings minus the lead estimate the cell; until then the estimate is the cell's last reading. A lead
+    /// taken at the replug itself (0.21) read about 90 mV high, near the node's level without charging (2026-11-17
+    /// 06:5x: 91 % at the replug, 80 % 30 s later). Inference: the lead falls with the charge current near the end, so
+    /// the estimate runs low there, where the charger's "full" pin takes over. After a start with USB power the cell's
+    /// last reading is the stored one (`load`), so the estimate starts from it; a cell charged after that reading makes
+    /// the estimate run low.
     fn note(&mut self, mv: u32, power: bool, now: u64) -> Option<u32> {
         self.cell_now = if !power {
-            self.cell_mv = Some(mv);
+            let rest = self.rest(mv, now);
+            self.cell_mv = Some(rest);
             self.powered_since = None;
             self.charge_lead = None;
-            Some(mv)
+            Some(rest)
         } else {
             let since = *self.powered_since.get_or_insert(now);
             if self.charge_lead.is_none() && now - since >= LEAD_SETTLE_S * rt::mtime_hz() as u64 {
@@ -227,6 +231,28 @@ impl State {
             }
         };
         self.cell_now
+    }
+
+    /// The cell at rest for a reading `mv` on battery at `now`: the highest of it and the history's readings on
+    /// battery of the last `REST_WINDOW_S`. A load only pulls the cell down, and the curve (`battery::level`) is for a
+    /// cell at rest. Before 0.37 the host's query and Fn+B each showed the latest single reading, and they swung
+    /// between 88 and 94 % (about 40 mV) within minutes (2026-11-19; inference: the load of the lighting, the display
+    /// and the radio after key presses). Now both show the same charge, which follows the rest voltage whenever the
+    /// keyboard was idle in the window; under a load that lasts the whole window it shows the loaded cell.
+    #[inline(never)]
+    fn rest(&self, mv: u32, now: u64) -> u32 {
+        let Some(start) = self.start else { return mv };
+        let t = ((now - start) / rt::mtime_hz() as u64) as u32;
+        let first = self.count.saturating_sub(ENTRIES as u32);
+        critical_section::with(|cs| {
+            let ring = RING.borrow_ref(cs);
+            (first..self.count)
+                .rev()
+                .map(|i| ring[i as usize % ENTRIES])
+                .take_while(|e| t.saturating_sub(e.t) <= REST_WINDOW_S)
+                .filter(|e| e.flags & F_PIN_POWER == 0 && e.ok > 0)
+                .fold(mv, |m, e| m.max(u32::from(e.mv)))
+        })
     }
 }
 

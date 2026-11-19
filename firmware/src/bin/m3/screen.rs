@@ -4,7 +4,8 @@
 //! - **Battery gauge** (0.21): a battery filled to the charge with the percentage under it, and beside it an antenna
 //!   (the key output is the 2.4 GHz radio) or a lightning bolt (USB power). On Fn+B, at start-up on battery, when USB
 //!   power comes or goes (the cable in or out), and (0.23) once when the charge on battery falls below 20 %, again after
-//!   USB power. The percentage is `ctrl87_fw::battery::level` of the cell voltage (`battery::Sample`); with USB power
+//!   USB power. The percentage is `ctrl87_fw::battery::level` of the cell voltage (`battery::Sample`): on battery the
+//!   cell at rest (the highest reading of the last 10 minutes, 0.37, as the host's query); with USB power
 //!   an estimate, shown as at most 99 % until the charger reports full (`FULL`); `CHG` without an estimate (USB power
 //!   since start-up and no stored cell reading, `battery::load`), `ERR` if every reading failed. Green above 50 %,
 //!   yellow from 20 % to 50 %, red below 20 %.

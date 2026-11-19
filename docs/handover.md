@@ -1,12 +1,17 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-18 22:05. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-19 11:00. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
+- **M3 0.37 built, not flashed** (`work/fwbuild/m3-0.37/`, SHA-256 `d77bd30a…b8b0`, all emulator checks pass): on
+  battery the cell is the highest reading of the last 10 minutes, so UPower (`AA 30`) and Fn+B show the same charge.
+  Why: 2026-11-19 UPower 94 % against Fn+B 88 %, UPower's history swinging 88–94 % minute to minute (analysis-log.md
+  2026-11-19 10:45; cause inferred: load after key presses). Waiting: the user's check (lighting off, 3 min idle,
+  Fn+B against UPower), then approval to flash.
 - **Keyboard: M3 0.36 in bank A** (SHA-256 `63c779ab…3082`, flashed 2026-11-18 22:38; `work/fwbuild/m3-0.36/`): 0.35
   plus **the stored cell reading** (`0x6E000`, firmware/README.md): after a start with the cable in it answers `AA 30`
   (checked 22:42: 99 %, charging, in UPower) and Fn+B shows 99 % (the user). Records 1 (4114 mV, on battery) and 2

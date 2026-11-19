@@ -46,3 +46,6 @@
 *(.text.*9ctrl87_m37battery5store*)
 /* Room for it: the ADC's description for the log and the console (the first history entry, `battery`). */
 *(.text.*9ctrl87_m37battery9write_adc*)
+
+/* The cell at rest (0.37): once a minute and for the gauge. */
+*(.text.*9ctrl87_m37battery*4rest*)
