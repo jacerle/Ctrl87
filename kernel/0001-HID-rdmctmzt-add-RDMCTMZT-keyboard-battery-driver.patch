@@ -1,6 +1,6 @@
-From b7a1660943839a42cd46da41fbba4478e0a201c1 Mon Sep 17 00:00:00 2001
+From a7eed929f7223f8e6196fe6478fba5ff08d74ede Mon Sep 17 00:00:00 2001
 From: Erlend Jacobsen <erlendj@gmail.com>
-Date: Sun, 22 Nov 2026 19:50:17 +0100
+Date: Sun, 22 Nov 2026 20:25:31 +0100
 Subject: [PATCH] HID: rdmctmzt: add RDMCTMZT keyboard battery driver
 
 Keyboards with the USB vendor ID 0x36b0 (manufacturer string
@@ -32,16 +32,20 @@ power-up), so the link is taken as up only once the keyboard answers.
 
 All other interfaces are handled as by hid-generic.
 
-Tested through the dongle (bcdDevice 0x0102): power-switch cycles,
-module reload, replug and system suspend/resume.
+Tested with keyboard firmware 1.13 over USB and through the dongle
+(bcdDevice 0x0102), including a switch between the two and the vendor's
+WebHID configurator in use on the same interface; and through the
+dongle with an open-source keyboard firmware: module reload, replug and
+system suspend/resume.
 
 Signed-off-by: Erlend Jacobsen <erlendj@gmail.com>
 ---
 
 Notes:
     Known dongle issue, not handled by the driver: a USB reset while the dongle
-    (bcdDevice 0x0102) holds an unread report on its vendor interface stops
-    that interface until the dongle is replugged; keys still work.
+    (bcdDevice 0x0102 and 0x0105) holds an unread report on its vendor
+    interface stops that interface until the dongle is replugged; keys still
+    work.
 
  MAINTAINERS                |   6 +
  drivers/hid/Kconfig        |  12 +

@@ -15,10 +15,14 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   2. **M3 0.38's Shift fix: tested 19:24–19:27**, 103 Ctrl+Shift+V, none arrived without Shift (analysis-log.md
      2026-11-22 19:19). Watch in daily use. The keyboard runs at **full speed** since the PC restart (fallback seen on
      silicon for the first time); a replug brings back high speed.
-  3. **Upstream driver, step 2:** review round done 2026-11-22 19:55 (analysis-log.md); patch
-     `kernel/0001-HID-rdmctmzt-add-RDMCTMZT-keyboard-battery-driver.patch`, tested through the dongle with M3 0.38.
-     Next: boot vendor 1.13 (`ff-4k.bin` to bank A, approval + cable), test the driver over USB and the dongle and
-     with the web configurator open, update the "Tested" paragraph, flash M3 0.38 back; then rebase and send.
+  3. **Upstream driver:** review round done (2026-11-22 19:55) and **retested with vendor 1.13** over USB and through the
+     dongle, with the web configurator (20:00); patch `kernel/0001-HID-rdmctmzt-add-RDMCTMZT-keyboard-battery-driver.patch`.
+     Next: widen the note below `---` to dongles 0x0102 and 0x0105 (the hang is in both), rebase on hid.git `for-next`,
+     send (`git send-email`, From/Signed-off-by erlendj@gmail.com, to linux-input, Cc Jiri Kosina, Benjamin Tissoires).
+  4. **Dongle now on vendor 1.05** (2026-11-22 20:12; way back `work/xloader/dongle-flash-1.bin` via
+     `sudo tools/vendor-loader.py --dongle` + `xloader.py restore … --flash-size 0x40000`). Re-paired with 1.13. M3 0.38
+     works through it, but every first try per event goes unanswered (about 6 retries per event, 3.4 % failed events;
+     analysis-log.md 2026-11-22 19:55–20:30). Next: find why (try diagnostics, PID rule, event-delay sweep).
 - **Keyboard: M3 0.38 in bank A** (SHA-256 `04192794…1c84`, `0x38000` bytes, flashed 2026-11-22 19:19, verify OK,
   console reports `M3 0.38`; `work/fwbuild/m3-0.38/`): 0.37 plus the fix for the held Shift released after a bounce
   (Ctrl+Shift+V arriving as Ctrl+V; analysis-log.md 2026-11-22 17:10–17:45).

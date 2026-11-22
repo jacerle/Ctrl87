@@ -3575,6 +3575,35 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   paragraph lists only what this revision ran with), and whether the minute poll disturbs the vendor's web
   configurator session.
 
+## 2026-11-22 19:55–20:30 – driver with vendor fw 1.13; dongle updated to 1.05; M3 0.38 through 1.05
+
+- **Driver with 1.13** (bank A erased with `ff-4k.bin` 19:55, bank B booted): over USB `rdmctmzt-2009-199712170414-battery`
+  (100 %, full), the dongle's battery hidden by `wireless_status` = `disconnected`; through the dongle (Fn+4) the
+  dongle's battery present at once. The vendor web configurator connected to the keyboard over USB and used for about
+  3 min with the driver polling: no error or disconnect (the user). Through the dongle the configurator only shows the
+  dongle. "Tested" paragraph of the patch updated to this revision's actual runs.
+- **Dongle updated `0x0102` → 1.05** with the vendor web configurator (the user, about 20:12) after a fresh dump
+  (`work/xloader/dongle-flash-4-pre105.bin`, identical to `dongle-flash-1.bin`, `8d46244e…`: the way back). Now
+  `bcdDevice` 1.05, product string `Ctrl 87 2.4G`. Release note: 优化接收器连接驱动卡顿问题 ("improve the receiver
+  connection / driver lag"). **The update erased the pairing** (static: the DFU task erases the KV store
+  `0x3E000`–`0x40000`); re-paired with 1.13: long Fn+4 (display blinks fast with a Wi-Fi icon), then the dongle replugged.
+- **Static 1.05 against `0x0102`** (subagent, decompiles in `work/out/q105*.c`): the interface-1 hang is **not**
+  fixed (busy flag `gp+168` set at `0x1300C25A`, cleared only in the completion `0x1300BB88`); the PID lag is fixed
+  (answers carry the received PID; a packet needs stored PID + 1, the same PID is a duplicate, others get no answer;
+  reset on connect); `AA D0` byte 13 is mapped (table `0x13013060`): connected `04`, disconnected/reconnecting `02`,
+  failed/never connected `00`, pairing `03`, and an unsolicited `AA D0` goes out when the mapped byte changes (so also
+  when the keyboard connects after a power-up); `txen_sync_offset_us` (about 50 µs [H]) re-anchors the dongle's next
+  event on the latch time of our packet instead of on its own answer; the pairing exchange is unchanged.
+- **Driver with dongle 1.05 and 1.13:** battery present after the pairing (20:19:58); Fn+5 → `disconnected` within
+  0.5 s, Fn+4 → `connected` 0.5 s after the keyboard left USB. The power switch with the cable in does not drop the
+  link (the keyboard stays powered).
+- **M3 0.38 back in bank A** (20:24:26, verify OK). Through dongle 1.05 with 1.13's new pairing record (device
+  `f810e6be`, host `ed31ac4a`): types and "feels responsive" (the user). But `radio` after 348 events: **every first
+  try timed out** (`rx-timeout` 348/348 first tries, 0 first-try ok), 2090 retries (about 6 per event; with `0x0102`
+  0.9–2.5), 12 failed events (3.4 %; 11 of them on channel 68), latency mean 1077 µs (`0x0102`: 274 µs) and max 66.5 ms,
+  no `ok-previous-pid`. So the link works but on 1.05 our first try is never answered [cause open: the 1.05 PID rule
+  (stored + 1) or the new anchor; check with the try diagnostics and an event-delay sweep].
+
 ## Open questions
 
 Highest priority first:
