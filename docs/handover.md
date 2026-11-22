@@ -15,12 +15,12 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   2. **M3 0.38's Shift fix: tested 19:24–19:27**, 103 Ctrl+Shift+V, none arrived without Shift (analysis-log.md
      2026-11-22 19:19). Watch in daily use. The keyboard runs at **full speed** since the PC restart (fallback seen on
      silicon for the first time); a replug brings back high speed.
-  3. **Upstream driver:** review round done (2026-11-22 19:55) and **retested with vendor 1.13** over USB and through the
-     dongle, with the web configurator (20:00); patch `kernel/0001-HID-rdmctmzt-add-RDMCTMZT-keyboard-battery-driver.patch`.
-     **Rebased** on hid.git `for-next` `4a30b295fc34` (2026-11-22 20:28, commit `b46c4a7346a9` in `work/linux-hid`),
-     address **erlendjacobsen@pm.me** (the user, 2026-11-22; replaces the Gmail address) in From, Signed-off-by and
-     MAINTAINERS. Next: the user reads the e-mail, then send to linux-input, Cc Jiri Kosina, Benjamin Tissoires,
-     linux-kernel (`get_maintainer.pl`). `git send-email` is not installed on the host.
+  3. **Upstream driver: sent 2026-11-22 20:3x** (v1, b4 web endpoint) to linux-input, Cc Jiri Kosina, Benjamin
+     Tissoires, linux-kernel. Message-ID `<20261122-b4-rdmctmzt-v1-1-d45883e1fe33@pm.me>`
+     (https://lore.kernel.org/all/20261122-b4-rdmctmzt-v1-1-d45883e1fe33@pm.me/), base hid.git `for-next`
+     `4a30b295fc34`, tag `sent/20261122-b4-rdmctmzt-61993add2ef2-v1` in `work/linux-hid` (branch `b4/rdmctmzt`, now at
+     v2 for any reroll). b4 is in `work/b4venv`; the patatt key `ed25519:20261122` is in `~/.local/share/patatt/`.
+     Next: answer review mail; a v2 is `b4 prep` amend + `b4 send` (changelog in the cover).
   4. **Dongle now on vendor 1.05** (2026-11-22 20:12; way back `work/xloader/dongle-flash-1.bin` via
      `sudo tools/vendor-loader.py --dongle` + `xloader.py restore … --flash-size 0x40000`). Re-paired with 1.13. M3 0.38
      works through it, but every first try per event goes unanswered (about 6 retries per event, 3.4 % failed events;
