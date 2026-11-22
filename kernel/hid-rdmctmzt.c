@@ -203,6 +203,12 @@ static int rdm_send(struct rdm_device *rdm, u8 cmd)
 	rdm->buf[1 + RDM_SIZE_BYTE] = rdm->len;
 
 	ret = hid_hw_output_report(rdm->hdev, rdm->buf, raw_len);
+	/*
+	 * -ESHUTDOWN from the transport (an endpoint flushed by a USB reset)
+	 * is a lost poll; it must not end the polling like rdm->stopping does.
+	 */
+	if (ret == -ESHUTDOWN)
+		return -EIO;
 	if (ret < 0)
 		return ret;
 	if (ret != raw_len)
@@ -459,6 +465,16 @@ static bool rdm_is_vendor_interface(struct hid_device *hdev)
 	return false;
 }
 
+/* End the work and any wait; rdm_resume_common() restarts it */
+static void rdm_stop_polling(struct rdm_device *rdm)
+{
+	scoped_guard(spinlock_irqsave, &rdm->lock) {
+		rdm->stopping = true;
+		complete_all(&rdm->done);
+	}
+	cancel_delayed_work_sync(&rdm->work);
+}
+
 static int rdm_probe(struct hid_device *hdev, const struct hid_device_id *id)
 {
 	struct hid_report *report_in, *report_out;
@@ -515,9 +531,20 @@ static int rdm_probe(struct hid_device *hdev, const struct hid_device_id *id)
 	init_completion(&rdm->done);
 	INIT_DELAYED_WORK(&rdm->work, rdm_battery_work);
 
-	rdm->battery_desc.name = devm_kasprintf(&hdev->dev, GFP_KERNEL,
-						"rdmctmzt-%s-battery",
-						dev_name(&hdev->dev));
+	/*
+	 * Name the battery after the USB product ID and serial number, as
+	 * hid-asus does: the HID device name changes with every replug, and
+	 * user space keeps per-battery settings by name. The keyboard and its
+	 * dongle share a serial number, so the product ID keeps them apart.
+	 */
+	if (hdev->uniq[0])
+		rdm->battery_desc.name = devm_kasprintf(&hdev->dev, GFP_KERNEL,
+							"rdmctmzt-%04x-%s-battery",
+							hdev->product, hdev->uniq);
+	else
+		rdm->battery_desc.name = devm_kasprintf(&hdev->dev, GFP_KERNEL,
+							"rdmctmzt-%s-battery",
+							dev_name(&hdev->dev));
 	if (!rdm->battery_desc.name)
 		return -ENOMEM;
 
@@ -542,6 +569,8 @@ static int rdm_probe(struct hid_device *hdev, const struct hid_device_id *id)
 	return 0;
 
 err_stop:
+	/* A dongle status may already have queued the work */
+	rdm_stop_polling(rdm);
 	hid_hw_stop(hdev);
 err_clear_drvdata:
 	hid_set_drvdata(hdev, NULL);
@@ -553,11 +582,7 @@ static void rdm_remove(struct hid_device *hdev)
 	struct rdm_device *rdm = hid_get_drvdata(hdev);
 
 	if (rdm) {
-		scoped_guard(spinlock_irqsave, &rdm->lock) {
-			rdm->stopping = true;
-			complete_all(&rdm->done);
-		}
-		cancel_delayed_work_sync(&rdm->work);
+		rdm_stop_polling(rdm);
 		if (rdm->dongle && rdm->wireless != USB_WIRELESS_STATUS_NA)
 			usb_set_wireless_status(to_usb_interface(hdev->dev.parent),
 						USB_WIRELESS_STATUS_NA);
@@ -566,19 +591,12 @@ static void rdm_remove(struct hid_device *hdev)
 	hid_hw_stop(hdev);
 }
 
-#ifdef CONFIG_PM
 static int rdm_suspend(struct hid_device *hdev, pm_message_t message)
 {
 	struct rdm_device *rdm = hid_get_drvdata(hdev);
 
-	if (!rdm)
-		return 0;
-
-	scoped_guard(spinlock_irqsave, &rdm->lock) {
-		rdm->stopping = true;
-		complete_all(&rdm->done);
-	}
-	cancel_delayed_work_sync(&rdm->work);
+	if (rdm)
+		rdm_stop_polling(rdm);
 	return 0;
 }
 
@@ -610,7 +628,6 @@ static int rdm_reset_resume(struct hid_device *hdev)
 
 	return rdm_resume_common(hdev, true);
 }
-#endif
 
 static const struct hid_device_id rdm_devices[] = {
 	{ HID_USB_DEVICE(USB_VENDOR_ID_RDMCTMZT,
@@ -627,11 +644,9 @@ static struct hid_driver rdm_driver = {
 	.probe = rdm_probe,
 	.remove = rdm_remove,
 	.raw_event = rdm_raw_event,
-#ifdef CONFIG_PM
-	.suspend = rdm_suspend,
-	.resume = rdm_resume,
-	.reset_resume = rdm_reset_resume,
-#endif
+	.suspend = pm_ptr(rdm_suspend),
+	.resume = pm_ptr(rdm_resume),
+	.reset_resume = pm_ptr(rdm_reset_resume),
 };
 module_hid_driver(rdm_driver);
 

@@ -3557,6 +3557,24 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   until a replug or restart (the flag survives the soft reset by design). Why the host chose full speed at boot is
   not known (inference: the PC firmware's enumeration).
 
+## 2026-11-22 19:30–19:55 – `hid-rdmctmzt`: upstream review round, stable battery name upstream
+
+- **Review** (reviewer subagent, read-only): ready after fixes. Fixed in `kernel/hid-rdmctmzt.c`: the probe error
+  path left the work queued (a dongle `AA D0` between `hid_hw_start()` and a failed `hid_hw_open()` could run it on
+  freed memory) → `rdm_stop_polling()`, shared with remove and suspend; `#ifdef CONFIG_PM` → `pm_ptr()`; a transport
+  `-ESHUTDOWN` (endpoint flushed by a USB reset) is now a lost poll instead of the end of polling. Commit message:
+  the not-present rule corrected, why not hid-input's battery or a descriptor fixup, shorter subject, the dongle hang
+  as a note below `---`.
+- **The stable battery name is now upstream** (`rdmctmzt-<product>-<serial>-battery`, the device name without a
+  serial; precedent: `hid-asus`, hid-input use `uniq`); `kernel/local-stable-name.patch` is gone.
+- **Checks:** `make W=1` clean, `checkpatch.pl --strict` clean, the patch applies on hid.git `for-next`
+  `4a30b295fc34`. On the hardware (M3 0.38 through the dongle, module `8771e86a…` installed with
+  `install-module.sh --now`): name unchanged after the reload and a dongle replug (HID `.000B`–`.000D`), suspend
+  19:53:12 → resume 19:53:31 polled at once (UPower updated 19:53:31), `wireless_status` `connected`, no kernel warnings.
+- **Still open before sending:** the retest with vendor fw 1.13 over USB and through the dongle (the "Tested"
+  paragraph lists only what this revision ran with), and whether the minute poll disturbs the vendor's web
+  configurator session.
+
 ## Open questions
 
 Highest priority first:

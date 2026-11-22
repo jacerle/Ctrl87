@@ -15,6 +15,10 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   2. **M3 0.38's Shift fix: tested 19:24–19:27**, 103 Ctrl+Shift+V, none arrived without Shift (analysis-log.md
      2026-11-22 19:19). Watch in daily use. The keyboard runs at **full speed** since the PC restart (fallback seen on
      silicon for the first time); a replug brings back high speed.
+  3. **Upstream driver, step 2:** review round done 2026-11-22 19:55 (analysis-log.md); patch
+     `kernel/0001-HID-rdmctmzt-add-RDMCTMZT-keyboard-battery-driver.patch`, tested through the dongle with M3 0.38.
+     Next: boot vendor 1.13 (`ff-4k.bin` to bank A, approval + cable), test the driver over USB and the dongle and
+     with the web configurator open, update the "Tested" paragraph, flash M3 0.38 back; then rebase and send.
 - **Keyboard: M3 0.38 in bank A** (SHA-256 `04192794…1c84`, `0x38000` bytes, flashed 2026-11-22 19:19, verify OK,
   console reports `M3 0.38`; `work/fwbuild/m3-0.38/`): 0.37 plus the fix for the held Shift released after a bounce
   (Ctrl+Shift+V arriving as Ctrl+V; analysis-log.md 2026-11-22 17:10–17:45).
@@ -62,8 +66,8 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   as `/var/lib/hid-rdmctmzt/<kernel>/` and enables `hid-rdmctmzt-load.service` (done for 7.3.4 at 16:34). **Still
   layered until the user runs `sudo rpm-ostree upgrade --uninstall=kmod-hid-rdmctmzt` and reboots**; after that,
   rebuild + sign for the new kernel and run the script again ([kernel/README.md](../kernel/README.md#load-at-boot-on-an-rpm-ostree-host-bazzite)).
-  A boot can still leave the dongle's interface 1 hung (2026-11-22 15:51; replug the dongle). The local build names the
-  battery `rdmctmzt-2002-199712170414-battery` (`kernel/local-stable-name.patch`, not upstream), so UPower's path is
+  A boot can still leave the dongle's interface 1 hung (2026-11-22 15:51; replug the dongle). The driver names the
+  battery `rdmctmzt-2002-199712170414-battery` (upstream too since 19:55), so UPower's path is
   stable; `tools/udev/70-ctrl87-input.hwdb` is installed, so UPower types it `keyboard` (checked 17:50, 94 %).
 - **Bank B: vendor 1.13.** RMK's storage `0x70000`–`0x78000` holds the user's Vial settings (CapsLock = Win, J =
   `TD0`), untouched since RMK 0.4.
@@ -106,8 +110,8 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 - **Kernel driver `kernel/hid-rdmctmzt.c`** (battery as a `power_supply` for UPower; [kernel/README.md](../kernel/README.md)):
   the upstream review fixes (2026-11-19, 2026-11-22) and the firmware-independent link byte (only `02` = no link) are
   **tested on the hardware 2026-11-22** (power switch, reload, suspend/resume over the radio with M3 0.37; not the
-  `rmmod` during an in-flight wait) and loaded now (local build `038b30f1…`, stable battery name). The upstream patch
-  [0001-HID-rdmctmzt-add-driver-for-RDMCTMZT-keyboard-batter.patch](../kernel/0001-HID-rdmctmzt-add-driver-for-RDMCTMZT-keyboard-batter.patch)
+  `rmmod` during an in-flight wait); the review-round build `8771e86a…` loaded since 19:50. The upstream patch
+  [0001-HID-rdmctmzt-add-RDMCTMZT-keyboard-battery-driver.patch](../kernel/0001-HID-rdmctmzt-add-RDMCTMZT-keyboard-battery-driver.patch)
   is generated with `git format-patch` from `work/linux-hid`, `checkpatch.pl --strict` clean. The udev rule
   `70-ctrl87-vendor.rules` is installed (hidraw access without sudo).
 - **Dongle:** vendor firmware `0x0102`, unchanged, in the PC; replugged 2026-11-22 16:50 (interface 1 was hung), answering since.

@@ -4,7 +4,8 @@ A HID driver for the vendor ID `0x36B0` (USB manufacturer string `RDMCTMZT`): th
 keyboard's vendor firmware over USB, `36b0:2009`. On the interface with the raw-HID collection (usage page `0xFF60`,
 usage `0x61`) it asks the keyboard for its battery once a minute, with the vendor web driver's query `AA 10`, `AA 30`,
 `AA 11` ([docs/hardware.md](../docs/hardware.md#battery-status-to-the-host-vendor-command-aa-30-static-2026-11-17)),
-and, once the keyboard has answered, registers a `power_supply` (`rdmctmzt-<hid device>-battery`: present, status,
+and, once the keyboard has answered, registers a `power_supply` (`rdmctmzt-<product ID>-<USB serial>-battery`, e.g.
+`rdmctmzt-2002-199712170414-battery` for the dongle; after the HID device if there is no serial: present, status,
 capacity, scope device, model name, manufacturer). UPower and the desktop pick it up from there: UPower 1.91 ignores a device-scope
 battery whose `capacity` cannot be read when it appears, hence the registration after the first answer (as
 `hid-logitech-hidpp`). The other interfaces work as with `hid-generic`. A link change reported by the dongle (`AA D0`)
@@ -52,17 +53,17 @@ prevent the hang: at a boot on 2026-11-22 `hid-generic` held the dongle for 5 s 
 
 Needs `kernel-devel` for the running kernel.
 
-`make` builds the module from `hid-rdmctmzt.c` with `local-stable-name.patch` applied (not part of the upstream patch):
-the battery is named `rdmctmzt-<product ID>-<USB serial>-battery` (the dongle: `rdmctmzt-2002-199712170414-battery`)
-instead of after the HID device (`rdmctmzt-0003:36B0:2002.000C-battery`), whose number grows with each replug and
-driver reload. UPower's object path then stays the same, so desktop tools that keep settings per path (the Bluetooth
-Battery Meter extension) do not gain a new entry each time. For UPower to type the battery `keyboard`, install
+The battery is named after the USB product ID and serial (as `hid-asus` names its battery after the serial), not
+after the HID device (`rdmctmzt-0003:36B0:2002.000C-battery`), whose number grows with each replug and driver
+reload. UPower's object path then stays the same, so desktop tools that keep settings per path (the Bluetooth Battery
+Meter extension) do not gain a new entry each time; the product ID is in the name because the keyboard and the dongle
+share a serial. (Until 2026-11-22 this was a local-only patch.) For UPower to type the battery `keyboard`, install
 `tools/udev/70-ctrl87-input.hwdb` (the split-off "System Control" input otherwise counts as a joystick).
 
 ```sh
 make -C kernel
 sudo insmod kernel/hid-rdmctmzt.ko     # the hid core moves the devices over from hid-generic
-ls /sys/class/power_supply/            # rdmctmzt-0003:36B0:2002.*-battery
+ls /sys/class/power_supply/            # rdmctmzt-2002-199712170414-battery
 upower -d                              # the keyboard's battery
 sudo rmmod hid-rdmctmzt                # back to hid-generic
 ```
