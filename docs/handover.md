@@ -12,8 +12,9 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      rebuilt, signed and installed from `/var` (`hid-rdmctmzt-load.service` enabled); UPower shows
      `battery_rdmctmzt_2002_199712170414_battery`, 99 %, charging. After each kernel update: rebuild, sign, rerun
      `sudo kernel/install-module.sh --now`.
-  2. **Test M3 0.38's Shift fix:** repeat the Ctrl+Shift+V test with the read-only capture
-     `python3 -u work/combo-sniff.py 600` (modifiers and V only) and check `scan` for lock-out drops.
+  2. **M3 0.38's Shift fix: tested 19:24–19:27**, 103 Ctrl+Shift+V, none arrived without Shift (analysis-log.md
+     2026-11-22 19:19). Watch in daily use. The keyboard runs at **full speed** since the PC restart (fallback seen on
+     silicon for the first time); a replug brings back high speed.
 - **Keyboard: M3 0.38 in bank A** (SHA-256 `04192794…1c84`, `0x38000` bytes, flashed 2026-11-22 19:19, verify OK,
   console reports `M3 0.38`; `work/fwbuild/m3-0.38/`): 0.37 plus the fix for the held Shift released after a bounce
   (Ctrl+Shift+V arriving as Ctrl+V; analysis-log.md 2026-11-22 17:10–17:45).

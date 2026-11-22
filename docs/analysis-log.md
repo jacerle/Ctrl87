@@ -3543,6 +3543,20 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   inputs. hid-generic splits the same way (`HID_QUIRK_INPUT_PER_APP`); the driver did not before `67a35db`. Fix:
   `tools/udev/70-ctrl87-input.hwdb` (`ID_INPUT_JOYSTICK=0`; the match checked with `systemd-hwdb --root … query`).
 
+## 2026-11-22 19:19–19:27 – M3 0.38 on silicon: Ctrl+Shift+V test, the full-speed fallback seen
+
+- **Flashed 19:19** (`xloader.py write 0x2000`, verify OK, console `M3 0.38`).
+- **Ctrl+Shift+V test** (`work/combo-sniff.py`, read-only; capture
+  `work/console/combo-sniff-038-20261122-1924.txt`): 103 V presses with Ctrl+Shift held, **0 with Ctrl and no
+  Shift**; the user did not see the failure. `scan`: 1214 `kscan` events, 0 bad bytes, 101 dropped by the 10 ms
+  lock-out, 5 keys corrected by row words. The failure was intermittent, so this is good evidence, not proof; the
+  user keeps watching in daily use.
+- **The full-speed fallback, first seen on silicon:** the PC restart for the system update (kernel
+  `7.3.4-ogc8.1`) at about 19:22 gave `usb: bus reset, full speed` at 137 100 ms, `full-speed link: reconnecting
+  with full-speed descriptors`, and the keyboard works at 12 Mbit/s (sysfs `speed` = 12). It stays at full speed
+  until a replug or restart (the flag survives the soft reset by design). Why the host chose full speed at boot is
+  not known (inference: the PC firmware's enumeration).
+
 ## Open questions
 
 Highest priority first:
