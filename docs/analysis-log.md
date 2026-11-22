@@ -3506,6 +3506,22 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
 - **Patch** regenerated with `git format-patch` in `work/linux-hid` (base `72080651`); the "Tested" paragraph now says
   what was tested; `checkpatch.pl --strict` clean.
 
+## 2026-11-22 17:10–17:12 – M3 0.37: a held Shift is released after 7 ms and comes back only with the next key
+
+- **Symptom (the user):** Ctrl+Shift+V in the terminal sometimes does nothing and the next one pastes with `^[[200~`
+  … `~` around the text: bash got Ctrl+V (quoted insert), which eats the bracketed-paste `ESC`.
+- **Captured** (read-only `hidraw0` of the dongle, `work/combo-sniff.py`: modifiers and V only, other keys counted, not
+  identified; `work/combo-sniff-20261122.txt`; M3 0.37 over the radio): 2 of about 48 presses failed, both the same:
+  `LCtrl` → `LCtrl+LShift` → `LCtrl` again **7.0 ms later** (17:10:46 +21.0/+28.0 ms; 17:11:44 +58742.8/+58749.8 ms)
+  → `LCtrl+V` → `LCtrl+LShift+V` **10 ms after V** (+446.0/+456.0; +58816.2/+58826.2).
+- **Reading** (inference from the code, [C] for the timings): 7 ms is `RELEASE_US`, so the firmware saw Shift open
+  once (a bounce, `Report::Toggle`) and never the toggle back to closed. The row words that would correct it are only
+  asked for after a batch of events (`kscan::poll`, `+0x18` bit 16) and come up to one `+0x38` period (10 ms) later;
+  the V press asked for them, and they put Shift back 10 ms later (`Report::Rows`, `resync_fixes`). So a toggle lost
+  or filtered after the last event of a batch leaves the key wrong until any other key changes. Whether the block or
+  our row-word read loses it is open (the row words of the batch may have been read during the bounce).
+- Not the driver: the reports are wrong on the wire from the dongle.
+
 ## Open questions
 
 Highest priority first:
