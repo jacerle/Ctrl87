@@ -1,0 +1,8 @@
+# CTRL87 2.4 GHz dongle (36b0:2002) and keyboard (36b0:2009, vendor firmware): none of their input devices is a
+# joystick. udev's input_id takes the "System Control" collection (split off by HID_QUIRK_INPUT_PER_APP, as with
+# hid-generic) for one from its key bits, and UPower then types the battery `gaming-input` instead of `keyboard`.
+# Install: sudo cp tools/udev/70-ctrl87-input.hwdb /etc/udev/hwdb.d/ && sudo systemd-hwdb update
+#          && sudo udevadm trigger -s input
+id-input:modalias:input:b0003v36B0p2002*
+id-input:modalias:input:b0003v36B0p2009*
+ ID_INPUT_JOYSTICK=0

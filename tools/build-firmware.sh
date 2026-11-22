@@ -449,6 +449,22 @@ PY
       "$root/work/venv/bin/python" "$root/tools/compare-kscan.py" "$out/emu-$app-kscan.txt" \
         "$root/work/emu-vendor/kbd-113-bankA.bin"
     fi
+    # A bounce whose last edge gives no event byte (0.38; M3 0.37 dropped a held Shift so, docs/analysis-log.md
+    # 2026-11-22): key 0x12 down, up 1 ms later, down again silently 1 ms after that (`!`), then key 0x1F down and up
+    # while 0x12 is held, row words every 10 ms as on silicon. M3 must report 0x12 down once and up only at its release.
+    "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
+      --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
+      --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
+      --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
+      --no-answer b0200000-b0202000,b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0210000,b0700028-b0700030 \
+      --read-seq b40400a0:9:0xda8 --read-seq b40400cc:3:0x8 --read-seq b4040264:5:0x3 --time-scale 1 \
+      --srf-time-scale 0.05 --srf-host --poke "0x$sym=1@2000000" --kscan-rows-period 10000 \
+      --kscan 120000:+0x12,121000:-0x12,122000:+0x12!,200000:+0x1F,250000:-0x1F,300000:-0x12 \
+      --log --max-insns 12000000 > "$out/emu-$app-kscan-bounce.txt"
+    keys=$(grep -o "log: key ([0-9]*,[0-9]*) \(down\|up\)" "$out/emu-$app-kscan-bounce.txt" | tr '\n' ' ')
+    want="log: key (1,2) down log: key (1,15) down log: key (1,15) up log: key (1,2) up "
+    [[ "$keys" == "$want" ]] || { echo "kscan lost-edge check FAILED: $keys" >&2; exit 1; }
+    echo "kscan: a held key whose bounce ends without an event byte stays down until its release"
     # The switch to 160 MHz, now including clock ID 6 (the flash controller) and its timing (src/clock.rs,
     # src/flash.rs set_input_clock): the clock and controller registers preset as the bootloader leaves them on the
     # keyboard (+0x80 0xA0000000, SSIENR 1, BAUDR 2, RX_SAMPLE_DLY 1), the clock-ready bit and the PLL lock answered.

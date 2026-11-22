@@ -3525,6 +3525,24 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   drops every event byte within 10 ms of a key's last accepted toggle, so a bounce's later toggles never touch the
   state; the row words set absolute levels; its 7 ms release debounce comes on top. M3 0.37 lacks the lock-out.
 
+## 2026-11-22 17:20–17:45 – M3 0.38 (built, not flashed): `kscan` bounce handling; UPower `gaming-input`
+
+- **Emulator model** (`tools/emu-vendor.py`): `--kscan` changes ending in `!` change a key without an event byte;
+  `--kscan-rows-period US` raises the row words only at multiples of the period (silicon: 10 ms).
+- **0.37 reproduces the field failure in the model** (`work/kscan-bounce.sh`, throwaway): a held key that bounces up
+  1 ms after its press and back silently gives `K down, K up, V down, K down, …` with row words at once (the capture's
+  pattern) and `K down, K up, K down, …` with a 10 ms period. Bounces with every edge delivered were fine in 0.37.
+- **0.38** (`matrix.rs`, `kscan.rs`; firmware/README.md "Bounces"): fw 1.13's 10 ms lock-out, the row-word request
+  kept when events came in the same pass, and releases confirmed by row words read after they fall due.
+  `<keymap::Action as Debug>::fmt` moved to XIP for the SRAM. All five scenarios (lost re-close, press bounce, release
+  bounce, 5 ms tap, retype after 12 ms) give the scripted key sequence with row words at once and every 10 ms;
+  `tools/build-firmware.sh m3` passes, with the lost-edge scenario added as a check. Image `04192794…1c84`,
+  `0x38000` bytes, `work/fwbuild/m3-0.38/`; deepest stack 4464 bytes above `.bss`.
+- **UPower showed the dongle's battery as `gaming-input`** (`upower -i`): udev's `input_id` marks the split-off
+  "System Control" input `ID_INPUT_JOYSTICK=1` (key bits `0x110`–`0x117`), and UPower takes the type from the sibling
+  inputs. hid-generic splits the same way (`HID_QUIRK_INPUT_PER_APP`); the driver did not before `67a35db`. Fix:
+  `tools/udev/70-ctrl87-input.hwdb` (`ID_INPUT_JOYSTICK=0`; the match checked with `systemd-hwdb --root … query`).
+
 ## Open questions
 
 Highest priority first:

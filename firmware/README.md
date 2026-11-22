@@ -391,13 +391,22 @@ the CPU with interrupt 45 when a key changes
   a partly filled one with its position in `+0x1014`; the read position per buffer is ours), one byte per event = row
   << 5 | kscan column, mapped with the vendor's column table (kscan columns 8–15 → key-index columns 15, 14, 13, 12, 8,
   9, 10, 11). Each event toggles the key's raw level (fw 1.13's reading). After a batch, `+0x18` bit 16 asks for the
-  row words (`+0x1C` bit 16, `+0x3C` + 4 · row), which set every key's level again: a lost event costs at most one
-  batch. The debounce is the GPIO scan's (press at once, release 7 ms after the key opened), now in µs instead of scans.
+  row words (`+0x1C` bit 16, `+0x3C` + 4 · row), which set every key's level again. The debounce is the GPIO scan's
+  (press at once, release 7 ms after the key opened), now in µs instead of scans.
+- **Bounces (0.38):** M3 0.37 could release a held key 7 ms after its press when a bounce's last edge was missed
+  (Ctrl+Shift+V arrived as Ctrl+V; [docs/analysis-log.md](../docs/analysis-log.md) 2026-11-22). Now: (1) fw 1.13's
+  lock-out: an event within 10 ms of the key's last change is dropped (`scan` counts them), so a bounce's later edges
+  never flip the key; (2) row words read in a pass that also had events do not end the request, so the levels after
+  the last event are always read; (3) a release that falls due is reported only once row words read after that time
+  still show the key open (asked for then), so a release can come up to one row-word period (10 ms) later than 7 ms.
+  `tools/build-firmware.sh` checks a held key whose bounce ends without an event byte (`emu-vendor.py --kscan` `!`
+  changes, `--kscan-rows-period`).
 - **Idle sleep:** with the block scanning, M3 polls it on every pass, and `power.rs` sleeps until the radio's deadline,
-  a release that falls due, or 100 ms, with interrupt 45 enabled in the CLIC next to the machine timer (its pending bit
-  cleared and the block's status checked before each `wfi`). `power` counts the sleeps that interrupt 45 ended.
-- **`scan`** shows the mode, the GPIO counters, and for the block: events, bad bytes, DMA reports (full, partial),
-  row-word reports, keys the row words corrected, other status bits, the last row words.
+  a release that falls due (not one waiting for row words: they wake it with interrupt 45), or 100 ms, with interrupt
+  45 enabled in the CLIC next to the machine timer (its pending bit cleared and the block's status checked before
+  each `wfi`). `power` counts the sleeps that interrupt 45 ended.
+- **`scan`** shows the mode, the GPIO counters, and for the block: events, bad bytes, events dropped by the lock-out,
+  DMA reports (full, partial), row-word reports, keys the row words corrected, other status bits, the last row words.
 - **`+0x38` measured (M3 0.18's `scan latency`, a test removed again in 0.19;
   [docs/analysis-log.md](../docs/analysis-log.md)):** fw 1.13 calls it its "filter time" (10 ms; the same 10 ms is its
   software lock-out per key). On silicon it is the period of the row-word report while `+0x18` bit 16 is on (1, 2, 5,

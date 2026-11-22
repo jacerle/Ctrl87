@@ -19,6 +19,12 @@
 //! **Debounce** like the vendor (`0x130223BA`, docs/layout.md): a press is reported as soon as the key is seen closed;
 //! a release once the key has been open since it was last seen closed `RELEASE_US` ago. With the GPIO scan "last seen
 //! closed" is the last scan that saw it closed; with `kscan`, the event that opened it.
+//!
+//! **`kscan` bounces (0.38):** as fw 1.13 (`0x3000B4FA`, docs/hardware.md "How fw 1.13 rides out a bounce"), an event
+//! within `LOCKOUT_US` of the key's last accepted one is dropped, so a bounce's later edges never flip the key; the row
+//! words asked for after every batch give the levels. On top of fw 1.13, a release that falls due is only reported once
+//! row words read after that time still show the key open (they are asked for then), so a lost edge or row words read
+//! during a bounce cannot release a held key (M3 0.37 dropped a held Shift that way; analysis-log.md 2026-11-22).
 
 use core::cell::RefCell;
 use core::fmt::Write;
@@ -48,6 +54,8 @@ pub const SCAN_PERIOD_US: u32 = 1000;
 /// The vendor reloads its release countdown with `0x38` ticks on every tick a key is seen closed. The tick is
 /// probably 125 µs (the debounce runs when its microsecond clock has advanced by more than `0x7C`), so 7 ms.
 pub const RELEASE_US: u32 = 7000;
+/// fw 1.13's per-key lock-out after an accepted event (its "filter time", 10.0 ms, `0x2000E66C` = 10 000 µs).
+const LOCKOUT_US: u32 = 10_000;
 
 /// A scan mode change asked for by the console, applied by `scan` once no key is down. `Hw` may end by itself after a
 /// number of seconds (a test: the way back if the block's keys do not work and no other keyboard is at hand).
@@ -77,6 +85,13 @@ pub struct Matrix {
     pub presses: u32,
     /// Hardware mode: keys whose level in the block's row words differed from the one the events gave.
     pub resync_fixes: u32,
+    /// Hardware mode: keys with an accepted event since the block started (fw 1.13's bit 29). In hardware mode
+    /// `closed_at` is the time of the key's last change (event or row words), which the lock-out counts from.
+    toggled: [u16; ROWS],
+    /// Hardware mode: µs of the latest row words.
+    rows_at: Option<u32>,
+    /// Hardware mode: events dropped by the lock-out.
+    pub lockout_drops: u32,
 }
 
 pub static MATRIX: Mutex<RefCell<Matrix>> = Mutex::new(RefCell::new(Matrix {
@@ -91,6 +106,9 @@ pub static MATRIX: Mutex<RefCell<Matrix>> = Mutex::new(RefCell::new(Matrix {
     quick: 0,
     presses: 0,
     resync_fixes: 0,
+    toggled: [0; ROWS],
+    rows_at: None,
+    lockout_drops: 0,
 }));
 
 fn row_mask(inputs: u64) -> u8 {
@@ -195,26 +213,40 @@ impl Matrix {
         }
     }
 
-    /// Release the keys that are down, open, and were last seen closed `RELEASE_US` or longer ago. Returns the keys
-    /// down.
-    fn expire(&mut self, now: u32, on_event: &mut impl FnMut(Event)) -> u32 {
+    /// Release the keys that are down, open, and were last seen closed `RELEASE_US` or longer ago; with `confirm`
+    /// (hardware mode) only once row words read since then show them open. Returns the keys down and whether a
+    /// release waits for row words.
+    fn expire(&mut self, now: u32, confirm: bool, on_event: &mut impl FnMut(Event)) -> (u32, bool) {
         let mut down = 0;
+        let mut waiting = false;
         for r in 0..ROWS {
             let mut open = self.state[r] & !self.raw[r];
             while open != 0 {
                 let c = open.trailing_zeros() as usize;
                 open &= open - 1;
-                if now.wrapping_sub(self.closed_at[r][c]) >= RELEASE_US {
-                    self.state[r] &= !(1 << c);
-                    on_event(Event { row: r as u8, col: c as u8, down: false });
+                let due = self.closed_at[r][c].wrapping_add(RELEASE_US);
+                if (now.wrapping_sub(due) as i32) < 0 {
+                    continue;
                 }
+                if confirm && !self.rows_since(due) {
+                    waiting = true;
+                    continue;
+                }
+                self.state[r] &= !(1 << c);
+                on_event(Event { row: r as u8, col: c as u8, down: false });
             }
             down += self.state[r].count_ones();
         }
-        down
+        (down, waiting)
     }
 
-    /// When (µs, `now_us`) the next release falls due, if a key is waiting for one.
+    /// Row words have been read at or after `t`.
+    fn rows_since(&self, t: u32) -> bool {
+        self.rows_at.is_some_and(|at| at.wrapping_sub(t) as i32 >= 0)
+    }
+
+    /// When (µs, `now_us`) the next release falls due, if a key is waiting for one. In hardware mode a release that
+    /// is due and waits for row words is left out: they come with interrupt 45.
     fn next_release(&self, now: u32) -> Option<u32> {
         let mut next: Option<u32> = None;
         for r in 0..ROWS {
@@ -223,6 +255,9 @@ impl Matrix {
                 let c = open.trailing_zeros() as usize;
                 open &= open - 1;
                 let due = self.closed_at[r][c].wrapping_add(RELEASE_US);
+                if self.hw && (now.wrapping_sub(due) as i32) >= 0 && !self.rows_since(due) {
+                    continue;
+                }
                 if next.is_none_or(|n| (due.wrapping_sub(now) as i32) < (n.wrapping_sub(now) as i32)) {
                     next = Some(due);
                 }
@@ -236,7 +271,13 @@ impl Matrix {
         match report {
             Report::Toggle { row, col } => {
                 let (r, c) = (row as usize, col as usize);
-                let closed = self.raw[r] >> c & 1 == 0;
+                let bit = 1u16 << c;
+                if self.toggled[r] & bit != 0 && now.wrapping_sub(self.closed_at[r][c]) < LOCKOUT_US {
+                    self.lockout_drops = self.lockout_drops.wrapping_add(1);
+                    return;
+                }
+                self.toggled[r] |= bit;
+                let closed = self.raw[r] & bit == 0;
                 // Opening: the key was closed until now.
                 self.closed_at[r][c] = now;
                 self.observe(r, c, closed, now, on_event);
@@ -252,6 +293,7 @@ impl Matrix {
                         self.observe(r, c, level >> c & 1 != 0, now, on_event);
                     }
                 }
+                self.rows_at = Some(now);
             }
         }
     }
@@ -351,6 +393,8 @@ pub fn scan(mut on_event: impl FnMut(Event)) -> u32 {
                 }
                 m.state = [0; ROWS];
                 m.raw = [0; ROWS];
+                m.toggled = [0; ROWS];
+                m.rows_at = None;
             });
             switch(r);
             matches!(r, Request::Hw(..))
@@ -366,7 +410,11 @@ pub fn scan(mut on_event: impl FnMut(Event)) -> u32 {
                 m.hw_until = None;
                 m.request = Some(Request::Gpio);
             }
-            m.expire(now, &mut on_event)
+            let (down, waiting) = m.expire(now, true, &mut on_event);
+            if waiting {
+                kscan::request_rows();
+            }
+            down
         });
     }
     if none_down && rows_closed() == 0 {
@@ -388,6 +436,6 @@ pub fn scan(mut on_event: impl FnMut(Event)) -> u32 {
                 m.observe(r, c, hits >> r & 1 != 0, now, &mut on_event);
             }
         }
-        m.expire(now, &mut on_event)
+        m.expire(now, false, &mut on_event).0
     })
 }

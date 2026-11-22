@@ -49,3 +49,6 @@
 
 /* The cell at rest (0.37): once a minute and for the gauge. */
 *(.text.*9ctrl87_m37battery*4rest*)
+
+/* Room for the kscan bounce handling (0.38): the key log's text for an action (console `log keys` only). */
+*(.text.*9ctrl87_fw6keymapNtB5_6ActionNtNtCs*4core3fmt5Debug3fmt*)
