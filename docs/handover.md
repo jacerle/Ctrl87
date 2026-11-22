@@ -1,12 +1,23 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-22 17:10. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-22 17:55. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
+- **Waiting for the user (2026-11-22 17:55), in this order when they choose:**
+  1. **System update:** `sudo rpm-ostree upgrade --uninstall=kmod-hid-rdmctmzt`, `systemctl reboot`. Then
+     `make -C kernel`, sign (`/usr/src/kernels/$(uname -r)/scripts/sign-file sha256 ~/.local/share/ctrl87-mok/MOK.priv
+     ~/.local/share/ctrl87-mok/MOK.der kernel/hid-rdmctmzt.ko`), the user runs `sudo kernel/install-module.sh --now`;
+     check `upower -e` shows `battery_rdmctmzt_2002_199712170414_battery`. Replug the dongle if it reports
+     `disconnected` while keys work (the interface-1 hang).
+  2. **Flash M3 0.38** (needs the user's approval for that step, cable secured): `work/fwbuild/m3-0.38/ctrl87-m3-abin.bin`
+     (`04192794…1c84`, `0x38000` bytes; built and emulator-checked, not flashed), as 0.37 was (`c87-console.py loader`,
+     `xloader.py write 0x2000 … --yes --reboot`). It fixes the held Shift released after a bounce (Ctrl+Shift+V
+     arriving as Ctrl+V; analysis-log.md 2026-11-22 17:10–17:45). Then repeat the Ctrl+Shift+V test with the read-only
+     capture `python3 -u work/combo-sniff.py 600` (modifiers and V only) and check `scan` for lock-out drops.
 - **Keyboard: M3 0.37 in bank A** (SHA-256 `d77bd30a…b8b0`, flashed 2026-11-19 11:25, verify OK, console reports
   `M3 0.37`; `work/fwbuild/m3-0.37/`): on battery the cell is the highest reading of the last 10 minutes, so UPower
   (`AA 30`) and Fn+B show the same charge. Why: UPower's own history swung 93–94 % with single-poll dips to 88 %;
@@ -51,7 +62,9 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   as `/var/lib/hid-rdmctmzt/<kernel>/` and enables `hid-rdmctmzt-load.service` (done for 7.3.4 at 16:34). **Still
   layered until the user runs `sudo rpm-ostree upgrade --uninstall=kmod-hid-rdmctmzt` and reboots**; after that,
   rebuild + sign for the new kernel and run the script again ([kernel/README.md](../kernel/README.md#load-at-boot-on-an-rpm-ostree-host-bazzite)).
-  A boot can still leave the dongle's interface 1 hung (2026-11-22 15:51; replug the dongle).
+  A boot can still leave the dongle's interface 1 hung (2026-11-22 15:51; replug the dongle). The local build names the
+  battery `rdmctmzt-2002-199712170414-battery` (`kernel/local-stable-name.patch`, not upstream), so UPower's path is
+  stable; `tools/udev/70-ctrl87-input.hwdb` is installed, so UPower types it `keyboard` (checked 17:50, 94 %).
 - **Bank B: vendor 1.13.** RMK's storage `0x70000`–`0x78000` holds the user's Vial settings (CapsLock = Win, J =
   `TD0`), untouched since RMK 0.4.
 - **Battery runs A, B, C are done** (copies `work/console/run-a-…`, `run-b-…`, `run-c-power-auto-kscan-20261116.txt`).
@@ -93,7 +106,7 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 - **Kernel driver `kernel/hid-rdmctmzt.c`** (battery as a `power_supply` for UPower; [kernel/README.md](../kernel/README.md)):
   the upstream review fixes (2026-11-19, 2026-11-22) and the firmware-independent link byte (only `02` = no link) are
   **tested on the hardware 2026-11-22** (power switch, reload, suspend/resume over the radio with M3 0.37; not the
-  `rmmod` during an in-flight wait) and loaded now (build `b51eed26…`). The upstream patch
+  `rmmod` during an in-flight wait) and loaded now (local build `038b30f1…`, stable battery name). The upstream patch
   [0001-HID-rdmctmzt-add-driver-for-RDMCTMZT-keyboard-batter.patch](../kernel/0001-HID-rdmctmzt-add-driver-for-RDMCTMZT-keyboard-batter.patch)
   is generated with `git format-patch` from `work/linux-hid`, `checkpatch.pl --strict` clean. The udev rule
   `70-ctrl87-vendor.rules` is installed (hidraw access without sudo).
