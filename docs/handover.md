@@ -7,7 +7,7 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 ## Where things are now
 
-- **Waiting for the user (2026-11-22 19:22):**
+- **Waiting for the user (2026-11-22 20:30):**
   1. **System update: done 2026-11-22.** Kernel `7.3.4-ogc8.1.fc45` (image 45.20261117), RPM uninstalled; driver
      rebuilt, signed and installed from `/var` (`hid-rdmctmzt-load.service` enabled); UPower shows
      `battery_rdmctmzt_2002_199712170414_battery`, 99 %, charging. After each kernel update: rebuild, sign, rerun
@@ -17,7 +17,7 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      silicon for the first time); a replug brings back high speed.
   3. **Upstream driver:** review round done (2026-11-22 19:55) and **retested with vendor 1.13** over USB and through the
      dongle, with the web configurator (20:00); patch `kernel/0001-HID-rdmctmzt-add-RDMCTMZT-keyboard-battery-driver.patch`.
-     Next: widen the note below `---` to dongles 0x0102 and 0x0105 (the hang is in both), rebase on hid.git `for-next`,
+     Next: rebase on hid.git `for-next` (the note below `---` now covers dongles 0x0102 and 0x0105),
      send (`git send-email`, From/Signed-off-by erlendj@gmail.com, to linux-input, Cc Jiri Kosina, Benjamin Tissoires).
   4. **Dongle now on vendor 1.05** (2026-11-22 20:12; way back `work/xloader/dongle-flash-1.bin` via
      `sudo tools/vendor-loader.py --dongle` + `xloader.py restore … --flash-size 0x40000`). Re-paired with 1.13. M3 0.38
@@ -118,7 +118,8 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   [0001-HID-rdmctmzt-add-RDMCTMZT-keyboard-battery-driver.patch](../kernel/0001-HID-rdmctmzt-add-RDMCTMZT-keyboard-battery-driver.patch)
   is generated with `git format-patch` from `work/linux-hid`, `checkpatch.pl --strict` clean. The udev rule
   `70-ctrl87-vendor.rules` is installed (hidraw access without sudo).
-- **Dongle:** vendor firmware `0x0102`, unchanged, in the PC; replugged 2026-11-22 16:50 (interface 1 was hung), answering since.
+- **Dongle:** vendor firmware **1.05** since 2026-11-22 20:12 (was `0x0102`; dump `work/xloader/dongle-flash-1.bin` is the
+  way back), paired again with 1.13 at about 20:18, in the PC.
 - Builds overwrite `work/fwbuild/ctrl87-<app>-abin.bin`; keep a copy per version in `work/fwbuild/<app>-<version>/`
   (M3 0.10–0.27, RMK 0.5 are there).
 - The modes were checked on the host with a throwaway harness (`work/fxharness/`, not committed: `effects.rs` against
