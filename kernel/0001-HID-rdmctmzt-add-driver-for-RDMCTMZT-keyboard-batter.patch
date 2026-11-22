@@ -1,6 +1,6 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 10025bcf7722bbeb08c88f15ba83ec36c0a2dc62 Mon Sep 17 00:00:00 2001
 From: Erlend Jacobsen <erlendj@gmail.com>
-Date: Sun, 22 Nov 2026 16:25:00 +0100
+Date: Sun, 22 Nov 2026 17:05:24 +0100
 Subject: [PATCH] HID: rdmctmzt: add driver for RDMCTMZT keyboard battery and
  link status
 
@@ -21,15 +21,17 @@ a row without an answer.
 On the dongle, also read its link status (0xaa 0xd0), which it sends by
 itself on each link change, and report the link as the USB interface's
 wireless_status, as hid-logitech-hidpp and hid-corsair-void do. Byte 13
-of that report does not by itself prove an active link (dongle firmware
-0x0102 reports 0x00 both when connected and when no connection has
-succeeded since power-up; firmware 0x0105 maps both to 0x04), so the
+of that report is 0x02 while the dongle has no link, but no other value
+proves an active link (dongle firmware 0x0102 reports 0x00 both when
+connected and when no connection has succeeded since power-up), so the
 link is taken as up only once the keyboard answers.
 
 All other interfaces are handled as by hid-generic.
 
-Tested with vendor firmware 1.13 over USB and through the dongle
-(firmware 0x0102), including power-switch and replug cycles.
+Tested through the dongle (firmware 0x0102): power-switch cycles,
+module reload and system suspend/resume. Earlier revisions were also
+tested with vendor keyboard firmware 1.13 over USB and through the
+dongle, including replug cycles.
 
 Signed-off-by: Erlend Jacobsen <erlendj@gmail.com>
 ---
@@ -37,15 +39,15 @@ Signed-off-by: Erlend Jacobsen <erlendj@gmail.com>
  drivers/hid/Kconfig        |  12 +
  drivers/hid/Makefile       |   1 +
  drivers/hid/hid-ids.h      |   4 +
- drivers/hid/hid-rdmctmzt.c | 643 +++++++++++++++++++++++++++++++++++++
- 5 files changed, 666 insertions(+)
+ drivers/hid/hid-rdmctmzt.c | 639 +++++++++++++++++++++++++++++++++++++
+ 5 files changed, 662 insertions(+)
  create mode 100644 drivers/hid/hid-rdmctmzt.c
 
 diff --git a/MAINTAINERS b/MAINTAINERS
-index ca1c59e..a0bf1e6 100644
+index 4a69da715..230da9ba8 100644
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
-@@ -11911,6 +11911,12 @@ L:	linux-input@vger.kernel.org
+@@ -11703,6 +11703,12 @@ L:	linux-input@vger.kernel.org
  S:	Maintained
  F:	drivers/hid/hid-pulsar.c
  
@@ -59,7 +61,7 @@ index ca1c59e..a0bf1e6 100644
  M:	Jiri Kosina <jikos@kernel.org>
  M:	Jonathan Cameron <jic23@kernel.org>
 diff --git a/drivers/hid/Kconfig b/drivers/hid/Kconfig
-index 2481bc0..9c48c3b 100644
+index 2481bc01c..9c48c3b7f 100644
 --- a/drivers/hid/Kconfig
 +++ b/drivers/hid/Kconfig
 @@ -1091,6 +1091,18 @@ config HID_RAZER
@@ -82,7 +84,7 @@ index 2481bc0..9c48c3b 100644
  	tristate "Primax non-fully HID-compliant devices"
  	help
 diff --git a/drivers/hid/Makefile b/drivers/hid/Makefile
-index 43a8eb0..55e42c8 100644
+index 43a8eb0f3..55e42c898 100644
 --- a/drivers/hid/Makefile
 +++ b/drivers/hid/Makefile
 @@ -122,6 +122,7 @@ obj-$(CONFIG_HID_PXRC)		+= hid-pxrc.o
@@ -94,7 +96,7 @@ index 43a8eb0..55e42c8 100644
  obj-$(CONFIG_HID_RETRODE)	+= hid-retrode.o
  obj-$(CONFIG_HID_ROCCAT)	+= hid-roccat.o hid-roccat-common.o \
 diff --git a/drivers/hid/hid-ids.h b/drivers/hid/hid-ids.h
-index 91319aa..18c71de 100644
+index 91319aa65..18c71deb1 100644
 --- a/drivers/hid/hid-ids.h
 +++ b/drivers/hid/hid-ids.h
 @@ -1262,6 +1262,10 @@
@@ -110,10 +112,10 @@ index 91319aa..18c71de 100644
  
 diff --git a/drivers/hid/hid-rdmctmzt.c b/drivers/hid/hid-rdmctmzt.c
 new file mode 100644
-index 0000000..4d31ece
+index 000000000..6e5fc5364
 --- /dev/null
 +++ b/drivers/hid/hid-rdmctmzt.c
-@@ -0,0 +1,643 @@
+@@ -0,0 +1,639 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * HID driver for RDMCTMZT keyboards and their 2.4 GHz dongles (USB vendor
@@ -137,14 +139,13 @@ index 0000000..4d31ece
 + *
 + * The dongle answers 0xd0 itself, and sends one by itself when its link state
 + * changes: byte 13 is 0x02 while it has no link to the keyboard (keyboard off,
-+ * or on USB). Firmware 0x0102 reports 0x00 when connected, after a failed
-+ * reconnect, and when the keyboard has never connected since power-up;
-+ * firmware 0x0105 maps connected (and never connected) to 0x04 and failed
-+ * reconnect to 0x00. Because that byte does not prove an active link, the
-+ * driver takes the link as up only once the keyboard answers, and as down when
-+ * byte 13 rules out a link or after RDM_MAX_FAILS polls without any answer. It
-+ * reports this as the USB interface's wireless_status, so user space hides the
-+ * battery of a keyboard that is not connected.
++ * or on USB). Any other value does not prove a link: dongle firmware 0x0102
++ * reports 0x00 when connected, after a failed reconnect, and when the keyboard
++ * has never connected since power-up. So the driver takes the link as up only
++ * once the keyboard answers, and as down when byte 13 is 0x02 or after
++ * RDM_MAX_FAILS polls without any answer. It reports this as the USB
++ * interface's wireless_status, so user space hides the battery of a keyboard
++ * that is not connected.
 + *
 + * A lost answer does not hide the battery: it is retried after RDM_RETRY_MS,
 + * and the battery is marked not present only after RDM_MAX_FAILS polls in a
@@ -190,9 +191,7 @@ index 0000000..4d31ece
 +#define RDM_STATUS_OK			0x55
 +#define RDM_MAX_CAPACITY		100
 +
-+#define RDM_DONGLE_FW_MAPPED		0x0105
-+#define RDM_LINK_RAW_CONNECTED		0x00
-+#define RDM_LINK_MAPPED_CONNECTED	0x04
++#define RDM_LINK_NONE			0x02
 +#define RDM_LINK_UNKNOWN		0xff
 +
 +enum rdm_charge_state {
@@ -288,11 +287,10 @@ index 0000000..4d31ece
 +	}
 +}
 +
-+static bool rdm_link_may_be_up(const struct rdm_device *rdm, u8 link)
++/* Only 0x02 rules out a link; the keyboard's answers decide the rest */
++static bool rdm_link_may_be_up(u8 link)
 +{
-+	if (rdm->hdev->version >= RDM_DONGLE_FW_MAPPED)
-+		return link == RDM_LINK_MAPPED_CONNECTED;
-+	return link == RDM_LINK_RAW_CONNECTED;
++	return link != RDM_LINK_NONE && link != RDM_LINK_UNKNOWN;
 +}
 +
 +static int rdm_decode_status(struct rdm_device *rdm, u8 charge)
@@ -418,7 +416,7 @@ index 0000000..4d31ece
 +	scoped_guard(spinlock_irqsave, &rdm->lock) {
 +		if (!ret)
 +			rdm->link = reply[RDM_LINK_BYTE];
-+		*linked = rdm_link_may_be_up(rdm, rdm->link);
++		*linked = rdm_link_may_be_up(rdm->link);
 +	}
 +	if (ret)
 +		hid_dbg(rdm->hdev, "no link status: %d\n", ret);
@@ -559,7 +557,7 @@ index 0000000..4d31ece
 +		   data[RDM_LINK_BYTE] != rdm->link) {
 +		/* The link to the keyboard came or went: ask now */
 +		rdm->link = data[RDM_LINK_BYTE];
-+		if (rdm->expect && !rdm_link_may_be_up(rdm, rdm->link)) {
++		if (rdm->expect && !rdm_link_may_be_up(rdm->link)) {
 +			rdm->expect = 0;
 +			complete(&rdm->done);
 +		}
@@ -758,6 +756,7 @@ index 0000000..4d31ece
 +MODULE_DESCRIPTION("HID driver for RDMCTMZT keyboards: battery level and link status");
 +MODULE_LICENSE("GPL");
 
-base-commit: 4405c18c95d2d0f99f6c581ef0ee8591a1aa6ccd
+base-commit: 720806515cb6921ab05caaa6f470f7054b56385e
 -- 
 2.56.1
+

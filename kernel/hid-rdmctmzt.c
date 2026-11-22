@@ -21,14 +21,13 @@
  *
  * The dongle answers 0xd0 itself, and sends one by itself when its link state
  * changes: byte 13 is 0x02 while it has no link to the keyboard (keyboard off,
- * or on USB). Firmware 0x0102 reports 0x00 when connected, after a failed
- * reconnect, and when the keyboard has never connected since power-up;
- * firmware 0x0105 maps connected (and never connected) to 0x04 and failed
- * reconnect to 0x00. Because that byte does not prove an active link, the
- * driver takes the link as up only once the keyboard answers, and as down when
- * byte 13 rules out a link or after RDM_MAX_FAILS polls without any answer. It
- * reports this as the USB interface's wireless_status, so user space hides the
- * battery of a keyboard that is not connected.
+ * or on USB). Any other value does not prove a link: dongle firmware 0x0102
+ * reports 0x00 when connected, after a failed reconnect, and when the keyboard
+ * has never connected since power-up. So the driver takes the link as up only
+ * once the keyboard answers, and as down when byte 13 is 0x02 or after
+ * RDM_MAX_FAILS polls without any answer. It reports this as the USB
+ * interface's wireless_status, so user space hides the battery of a keyboard
+ * that is not connected.
  *
  * A lost answer does not hide the battery: it is retried after RDM_RETRY_MS,
  * and the battery is marked not present only after RDM_MAX_FAILS polls in a
@@ -74,9 +73,7 @@
 #define RDM_STATUS_OK			0x55
 #define RDM_MAX_CAPACITY		100
 
-#define RDM_DONGLE_FW_MAPPED		0x0105
-#define RDM_LINK_RAW_CONNECTED		0x00
-#define RDM_LINK_MAPPED_CONNECTED	0x04
+#define RDM_LINK_NONE			0x02
 #define RDM_LINK_UNKNOWN		0xff
 
 enum rdm_charge_state {
@@ -172,11 +169,10 @@ static int rdm_battery_get_property(struct power_supply *psy,
 	}
 }
 
-static bool rdm_link_may_be_up(const struct rdm_device *rdm, u8 link)
+/* Only 0x02 rules out a link; the keyboard's answers decide the rest */
+static bool rdm_link_may_be_up(u8 link)
 {
-	if (rdm->hdev->version >= RDM_DONGLE_FW_MAPPED)
-		return link == RDM_LINK_MAPPED_CONNECTED;
-	return link == RDM_LINK_RAW_CONNECTED;
+	return link != RDM_LINK_NONE && link != RDM_LINK_UNKNOWN;
 }
 
 static int rdm_decode_status(struct rdm_device *rdm, u8 charge)
@@ -302,7 +298,7 @@ static int rdm_dongle_linked(struct rdm_device *rdm, bool *linked)
 	scoped_guard(spinlock_irqsave, &rdm->lock) {
 		if (!ret)
 			rdm->link = reply[RDM_LINK_BYTE];
-		*linked = rdm_link_may_be_up(rdm, rdm->link);
+		*linked = rdm_link_may_be_up(rdm->link);
 	}
 	if (ret)
 		hid_dbg(rdm->hdev, "no link status: %d\n", ret);
@@ -443,7 +439,7 @@ static int rdm_raw_event(struct hid_device *hdev, struct hid_report *report,
 		   data[RDM_LINK_BYTE] != rdm->link) {
 		/* The link to the keyboard came or went: ask now */
 		rdm->link = data[RDM_LINK_BYTE];
-		if (rdm->expect && !rdm_link_may_be_up(rdm, rdm->link)) {
+		if (rdm->expect && !rdm_link_may_be_up(rdm->link)) {
 			rdm->expect = 0;
 			complete(&rdm->done);
 		}

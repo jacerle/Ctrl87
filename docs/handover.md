@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-22 16:25. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-22 17:10. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -46,12 +46,12 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   present, Full, 100 %): keyboard and dongle share the USB serial
   `199712170414`, UPower hid the dongle's battery as a duplicate while 1.13 was on USB and never shows it again (a
   UPower bug, upower#326; analysis-log.md 11:17–11:24). `rmmod`/`insmod` brings it back.
-- **The driver is layered with rpm-ostree and loads at boot** (2026-11-18): `kernel/build-rpm.sh` packages the signed
-  `.ko` unchanged as `kmod-hid-rdmctmzt-0.1-1.git02c1634` (`work/kmod-rpm/`), installed with `rpm-ostree install`.
-  **First boot with it (08:57): udev loaded `hid_rdmctmzt`, the dongle answered without a replug, and UPower shows
-  `keyboard` at 97 %, discharging** (the hang question in step 1.2: no hang with the driver loaded at boot). Ways
-  back: `rpm-ostree uninstall kmod-hid-rdmctmzt`, or the previous deployment in the boot menu. A base-image kernel
-  update needs a rebuilt, re-signed module and package ([kernel/README.md](../kernel/README.md#load-at-boot-on-an-rpm-ostree-host-bazzite)).
+- **The driver loads at boot from `/var`, no longer as a layered RPM** (2026-11-22): the RPM's `kernel-uname-r`
+  requirement blocked the base-image update (`uupd`). `sudo kernel/install-module.sh --now` installs the signed `.ko`
+  as `/var/lib/hid-rdmctmzt/<kernel>/` and enables `hid-rdmctmzt-load.service` (done for 7.3.4 at 16:34). **Still
+  layered until the user runs `sudo rpm-ostree upgrade --uninstall=kmod-hid-rdmctmzt` and reboots**; after that,
+  rebuild + sign for the new kernel and run the script again ([kernel/README.md](../kernel/README.md#load-at-boot-on-an-rpm-ostree-host-bazzite)).
+  A boot can still leave the dongle's interface 1 hung (2026-11-22 15:51; replug the dongle).
 - **Bank B: vendor 1.13.** RMK's storage `0x70000`–`0x78000` holds the user's Vial settings (CapsLock = Win, J =
   `TD0`), untouched since RMK 0.4.
 - **Battery runs A, B, C are done** (copies `work/console/run-a-…`, `run-b-…`, `run-c-power-auto-kscan-20261116.txt`).
@@ -91,15 +91,13 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   0.21's keymap change (Fn+B transparent to layer 0's B in RMK, the same key as before; `e51f477b…83ab`, `0x38000`
   bytes, not kept as a version).
 - **Kernel driver `kernel/hid-rdmctmzt.c`** (battery as a `power_supply` for UPower; [kernel/README.md](../kernel/README.md)):
-  updated 2026-11-19 / 2026-11-22 with upstream review fixes and full `hid-generic` parity on input interfaces
-  (`HID_QUIRK_INPUT_PER_APP` + `hidinput_reset_resume()`, unbind/hot-unplug completion wakeup, PM
-  suspend/resume/reset_resume, unnumbered report ID `0x00` prefix, dongle `0x0105` link byte `0x04`, `system_dfl_wq` +
-  interruptible wait, `MANUFACTURER` property, and `erlendj@gmail.com` in
-  [0001-HID-rdmctmzt-add-driver-for-RDMCTMZT-keyboard-batter.patch](../kernel/0001-HID-rdmctmzt-add-driver-for-RDMCTMZT-keyboard-batter.patch));
-  builds with `W=1` against 7.3.4, `checkpatch.pl --strict` clean (`work/linux-hid` and `work/upstream-patch` synced).
-  The older build from 2026-11-18 is currently loaded/layered; re-sign, test with `rmmod`/`insmod`, and rebuild the RPM
-  when ready. The udev rule `70-ctrl87-vendor.rules` is installed (hidraw access without sudo).
-- **Dongle:** vendor firmware `0x0102`, unchanged, in the PC; answering since the boot of 2026-11-18 08:57.
+  the upstream review fixes (2026-11-19, 2026-11-22) and the firmware-independent link byte (only `02` = no link) are
+  **tested on the hardware 2026-11-22** (power switch, reload, suspend/resume over the radio with M3 0.37; not the
+  `rmmod` during an in-flight wait) and loaded now (build `b51eed26…`). The upstream patch
+  [0001-HID-rdmctmzt-add-driver-for-RDMCTMZT-keyboard-batter.patch](../kernel/0001-HID-rdmctmzt-add-driver-for-RDMCTMZT-keyboard-batter.patch)
+  is generated with `git format-patch` from `work/linux-hid`, `checkpatch.pl --strict` clean. The udev rule
+  `70-ctrl87-vendor.rules` is installed (hidraw access without sudo).
+- **Dongle:** vendor firmware `0x0102`, unchanged, in the PC; replugged 2026-11-22 16:50 (interface 1 was hung), answering since.
 - Builds overwrite `work/fwbuild/ctrl87-<app>-abin.bin`; keep a copy per version in `work/fwbuild/<app>-<version>/`
   (M3 0.10–0.27, RMK 0.5 are there).
 - The modes were checked on the host with a throwaway harness (`work/fxharness/`, not committed: `effects.rs` against
@@ -124,8 +122,7 @@ Everything on the keyboard needs the user's approval for that action and the cab
 1. **Upstream preparation** (each keyboard step needs the user's approval, cable secured):
    1. **`wireless_status` on the dongle: done 2026-11-18** (analysis-log.md 20:00–20:17; kernel/README.md). Checked
       with M3 0.35 (Fn+5 → `disconnected`, the battery gone from UPower; Fn+4 → back) by a temporary `insmod` of the
-      new build. Left: **rebuild and reinstall the RPM** (`kernel/build-rpm.sh`, then `rpm-ostree` as in
-      kernel/README.md); until then a reboot loads the old module (the build of 1a below is loaded with `insmod` now).
+      new build. The RPM is replaced by the `/var` module and its service (2026-11-22, above).
    1a. **Driver: missed answers and a keyboard that is off: done 2026-11-18 22:00** (analysis-log.md 20:44–21:59,
       kernel/README.md "Link status", "Polling"). A dongle powered up without the keyboard reports `00`, so the link is
       taken from the keyboard's answers; retry 5 s, not present after 3 failures, 10 s polls while the keyboard is

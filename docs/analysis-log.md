@@ -3479,6 +3479,33 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   `kernel/0001-HID-rdmctmzt-add-driver-for-RDMCTMZT-keyboard-batter.patch`. Builds cleanly with `W=1`; `checkpatch.pl
   --strict --no-tree` reports 0 errors, 0 warnings, 0 checks.
 
+## 2026-11-22 16:30–17:06 – `hid-rdmctmzt`: firmware-independent link byte, hardware test, boot loading without RPM
+
+- **Link byte:** the `bcdDevice >= 0x0105` branch (link up only on `0x04`) is removed. It rested on static analysis of
+  dongle 1.05 only (hardware.md: "what the states mean is a hypothesis"). Now only byte 13 = `0x02` rules out a link
+  and the keyboard's answers decide the rest, on any dongle firmware.
+- **Update blocked by the layered RPM:** `uupd` failed with `nothing provides kernel-uname-r = 7.3.4-ogc6.1.fc45.x86_64
+  needed by kmod-hid-rdmctmzt-0.1-1.git9de8ab7`: the new base image has a new kernel. The RPM is replaced by
+  `/var/lib/hid-rdmctmzt/<kernel>/hid-rdmctmzt.ko` (SELinux `modules_object_t`) and `hid-rdmctmzt-load.service`
+  (`insmod` at boot, skipped without a module for the running kernel), installed by `kernel/install-module.sh`
+  (16:34, by the user; the label checked with `ls -Z`).
+- **Hardware test** (the user, approved; keyboard M3 0.37 over the radio, dongle `0x0102`; `work/kmod-watch.py` logged
+  sysfs and the kernel log to `work/kmod-test-20261122.txt`; build `b51eed26…`):
+  - **Dongle interface 1 hung since the boot at 15:51** (confirmed by behaviour): two fresh probes (16:35, 16:40) stayed
+    `disconnected` while 34 key reports came through the dongle in 75 s (16:45, read-only `hidraw0` count, contents not
+    kept) and no vendor report appeared on `hidraw1`. Replugged at 16:50:08 → `connected`, 95 % at 16:50:16. At that
+    boot `hid-generic` held the dongle for 5 s before `hid_rdmctmzt` bound (15:51:01.9 → 15:51:06.8), so **loading
+    the driver at boot does not always prevent the hang** (correcting 2026-11-18).
+  - Keyboard on the cable: the power switch did not drop the radio link (the cable powers it), nothing changed.
+  - Cable out: power off 16:58:18 → `disconnected`, battery `present=0` at once (its own `AA D0`); on → `connected`, 94 %
+    at 16:58:40. `rmmod` 19 s after power-off: 0.82 s (the driver was idle, link `02`; the in-flight wait path is not
+    covered by this test). `insmod` 17:00:56 → `connected` 17:01:06.
+  - Suspend 17:01:24 → resume 17:01:52 (USB reset of the dongle): still `connected`; read-only `hidraw1` at 17:04:56
+    shows the driver's poll answered (`AA D0` byte 13 `00`, `AA 10`/`30`/`11` with `55`, 0x5e = 94 %).
+  - Odd single reading: 86 % at 16:51:19 between 95 % and 96 % (M3, charging).
+- **Patch** regenerated with `git format-patch` in `work/linux-hid` (base `72080651`); the "Tested" paragraph now says
+  what was tested; `checkpatch.pl --strict` clean.
+
 ## Open questions
 
 Highest priority first:
