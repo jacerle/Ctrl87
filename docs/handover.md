@@ -1,13 +1,13 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-22 19:22. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-22 20:40. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **Waiting for the user (2026-11-22 20:30):**
+- **State at the end of the session (2026-11-22 20:40); next work in "Next steps" item 1:**
   1. **System update: done 2026-11-22.** Kernel `7.3.4-ogc8.1.fc45` (image 45.20261117), RPM uninstalled; driver
      rebuilt, signed and installed from `/var` (`hid-rdmctmzt-load.service` enabled); UPower shows
      `battery_rdmctmzt_2002_199712170414_battery`, 99 %, charging. After each kernel update: rebuild, sign, rerun
@@ -20,11 +20,13 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      (https://lore.kernel.org/all/20261122-b4-rdmctmzt-v1-1-d45883e1fe33@pm.me/), base hid.git `for-next`
      `4a30b295fc34`, tag `sent/20261122-b4-rdmctmzt-61993add2ef2-v1` in `work/linux-hid` (branch `b4/rdmctmzt`, now at
      v2 for any reroll). b4 is in `work/b4venv`; the patatt key `ed25519:20261122` is in `~/.local/share/patatt/`.
-     Next: answer review mail; a v2 is `b4 prep` amend + `b4 send` (changelog in the cover).
+     Next: answer review mail (Next steps 1.1).
   4. **Dongle now on vendor 1.05** (2026-11-22 20:12; way back `work/xloader/dongle-flash-1.bin` via
      `sudo tools/vendor-loader.py --dongle` + `xloader.py restore … --flash-size 0x40000`). Re-paired with 1.13. M3 0.38
      works through it, but every first try per event goes unanswered (about 6 retries per event, 3.4 % failed events;
-     analysis-log.md 2026-11-22 19:55–20:30). Next: find why (try diagnostics, PID rule, event-delay sweep).
+     analysis-log.md 2026-11-22 19:55–20:30). Next: find why (Next steps 1.2).
+  5. **Where things are:** keyboard M3 0.38 in bank A, vendor 1.13 in bank B, cable in; dongle 1.05 in the PC, paired;
+     driver build `8771e86a…` loaded from `/var` at boot.
 - **Keyboard: M3 0.38 in bank A** (SHA-256 `04192794…1c84`, `0x38000` bytes, flashed 2026-11-22 19:19, verify OK,
   console reports `M3 0.38`; `work/fwbuild/m3-0.38/`): 0.37 plus the fix for the held Shift released after a bounce
   (Ctrl+Shift+V arriving as Ctrl+V; analysis-log.md 2026-11-22 17:10–17:45).
@@ -143,27 +145,29 @@ Everything on the keyboard needs the user's approval for that action and the cab
    Then the backlight's current (a USB power meter, or the multimeter in series with the cell): level 5 white against
    off. The tilt motor's current too, the stall included.
 
-1. **Upstream preparation** (each keyboard step needs the user's approval, cable secured):
-   1. **`wireless_status` on the dongle: done 2026-11-18** (analysis-log.md 20:00–20:17; kernel/README.md). Checked
-      with M3 0.35 (Fn+5 → `disconnected`, the battery gone from UPower; Fn+4 → back) by a temporary `insmod` of the
-      new build. The RPM is replaced by the `/var` module and its service (2026-11-22, above).
-   1a. **Driver: missed answers and a keyboard that is off: done 2026-11-18 22:00** (analysis-log.md 20:44–21:59,
-      kernel/README.md "Link status", "Polling"). A dongle powered up without the keyboard reports `00`, so the link is
-      taken from the keyboard's answers; retry 5 s, not present after 3 failures, 10 s polls while the keyboard is
-      missing (the user's choices). Tested with a `/dev/uhid` fake keyboard (`work/uhid-rdm-test.py`) and on the
-      hardware (`work/link-watch.py`, the read-only logger). The vendor 1.13 check is skipped (the user).
-   1b. **M3 refusing `AA 30` after a start with USB power: fixed in M3 0.36** (the stored cell reading, flashed
-      2026-11-18 22:38; analysis-log.md).
-   2. The dongle hang (analysis-log.md 11:05–11:12): not in the first submission (the user, 2026-11-17: no "replug
-      the dongle" message for now); describe it in the commit message as a known dongle issue. Seen again after the
-      PC restart of 2026-11-17 20:48 without the driver loaded (above); with the driver loaded at boot it did not
-      happen (2026-11-18 08:57).
-   3. Then the upstream patch: `git -C work/linux-hid diff` plus the new file as one patch,
-      `Signed-off-by: Erlend Jacobsen <erlendjacobsen@pm.me>` (the user's real name, 2026-11-18; the address chosen
-      2026-11-22, replacing Gmail; the git default e-mail is a GitHub noreply address, so pass it explicitly), the
-      MAINTAINERS entry `HID RDMCTMZT DRIVER` (the user, `S: Maintained`; already in `work/linux-hid`, 2026-11-18), to
-      linux-input@vger.kernel.org (Jiri Kosina, Benjamin Tissoires).
-   4. ~~Install the module so it loads at boot~~: done 2026-11-18 as a layered RPM (above).
+1. **Upstream and the dongle on 1.05** (each keyboard step needs the user's approval, cable secured):
+   1. **The driver patch v1 is sent** (2026-11-22, above; history of the preparation in analysis-log.md 2026-11-18 to
+      2026-11-22). Next: watch the user's Proton inbox and lore for review mail and the kernel test robot; answer in
+      plain text, inline. For a v2: edit in `work/linux-hid` on branch `b4/rdmctmzt`, amend the commit, add "Changes in
+      v2" to the cover (`GIT_EDITOR=… work/b4venv/bin/b4 prep --edit-cover`; the editor gets the cover without the
+      tracking section), `b4 send -o /tmp/b4out` to check, then `printf '\n\n\n' | work/b4venv/bin/b4 send` (it asks
+      for Enter). `b4 prep --auto-to-cc` fails in the partial tree: put To/Cc as trailers in the cover by hand.
+      Copy the result back to `kernel/hid-rdmctmzt.c` and regenerate `kernel/0001-…patch`.
+   2. **M3's radio through dongle 1.05:** every first try per event goes unanswered (analysis-log.md 2026-11-22
+      19:55–20:30; about 6 retries per event, 3.4 % failed events, mean latency 1.1 ms). Candidates from the static
+      check: 1.05's PID rule (a packet needs stored PID + 1; others get no answer; reset on connect) or its new anchor
+      (`txen_sync_offset_us`, the next event timed from our packet's latch). First read the try diagnostics
+      (`radio` on the console), then an event-delay sweep (150/400/850 µs). Once fixed, M3's previous-PID acceptance
+      can stay for `0x0102` dongles.
+   3. **systemd hwdb:** a pull request with `tools/udev/70-ctrl87-input.hwdb`'s match (the dongle's "System Control"
+      input is not a joystick), so UPower types the battery `keyboard` for everyone.
+   4. **Optional driver follow-up (v2 or later):** with dongle 1.05 (`bcdDevice >= 0x0105`) the link byte is reliable
+      (`04` = connected), so the driver could trust it and skip queries to an absent keyboard; not needed for
+      correctness.
+   5. **Optional checks on 1.05:** the interface-1 hang repro (expected to still hang, static), and the driver after a
+      dongle power-up without the keyboard (byte `00`).
+   6. **The keyboard on USB full speed** since the PC restart of 2026-11-22: a replug brings back high speed; if it
+      keeps happening at boot, look at why the host chose full speed.
 
 2. **Watch the battery display in daily use:** the gauge's percentage over the next days against `battery history`,
    the one-off gauge below 20 %, and the red gauge that stays on at 10 % or less (with the bolt while charging). Then
