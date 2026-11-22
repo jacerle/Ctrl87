@@ -52,6 +52,13 @@ prevent the hang: at a boot on 2026-11-22 `hid-generic` held the dongle for 5 s 
 
 Needs `kernel-devel` for the running kernel.
 
+`make` builds the module from `hid-rdmctmzt.c` with `local-stable-name.patch` applied (not part of the upstream patch):
+the battery is named `rdmctmzt-<product ID>-<USB serial>-battery` (the dongle: `rdmctmzt-2002-199712170414-battery`)
+instead of after the HID device (`rdmctmzt-0003:36B0:2002.000C-battery`), whose number grows with each replug and
+driver reload. UPower's object path then stays the same, so desktop tools that keep settings per path (the Bluetooth
+Battery Meter extension) do not gain a new entry each time. For UPower to type the battery `keyboard`, install
+`tools/udev/70-ctrl87-input.hwdb` (the split-off "System Control" input otherwise counts as a joystick).
+
 ```sh
 make -C kernel
 sudo insmod kernel/hid-rdmctmzt.ko     # the hid core moves the devices over from hid-generic
