@@ -1,6 +1,6 @@
-From a7eed929f7223f8e6196fe6478fba5ff08d74ede Mon Sep 17 00:00:00 2001
-From: Erlend Jacobsen <erlendj@gmail.com>
-Date: Sun, 22 Nov 2026 20:25:31 +0100
+From b46c4a7346a93646cdfb0ef020277849b3a5dc51 Mon Sep 17 00:00:00 2001
+From: Erlend Jacobsen <erlendjacobsen@pm.me>
+Date: Sun, 22 Nov 2026 20:28:42 +0100
 Subject: [PATCH] HID: rdmctmzt: add RDMCTMZT keyboard battery driver
 
 Keyboards with the USB vendor ID 0x36b0 (manufacturer string
@@ -33,12 +33,12 @@ power-up), so the link is taken as up only once the keyboard answers.
 All other interfaces are handled as by hid-generic.
 
 Tested with keyboard firmware 1.13 over USB and through the dongle
-(bcdDevice 0x0102), including a switch between the two and the vendor's
-WebHID configurator in use on the same interface; and through the
-dongle with an open-source keyboard firmware: module reload, replug and
-system suspend/resume.
+(bcdDevice 0x0102 and 0x0105), including a switch between the two and
+the vendor's WebHID configurator in use on the same interface; and
+through the dongle with an open-source keyboard firmware: module reload,
+replug and system suspend/resume.
 
-Signed-off-by: Erlend Jacobsen <erlendj@gmail.com>
+Signed-off-by: Erlend Jacobsen <erlendjacobsen@pm.me>
 ---
 
 Notes:
@@ -56,7 +56,7 @@ Notes:
  create mode 100644 drivers/hid/hid-rdmctmzt.c
 
 diff --git a/MAINTAINERS b/MAINTAINERS
-index 4a69da715c58..230da9ba8d75 100644
+index 4a69da715c58..d3adacc5053f 100644
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
 @@ -11703,6 +11703,12 @@ L:	linux-input@vger.kernel.org
@@ -64,7 +64,7 @@ index 4a69da715c58..230da9ba8d75 100644
  F:	drivers/hid/hid-pulsar.c
  
 +HID RDMCTMZT DRIVER
-+M:	Erlend Jacobsen <erlendj@gmail.com>
++M:	Erlend Jacobsen <erlendjacobsen@pm.me>
 +L:	linux-input@vger.kernel.org
 +S:	Maintained
 +F:	drivers/hid/hid-rdmctmzt.c
@@ -73,10 +73,10 @@ index 4a69da715c58..230da9ba8d75 100644
  M:	Jiri Kosina <jikos@kernel.org>
  M:	Jonathan Cameron <jic23@kernel.org>
 diff --git a/drivers/hid/Kconfig b/drivers/hid/Kconfig
-index 2481bc01c435..9c48c3b7f8ec 100644
+index d17d960ab5e2..c3aeee7e71db 100644
 --- a/drivers/hid/Kconfig
 +++ b/drivers/hid/Kconfig
-@@ -1091,6 +1091,18 @@ config HID_RAZER
+@@ -1105,6 +1105,18 @@ config HID_RAZER
  	Support for Razer devices that are not fully compliant with the
  	HID standard.
  
@@ -96,10 +96,10 @@ index 2481bc01c435..9c48c3b7f8ec 100644
  	tristate "Primax non-fully HID-compliant devices"
  	help
 diff --git a/drivers/hid/Makefile b/drivers/hid/Makefile
-index 43a8eb0f389b..55e42c89847b 100644
+index dc30faaac969..d0ca9933eb95 100644
 --- a/drivers/hid/Makefile
 +++ b/drivers/hid/Makefile
-@@ -122,6 +122,7 @@ obj-$(CONFIG_HID_PXRC)		+= hid-pxrc.o
+@@ -123,6 +123,7 @@ obj-$(CONFIG_HID_PXRC)		+= hid-pxrc.o
  obj-$(CONFIG_HID_RAKK)		+= hid-rakk.o
  obj-$(CONFIG_HID_RAPOO) += hid-rapoo.o
  obj-$(CONFIG_HID_RAZER)	+= hid-razer.o
@@ -108,10 +108,10 @@ index 43a8eb0f389b..55e42c89847b 100644
  obj-$(CONFIG_HID_RETRODE)	+= hid-retrode.o
  obj-$(CONFIG_HID_ROCCAT)	+= hid-roccat.o hid-roccat-common.o \
 diff --git a/drivers/hid/hid-ids.h b/drivers/hid/hid-ids.h
-index 91319aa6516d..18c71deb1ffc 100644
+index c40d818417a2..59549ff57583 100644
 --- a/drivers/hid/hid-ids.h
 +++ b/drivers/hid/hid-ids.h
-@@ -1262,6 +1262,10 @@
+@@ -1275,6 +1275,10 @@
  #define USB_DEVICE_ID_RAZER_BLACKWIDOW_CLASSIC    0x011b
  #define USB_DEVICE_ID_RAZER_BLADE_14   0x011D
  

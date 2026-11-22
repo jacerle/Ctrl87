@@ -17,8 +17,10 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      silicon for the first time); a replug brings back high speed.
   3. **Upstream driver:** review round done (2026-11-22 19:55) and **retested with vendor 1.13** over USB and through the
      dongle, with the web configurator (20:00); patch `kernel/0001-HID-rdmctmzt-add-RDMCTMZT-keyboard-battery-driver.patch`.
-     Next: rebase on hid.git `for-next` (the note below `---` now covers dongles 0x0102 and 0x0105),
-     send (`git send-email`, From/Signed-off-by erlendj@gmail.com, to linux-input, Cc Jiri Kosina, Benjamin Tissoires).
+     **Rebased** on hid.git `for-next` `4a30b295fc34` (2026-11-22 20:28, commit `b46c4a7346a9` in `work/linux-hid`),
+     address **erlendjacobsen@pm.me** (the user, 2026-11-22; replaces the Gmail address) in From, Signed-off-by and
+     MAINTAINERS. Next: the user reads the e-mail, then send to linux-input, Cc Jiri Kosina, Benjamin Tissoires,
+     linux-kernel (`get_maintainer.pl`). `git send-email` is not installed on the host.
   4. **Dongle now on vendor 1.05** (2026-11-22 20:12; way back `work/xloader/dongle-flash-1.bin` via
      `sudo tools/vendor-loader.py --dongle` + `xloader.py restore … --flash-size 0x40000`). Re-paired with 1.13. M3 0.38
      works through it, but every first try per event goes unanswered (about 6 retries per event, 3.4 % failed events;
@@ -157,8 +159,8 @@ Everything on the keyboard needs the user's approval for that action and the cab
       PC restart of 2026-11-17 20:48 without the driver loaded (above); with the driver loaded at boot it did not
       happen (2026-11-18 08:57).
    3. Then the upstream patch: `git -C work/linux-hid diff` plus the new file as one patch,
-      `Signed-off-by: Erlend Jacobsen <erlendj@gmail.com>` (the user's real name, 2026-11-18; the git default e-mail is
-      a GitHub noreply address, which cannot receive review mail, so pass the Gmail address explicitly), the
+      `Signed-off-by: Erlend Jacobsen <erlendjacobsen@pm.me>` (the user's real name, 2026-11-18; the address chosen
+      2026-11-22, replacing Gmail; the git default e-mail is a GitHub noreply address, so pass it explicitly), the
       MAINTAINERS entry `HID RDMCTMZT DRIVER` (the user, `S: Maintained`; already in `work/linux-hid`, 2026-11-18), to
       linux-input@vger.kernel.org (Jiri Kosina, Benjamin Tissoires).
    4. ~~Install the module so it loads at boot~~: done 2026-11-18 as a layered RPM (above).
