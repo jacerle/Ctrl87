@@ -1,25 +1,27 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-22 17:55. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-22 19:22. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **Waiting for the user (2026-11-22 17:55), in this order when they choose:**
-  1. **System update:** `sudo rpm-ostree upgrade --uninstall=kmod-hid-rdmctmzt`, `systemctl reboot`. Then
+- **Waiting for the user (2026-11-22 19:22):**
+  1. **System update (not done; the 19:1x reboot was without it):** still kernel 7.3.4, the RPM still layered and
+     loaded at boot (battery named `battery_rdmctmzt_0003o36B0o2002x0002_battery`, not the stable name).
+     `sudo rpm-ostree upgrade --uninstall=kmod-hid-rdmctmzt`, `systemctl reboot`. Then
      `make -C kernel`, sign (`/usr/src/kernels/$(uname -r)/scripts/sign-file sha256 ~/.local/share/ctrl87-mok/MOK.priv
      ~/.local/share/ctrl87-mok/MOK.der kernel/hid-rdmctmzt.ko`), the user runs `sudo kernel/install-module.sh --now`;
      check `upower -e` shows `battery_rdmctmzt_2002_199712170414_battery`. Replug the dongle if it reports
      `disconnected` while keys work (the interface-1 hang).
-  2. **Flash M3 0.38** (needs the user's approval for that step, cable secured): `work/fwbuild/m3-0.38/ctrl87-m3-abin.bin`
-     (`04192794…1c84`, `0x38000` bytes; built and emulator-checked, not flashed), as 0.37 was (`c87-console.py loader`,
-     `xloader.py write 0x2000 … --yes --reboot`). It fixes the held Shift released after a bounce (Ctrl+Shift+V
-     arriving as Ctrl+V; analysis-log.md 2026-11-22 17:10–17:45). Then repeat the Ctrl+Shift+V test with the read-only
-     capture `python3 -u work/combo-sniff.py 600` (modifiers and V only) and check `scan` for lock-out drops.
-- **Keyboard: M3 0.37 in bank A** (SHA-256 `d77bd30a…b8b0`, flashed 2026-11-19 11:25, verify OK, console reports
-  `M3 0.37`; `work/fwbuild/m3-0.37/`): on battery the cell is the highest reading of the last 10 minutes, so UPower
+  2. **Test M3 0.38's Shift fix:** repeat the Ctrl+Shift+V test with the read-only capture
+     `python3 -u work/combo-sniff.py 600` (modifiers and V only) and check `scan` for lock-out drops.
+- **Keyboard: M3 0.38 in bank A** (SHA-256 `04192794…1c84`, `0x38000` bytes, flashed 2026-11-22 19:19, verify OK,
+  console reports `M3 0.38`; `work/fwbuild/m3-0.38/`): 0.37 plus the fix for the held Shift released after a bounce
+  (Ctrl+Shift+V arriving as Ctrl+V; analysis-log.md 2026-11-22 17:10–17:45).
+- **Before 0.38: M3 0.37** (SHA-256 `d77bd30a…b8b0`, flashed 2026-11-19 11:25; `work/fwbuild/m3-0.37/`): on battery
+  the cell is the highest reading of the last 10 minutes, so UPower
   (`AA 30`) and Fn+B show the same charge. Why: UPower's own history swung 93–94 % with single-poll dips to 88 %;
   the dips were Fn+B's reading, which reads about 5 points low even with the lighting off (analysis-log.md 2026-11-19).
   Separately, the GNOME extension's popup was stale (extension bug; upstream issue #166, PR #167). Next: watch that
