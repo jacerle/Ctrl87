@@ -8,13 +8,10 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 ## Where things are now
 
 - **Waiting for the user (2026-11-22 19:22):**
-  1. **System update (not done; the 19:1x reboot was without it):** still kernel 7.3.4, the RPM still layered and
-     loaded at boot (battery named `battery_rdmctmzt_0003o36B0o2002x0002_battery`, not the stable name).
-     `sudo rpm-ostree upgrade --uninstall=kmod-hid-rdmctmzt`, `systemctl reboot`. Then
-     `make -C kernel`, sign (`/usr/src/kernels/$(uname -r)/scripts/sign-file sha256 ~/.local/share/ctrl87-mok/MOK.priv
-     ~/.local/share/ctrl87-mok/MOK.der kernel/hid-rdmctmzt.ko`), the user runs `sudo kernel/install-module.sh --now`;
-     check `upower -e` shows `battery_rdmctmzt_2002_199712170414_battery`. Replug the dongle if it reports
-     `disconnected` while keys work (the interface-1 hang).
+  1. **System update: done 2026-11-22.** Kernel `7.3.4-ogc8.1.fc45` (image 45.20261117), RPM uninstalled; driver
+     rebuilt, signed and installed from `/var` (`hid-rdmctmzt-load.service` enabled); UPower shows
+     `battery_rdmctmzt_2002_199712170414_battery`, 99 %, charging. After each kernel update: rebuild, sign, rerun
+     `sudo kernel/install-module.sh --now`.
   2. **Test M3 0.38's Shift fix:** repeat the Ctrl+Shift+V test with the read-only capture
      `python3 -u work/combo-sniff.py 600` (modifiers and V only) and check `scan` for lock-out drops.
 - **Keyboard: M3 0.38 in bank A** (SHA-256 `04192794…1c84`, `0x38000` bytes, flashed 2026-11-22 19:19, verify OK,
