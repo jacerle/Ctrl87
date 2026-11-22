@@ -396,6 +396,25 @@ release after the first toggle is filtered); an accepted toggle stores the time,
 at `0x2001B594[table[scan code]]` (the table at `0x2000C204`, equal to the key-index table in [layout.md](layout.md)),
 and counts keys down. The vendor's own debounce `0x130223BA` follows.
 
+**How fw 1.13 rides out a bounce (static, 2026-11-22, `work/out/kscan-dec*.txt`):** three layers, of which M3 0.37
+has only the last two.
+1. **The 10 ms lock-out (`0x3000B4FA`):** an event byte within 10 000 µs of the key's last *accepted* toggle is dropped
+   without touching the key, so the toggles of a bounce after the first are ignored; the state it reports is "first
+   edge, then nothing for 10 ms".
+2. **The row words are the truth (`0x13032020`):** after any batch with event bytes (counted before the lock-out, so
+   a batch of only dropped bytes asks too, `0x3000B65E`), it asks once for the row words; when they come (within one
+   `+0x38` period, 10 ms) every key whose bit differs is set to the row word's level, without the lock-out and without
+   touching the key's time stamp, and the request is cleared. No request follows unless new event bytes come.
+3. **The 7 ms release debounce (`0x130223BA`)** in the main loop, on the key states `0x2001B594` that 1 and 2 write.
+
+So under fw 1.13 the toggles of a bounce cannot leave a wrong state: only the row words can, if they are read while
+the contact is open and no event byte follows that asks again. M3 0.37 accepts every toggle (no lock-out) and applies
+it relative to its own state, so once a row-word read or a missing edge has put a key out of step, the next toggle
+inverts it, and its release debounce then releases a held key after 7 ms (inference; analysis-log.md 2026-11-22
+17:10). Both firmwares set the request (`+0x18` bit 16) after the events and clear it in the same pass if the status
+already has bit 16, so row words latched before the last event can end the request (inference from the order in
+`0x3000B798`, the same in `kscan::poll`; whether the row words are latched or live is not known).
+
 **Power management.** After each batch of events: keys down = 0 → the `kscan` wake lock is released (`0x1301B2A4`),
 otherwise it is taken (`0x30007524`). The wake locks are the list at `0x2000E3C4` (`gp`+484) that the idle hook
 `0x1301A704` sums: **while a key is down, fw 1.13 only uses the light sleep (`wfi`, woken by its 1 kHz tick and by

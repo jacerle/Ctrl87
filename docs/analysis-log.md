@@ -3521,6 +3521,9 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   or filtered after the last event of a batch leaves the key wrong until any other key changes. Whether the block or
   our row-word read loses it is open (the row words of the batch may have been read during the bounce).
 - Not the driver: the reports are wrong on the wire from the dongle.
+- **fw 1.13 for comparison** (static, `work/out/kscan-dec*.txt`; hardware.md "How fw 1.13 rides out a bounce"): it
+  drops every event byte within 10 ms of a key's last accepted toggle, so a bounce's later toggles never touch the
+  state; the row words set absolute levels; its 7 ms release debounce comes on top. M3 0.37 lacks the lock-out.
 
 ## Open questions
 
