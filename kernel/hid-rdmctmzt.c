@@ -471,6 +471,8 @@ static int rdm_probe(struct hid_device *hdev, const struct hid_device_id *id)
 	u32 report_len;
 	int ret;
 
+	hdev->quirks |= HID_QUIRK_INPUT_PER_APP;
+
 	ret = hid_parse(hdev);
 	if (ret)
 		return ret;
@@ -607,6 +609,9 @@ static int rdm_resume(struct hid_device *hdev)
 
 static int rdm_reset_resume(struct hid_device *hdev)
 {
+	if (hdev->claimed & HID_CLAIMED_INPUT)
+		hidinput_reset_resume(hdev);
+
 	return rdm_resume_common(hdev, true);
 }
 #endif

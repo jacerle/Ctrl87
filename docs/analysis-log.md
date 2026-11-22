@@ -3470,6 +3470,15 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   reports 0 errors, 0 warnings, 0 checks on both `kernel/hid-rdmctmzt.c` and the generated patch. Not yet reloaded on
   the running host.
 
+## 2026-11-22 16:25 – `hid-rdmctmzt`: match `hid-generic` quirks and `reset_resume` on input interfaces
+
+- **Why:** `hid-generic` sets `HID_QUIRK_INPUT_PER_APP` before `hid_parse()` (splitting interface 2's Mouse, System
+  Control, Consumer Control and NKRO Keyboard collections into separate `input_dev` nodes instead of merging them into
+  one) and calls `hidinput_reset_resume()` in `.reset_resume` when `HID_CLAIMED_INPUT` is set.
+- **Change:** added both to `kernel/hid-rdmctmzt.c`, synced `work/linux-hid` and `work/upstream-patch`, regenerated
+  `kernel/0001-HID-rdmctmzt-add-driver-for-RDMCTMZT-keyboard-batter.patch`. Builds cleanly with `W=1`; `checkpatch.pl
+  --strict --no-tree` reports 0 errors, 0 warnings, 0 checks.
+
 ## Open questions
 
 Highest priority first:

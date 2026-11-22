@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Erlend Jacobsen <erlendj@gmail.com>
-Date: Thu, 19 Nov 2026 12:05:00 +0100
+Date: Sun, 22 Nov 2026 16:25:00 +0100
 Subject: [PATCH] HID: rdmctmzt: add driver for RDMCTMZT keyboard battery and
  link status
 
@@ -37,8 +37,8 @@ Signed-off-by: Erlend Jacobsen <erlendj@gmail.com>
  drivers/hid/Kconfig        |  12 +
  drivers/hid/Makefile       |   1 +
  drivers/hid/hid-ids.h      |   4 +
- drivers/hid/hid-rdmctmzt.c | 638 +++++++++++++++++++++++++++++++++++++
- 5 files changed, 661 insertions(+)
+ drivers/hid/hid-rdmctmzt.c | 643 +++++++++++++++++++++++++++++++++++++
+ 5 files changed, 666 insertions(+)
  create mode 100644 drivers/hid/hid-rdmctmzt.c
 
 diff --git a/MAINTAINERS b/MAINTAINERS
@@ -110,10 +110,10 @@ index 91319aa..18c71de 100644
  
 diff --git a/drivers/hid/hid-rdmctmzt.c b/drivers/hid/hid-rdmctmzt.c
 new file mode 100644
-index 0000000..e5090ee
+index 0000000..4d31ece
 --- /dev/null
 +++ b/drivers/hid/hid-rdmctmzt.c
-@@ -0,0 +1,638 @@
+@@ -0,0 +1,643 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * HID driver for RDMCTMZT keyboards and their 2.4 GHz dongles (USB vendor
@@ -587,6 +587,8 @@ index 0000000..e5090ee
 +	u32 report_len;
 +	int ret;
 +
++	hdev->quirks |= HID_QUIRK_INPUT_PER_APP;
++
 +	ret = hid_parse(hdev);
 +	if (ret)
 +		return ret;
@@ -723,6 +725,9 @@ index 0000000..e5090ee
 +
 +static int rdm_reset_resume(struct hid_device *hdev)
 +{
++	if (hdev->claimed & HID_CLAIMED_INPUT)
++		hidinput_reset_resume(hdev);
++
 +	return rdm_resume_common(hdev, true);
 +}
 +#endif
