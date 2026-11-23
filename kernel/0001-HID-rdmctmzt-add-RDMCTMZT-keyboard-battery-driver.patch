@@ -1,4 +1,4 @@
-From b46c4a7346a93646cdfb0ef020277849b3a5dc51 Mon Sep 17 00:00:00 2001
+From 03be943c97ed6852f775c10cccf529e8ee1193eb Mon Sep 17 00:00:00 2001
 From: Erlend Jacobsen <erlendjacobsen@pm.me>
 Date: Sun, 22 Nov 2026 20:28:42 +0100
 Subject: [PATCH] HID: rdmctmzt: add RDMCTMZT keyboard battery driver
@@ -51,8 +51,8 @@ Notes:
  drivers/hid/Kconfig        |  12 +
  drivers/hid/Makefile       |   1 +
  drivers/hid/hid-ids.h      |   4 +
- drivers/hid/hid-rdmctmzt.c | 654 +++++++++++++++++++++++++++++++++++++
- 5 files changed, 677 insertions(+)
+ drivers/hid/hid-rdmctmzt.c | 657 +++++++++++++++++++++++++++++++++++++
+ 5 files changed, 680 insertions(+)
  create mode 100644 drivers/hid/hid-rdmctmzt.c
 
 diff --git a/MAINTAINERS b/MAINTAINERS
@@ -124,10 +124,10 @@ index c40d818417a2..59549ff57583 100644
  
 diff --git a/drivers/hid/hid-rdmctmzt.c b/drivers/hid/hid-rdmctmzt.c
 new file mode 100644
-index 000000000000..9966025b4058
+index 000000000000..cad89c22577d
 --- /dev/null
 +++ b/drivers/hid/hid-rdmctmzt.c
-@@ -0,0 +1,654 @@
+@@ -0,0 +1,657 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * HID driver for RDMCTMZT keyboards and their 2.4 GHz dongles (USB vendor
@@ -247,7 +247,7 @@ index 000000000000..9966025b4058
 +	int status;
 +	u8 capacity;
 +	bool stopping;
-+	/* Only used by the work */
++	/* Only used by the work; both count only polls with a link */
 +	unsigned int fails;	/* polls in a row without the battery status */
 +	unsigned int silent;	/* polls in a row without any answer */
 +	enum usb_wireless_status wireless;
@@ -335,7 +335,7 @@ index 000000000000..9966025b4058
 +	ret = hid_hw_output_report(rdm->hdev, rdm->buf, raw_len);
 +	/*
 +	 * -ESHUTDOWN from the transport (an endpoint flushed by a USB reset)
-+	 * is a lost poll; it must not end the polling like rdm->stopping does.
++	 * is a lost poll; only rdm->stopping may end the polling.
 +	 */
 +	if (ret == -ESHUTDOWN)
 +		return -EIO;
@@ -428,7 +428,7 @@ index 000000000000..9966025b4058
 +	int ret;
 +
 +	ret = rdm_command(rdm, RDM_DONGLE_STATUS, reply);
-+	if (ret == -ENODEV || ret == -ESHUTDOWN)
++	if (ret == -ESHUTDOWN)
 +		return ret;
 +
 +	scoped_guard(spinlock_irqsave, &rdm->lock) {
@@ -449,7 +449,7 @@ index 000000000000..9966025b4058
 +	int ret;
 +
 +	ret = rdm_command(rdm, RDM_CMD_START, reply);
-+	if (ret == -ENODEV || ret == -ESHUTDOWN)
++	if (ret == -ESHUTDOWN)
 +		return ret;
 +	if (ret == -ENOLINK) {
 +		*linked = false;
@@ -462,7 +462,7 @@ index 000000000000..9966025b4058
 +	*answered = true;
 +	if (reply[RDM_STATUS_BYTE] == RDM_STATUS_OK) {
 +		ret = rdm_command(rdm, RDM_CMD_BATTERY, reply);
-+		if (ret == -ENODEV || ret == -ESHUTDOWN)
++		if (ret == -ESHUTDOWN)
 +			return ret;
 +		if (ret == -ENOLINK) {
 +			*linked = false;
@@ -477,7 +477,7 @@ index 000000000000..9966025b4058
 +	}
 +
 +	ret = rdm_command(rdm, RDM_CMD_STOP, reply);
-+	if (ret == -ENODEV || ret == -ESHUTDOWN)
++	if (ret == -ESHUTDOWN)
 +		return ret;
 +	if (ret == -ENOLINK)
 +		*linked = false;
@@ -507,16 +507,19 @@ index 000000000000..9966025b4058
 +		hid_dbg(rdm->hdev, "no battery status (linked %d, answered %d)\n",
 +			linked, answered);
 +
-+	rdm->silent = answered ? 0 : min(rdm->silent + 1, RDM_MAX_FAILS);
-+	rdm->fails = got ? 0 : min(rdm->fails + 1, RDM_MAX_FAILS);
 +	if (!linked) {
-+		rdm->fails = RDM_MAX_FAILS;
++		/* A keyboard that comes back starts with fresh counts */
++		rdm->silent = 0;
++		rdm->fails = 0;
 +		wireless = USB_WIRELESS_STATUS_DISCONNECTED;
-+	} else if (answered) {
-+		wireless = USB_WIRELESS_STATUS_CONNECTED;
-+	} else if (rdm->silent >= RDM_MAX_FAILS ||
-+		   rdm->wireless == USB_WIRELESS_STATUS_NA) {
-+		wireless = USB_WIRELESS_STATUS_DISCONNECTED;
++	} else {
++		rdm->silent = answered ? 0 : min(rdm->silent + 1, RDM_MAX_FAILS);
++		rdm->fails = got ? 0 : min(rdm->fails + 1, RDM_MAX_FAILS);
++		if (answered)
++			wireless = USB_WIRELESS_STATUS_CONNECTED;
++		else if (rdm->silent >= RDM_MAX_FAILS ||
++			 rdm->wireless == USB_WIRELESS_STATUS_NA)
++			wireless = USB_WIRELESS_STATUS_DISCONNECTED;
 +	}
 +
 +	/* Without a link the dongle reports when it comes back */
