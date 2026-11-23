@@ -171,17 +171,35 @@ Everything on the keyboard needs the user's approval for that action and the cab
       inferred cause: after a failed event we anchored on the last try and fell behind the dongle. **M3 0.39 keeps the
       grid, flashed 2026-11-23 17:22**: 0 hops ahead after 2 and 23 min, 0.74 % failed (was 43 %). Next: after hours of
       use, `radio` (failed events about 1 %) and `tools/radio-hop-offset.py --capture 120` (still 0). If the offset grows
-      again, the cause is elsewhere. (b) Every event's first try is lost at any event delay [H: the dongle's "aborted"
-      flag swallows the first reception after its event]; it costs one 311 µs retry per event. If (a) is fixed, (b)
-      may be left as is.
-   3. **systemd hwdb:** a pull request with `tools/udev/70-ctrl87-input.hwdb`'s match (the dongle's "System Control"
+      again, the cause is elsewhere. (b) see item 3.
+   3. **The never-answered first try of each event (open; to investigate):** with dongle 1.05, M3's first transmission
+      of every event is unanswered (0 of 14 410 on 0.39, 0 of 10 638 on 0.38), at any `radio delay` from 0 to 3000 µs;
+      the retry 311 µs later is answered (mostly try 2, some try 3). With dongle `0x0102` about 60 % of first tries were
+      answered (2026-11-15), so it is new with 1.05. Cost now: one retry per event, about 0.3 ms of latency and radio
+      time; no failed events. Hypothesis [H, static only]: at its event the dongle stops its running reception and
+      sets an "aborted" flag (`0x3000ACD4`, `gp+0x18D`); the RX interrupt (`0x3000ADB8`) then treats the *next*
+      reception as invalid, which is always our first try (docs/hardware.md, "Dongle 1.05's host, connected").
+      Ideas, cheapest first:
+      - **Static:** compare 1.05's `0x3000ACD4`/`0x3000ADB8` with `0x0102`'s (`0x3000A9A4` and its stop routine) for
+        the abort flag; check whether the engine raises an interrupt for a stopped reception (if it does, the flag is
+        consumed there and the hypothesis fails).
+      - **With the original firmware (fw 1.13 in bank B):** does 1.13 lose its first try too? It has no counters we can
+        read, so: (1) static, what 1.13 sends first at an event and how fast it retries (`0x30009E6A`, the 21 tries);
+        (2) in `tools/emu-vendor.py --srf-host`, give the host model 1.05's rule (drop the first packet after each
+        event) and see whether 1.13 copes the same way (retry) or differently; (3) on the hardware, compare typing
+        latency or battery life with 1.13 and M3 only if (1)–(2) suggest a difference. If 1.13 loses its first try too,
+        it is a dongle quirk and we leave it.
+      - **M3 experiment** (needs a build and approval to flash): skip the 200 µs receive window on an event's first try
+        (send it, then the retry at once) and see whether the second try is still answered; that would halve the cost.
+        Or send a 1-byte throwaway first.
+   4. **systemd hwdb:** a pull request with `tools/udev/70-ctrl87-input.hwdb`'s match (the dongle's "System Control"
       input is not a joystick), so UPower types the battery `keyboard` for everyone.
-   4. **Optional driver follow-up (v2 or later):** with dongle 1.05 (`bcdDevice >= 0x0105`) the link byte is reliable
+   5. **Optional driver follow-up (v2 or later):** with dongle 1.05 (`bcdDevice >= 0x0105`) the link byte is reliable
       (`04` = connected), so the driver could trust it and skip queries to an absent keyboard; not needed for
       correctness.
-   5. **Optional checks on 1.05:** the interface-1 hang repro (expected to still hang, static), and the driver after a
+   6. **Optional checks on 1.05:** the interface-1 hang repro (expected to still hang, static), and the driver after a
       dongle power-up without the keyboard (byte `00`).
-   6. **The keyboard on USB full speed** since the PC restart of 2026-11-22: a replug brings back high speed; if it
+   7. **The keyboard on USB full speed** since the PC restart of 2026-11-22: a replug brings back high speed; if it
       keeps happening at boot, look at why the host chose full speed.
 
 2. **Watch the battery display in daily use:** the gauge's percentage over the next days against `battery history`,
