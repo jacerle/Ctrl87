@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-23 18:40. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-23 19:10. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -178,7 +178,9 @@ Everything on the keyboard needs the user's approval for that action and the cab
       inferred cause: after a failed event we anchored on the last try and fell behind the dongle. **M3 0.39 keeps the
       grid, flashed 2026-11-23 17:22**: 0 hops ahead after 2 and 23 min, 0.74 % failed (was 43 %), 1.2 % after 58 min.
       Next: after hours of use, `radio` (failed events about 1 %) and `tools/radio-hop-offset.py --capture 120` (still
-      0). If the offset grows again, the cause is elsewhere. (b) see item 3.
+      0). If the offset grows again, the cause is elsewhere. **Checked 19:03–19:08 on 0.40 (42 min):** 0.29 % failed,
+      all on RF channel 44, 0 hops ahead; [H] the channel-44 failures are a neighbour's Wi-Fi on channel 9
+      (analysis-log.md 2026-11-23 19:03). Check once more after a day. (b) see item 3.
    3. **The lost first try of each event (cause known; M3 0.40 halves the cost):** dongle 1.05's radio stop at its
       event (`0x3000ACD4`) sets an "aborted" flag (`gp+0x18D`) and its radio interrupt (`0x3000ADB8`) drops the next
       reception, so the first packet after the dongle's event is never answered (0 of 33 952 on 0.39). **fw 1.13 loses

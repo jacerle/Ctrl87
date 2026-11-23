@@ -3743,6 +3743,21 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   the other 63 % the dongle hears and answers that second lead, so the try must wait until that answer is over
   (about 60 µs after the second lead's end) or it collides with it.
 
+## 2026-11-23 19:03–19:08 – M3 0.40 after 42 min: 0.29 % failed events, all on channel 44; no hop drift
+
+- **`radio`** (19:03, 2543 s since the flash at 18:20, read-only console): 25 068 events answered, 73 failed
+  (**0.29 %**; 0.39 had 1.2 % after 58 min), link losses 0, latency mean 310 µs (max 25 ms), leads 24 019. First
+  tries (after the lead) unanswered in 10 525 of 25 068 events (42 %): the open 40 % of 17:50–18:35, unchanged.
+- **Every failed event was on RF channel 44** (ch 16 8834/0, ch 44 8760/73, ch 68 7474/0), as at 17:22 on 0.39 (23 of
+  30 failures on 44). `nmcli` at 19:08: two networks on Wi-Fi channel 9 (2452 MHz, 20 MHz wide: 2442–2462 MHz, signal
+  45), nothing else on 2.4 GHz; the PC itself is on 5 GHz channel 48. RF channel 44 is 2444 MHz if channels are 2400 +
+  n MHz (`radio.rs`, hypothesis), inside that Wi-Fi channel; 16 (2416) and 68 (2468) are outside. **[H] The failures
+  are Wi-Fi interference, not the link.** In run B (2026-11-16) channel 16 failed most, which would fit a network on
+  Wi-Fi channel 1 then (not checked at the time). A test, if wanted: a capture while the neighbouring network is busy, or
+  the same counts at another place.
+- **`tools/radio-hop-offset.py --capture 120`** (19:05–19:07, 1200 events): **0 hops ahead in every window**; two
+  windows fitted 27/30 and 25/30 (the failed events on channel 44). The 0.39 fix holds.
+
 ## Open questions
 
 Highest priority first:
