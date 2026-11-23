@@ -3662,6 +3662,10 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   Expected: no lag after failed events, so no answer on the dongle's next channel, so the offset stays at 0 after a
   (re)connect. Flashing restarts the keyboard, which reconnects with offset 0. Check: `radio` after an hour of use
   (failed events near 0, first tries still lost), and the offset from `radio log` as above.
+- **M3 0.39 flashed 17:22** (approved; `c87-console.py loader`, `xloader.py write 0x2000`, verify OK, SHA-256
+  `dd80519d…bb2`, console `M3 0.39`; connected at once). First 2 min (`tools/radio-hop-offset.py --capture 120`, 1202
+  events): **0 hops ahead in every window**; `radio` after 1305 events: 30 failed (2.3 %; 23 of them on channel 44),
+  first tries still answered 0 of 1305, answered events mostly at try 2 (anchor +310 µs) or 3.
 
 ## Open questions
 

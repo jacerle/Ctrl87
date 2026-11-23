@@ -29,15 +29,18 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      kernel/hid-rdmctmzt.ko`). After a module reload the dongle may need a replug (its interface-1 hang). Next: watch
      for review of v2 (Next steps 1.1).
   4. **Dongle now on vendor 1.05** (2026-11-22 20:12; way back `work/xloader/dongle-flash-1.bin` via
-     `sudo tools/vendor-loader.py --dongle` + `xloader.py restore … --flash-size 0x40000`). Re-paired with 1.13. M3 0.38
-     works through it, but (2026-11-23, analysis-log.md 16:50–17:40) every event's first try is lost and the dongle's
-     hop index had drifted 3 ahead of ours (43 % failed events). **M3 0.39 built** (keeps the event grid after a
-     failed event; `work/fwbuild/m3-0.39/`, `dd80519d…`), **not flashed**. Next: Next steps 1.2.
-  5. **Where things are:** keyboard M3 0.38 in bank A, vendor 1.13 in bank B, on the radio through the dongle, cable in
+     `sudo tools/vendor-loader.py --dongle` + `xloader.py restore … --flash-size 0x40000`). Re-paired with 1.13. With M3
+     0.38 (2026-11-23, analysis-log.md 16:50–17:40) every event's first try was lost and the dongle's hop index had
+     drifted 3 ahead of ours (43 % failed events). **M3 0.39 flashed 17:22** (keeps the event grid after a failed
+     event): first 2 min 0 hops ahead, 2.3 % failed. Next: Next steps 1.2.
+  5. **Where things are:** keyboard M3 0.39 in bank A, vendor 1.13 in bank B, on the radio through the dongle, cable in
      (console only); dongle 1.05 in the PC, paired; driver v2 build `4a8156ab…` installed in `/var`, loaded at boot.
-- **Keyboard: M3 0.38 in bank A** (SHA-256 `04192794…1c84`, `0x38000` bytes, flashed 2026-11-22 19:19, verify OK,
-  console reports `M3 0.38`; `work/fwbuild/m3-0.38/`): 0.37 plus the fix for the held Shift released after a bounce
-  (Ctrl+Shift+V arriving as Ctrl+V; analysis-log.md 2026-11-22 17:10–17:45).
+- **Keyboard: M3 0.39 in bank A** (SHA-256 `dd80519d…bb2`, `0x38000` bytes, flashed 2026-11-23 17:22, verify OK,
+  console reports `M3 0.39`; `work/fwbuild/m3-0.39/`): 0.38 plus the kept event grid after a failed event (dongle
+  1.05 hop drift; analysis-log.md 2026-11-23 16:50–17:40).
+- **Before 0.39: M3 0.38** (SHA-256 `04192794…1c84`, flashed 2026-11-22 19:19; `work/fwbuild/m3-0.38/`): 0.37 plus the
+  fix for the held Shift released after a bounce (Ctrl+Shift+V arriving as Ctrl+V; analysis-log.md 2026-11-22
+  17:10–17:45).
 - **Before 0.38: M3 0.37** (SHA-256 `d77bd30a…b8b0`, flashed 2026-11-19 11:25; `work/fwbuild/m3-0.37/`): on battery
   the cell is the highest reading of the last 10 minutes, so UPower
   (`AA 30`) and Fn+B show the same charge. Why: UPower's own history swung 93–94 % with single-poll dips to 88 %;
@@ -163,12 +166,12 @@ Everything on the keyboard needs the user's approval for that action and the cab
       Copy the result back to `kernel/hid-rdmctmzt.c` and regenerate `kernel/0001-…patch`.
    2. **M3's radio through dongle 1.05** (analysis-log.md 2026-11-23 16:50–17:40): two problems. (a) The dongle's hop
       index drifts ahead of ours during a connection (3 ahead after ~15 min: every event on another channel fails);
-      inferred cause: after a failed event we anchored on the last try and fell behind the dongle. M3 0.39 keeps the
-      grid. Next: flash it (approval, cable secured; `tools/c87-console.py loader`, then `tools/xloader.py write 0x2000
-      work/fwbuild/m3-0.39/ctrl87-m3-abin.bin --yes --reboot`), then after an hour `radio` (failed events near 0) and
-      `tools/radio-hop-offset.py --capture 120` (0 hops ahead). (b) Every event's first try is lost at any event delay
-      [H: the dongle's "aborted" flag swallows the
-      first reception after its event]; it costs one 311 µs retry per event. If (a) is fixed, (b) may be left as is.
+      inferred cause: after a failed event we anchored on the last try and fell behind the dongle. **M3 0.39 keeps the
+      grid, flashed 2026-11-23 17:22**: 0 hops ahead in the first 2 min. Next: after an hour or more of use, `radio`
+      (failed events a few %) and `tools/radio-hop-offset.py --capture 120` (still 0 hops ahead). If the offset grows
+      again, the cause is elsewhere. (b) Every event's first try is lost at any event delay [H: the dongle's "aborted"
+      flag swallows the first reception after its event]; it costs one 311 µs retry per event. If (a) is fixed, (b)
+      may be left as is.
    3. **systemd hwdb:** a pull request with `tools/udev/70-ctrl87-input.hwdb`'s match (the dongle's "System Control"
       input is not a joystick), so UPower types the battery `keyboard` for everyone.
    4. **Optional driver follow-up (v2 or later):** with dongle 1.05 (`bcdDevice >= 0x0105`) the link byte is reliable
