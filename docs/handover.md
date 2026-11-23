@@ -28,8 +28,10 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      `/usr/src/kernels/$(uname -r)/scripts/sign-file sha256 ~/.local/share/ctrl87-mok/MOK.{priv,der}
      kernel/hid-rdmctmzt.ko`). After a module reload the dongle may need a replug (its interface-1 hang).
      **v2 review (Sashiko, one "Low") fixed for v3** (analysis-log.md 2026-11-23): amended in `work/linux-hid`,
-     "Changes in v3" filled, signed `.ko` `cf785b75…` (not installed), reply draft `work/review-reply-v2.txt`. Not
-     sent. Next: reply in Proton, then `b4 send -o /tmp/b4out` and `printf '\n\n\n' | work/b4venv/bin/b4 send`.
+    "Changes in v3" filled, signed `.ko` `cf785b75…` (not installed). **v3 sent 2026-11-23** via the b4 web endpoint:
+    Message-ID `<20261123-b4-rdmctmzt-v3-1-4d1f95fda3cb@pm.me>`
+    (https://lore.kernel.org/all/20261123-b4-rdmctmzt-v3-1-4d1f95fda3cb@pm.me/), tag
+    `sent/20261122-b4-rdmctmzt-61993add2ef2-v3`; the branch is now at v4 for any reroll. Next: wait for review.
   4. **Dongle now on vendor 1.05** (2026-11-22 20:12; way back `work/xloader/dongle-flash-1.bin` via
      `sudo tools/vendor-loader.py --dongle` + `xloader.py restore … --flash-size 0x40000`). Re-paired with 1.13. With M3
      0.38 (2026-11-23, analysis-log.md 16:50–17:40) every event's first try was lost and the dongle's hop index had
