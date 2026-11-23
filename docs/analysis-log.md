@@ -3864,6 +3864,17 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   talks to the vendor's dongle firmware. Kept: it costs only its build, and handover item 7 and any later work on the
   dongle's radio need it.
 
+## 2026-11-23 21:10 – `hid-rdmctmzt` v3: Sashiko review, one fix for v4 (not yet tested)
+
+- **Review** (Sashiko, "Medium", on v3): `rdm_dongle_linked()` stored the reply's link byte in `rdm->link` only
+  after `rdm_command()` returned, while `rdm_raw_event()` passed the reply on without storing it. An unsolicited
+  `0xD0` arriving in between was compared against the old value (possibly ignored), and the worker then overwrote it
+  with the older reply, leaving a reconnected keyboard unpolled for `RDM_POLL_MS` (60 s). Valid.
+- **Fix** (in `work/linux-hid`, uncommitted; copied to `kernel/hid-rdmctmzt.c`): `rdm_raw_event()` stores every
+  dongle link byte under the lock, asked for or not, and reschedules the work when it changed and was not the awaited
+  answer; `rdm_dongle_linked()` only reads `rdm->link`. Builds with W=1 against 7.3.4, `checkpatch.pl --strict`
+  clean; signed `.ko` `91f39924…` (not loaded). **Not tested on the hardware yet.**
+
 ## Open questions
 
 Highest priority first:

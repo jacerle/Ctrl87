@@ -297,17 +297,16 @@ static int rdm_dongle_linked(struct rdm_device *rdm, bool *linked)
 	u8 reply[RDM_ANSWER_LEN];
 	int ret;
 
+	/* rdm_raw_event() stores the link byte of the reply too */
 	ret = rdm_command(rdm, RDM_DONGLE_STATUS, reply);
 	if (ret == -ESHUTDOWN)
 		return ret;
-
-	scoped_guard(spinlock_irqsave, &rdm->lock) {
-		if (!ret)
-			rdm->link = reply[RDM_LINK_BYTE];
-		*linked = rdm_link_may_be_up(rdm->link);
-	}
 	if (ret)
 		hid_dbg(rdm->hdev, "no link status: %d\n", ret);
+
+	scoped_guard(spinlock_irqsave, &rdm->lock) {
+		*linked = rdm_link_may_be_up(rdm->link);
+	}
 	return 0;
 }
 
@@ -438,19 +437,24 @@ static int rdm_raw_event(struct hid_device *hdev, struct hid_report *report,
 			 u8 *data, int size)
 {
 	struct rdm_device *rdm = hid_get_drvdata(hdev);
+	bool changed = false;
 
 	if (!rdm || size < RDM_ANSWER_LEN || data[RDM_PREFIX_BYTE] != RDM_PREFIX)
 		return 0;
 
 	guard(spinlock_irqsave)(&rdm->lock);
+	/* Every link byte, asked for or not, so the newest one is kept */
+	if (data[RDM_CMD_BYTE] == RDM_DONGLE_STATUS && rdm->dongle) {
+		changed = data[RDM_LINK_BYTE] != rdm->link;
+		rdm->link = data[RDM_LINK_BYTE];
+	}
+
 	if (rdm->expect && data[RDM_CMD_BYTE] == rdm->expect) {
 		memcpy(rdm->answer, data, RDM_ANSWER_LEN);
 		rdm->expect = 0;
 		complete(&rdm->done);
-	} else if (data[RDM_CMD_BYTE] == RDM_DONGLE_STATUS && rdm->dongle &&
-		   data[RDM_LINK_BYTE] != rdm->link) {
+	} else if (changed) {
 		/* The link to the keyboard came or went: ask now */
-		rdm->link = data[RDM_LINK_BYTE];
 		if (rdm->expect && !rdm_link_may_be_up(rdm->link)) {
 			rdm->expect = 0;
 			complete(&rdm->done);
