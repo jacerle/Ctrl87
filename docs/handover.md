@@ -30,8 +30,8 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      `sudo tools/vendor-loader.py --dongle` + `xloader.py restore … --flash-size 0x40000`). Re-paired with 1.13. M3 0.38
      works through it, but every first try per event goes unanswered (about 6 retries per event, 3.4 % failed events;
      analysis-log.md 2026-11-22 19:55–20:30). Next: find why (Next steps 1.2).
-  5. **Where things are:** keyboard M3 0.38 in bank A, vendor 1.13 in bank B, cable in; dongle 1.05 in the PC, paired;
-     driver build `8771e86a…` loaded from `/var` at boot.
+  5. **Where things are:** keyboard M3 0.38 in bank A, vendor 1.13 in bank B, on the radio through the dongle (no
+     cable); dongle 1.05 in the PC, paired; driver v2 build `4a8156ab…` installed in `/var`, loaded at boot.
 - **Keyboard: M3 0.38 in bank A** (SHA-256 `04192794…1c84`, `0x38000` bytes, flashed 2026-11-22 19:19, verify OK,
   console reports `M3 0.38`; `work/fwbuild/m3-0.38/`): 0.37 plus the fix for the held Shift released after a bounce
   (Ctrl+Shift+V arriving as Ctrl+V; analysis-log.md 2026-11-22 17:10–17:45).
