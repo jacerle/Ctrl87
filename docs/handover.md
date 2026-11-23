@@ -18,14 +18,16 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   3. **Upstream driver: sent 2026-11-22 20:3x** (v1, b4 web endpoint) to linux-input, Cc Jiri Kosina, Benjamin
      Tissoires, linux-kernel. Message-ID `<20261122-b4-rdmctmzt-v1-1-d45883e1fe33@pm.me>`
      (https://lore.kernel.org/all/20261122-b4-rdmctmzt-v1-1-d45883e1fe33@pm.me/), base hid.git `for-next`
-     `4a30b295fc34`, tag `sent/20261122-b4-rdmctmzt-61993add2ef2-v1` in `work/linux-hid` (branch `b4/rdmctmzt`, now at
-     v2 for any reroll). b4 is in `work/b4venv`; the patatt key `ed25519:20261122` is in `~/.local/share/patatt/`.
-     **2026-11-23: Sashiko AI review answered in code** (two fixes, analysis-log.md 2026-11-23); v2 is ready in
-     `work/linux-hid` (cover's "Changes in v2" filled), built and `checkpatch` clean, **installed and tested on the
-     hardware 16:31–16:41** (build `4a8156ab…`, signed with the MOK key: `/usr/src/kernels/$(uname -r)/scripts/sign-file
-     sha256 ~/.local/share/ctrl87-mok/MOK.{priv,der} kernel/hid-rdmctmzt.ko`; power switch off/on through the dongle:
-     battery back at the first poll). After a module reload the dongle may need a replug (its interface-1 hang).
-     `dyndbg` is on until the next module load. **Not sent.** Next: reply to the review and send v2 (Next steps 1.1).
+     `4a30b295fc34`, tag `sent/20261122-b4-rdmctmzt-61993add2ef2-v1` in `work/linux-hid` (branch `b4/rdmctmzt`).
+     b4 is in `work/b4venv`; the patatt key `ed25519:20261122` is in `~/.local/share/patatt/`.
+     **2026-11-23: Sashiko AI review** answered (the user's reply in Proton; draft `work/review-reply-v1.txt`) and
+     **v2 sent 2026-11-23 ~16:50** via the b4 web endpoint: Message-ID `<20261123-b4-rdmctmzt-v2-1-8c18d7dac4bc@pm.me>`
+     (https://lore.kernel.org/all/20261123-b4-rdmctmzt-v2-1-8c18d7dac4bc@pm.me/), tag
+     `sent/20261122-b4-rdmctmzt-61993add2ef2-v2`; the branch is now at v3 for any reroll. Two fixes (analysis-log.md
+     2026-11-23), tested on the hardware 16:31–16:41 (build `4a8156ab…`, signed with the MOK key:
+     `/usr/src/kernels/$(uname -r)/scripts/sign-file sha256 ~/.local/share/ctrl87-mok/MOK.{priv,der}
+     kernel/hid-rdmctmzt.ko`). After a module reload the dongle may need a replug (its interface-1 hang). Next: watch
+     for review of v2 (Next steps 1.1).
   4. **Dongle now on vendor 1.05** (2026-11-22 20:12; way back `work/xloader/dongle-flash-1.bin` via
      `sudo tools/vendor-loader.py --dongle` + `xloader.py restore … --flash-size 0x40000`). Re-paired with 1.13. M3 0.38
      works through it, but every first try per event goes unanswered (about 6 retries per event, 3.4 % failed events;
