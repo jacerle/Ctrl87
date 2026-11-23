@@ -200,10 +200,14 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
   channel 24, +9 dBm; about two calibrations' time, during which the polling loop stops) and connect requests on
   channel 4 for 20 s. After that window, a key press starts a new one.
 - **Connected:** a connection event about every 100 ms on the hopped channel (a 1-byte keep-alive when nothing is
-  queued). As in fw 1.13, each next event is due at the start of the event's last transmission (the answered one, or
-  the last of 21 tries) plus 100 000 µs, plus the event delay (default 850 µs, `radio delay`) so that the dongle has
-  hopped and listens on the new channel; the dongle re-anchors on its answer to our event packet, so the two sides
-  follow each other. A packet stays in flight, unchanged and under the same PID, until it is answered; only then does
+  queued). As in fw 1.13, after an answered event the next one is due at the start of the answered transmission plus
+  100 000 µs, plus the event delay (default 850 µs, `radio delay`) so that the dongle has hopped and listens on the
+  new channel; the dongle re-anchors on our event packets, so the two sides follow each other. Since 0.39, after a
+  failed event the next one is due at the failed one's due time plus 100 000 µs (fw 1.13 and M3 up to 0.38 took its
+  last try, about 6 ms later; the dongle heard nothing and kept its own timing, so each failed event put us behind it,
+  and dongle 1.05 was found 3 hops ahead, analysis-log.md 2026-11-23). Reports between events stop 1 ms before the
+  dongle's expected hop (the next event less the event delay). A packet stays in flight, unchanged and under the same
+  PID, until it is answered; only then does
   the PID advance and the next packet carry new content (the dongle drops new content under an old PID). After each
   connect the first packet is a keep-alive. The boot report of the held keys (modifiers and up to six keys, whatever
   `nkro` says; `12 0B` + 8 bytes) and, since 0.9, the consumer usage of the held media key (`12 0E` + the usage,
@@ -293,8 +297,8 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
   Healthy: all `E`; on the keyboard (2026-11-15) about 60 % `tries 1, first: ok-previous-pid`, the rest `tries 2,
   first: rx-timeout`, mostly on channel 16 and independent of `radio delay` (400–2000 µs).
 - **`radio delay [US]`** shows or sets the event delay, 0–20 000 µs (default 850; not stored, so a reset restores the
-  default). It applies from the next anchor on. Above about 1000 µs the between-events window reaches past the
-  dongle's hop, so reports sent late in an interval wait for the event.
+  default). It applies from the next anchor on. The between-events window closes 1 ms before the dongle's expected hop
+  (the next event less the delay), so a larger delay only shortens it.
 - **`radio timer`** (radio on) measures the engine's µs timer and `mtime` against the USB (micro)frame counter over
   about 1 s and prints both errors in ppm, plus the engine against `mtime`.
 - **Emulator test** (every `tools/build-firmware.sh m3` with the keyboard's flash dump and the venv): M3 in bank A of a

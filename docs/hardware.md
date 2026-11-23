@@ -1440,6 +1440,27 @@ Control and pairing packets carry a 32-bit little-endian opcode in bytes 1–4.
   2 = not paired, 3 = pairing, 6 = connecting, 8 = connected, 9 = waiting for an answer; host 1–2 = idle, 3 = pair
   response sent, 4 = listening, 6 = connect response sent, 7 = reconnect, 8 = connected. The application callback
   (keyboard `0x30008E46`) prints `SRF_EVENT_PAIR_START` (0), `…_CONNECTE_START` (3), `…_CONNECTED` (7) and so on.
+- **Dongle 1.05's host, connected (static, 2026-11-23; `work/ghidra-dongle`).** Host state table `0x3000BCD0` (state
+  8 = connected: `0x3000A592`). The engine's RX and TX-done interrupts call the link layer synchronously (`0x3000ADB8`
+  → callbacks `0x3000A006` (RX, event 7) and `0x30009FDE` (TX done, event 6, which restarts reception at
+  `0x3000AC82`)).
+  - *The PID rule* [C: `0x3000A6AA`–`0x3000A88A`]: the host keeps the last accepted PID and CRC, a flag "one stored"
+    and a flag "my last answer went out". A data packet is **new** if nothing is stored yet, or if its PID is the stored
+    one + 1 *and* the last answer went out; it is stored, its payload goes to the application (when longer than the
+    header), and it is answered with the next queued host data or an empty `12`, under its own PID. A packet with the
+    **stored PID** is a duplicate: answered with an empty packet, payload dropped. **Any other PID** (or + 1 while the
+    last answer did not go out) is dropped **without an answer**. So unlike `0x0102`, an answer carries the PID
+    received.
+  - *Re-anchoring* [C: `0x3000A844`, transport `0x3000B188` event 13]: on every event packet (header bit 6), new or
+    duplicate, and on the first valid packet after its own event, the next event is set to the reception's latch
+    (`0xA02000A4`) + interval − `txen_sync_offset_us` (`gp+0x1A0`, from `0x130127B4`: (rate + 63) / rate +
+    `0xA0200068` bits 31:24 + 5). So the dongle hops about when the device's next transmission *starts*, not ~80 µs
+    after it like `0x0102` (which anchored on its own answer).
+  - *Its event* [C: `0x3000A5FE`]: stop the engine (`0x3000ACD4`), hop (`0x3000AABC`), receive again (`0x3000AC82`);
+    the timer then runs on by one interval (`0x3000B188` event 12). `0x3000ACD4` sets an "aborted" flag (`gp+0x18D`)
+    when it stops a running reception, and the RX interrupt treats the next reception after that flag as invalid
+    (`0x3000ADB8`). [H: this is why with 1.05 the first packet of every event goes unanswered (2026-11-23: 0 of
+    10 638 first tries, at any event delay from 0 to 3000 µs) while the retransmission 311 µs later is answered.]
 
 **Emulated (2026-11-14):** with `--srf-host` the keyboard's fw 1.13 sent the connect request, took the modelled answer,
 reported `SRF_EVENT_CONNECTED`, and kept the connection: 4924 connection events in 25 million instructions, each an

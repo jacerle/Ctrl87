@@ -386,6 +386,16 @@ work/venv/bin/python tools/compare-radio.py dongle work/fwbuild/ctrl87-probe.bin
 work/venv/bin/python tools/compare-radio.py keyboard OURS_TRACE work/emu-vendor/kbd-113-bankA.bin
 ```
 
+`radio-hop-offset.py` tells how many hops the dongle is ahead of M3 on the 2.4 GHz link, from `radio log` (M3's
+console): with `--capture S` it reads the log every 4 s for S seconds (the 64-entry log covers about 6.5 s, so no
+event is lost), or it reads saved outputs. It fits our channel sequence to BLE CSA #1 and, per window of events, finds
+the offset d for which exactly the answered events have the same channel d hops ahead. Healthy: 0 hops, no failed
+events. With dongle 1.05 and M3 0.38 it found 3 hops after about 15 min (docs/analysis-log.md 2026-11-23).
+
+```sh
+tools/radio-hop-offset.py --capture 120
+```
+
 `compare-kscan.py OURS_TRACE VENDOR_KBD_DUMP` compares the key-scan block's set-up of our firmware (`src/kscan.rs`)
 with fw 1.13's, both in `emu-vendor.py`: OURS_TRACE is a trace of our firmware switching to the block (made by
 `build-firmware.sh m3`, `work/fwbuild/emu-m3-kscan.txt`); fw 1.13 is run from the keyboard dump with the same trace

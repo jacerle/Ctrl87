@@ -3628,6 +3628,41 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   before the next scheduled 60 s poll (16:41:32), and with no failed poll logged after the reconnect, so the `AA D0`
   poll got the battery at its first try. The exact reconnect time was not measured (a successful poll logs nothing).
 
+## 2026-11-23 16:50–17:40 – M3 through dongle 1.05: first tries lost, and the dongle 3 hops ahead; M3 0.39
+
+- **Console (approved; keyboard M3 0.38 on the radio since about 16:40, cable in for the console only):** `radio`
+  after about 15 min: events 5010 answered, **3795 failed** (43 %), first tries answered 0 of 8805, retries 1.17 M,
+  latency mean 30.6 ms, link losses 0. `radio log`: retries 311 µs apart; answered events mostly at try 2 or 3, answer
+  +79 µs; failed events run 21 tries over 6.2 ms and come in runs of 2–4.
+- **Event-delay sweep** (`radio delay` 0, 150, 400, 1500, 3000 µs, 30 s each, then back to 850): no difference: about
+  150 answered and 140 failed events per step, first tries answered 0 in every step. So neither problem depends on
+  when in the interval we send.
+- **The failed events are a hop offset** (`radio log` every 4 s for 293 s: 2813 consecutive events, the longest gap
+  110.7 ms, so none lost): our channels follow BLE CSA #1 from one index with no mismatch (map indices 6, 20, 32,
+  increment 5). An event was answered exactly when the channel of the index **3 hops ahead** equals ours: 30 of 30 in
+  every 30-event window over the whole capture, and 373 of 379 events in the sweep logs. No other offset, channel map
+  (all maps of 1–4 indices tried) or remap rule fits. So the dongle's hop index is 3 ahead of ours and stayed there;
+  events on a channel that happens to match carry the link (so it is never lost). On 2026-11-22 (fresh connection,
+  first 58 events) no event failed, so the offset grew during a connection [I].
+- **How it can grow [I, not seen]:** with a failed event we (as fw 1.13) anchored the next event on the last try,
+  6.2 ms after the first, and the dongle (which heard nothing) kept its own timing: each failed event put us 7 ms
+  behind its hops (seen in the logs: after 0, 1, 2 and 3 failed events our first tries came 0.85, 8, 15 and 22 ms after
+  the dongle's expected hop). The unanswered event packet is then resent between events until the window closes 1 ms
+  before *our* next event, i.e. up to that lag after the dongle's next hop; if the dongle's new channel equals ours,
+  it answers there, both re-anchor on that packet, and from then on the dongle is one hop ahead.
+- **The lost first tries:** static reading of 1.05's host (docs/hardware.md, "Dongle 1.05's host, connected"): the
+  PID rule (only stored + 1 is new, the stored PID is a duplicate, other PIDs get no answer) does not explain a lost
+  *first* try, since ours carries stored + 1. Candidate [H]: at its event the dongle stops its running reception and
+  flags it as aborted (`0x3000ACD4`, `gp+0x18D`), and the RX interrupt treats the next reception after that flag as
+  invalid (`0x3000ADB8`), which would be our first try every time. It costs one retry (311 µs) per event, not a
+  failed event.
+- **M3 0.39 (built, emulator checks pass, not flashed; `work/fwbuild/m3-0.39/`, SHA-256 `dd80519d…bb2`):** a failed
+  event keeps the grid (next = its due time + 100 ms, not its last try + 100.85 ms), and the between-events window now
+  closes 1 ms before the dongle's expected hop (next event less the event delay) instead of 1 ms before our event.
+  Expected: no lag after failed events, so no answer on the dongle's next channel, so the offset stays at 0 after a
+  (re)connect. Flashing restarts the keyboard, which reconnects with offset 0. Check: `radio` after an hour of use
+  (failed events near 0, first tries still lost), and the offset from `radio log` as above.
+
 ## Open questions
 
 Highest priority first:

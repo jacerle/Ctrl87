@@ -20,11 +20,18 @@
 //!   retransmission is answered with its own. Both mean that the dongle has the packet (confirmed on the keyboard
 //!   2026-11-15: the retransmission after an answer with the previous PID was always answered with the PID sent).
 //!   16 failed events in a row lose the link: back to connect requests.
-//! - **Re-anchoring, as fw 1.13:** the next event is due at the start of the event's last transmission plus the
-//!   interval: the answered try, or the last try when none was answered (transport `0x3000AB08`: events 12, 13 and 14
-//!   set the compare to `0xA0200094` + 100 000, read after the transmit start and after the answer). The dongle
-//!   re-anchors its own next event on every event packet it answers (header bit 6; dongle transport `0x3000AD4E`
-//!   event 13), so both sides follow each other instead of two free-running grids.
+//! - **Re-anchoring:** after an answered event the next one is due at the start of the answered try plus the interval,
+//!   as in fw 1.13 (transport `0x3000AB08`: events 12, 13 and 14 set the compare to `0xA0200094` + 100 000, read after
+//!   the transmit start and after the answer). The dongle re-anchors its own next event on every event packet it
+//!   answers (header bit 6; dongle transport `0x3000AD4E` event 13, 1.05 `0x3000B188` event 13), so both sides follow
+//!   each other instead of two free-running grids. **Unlike fw 1.13**, a failed event keeps the grid: the next event
+//!   is due at the failed one's due time plus the interval, not at its last try plus the interval. The dongle heard
+//!   nothing, so it did not re-anchor; anchoring on the last try (about 6.2 ms after the first) put us that much
+//!   behind the dongle's hops per failed event. Seen with dongle 1.05 on 2026-11-23: the dongle's hop index was 3
+//!   ahead of ours for the whole log, so every event whose channel differed failed (docs/analysis-log.md). How it got
+//!   ahead is inferred, not seen: a packet sent between events late in an interval we were behind in can be answered
+//!   on the dongle's *next* channel when that is the same as ours; both sides re-anchor on it, and from then on the
+//!   dongle is one hop ahead.
 //! - **One content per PID, as fw 1.13:** a data packet stays in flight, unchanged and under the same PID, until it is
 //!   answered, at later events and between events too (`0x30009DB2`/`0x3000AF4E` resend the buffer as it was); only
 //!   an accepted answer advances the PID and lets the next packet carry new content (`0x30009D6A`). The dongle drops
@@ -42,12 +49,13 @@
 //! - **After each connect** the PID starts at 0, as in fw 1.13 (`0x3000A0A8`), and the first packet is a keep-alive:
 //!   whatever PID the dongle kept from before, only a keep-alive can be dropped as a duplicate.
 //! - **Between events** (`0x3000A4D6`): the packet in flight, else a queued report (header `12`), goes at once on the
-//!   last event's channel, where the dongle listens until its next event, retried until answered while the next
-//!   event is at least `BETWEEN_GUARD_US` away (the vendor's bound is 171 µs, `0x3000AE6E`). This is what makes typing
-//!   fast. An event packet answered there (after a failed event) re-anchors the next event, as in fw 1.13.
+//!   last event's channel, where the dongle listens until its next event, retried until answered while the dongle's
+//!   next hop (the next event less `event_delay`) is at least `BETWEEN_GUARD_US` away (the vendor's bound is 171 µs
+//!   before its own event, `0x3000AE6E`). This is what makes typing fast. An event packet answered there (after a
+//!   failed event) re-anchors the next event, as in fw 1.13.
 //! - Events that passed while the polling loop was elsewhere are hopped over (and count as failed), so the device stays
 //!   on the dongle's channel sequence.
-//! - **Tuning ahead:** once the between-events window has closed (`BETWEEN_GUARD_US` before the next event), the
+//! - **Tuning ahead:** once the between-events window has closed (`BETWEEN_GUARD_US` before the dongle's hop), the
 //!   synthesizer is set to the next event's channel, so it has settled when the event's first packet goes out. Set at
 //!   the event itself (as up to `2d74ba4`), the first packet after a hop between RF channels 16 and 44 went unanswered
 //!   in 80–100 % of events on the keyboard (2026-11-15; 68 → 44 0 %, 44 → 16 80 %, 16 → 44 100 %) at any event
@@ -94,11 +102,12 @@ const EVENT_TRIES: u8 = 21;
 /// 850 µs puts the first try (the polling loop adds 26–50 µs) 796–820 µs after the dongle's event, inside that range
 /// and 240 µs after the last unanswered try seen.
 pub const EVENT_DELAY_US: u32 = 850;
-/// The largest event delay `Device::set_event_delay` accepts. Above about 1000 µs the between-events window
-/// (`BETWEEN_GUARD_US`) reaches past the dongle's hop, so reports sent there wait for the event.
+/// The largest event delay `Device::set_event_delay` accepts. The between-events window closes `BETWEEN_GUARD_US`
+/// before the dongle's hop, so a larger delay only shortens the window.
 pub const EVENT_DELAY_MAX_US: u32 = 20_000;
-/// A report goes between events only while the next event is at least this far away, and an event's retries stop that
-/// close to the next one. The vendor uses 171 µs; we keep room for one whole exchange and the polling loop's jitter.
+/// A report goes between events only while the dongle's next hop (the next event less `event_delay`) is at least this
+/// far away, and an event's retries stop this close to the next event. The vendor uses 171 µs; we keep room for one
+/// whole exchange and the polling loop's jitter.
 const BETWEEN_GUARD_US: u32 = 1_000;
 /// How long before the time it has to act at (the between-events window closing, the next connect request) the device
 /// asks to be polled again (`Device::next_deadline`): room for the wake-up from an idle sleep and a pass of the
@@ -538,8 +547,9 @@ pub struct Device {
     next_try: u32,
     /// Connected: the time of the connect response.
     connected_at: u32,
-    /// When the next event is due: its anchor plus the interval and `event_delay`. During an event, from the event's
-    /// first transmit start, as fw 1.13 sets its compare after it (transport event 12, `0x3000AB62`).
+    /// When the next event is due: its anchor plus the interval and `event_delay`; after a failed event, the failed
+    /// one's due time plus the interval. During an event, from the event's first transmit start, as fw 1.13 sets its
+    /// compare after it (transport event 12, `0x3000AB62`).
     next_event: u32,
     /// µs added to each event's due time after its anchor plus the interval (`EVENT_DELAY_US` by default).
     event_delay: u32,
@@ -746,7 +756,7 @@ impl Device {
     /// is timed (off, or the connect window over: only `wake` or `close` start something); a time at or before now
     /// while the device is busy (an event in progress, a packet in flight, reports queued, closing), so the loop keeps
     /// polling. Otherwise `WAKE_EARLY_US` before the next connect request, before the between-events window closes
-    /// ahead of the next event (`BETWEEN_GUARD_US`), when tuning ahead is still to do, or, once the window has closed
+    /// (`window_closes`), when tuning ahead is still to do, or, once the window has closed
     /// (and tuning ahead is done), before the event itself, so tuning ahead and the event's first packet stay on time.
     pub fn next_deadline(&self) -> Option<u32> {
         let now = radio::timer();
@@ -757,12 +767,18 @@ impl Device {
             State::Off | State::Failed => None,
             State::Connecting => Some(self.next_try.wrapping_sub(WAKE_EARLY_US)),
             State::Connected if self.in_event || self.inflight.is_some() || self.len > 0 => Some(now),
-            State::Connected if until(self.next_event) >= BETWEEN_GUARD_US as i32 => {
-                Some(self.next_event.wrapping_sub(BETWEEN_GUARD_US + WAKE_EARLY_US))
+            State::Connected if until(self.window_closes()) >= 0 => {
+                Some(self.window_closes().wrapping_sub(WAKE_EARLY_US))
             }
             State::Connected if self.tune_ahead && self.tuned == 0 => Some(now),
             State::Connected => Some(self.next_event.wrapping_sub(WAKE_EARLY_US)),
         }
+    }
+
+    /// When the between-events window closes: `BETWEEN_GUARD_US` before the dongle's next hop, which comes about
+    /// `event_delay` before our next event (module doc).
+    fn window_closes(&self) -> u32 {
+        self.next_event.wrapping_sub(self.event_delay + BETWEEN_GUARD_US)
     }
 
     /// After `ConnectFailed`: connect again with a new window (the application's answer to a key press).
@@ -919,7 +935,7 @@ impl Device {
             }
             return self.event_try(r);
         }
-        if until(self.next_event) < BETWEEN_GUARD_US as i32 {
+        if until(self.window_closes()) < 0 {
             // The between-events window has closed: tune to the next event's channel now (module doc).
             if self.tune_ahead && self.tuned == 0 {
                 self.tuned = radio::rf_channel(self.hop.mapped(), r.rate);
@@ -979,13 +995,18 @@ impl Device {
         self.end_event(r, true)
     }
 
-    /// The event is over: the next one is due at the start of its last transmission (the answered one, or the last
-    /// try) plus the interval, as fw 1.13 sets it (transport events 13 and 14, `0x3000AD0C`). An unanswered packet
-    /// stays in flight.
+    /// The event is over: the next one is due at the start of the answered transmission plus the interval, as fw 1.13
+    /// sets it (transport events 13 and 14, `0x3000AD0C`), or, when none was answered, at the failed event's due time
+    /// plus the interval (unlike fw 1.13, which takes the last try; the module doc). An unanswered packet stays in
+    /// flight.
     fn end_event(&mut self, r: &Radio, ok: bool) -> Option<Event> {
         self.in_event = false;
         self.had_event = true;
-        self.next_event = self.last_tx.wrapping_add(INTERVAL_US + self.event_delay);
+        self.next_event = if ok {
+            self.last_tx.wrapping_add(INTERVAL_US + self.event_delay)
+        } else {
+            self.event_due.wrapping_add(INTERVAL_US)
+        };
         self.log_exchange(if ok { b'E' } else { b'F' }, self.event_due, self.event_first);
         self.count(self.channel_index, ok);
         if ok {

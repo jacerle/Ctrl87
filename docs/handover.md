@@ -30,10 +30,11 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      for review of v2 (Next steps 1.1).
   4. **Dongle now on vendor 1.05** (2026-11-22 20:12; way back `work/xloader/dongle-flash-1.bin` via
      `sudo tools/vendor-loader.py --dongle` + `xloader.py restore … --flash-size 0x40000`). Re-paired with 1.13. M3 0.38
-     works through it, but every first try per event goes unanswered (about 6 retries per event, 3.4 % failed events;
-     analysis-log.md 2026-11-22 19:55–20:30). Next: find why (Next steps 1.2).
-  5. **Where things are:** keyboard M3 0.38 in bank A, vendor 1.13 in bank B, on the radio through the dongle (no
-     cable); dongle 1.05 in the PC, paired; driver v2 build `4a8156ab…` installed in `/var`, loaded at boot.
+     works through it, but (2026-11-23, analysis-log.md 16:50–17:40) every event's first try is lost and the dongle's
+     hop index had drifted 3 ahead of ours (43 % failed events). **M3 0.39 built** (keeps the event grid after a
+     failed event; `work/fwbuild/m3-0.39/`, `dd80519d…`), **not flashed**. Next: Next steps 1.2.
+  5. **Where things are:** keyboard M3 0.38 in bank A, vendor 1.13 in bank B, on the radio through the dongle, cable in
+     (console only); dongle 1.05 in the PC, paired; driver v2 build `4a8156ab…` installed in `/var`, loaded at boot.
 - **Keyboard: M3 0.38 in bank A** (SHA-256 `04192794…1c84`, `0x38000` bytes, flashed 2026-11-22 19:19, verify OK,
   console reports `M3 0.38`; `work/fwbuild/m3-0.38/`): 0.37 plus the fix for the held Shift released after a bounce
   (Ctrl+Shift+V arriving as Ctrl+V; analysis-log.md 2026-11-22 17:10–17:45).
@@ -160,12 +161,14 @@ Everything on the keyboard needs the user's approval for that action and the cab
       tracking section), `b4 send -o /tmp/b4out` to check, then `printf '\n\n\n' | work/b4venv/bin/b4 send` (it asks
       for Enter). `b4 prep --auto-to-cc` fails in the partial tree: put To/Cc as trailers in the cover by hand.
       Copy the result back to `kernel/hid-rdmctmzt.c` and regenerate `kernel/0001-…patch`.
-   2. **M3's radio through dongle 1.05:** every first try per event goes unanswered (analysis-log.md 2026-11-22
-      19:55–20:30; about 6 retries per event, 3.4 % failed events, mean latency 1.1 ms). Candidates from the static
-      check: 1.05's PID rule (a packet needs stored PID + 1; others get no answer; reset on connect) or its new anchor
-      (`txen_sync_offset_us`, the next event timed from our packet's latch). First read the try diagnostics
-      (`radio` on the console), then an event-delay sweep (150/400/850 µs). Once fixed, M3's previous-PID acceptance
-      can stay for `0x0102` dongles.
+   2. **M3's radio through dongle 1.05** (analysis-log.md 2026-11-23 16:50–17:40): two problems. (a) The dongle's hop
+      index drifts ahead of ours during a connection (3 ahead after ~15 min: every event on another channel fails);
+      inferred cause: after a failed event we anchored on the last try and fell behind the dongle. M3 0.39 keeps the
+      grid. Next: flash it (approval, cable secured; `tools/c87-console.py loader`, then `tools/xloader.py write 0x2000
+      work/fwbuild/m3-0.39/ctrl87-m3-abin.bin --yes --reboot`), then after an hour `radio` (failed events near 0) and
+      `tools/radio-hop-offset.py --capture 120` (0 hops ahead). (b) Every event's first try is lost at any event delay
+      [H: the dongle's "aborted" flag swallows the
+      first reception after its event]; it costs one 311 µs retry per event. If (a) is fixed, (b) may be left as is.
    3. **systemd hwdb:** a pull request with `tools/udev/70-ctrl87-input.hwdb`'s match (the dongle's "System Control"
       input is not a joystick), so UPower types the battery `keyboard` for everyone.
    4. **Optional driver follow-up (v2 or later):** with dongle 1.05 (`bcdDevice >= 0x0105`) the link byte is reliable
