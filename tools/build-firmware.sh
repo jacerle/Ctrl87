@@ -308,7 +308,9 @@ PY
     # (keyboard and consumer), and 3 at the end switches the output back to USB as Fn+5 does (releases, disconnect
     # request). The engine timer runs 0.05 us per instruction: the polling loop takes about 780 emulated instructions
     # per pass and about 36 us on silicon (28 000 passes/s at 160 MHz), so M3's own delays around the radio come out as
-    # on the keyboard; the modelled dongle checks channel and timing. The dongle goes deaf from 1.5 s to 3.5 s, so the
+    # on the keyboard; the modelled dongle (dongle 1.05's link layer, --srf-host-fw 105) checks channel and timing and
+    # drops the first packet after each of its events (1.05's aborted-reception flag), which M3's lead (src/srf.rs)
+    # must take, so that each event's first try is answered. The dongle goes deaf from 1.5 s to 3.5 s, so the
     # link must be lost and connected again. After the reconnect the dongle passes the host's vendor requests on its
     # interface 1 (--srf-host-data, docs/hardware.md "Battery status to the host"): the battery query outside a session
     # (refused), then start, query, end; M3 must answer each like fw 1.13 (srf host vendor replies).
@@ -332,7 +334,7 @@ PY
       --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFDFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
       --no-answer b0200000-b0202000,b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0210000,b0700028-b0700030 \
       --read-seq b40400a0:9:0xda8 --read-seq b40400cc:3:0x8 --read-seq b4040264:5:0x3 --time-scale 1 \
-      --srf-time-scale 0.05 --srf-host --srf-host-off 1500000-3500000 --poke "0x$sym=1@1000000" \
+      --srf-time-scale 0.05 --srf-host --srf-host-fw 105 --srf-host-off 1500000-3500000 --poke "0x$sym=1@1000000" \
       --srf-host-data 3800000:02aa30000020000000000000 --srf-host-data 4000000:02aa10000020000000000000 \
       --srf-host-data 4150000:02aa30000020000000000000 --srf-host-data 4300000:02aa11000020000000000000 \
       --poke "0x$sym=3@95000000" --kscan "" --trace "$radio" --log --max-insns 100000000 > "$out/emu-$app-srf.txt"
@@ -340,7 +342,9 @@ PY
     # least 4 test reports answered between events (the counters in the link-lost line); the link lost and connected
     # again; events answered after that; at least 2 consumer reports (`12 0E`, press and release) accepted by the
     # modelled dongle; the output switched back to USB with the disconnect request answered; the idle sleep (power.rs,
-    # on in the self-test: USB is never configured there) slept in `wfi` until mtimecmp; the four vendor replies.
+    # on in the self-test: USB is never configured there) slept in `wfi` until mtimecmp; the four vendor replies. The
+    # lead: at least 8 packets dropped by the modelled dongle's flag, and the packets answered after one came on average
+    # less than 150 us after it (the lead's first try; a retry after the 200 us receive window comes later).
     python3 - "$out/emu-$app-srf.txt" <<'PY' || { echo "radio link check FAILED (see $out/emu-$app-srf.txt)" >&2; exit 1; }
 import re
 import sys
@@ -374,11 +378,17 @@ want = ("aa 30 00 00 20 00 00 0f 00 00 | aa 10 00 00 20 00 00 55 00 00 | aa 30 0
         "aa 11 00 00 20 00 00 55 00 00")
 if vendor != want:
     sys.exit(f"radio link: vendor replies\n  got  {vendor}\n  want {want}")
+m = re.search(r"^srf host 1\.05: (\d+) packets dropped by the aborted flag.*?(\d+) answered packets followed one(?:, "
+              r"(\d+) to (\d+) us after it \(mean (\d+) us\))?", "\n".join(lines), re.M)
+if not m or int(m.group(1)) < 8 or m.group(5) is None or int(m.group(5)) >= 150:
+    sys.exit("radio link: the lead did not take the dropped packet: "
+             + (m.group(0) if m else "no 'srf host 1.05' summary"))
 print(f"radio link: connected; {ok} events answered and {between} test reports answered between events before the "
       f"dongle went deaf (queue to answer: mean {lat} us emulated); link lost after {failed} failed events, connected "
       f"again, {after} more events answered; {consumer} consumer reports accepted; vendor requests answered (refused "
       f"outside a session, battery 100 % full within one); output back to USB, disconnect answered; {slept} "
-      "instructions slept in wfi")
+      f"instructions slept in wfi; {m.group(1)} packets dropped by dongle 1.05's flag, the next answered one "
+      f"{m.group(3)}-{m.group(4)} us later (the lead)")
 PY
     awk '/ W 0xa0200008 = 0x00000002/ { exit } { print }' "$out/emu-$app-srf.txt" > "$out/emu-$app-radio.txt"
     if [[ -f "$root/work/emu-vendor/kbd-113-bankA.bin" ]]; then

@@ -275,9 +275,10 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
     host logs the packet;
   - the next reception gets the host's answer: connect, disconnect and pair responses (the pair record uses the host
     address and generator word `ADDR:GEN`, default the dongle's), or a 1-byte data packet with the PID the host stored
-    last (see the PID rule below); without an answer it ends as "done without a valid packet". The answer starts
-    `--srf-host-turnaround` µs (default 20) after the device's packet, or when the device starts receiving if that is
-    later; `0xA02000A4` latches it;
+    last (see the PID rule below); without an answer it ends as "done without a valid packet" when the device's receive
+    window runs out (`0xA0200074` bits 23:8, µs; 200 for the keyboard), or after `--srf-delay` if that is later. The
+    answer starts `--srf-host-turnaround` µs (default 20) after the device's packet, or when the device starts
+    receiving if that is later; `0xA02000A4` latches it;
   - the engine's timer is modelled: `0xA0200090` counts `--srf-time-scale` µs per instruction (default
     `--time-scale`; a fraction is allowed), and a compare value in `0xA02000A8` raises status bit 14 and is latched in
     `0xA0200094`. With `--srf-latch tx` (default) `0xA0200094` also latches every transmit start, which makes fw 1.13
@@ -306,6 +307,15 @@ work/venv/bin/python tools/test_thead_exec.py     # checks the instruction helpe
     data packet with the PID of the last accepted one is answered but its payload dropped (dongle
     `0x3000A24E`). The stored PID starts at 0 (inference: zeroed RAM) and is kept across reconnects (no dongle code
     clears state bits 17:16 other than the store at `0x3000A3B0`; inference from the static read).
+  - **`--srf-host-fw 105`** follows dongle 1.05 instead of `0x0102` (static, docs/hardware.md "Dongle 1.05's host,
+    connected"): the first packet the host hears after each of its events is dropped unanswered (1.05's
+    aborted-reception flag; after a link loss the first connect request too); a data packet is new if nothing is stored
+    (after a connect) or its PID is the stored one + 1, and is answered with its own PID; the stored PID is a duplicate
+    (answered empty, payload dropped); any other PID gets no answer. An answered event-start packet, or the first
+    answered data packet after a host event, times the next event at the start of that packet + the interval (the
+    dongle's latch less `txen_sync_offset_us`, 26 µs at 4 Mbit/s); otherwise the next event is the last one + the
+    interval, with no latency. `--srf-host-anchor` and `--srf-host-latency` do not apply. The summary adds the line
+    `srf host 1.05:` (packets dropped by the flag, and how long after a dropped packet the next answered one came).
   - Loss injection (default none): `--srf-loss-up P` loses that fraction of the device's packets the host would have
     heard; `--srf-loss-down P` loses that fraction of the host's answers on the way to the device, after the host has
     accepted the packet, so the device's retry repeats the PID. The draws are seeded (`--srf-seed`, default 1), so a
@@ -417,12 +427,12 @@ against the modelled dongle in one `emu-vendor.py` run of 100 million instructio
   230 ms from 30 ms after the first event, each released 45 ms later, every third one the consumer usage `0xE9`), so
   they fall between connection events. `--poke <SRF_SELFTEST>=3@95000000` switches the output back to USB as Fn+5 does:
   the releases, then the disconnect request.
-- `--srf-host --srf-host-off 1500000-3500000 --time-scale 1 --srf-time-scale 0.05`: one instruction is 0.05 µs of
-  engine time (connection events every 2 million instructions). M3's polling loop takes about 780 emulated
-  instructions per pass and about 36 µs on the keyboard (28 000 passes/s at 160 MHz), so its own delays around the
-  radio come out about as on silicon. The modelled dongle runs its own event timer and checks channel and timing
-  (defaults: tx anchor, window from its event time to the next), so the run checks M3's event timing as well as the
-  protocol logic. It is deaf from 1.5 s to 3.5 s.
+- `--srf-host --srf-host-fw 105 --srf-host-off 1500000-3500000 --time-scale 1 --srf-time-scale 0.05` (dongle 1.05's
+  link layer since M3 0.40; before, `0x0102`'s): one instruction is 0.05 µs of engine time (connection events every 2
+  million instructions). M3's polling loop takes about 780 emulated instructions per pass and about 36 µs on the
+  keyboard (28 000 passes/s at 160 MHz), so its own delays around the radio come out about as on silicon. The
+  modelled dongle runs its own event timer and checks channel and timing, so the run checks M3's event timing as well
+  as the protocol logic. It is deaf from 1.5 s to 3.5 s.
 - Register models: the keyboard's DWC2 configuration and eFuse; GPIO inputs high except pin 25 (the charger reports
   full, so the battery query below has an answer without an ADC model; without the high inputs every key reads pressed
   and M3 enters the ROM loader, Esc held); `--read-seq b2000014:1:0`, so GINTSTS reads 0 (the plain-memory model cannot
@@ -432,8 +442,9 @@ against the modelled dongle in one `emu-vendor.py` run of 100 million instructio
   `srf selftest: …`, each with M3's counters, and `radio: closed …`. The build requires: connected; before the loss at
   least 8 events and 4 test reports answered between events (the counters in the link-lost line); the link lost and
   connected again (`connects 2`); events answered after that; at least 2 consumer reports (`0x0e`) in
-  `srf host payload types`; `output: USB (self-test)` and then `radio: closed, disconnect answered`. Output:
-  `work/fwbuild/emu-m3-srf.txt`.
+  `srf host payload types`; `output: USB (self-test)` and then `radio: closed, disconnect answered`; and the lead: at
+  least 8 packets dropped by the modelled flag, the next answered packet on average less than 150 µs after one (`srf
+  host 1.05:`; M3 0.39, which has no lead, retried about 405 µs later). Output: `work/fwbuild/emu-m3-srf.txt`.
 - `--srf-host-data US:HEX` (M3 0.24): after the reconnect the modelled dongle carries the host's vendor requests in its
   answers (`02 AA 30 …` outside a session, then `AA 10`, `AA 30`, `AA 11`), as the dongle passes output reports on its
   interface 1; `srf host vendor replies` must show M3's four replies exactly: refused (`0f`), started (`55`), 100 %

@@ -61,6 +61,18 @@
 //!   in 80–100 % of events on the keyboard (2026-11-15; 68 → 44 0 %, 44 → 16 80 %, 16 → 44 100 %) at any event
 //!   delay, and its retransmission 277 µs later was answered (hypothesis: our synthesizer settles slowly on those
 //!   jumps). `Device::set_tune_ahead` turns it off for comparison.
+//! - **The lead (0.40):** dongle 1.05 drops the first packet it hears after each of its events unanswered (its event
+//!   stops the running reception and flags it as aborted, dongle `0x3000ACD4` sets `gp+0x18D`; the radio interrupt
+//!   `0x3000ADB8` then zeroes the next reception's status; docs/hardware.md), so an event's first try was never
+//!   answered and the retry (about 311 µs later, after the 200 µs receive window) carried every event. With a lead
+//!   gap set (`Device::set_lead`, `LEAD_GAP_US` by default), an event's packet first goes out once with no receive
+//!   window, and its first try follows the gap after that transmission's end. The lead is a copy of the packet in
+//!   flight, same content and PID, so a dongle that does take it (`0x0102`, which has no such flag, or 1.05 when
+//!   something else took the flag) has the packet: the try is then a duplicate, answered under its PID and not passed
+//!   on, or lost under the dongle's own answer to the lead and retried. A header-only lead under the same PID would
+//!   make a report at an event a duplicate and lose it; one under another PID could become 1.05's stored PID (nothing
+//!   is stored after a connect) and leave the packet in flight unanswerable until the link is lost. The disconnect
+//!   request gets no lead (a dongle that takes the lead ends the link before the try).
 //! - Diagnostics: an event log (`LogEntry`, the last `LOG_ENTRIES`, with the result of each event's first try), event
 //!   counts per channel, and the result of every data packet's transmission (`TryStats`: answered, or why not).
 //! - **Idle sleep:** `Device::next_deadline` tells the application how long the polling loop may sleep before `poll`
@@ -105,6 +117,13 @@ pub const EVENT_DELAY_US: u32 = 850;
 /// The largest event delay `Device::set_event_delay` accepts. The between-events window closes `BETWEEN_GUARD_US`
 /// before the dongle's hop, so a larger delay only shortens the window.
 pub const EVENT_DELAY_MAX_US: u32 = 20_000;
+/// The default lead gap (`Device::set_lead`): µs from the end of the lead's transmission to the start of the event's
+/// first try, so that dongle 1.05 is receiving again after dropping the lead. Its own path from that reception to the
+/// next is short: its answers to our packets start about 10 µs after their end (the answer's sync word 79–82 µs after
+/// our transmit start, a 1-byte transmission done after about 44 µs, its sync 26 µs after its transmit enable).
+pub const LEAD_GAP_US: u16 = 30;
+/// The largest lead gap `Device::set_lead` accepts: beyond the receive window a plain retry costs no more.
+pub const LEAD_GAP_MAX_US: u16 = 200;
 /// A report goes between events only while the dongle's next hop (the next event less `event_delay`) is at least this
 /// far away, and an event's retries stop this close to the next event. The vendor uses 171 µs; we keep room for one
 /// whole exchange and the polling loop's jitter.
@@ -322,6 +341,8 @@ pub struct Stats {
     pub reports_replaced: u32,
     /// Data packets without an accepted answer (at and between events).
     pub retries: u32,
+    /// Leads sent (the event's packet without a receive window before its first try, `Device::set_lead`).
+    pub leads: u32,
     pub link_losses: u32,
     /// Connect windows that ended without an answer.
     pub windows_over: u32,
@@ -349,6 +370,7 @@ impl Stats {
             reports_between: 0,
             reports_replaced: 0,
             retries: 0,
+            leads: 0,
             link_losses: 0,
             windows_over: 0,
             engine_timeouts: 0,
@@ -553,6 +575,8 @@ pub struct Device {
     next_event: u32,
     /// µs added to each event's due time after its anchor plus the interval (`EVENT_DELAY_US` by default).
     event_delay: u32,
+    /// The lead gap in µs, or `None` for no lead (see the module doc; `LEAD_GAP_US` by default).
+    lead: Option<u16>,
     /// Tune to the next event's channel when the between-events window closes (see the module doc), and the channel
     /// so tuned (0: none since the last event).
     tune_ahead: bool,
@@ -613,6 +637,7 @@ impl Device {
             connected_at: 0,
             next_event: 0,
             event_delay: EVENT_DELAY_US,
+            lead: Some(LEAD_GAP_US),
             tune_ahead: true,
             tuned: 0,
             in_event: false,
@@ -688,6 +713,21 @@ impl Device {
 
     pub fn set_tune_ahead(&mut self, on: bool) {
         self.tune_ahead = on;
+    }
+
+    /// The lead gap in µs, or `None` without a lead (see the module doc).
+    pub fn lead(&self) -> Option<u16> {
+        self.lead
+    }
+
+    /// Set the lead gap (0 to `LEAD_GAP_MAX_US`, else false and unchanged) or turn the lead off (`None`); it applies
+    /// from the next event on.
+    pub fn set_lead(&mut self, gap: Option<u16>) -> bool {
+        if gap.is_some_and(|us| us > LEAD_GAP_MAX_US) {
+            return false;
+        }
+        self.lead = gap;
+        true
     }
 
     /// The event log: the entries written since `start` and the ring (entry n at n % `LOG_ENTRIES`).
@@ -976,8 +1016,11 @@ impl Device {
         None
     }
 
-    /// One transmission of the event's packet.
+    /// One transmission of the event's packet; before the first, the lead.
     fn event_try(&mut self, r: &Radio) -> Option<Event> {
+        if self.tries == 0 {
+            self.send_lead(r);
+        }
         self.tries += 1;
         let report = self.inflight.is_some_and(|p| p.kind == Packet::Report);
         let answered = self.send(r);
@@ -993,6 +1036,18 @@ impl Device {
             self.stats.reports_at_events += 1;
         }
         self.end_event(r, true)
+    }
+
+    /// The lead (module doc): the packet in flight once, unchanged and under its PID, with no receive window, then the
+    /// gap. Not for the disconnect request, and not when the lead is off.
+    fn send_lead(&mut self, r: &Radio) {
+        let (Some(gap), Some(p)) = (self.lead, self.inflight) else { return };
+        if p.kind == Packet::Disconnect || self.transmit(r, p.len as usize, self.pid).is_err() {
+            return;
+        }
+        self.stats.leads += 1;
+        let done = radio::timer();
+        while radio::timer().wrapping_sub(done) < gap as u32 {}
     }
 
     /// The event is over: the next one is due at the start of the answered transmission plus the interval, as fw 1.13
@@ -1179,11 +1234,8 @@ impl Device {
         }
     }
 
-    /// One exchange as the keyboard does it: transmit the first `len` bytes of `tx` on pipe 0 with `pid` and the flag
-    /// set, then receive at once (the 200 µs window). The reception if valid and on pipe 0, else why not. `last_tx` is
-    /// the transmit start.
-    fn exchange(&mut self, r: &Radio, len: usize, pid: u8) -> Result<RxInfo, Try> {
-        self.last_tx = radio::timer();
+    /// Transmit the first `len` bytes of `tx` on pipe 0 with `pid` and the flag set, and wait until the engine is done.
+    fn transmit(&mut self, r: &Radio, len: usize, pid: u8) -> Result<(), Try> {
         r.tx_start(&self.tx[..len], 0, pid, true);
         let start = radio::timer();
         while r.done_poll().is_none() {
@@ -1193,6 +1245,14 @@ impl Device {
                 return Err(Try::TxTimeout);
             }
         }
+        Ok(())
+    }
+
+    /// One exchange as the keyboard does it: `transmit`, then receive at once (the 200 µs window). The reception if
+    /// valid and on pipe 0, else why not. `last_tx` is the transmit start.
+    fn exchange(&mut self, r: &Radio, len: usize, pid: u8) -> Result<RxInfo, Try> {
+        self.last_tx = radio::timer();
+        self.transmit(r, len, pid)?;
         r.rx_start(&mut self.rx);
         let start = radio::timer();
         loop {

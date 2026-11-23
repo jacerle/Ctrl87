@@ -299,14 +299,26 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
 - **`radio delay [US]`** shows or sets the event delay, 0–20 000 µs (default 850; not stored, so a reset restores the
   default). It applies from the next anchor on. The between-events window closes 1 ms before the dongle's expected hop
   (the next event less the delay), so a larger delay only shortens it.
+- **The lead (0.40) and `radio lead [off|US]`:** dongle 1.05 drops the first packet it hears after each of its events
+  without an answer (its aborted-reception flag, [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14),
+  "Dongle 1.05's host, connected"), so up to 0.39 an event's first try was never answered and the retry, about
+  311 µs later after the 200 µs receive window, carried every event (fw 1.13 loses its first packet the same way and
+  retries after about 258 µs). Since 0.40 an event's packet goes out once with no receive window (the lead), and the
+  first try follows `US` µs after that transmission's end (default 30, 0–200; `off` = no lead; not stored). The lead
+  is the packet in flight itself, same content and PID, so a dongle that does take it (`0x0102`, or 1.05 if
+  something else took its flag) has the packet and answers the try as a duplicate, or the try is retried; nothing
+  is lost or doubled. The disconnect request gets no lead. `radio lead` shows the setting and the leads sent, `radio`
+  counts them (`leads`). With the lead on, `late` in `radio log` includes the lead (its transmission and the gap).
 - **`radio timer`** (radio on) measures the engine's µs timer and `mtime` against the USB (micro)frame counter over
   about 1 s and prints both errors in ppm, plus the engine against `mtime`.
 - **Emulator test** (every `tools/build-firmware.sh m3` with the keyboard's flash dump and the venv): M3 in bank A of a
-  copy of the dump runs in `tools/emu-vendor.py --srf-host`. It starts the radio at start-up (the dump has the
-  pairing record), and `SRF_SELFTEST` poked to 1 adds test reports (every third one a consumer press or release). It
-  must connect, have at least 8 events and 4 test reports answered between events, lose the link while the modelled
-  dongle is deaf and connect again, get at least 2 consumer reports (`0E`) accepted, and, poked to 3, switch back to
-  USB with the disconnect request answered. Its two SmartRF starts must equal the vendor's write for write
+  copy of the dump runs in `tools/emu-vendor.py --srf-host --srf-host-fw 105` (dongle 1.05's link layer, since 0.40).
+  It starts the radio at start-up (the dump has the pairing record), and `SRF_SELFTEST` poked to 1 adds test reports
+  (every third one a consumer press or release). It must connect, have at least 8 events and 4 test reports answered
+  between events, lose the link while the modelled dongle is deaf and connect again, get at least 2 consumer reports
+  (`0E`) accepted, and, poked to 3, switch back to USB with the disconnect request answered; the lead must take the
+  packet the modelled dongle drops after its events (the next answered packet on average less than 150 µs after it).
+  Its two SmartRF starts must equal the vendor's write for write
   (`tools/compare-radio.py keyboard`). USB is never configured there, so the idle sleep is on from the self-test's start
   (it skips the start-up wait); `emu-vendor.py` models M3's `wfi` (interrupts off, only the machine timer enabled) by
   letting time jump to `mtimecmp`, so the radio's deadlines are tested with real sleeps (the `wfi` count and the
