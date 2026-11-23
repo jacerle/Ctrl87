@@ -38,18 +38,20 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      drifted 3 ahead of ours (43 % failed events). **M3 0.39 flashed 17:22** (keeps the event grid after a failed
      event): 0 hops ahead after 2 and 23 min, 0.74 % failed events after 23 min, 1.2 % after 58 min. **M3 0.40 flashed
      18:20** (the lead, below): first tries answered about 60 % instead of 0 %. **M3 0.41 flashed 19:18** (`radio
-     leads N`): with 2 leads about 94 %, but no faster (analysis-log.md 19:10–19:27). **M3 0.42 flashed 20:24**.
-  5. **Where things are:** keyboard M3 0.42 in bank A, vendor 1.13 in bank B, on the radio through the dongle, cable in
+     leads N`): with 2 leads about 94 %, but no faster (analysis-log.md 19:10–19:27). **M3 0.42 flashed 20:24**, **M3
+     0.43 flashed 20:54**.
+  5. **Where things are:** keyboard M3 0.43 in bank A, vendor 1.13 in bank B, on the radio through the dongle, cable in
      (console only), `radio lead 0` (the default); dongle 1.05 in the PC, paired; driver v2 build `4a8156ab…`
      installed in `/var`, loaded at boot.
-- **Keyboard: M3 0.42 in bank A** (SHA-256 `f36e7bbe…63a4`, `0x3A000` bytes, flashed 2026-11-23 20:24, verify OK,
+- **Before 0.43: M3 0.42** (SHA-256 `f36e7bbe…63a4`, `0x3A000` bytes, flashed 2026-11-23 20:24, verify OK,
   console reports `M3 0.42`; `work/fwbuild/m3-0.42/`): 0.40 with the lead gap 0 (was 30 µs), the console help text in
   XIP (`xip_bytes!`), and 0.41's `radio leads` test removed. SRAM: 5.1 KiB below the 16 KiB stack reserve (0.41: 128
   bytes). Further room if needed: the battery history (12 KiB, 1024 entries; the user keeps it for now; 256 entries
   would free 9 KiB) (analysis-log.md 2026-11-23 20:10–20:26).
-- **Built, not flashed: M3 0.43** (`work/fwbuild/m3-0.43/`, SHA-256 `00c4071c…302c`): 0.42 with the keyboard-only
-  console commands moved behind `App::keyboard_command` (so the RAM probe links again); 5.5 KiB of SRAM headroom. Same
-  behaviour; flash with the next real change.
+- **Keyboard: M3 0.43 in bank A** (flashed 2026-11-23 20:54, verify OK, console `M3 0.43`, connected at once;
+  `flash` and `crash` answer as before; `work/fwbuild/m3-0.43/`, SHA-256 `00c4071c…302c`): 0.42 with the keyboard-only
+  console commands moved behind `App::keyboard_command` (so the RAM probe links again); 5.5 KiB of SRAM headroom; same
+  behaviour.
 - **Before 0.42: M3 0.41** (SHA-256 `4ff0f468…db7f`, flashed 19:18; `work/fwbuild/m3-0.41/`): 0.40 plus `radio leads`.
 - **Before 0.41: M3 0.40** (SHA-256 `24400105…46f1`, `0x38000` bytes, flashed 2026-11-23 18:20;
   `work/fwbuild/m3-0.40/`): 0.39 plus **the lead**: an event's packet goes once with no
