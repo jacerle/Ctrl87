@@ -202,7 +202,8 @@ Everything on the keyboard needs the user's approval for that action and the cab
       event at all) holds for most of them. Open, optional:
       - **2 leads as the default: measured 2026-11-23 20:06, no gain** (analysis-log.md 19:10–19:27, "Cost"): the
         median time to the answered try rises from about 130 to about 220 µs, the means are equal within the noise.
-        The default stays at 1. Optional: `LEAD_GAP_US` 0 (worked as well as 30 µs). The remaining ~6 % unexplained.
+        The default stays at 1 (`radio leads` removed in 0.42). `LEAD_GAP_US` is 0 since 0.42. The remaining ~6 %
+        unexplained.
    4. **systemd hwdb: PR opened 2026-11-23** (https://github.com/systemd/systemd/pull/45006, as `jacerle`; branch
       `hwdb-ctrl87` in `work/systemd`). Next: watch it for review and CI; for changes, amend there and
       `git push --force fork hwdb-ctrl87`.
