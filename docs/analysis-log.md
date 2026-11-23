@@ -3617,8 +3617,16 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
      `RDM_MAX_FAILS`, so after the dongle's `AA D0` (keyboard back) a refused `AA 30` (battery not measured yet) or a
      timeout fell through to `RDM_POLL_MS`. Fixed: while there is no link, `fails` and `silent` are reset to 0
      (presence is already false through `linked`), so a reconnected keyboard is retried after `RDM_RETRY_MS`.
-- **Checks:** builds against the running kernel, `checkpatch.pl --strict` clean. Not yet on the hardware.
+- **Checks:** builds against the running kernel, `checkpatch.pl --strict` clean.
   `work/linux-hid` branch `b4/rdmctmzt`: commit amended, "Changes in v2" filled in the cover; not sent.
+- **On the hardware** (M3 0.38 through dongle 1.05, build `4a8156ab…` signed and installed with `install-module.sh
+  --now` at 16:31:48, `dyndbg` `+p`): first **no battery**: every poll logged `no link status: -110` (the dongle did
+  not answer its own `AA D0`) and `linked 0`, `wireless_status` `disconnected` while the keyboard typed through the
+  dongle. That is the known dongle interface-1 hang [H: set off by the `rmmod`/`insmod` with an unread report
+  queued]; a dongle replug (16:39:44) cleared it: battery 97 %, `connected`. Power switch test: off → poll at
+  16:40:32 `linked 0` (battery not present); on at about 16:40 → battery present, 97 %, `connected` by 16:41:10,
+  before the next scheduled 60 s poll (16:41:32), and with no failed poll logged after the reconnect, so the `AA D0`
+  poll got the battery at its first try. The exact reconnect time was not measured (a successful poll logs nothing).
 
 ## Open questions
 
