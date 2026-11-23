@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-23 20:30. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-23 21:05. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -47,6 +47,9 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   XIP (`xip_bytes!`), and 0.41's `radio leads` test removed. SRAM: 5.1 KiB below the 16 KiB stack reserve (0.41: 128
   bytes). Further room if needed: the battery history (12 KiB, 1024 entries; the user keeps it for now; 256 entries
   would free 9 KiB) (analysis-log.md 2026-11-23 20:10–20:26).
+- **Built, not flashed: M3 0.43** (`work/fwbuild/m3-0.43/`, SHA-256 `00c4071c…302c`): 0.42 with the keyboard-only
+  console commands moved behind `App::keyboard_command` (so the RAM probe links again); 5.5 KiB of SRAM headroom. Same
+  behaviour; flash with the next real change.
 - **Before 0.42: M3 0.41** (SHA-256 `4ff0f468…db7f`, flashed 19:18; `work/fwbuild/m3-0.41/`): 0.40 plus `radio leads`.
 - **Before 0.41: M3 0.40** (SHA-256 `24400105…46f1`, `0x38000` bytes, flashed 2026-11-23 18:20;
   `work/fwbuild/m3-0.40/`): 0.39 plus **the lead**: an event's packet goes once with no
@@ -255,7 +258,8 @@ Everything on the keyboard needs the user's approval for that action and the cab
    RMK is built with `firmware/patches/rmk-0.9.0.patch`: its storage `BUILD_HASH` is fixed at `0x308d1ad9`, so a new
    image keeps the storage; changing `RMK_BUILD_HASH` in `firmware/.cargo/config.toml` resets it on purpose, `keymap
    reset` erases it ([firmware/README.md](../firmware/README.md#settings-storage-m4-04)).
-7. **Radio and dongle, optional:** listen on channels 16/44/68 with the RAM probe on the dongle; the BLE block's clock
+7. **Radio and dongle, optional:** listen on channels 16/44/68 with the RAM probe on the dongle (it links again since
+   2026-11-23 21:00, 6.5 KB below stage 1's limit; analysis-log.md 20:30–21:05); the BLE block's clock
    ID and version registers; the vendor's long press on Fn+1–4 (pairing?). **Our own firmware on the dongle is not
    safe** (no known `BOOT` pad, so an image that hangs before its loader entry bricks it; [safety.md](safety.md)).
 8. Ideas: decode the vendor functions in layer 1; a released `embassy-usb-synopsys-otg` would let us drop the two

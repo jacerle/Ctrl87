@@ -595,6 +595,11 @@ impl App for Probe {
         }
     }
 
+    /// None: the probe must not touch the SPI flash controller or the key matrix (and so does not link them).
+    async fn keyboard_command(&self, _cmd: &str, _args: [Option<&str>; 3]) -> bool {
+        false
+    }
+
     async fn command_args(&self, cmd: &str, args: &str) -> bool {
         if cmd != "radio" {
             return false;

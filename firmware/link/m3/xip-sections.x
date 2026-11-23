@@ -52,3 +52,7 @@
 
 /* Room for the kscan bounce handling (0.38): the key log's text for an action (console `log keys` only). */
 *(.text.*9ctrl87_fw6keymapNtB5_6ActionNtNtCs*4core3fmt5Debug3fmt*)
+
+/* The console's line output (`outln!`, 0.43): only console commands await it, and they run from XIP already; when the
+ * keyboard-only commands moved into `App::keyboard_command` it stopped being inlined there and landed in SRAM. */
+*(.text.*7console8out_line*)

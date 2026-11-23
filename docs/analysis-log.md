@@ -3840,6 +3840,30 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   `help` prints the whole text from XIP, `radio lead` reports gap 0. After 60 s: 687 events, 0 failed, first tries
   answered 393 (57.2 %, as with 30 µs).
 
+## 2026-11-23 20:30–21:05 – the RAM probe links again; M3 0.43 (built, not flashed)
+
+- **Why it stopped linking:** stage 1 loads the probe at most up to `0x20011DB0` (62 512 bytes); probe 0.7
+  (2026-11-14) used 62 160. It shares the console with M3, and the crash record and watchdog command (`crash`,
+  2026-11-16, entry above) plus later console code put it about 7.8 KB over (measured with the limit raised in a
+  throwaway build: image end `0x10013C30`). The probe already refused `flash`, `xip`, `scan` and `log` with an `if
+  !A::KEYBOARD_IMAGE` check, but their code was still linked: `run_command`'s async state machine keeps a resume
+  path for every await point, so a constant-false branch does not remove the awaited futures (an `if A::KEYBOARD_IMAGE`
+  match guard did not either: tried, the probe still held `cmd_crash` and `cmd_scan`).
+- **Fix:** the keyboard-only commands (`flash`, `xip`, `scan`, `log`, `crash`) moved into `App::keyboard_command`,
+  whose default is `console::keyboard_command`; the probe overrides it with `false`, so its monomorphisation never
+  contains them. The probe now ends at `0x10010450`, **6.5 KB below the limit**; its emulator checks and the radio
+  comparison with the vendor's start pass. In M3 the call goes through `xip::cold`, and `console::out_line` went to
+  XIP (`link/m3/xip-sections.x`): it had stopped being inlined and landed in SRAM (328 bytes).
+- **M3 0.43** (`work/fwbuild/m3-0.43/`, SHA-256 `00c4071c…302c`, `0x3A000` bytes; not flashed): 0.42 with this
+  console change only. `.bss` ends at `0x20022960`, 5.5 KiB below the 16 KiB stack reserve (0.42: 5.1 KiB). All M3
+  emulator checks pass; RMK builds and passes its storage check.
+- **Does the probe still serve a purpose?** It is the only way to run our code on the dongle: the dongle has no
+  `BOOT` pad, so our own firmware in its flash could brick it, while the probe runs from SRAM through the ROM loader
+  and a replug ends it (docs/safety.md). It gave the dongle's ROM, its radio start, the keyboard's packets on air and
+  the host role that M3's device role was tested against (2026-11-14). It is unrelated to the kernel driver, which
+  talks to the vendor's dongle firmware. Kept: it costs only its build, and handover item 7 and any later work on the
+  dongle's radio need it.
+
 ## Open questions
 
 Highest priority first:

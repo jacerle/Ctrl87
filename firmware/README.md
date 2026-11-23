@@ -741,7 +741,8 @@ starts and stops it as fw 1.13 does, `src/bin/m3/tilt.rs` decides when.
 | `reboot` | soft reset through CSR `0x7E1`; boot-mode register untouched | **yes** |
 | `loader` | `0xB0700008` = 3, then the soft reset: the ROM USB loader starts (confirmed 2026-11-13) | **yes** |
 
-The RAM probe answers `flash`, `xip`, `scan` and `log` with "not available" (`App::KEYBOARD_IMAGE`), and its
+The RAM probe answers `flash`, `xip`, `scan`, `log` and `crash` with "not available" (it overrides
+`App::keyboard_command`, so that their code is not linked into it), and its
 `info` adds the USB-related registers as the ROM left them. Since 0.2 it has `efuse` (read only) and, since 0.3:
 
 | Command | What it does | Changes state? |
@@ -780,6 +781,11 @@ probe and the vendor firmware in `tools/emu-vendor.py` and requires the same rad
 92 040 for the whole SmartRF start at 2 Mbit/s. The paired start at 4 Mbit/s (receive direction) was compared the same
 way by hand (it needs an eFuse model) and is identical too.
 A power loss ends it; on the bus-powered dongle, unplug and replug it, and its own firmware boots from flash.
+
+**Size:** stage 1 loads at most up to `0x20011DB0`, 62 512 bytes. Probe 0.7 (2026-11-14) used 62 160; the crash
+record and watchdog commands (2026-11-16) and later console code pushed it about 7.8 KB over, so it did not link
+from then until 2026-11-23. Since then the keyboard-only console commands are left out of it, and it ends at
+`0x20010450`, 6.5 KB below the limit.
 
 ```sh
 tools/build-firmware.sh probe                       # -> work/fwbuild/ctrl87-probe.bin, emulator check
