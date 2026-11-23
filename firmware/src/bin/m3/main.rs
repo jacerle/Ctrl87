@@ -64,7 +64,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.40";
+const VERSION: &str = "M3 0.41";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -550,6 +550,32 @@ async fn radio_lead(arg: Option<&str>) {
     }
 }
 
+/// `radio leads [N [US]]`: show or set the leads per event and the gap after each lead but the first
+/// (`srf::Device::set_leads`); not stored, 1 lead after a reset.
+async fn radio_leads(n: Option<&str>, us: Option<&str>) {
+    if let Some(n) = n {
+        let gap = match us {
+            Some(us) => us.parse::<u16>().ok(),
+            None => Some(srf::LEAD_ANSWER_GAP_US),
+        };
+        let set = n.parse::<u8>().ok().zip(gap).is_some_and(|(n, g)| with_link(|l| l.device.set_leads(n, g)));
+        if !set {
+            return outln!(
+                "usage: radio leads [N [US]] (N 1 to {}, US 0 to {} us, default {})",
+                srf::LEADS_MAX,
+                srf::LEAD_GAP_MAX_US,
+                srf::LEAD_ANSWER_GAP_US
+            );
+        }
+    }
+    let ((n, gap), on) = with_link(|l| (l.device.leads(), l.device.lead().is_some()));
+    outln!(
+        "radio leads: {n} per event, {gap} us after each but the first (default 1, {} us){}",
+        srf::LEAD_ANSWER_GAP_US,
+        if on { "" } else { "; the lead is off" }
+    );
+}
+
 async fn radio_command(args: &str) {
     let mut words = args.split_ascii_whitespace();
     match (words.next(), words.next(), words.next()) {
@@ -565,8 +591,9 @@ async fn radio_command(args: &str) {
         (Some("delay"), us, None) => return xip::cold(radio_delay(us)).await,
         (Some("tune"), w, None) => return xip::cold(radio_tune(w)).await,
         (Some("lead"), w, None) => return xip::cold(radio_lead(w)).await,
+        (Some("leads"), n, us) => return xip::cold(radio_leads(n, us)).await,
         (None, None, _) => {}
-        _ => return outln!("usage: radio [on|off|log|timer|delay [US]|tune [on|off]|lead [off|US]]"),
+        _ => return outln!("usage: radio [on|off|log|timer|delay [US]|tune [on|off]|lead [off|US]|leads [N [US]]]"),
     }
     xip::cold(radio_status()).await;
 }
@@ -836,6 +863,7 @@ impl App for M3 {
   radio delay [US] the connection events' delay after anchor + interval (default 850 us, 0 to 20000; not stored)\r\n\
   radio tune [on|off] tune to the next event's channel ahead of the event (default on; not stored)\r\n\
   radio lead [off|US] an event's packet once more, US before its first try (default 30, 0 to 200; not stored)\r\n\
+  radio leads [N [US]] N leads per event (default 1, 1 to 3), US after each but the first (default 80; not stored)\r\n\
   power [auto|off] idle sleep in wfi between the polling loop's passes: auto (default) = when the radio is the key\r\n\
                    output and no USB host is active, off = never (not stored); without an argument: counters\r\n\
   power test N     sleep for N seconds even with USB active (the console gets slower), then back to the mode\r\n\

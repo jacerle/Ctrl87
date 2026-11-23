@@ -313,6 +313,14 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
   any gap from 0 to 200 µs; from an event's due time to its answered try 532 µs without, 237 µs with 30 µs, 210 µs
   with 0 µs. In the other ~40 % of events the try after the lead is lost as well and the retry is answered
   (docs/analysis-log.md 2026-11-23 17:50–18:35).
+- **`radio leads [N [US]]` (0.41, a test):** N leads per event (1–3, default 1 = as 0.40), and `US` µs after each
+  lead but the first (default 80, 0–200; not stored). Hypothesis tested: in the ~40 % of events where the try after
+  one lead is lost, dongle 1.05 did not hear the lead at all, so its flag dropped the try. A second lead would take the
+  flag then, and in the other events the dongle answers the second lead (M3 does not listen) and the try is a
+  duplicate, answered under its PID; the wait after it lets the dongle's answer end (about 55 µs after the lead's end).
+  Expected if the hypothesis holds: first tries answered about 100 %. In the emulator with 2 leads (a throwaway
+  build, 2026-11-23): every second lead answered 43 µs after the dropped first, 27 tries answered as duplicates, no
+  report lost. SRAM: `.bss` ends 128 bytes below the 16 KiB stack reserve (0.40: 512).
 - **`radio timer`** (radio on) measures the engine's µs timer and `mtime` against the USB (micro)frame counter over
   about 1 s and prints both errors in ppm, plus the engine against `mtime`.
 - **Emulator test** (every `tools/build-firmware.sh m3` with the keyboard's flash dump and the venv): M3 in bank A of a
