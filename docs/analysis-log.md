@@ -3604,6 +3604,22 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   no `ok-previous-pid`. So the link works but on 1.05 our first try is never answered [cause open: the 1.05 PID rule
   (stored + 1) or the new anchor; check with the try diagnostics and an event-delay sweep].
 
+## 2026-11-23 – `hid-rdmctmzt` v1: Sashiko AI review, two fixes for v2
+
+- **Review** (Sashiko, on the v1 patch, two "Medium"):
+  1. *Polling stops for good on `-ENODEV` during a USB reset.* The stated mechanism does not hold: `usb_submit_urb()`
+     returns `-ENODEV` only for `dev->state < USB_STATE_UNAUTHENTICATED` (`drivers/usb/core/urb.c`), a reset passes
+     through `DEFAULT` and `ADDRESS` (both above it), and `NOTATTACHED` is terminal (`usb_set_device_state()` in
+     `hub.c` ignores later changes), so the device is gone and `rdm_remove()` follows. Fixed anyway for v2, because it
+     makes the rule simple: the work ends only on `-ESHUTDOWN`, which `rdm_command()` returns only for `rdm->stopping`
+     (`rdm_send()` already maps the transport's own `-ESHUTDOWN` to `-EIO`); every transport error is a lost poll.
+  2. *A stale `fails` count delays the reconnect retry to 60 s.* Confirmed: a poll without a link set `fails` to
+     `RDM_MAX_FAILS`, so after the dongle's `AA D0` (keyboard back) a refused `AA 30` (battery not measured yet) or a
+     timeout fell through to `RDM_POLL_MS`. Fixed: while there is no link, `fails` and `silent` are reset to 0
+     (presence is already false through `linked`), so a reconnected keyboard is retried after `RDM_RETRY_MS`.
+- **Checks:** builds against the running kernel, `checkpatch.pl --strict` clean. Not yet on the hardware.
+  `work/linux-hid` branch `b4/rdmctmzt`: commit amended, "Changes in v2" filled in the cover; not sent.
+
 ## Open questions
 
 Highest priority first:

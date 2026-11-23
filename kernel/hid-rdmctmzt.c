@@ -117,7 +117,7 @@ struct rdm_device {
 	int status;
 	u8 capacity;
 	bool stopping;
-	/* Only used by the work */
+	/* Only used by the work; both count only polls with a link */
 	unsigned int fails;	/* polls in a row without the battery status */
 	unsigned int silent;	/* polls in a row without any answer */
 	enum usb_wireless_status wireless;
@@ -205,7 +205,7 @@ static int rdm_send(struct rdm_device *rdm, u8 cmd)
 	ret = hid_hw_output_report(rdm->hdev, rdm->buf, raw_len);
 	/*
 	 * -ESHUTDOWN from the transport (an endpoint flushed by a USB reset)
-	 * is a lost poll; it must not end the polling like rdm->stopping does.
+	 * is a lost poll; only rdm->stopping may end the polling.
 	 */
 	if (ret == -ESHUTDOWN)
 		return -EIO;
@@ -298,7 +298,7 @@ static int rdm_dongle_linked(struct rdm_device *rdm, bool *linked)
 	int ret;
 
 	ret = rdm_command(rdm, RDM_DONGLE_STATUS, reply);
-	if (ret == -ENODEV || ret == -ESHUTDOWN)
+	if (ret == -ESHUTDOWN)
 		return ret;
 
 	scoped_guard(spinlock_irqsave, &rdm->lock) {
@@ -319,7 +319,7 @@ static int rdm_poll_keyboard(struct rdm_device *rdm, bool *linked,
 	int ret;
 
 	ret = rdm_command(rdm, RDM_CMD_START, reply);
-	if (ret == -ENODEV || ret == -ESHUTDOWN)
+	if (ret == -ESHUTDOWN)
 		return ret;
 	if (ret == -ENOLINK) {
 		*linked = false;
@@ -332,7 +332,7 @@ static int rdm_poll_keyboard(struct rdm_device *rdm, bool *linked,
 	*answered = true;
 	if (reply[RDM_STATUS_BYTE] == RDM_STATUS_OK) {
 		ret = rdm_command(rdm, RDM_CMD_BATTERY, reply);
-		if (ret == -ENODEV || ret == -ESHUTDOWN)
+		if (ret == -ESHUTDOWN)
 			return ret;
 		if (ret == -ENOLINK) {
 			*linked = false;
@@ -347,7 +347,7 @@ static int rdm_poll_keyboard(struct rdm_device *rdm, bool *linked,
 	}
 
 	ret = rdm_command(rdm, RDM_CMD_STOP, reply);
-	if (ret == -ENODEV || ret == -ESHUTDOWN)
+	if (ret == -ESHUTDOWN)
 		return ret;
 	if (ret == -ENOLINK)
 		*linked = false;
@@ -377,16 +377,19 @@ static void rdm_battery_work(struct work_struct *work)
 		hid_dbg(rdm->hdev, "no battery status (linked %d, answered %d)\n",
 			linked, answered);
 
-	rdm->silent = answered ? 0 : min(rdm->silent + 1, RDM_MAX_FAILS);
-	rdm->fails = got ? 0 : min(rdm->fails + 1, RDM_MAX_FAILS);
 	if (!linked) {
-		rdm->fails = RDM_MAX_FAILS;
+		/* A keyboard that comes back starts with fresh counts */
+		rdm->silent = 0;
+		rdm->fails = 0;
 		wireless = USB_WIRELESS_STATUS_DISCONNECTED;
-	} else if (answered) {
-		wireless = USB_WIRELESS_STATUS_CONNECTED;
-	} else if (rdm->silent >= RDM_MAX_FAILS ||
-		   rdm->wireless == USB_WIRELESS_STATUS_NA) {
-		wireless = USB_WIRELESS_STATUS_DISCONNECTED;
+	} else {
+		rdm->silent = answered ? 0 : min(rdm->silent + 1, RDM_MAX_FAILS);
+		rdm->fails = got ? 0 : min(rdm->fails + 1, RDM_MAX_FAILS);
+		if (answered)
+			wireless = USB_WIRELESS_STATUS_CONNECTED;
+		else if (rdm->silent >= RDM_MAX_FAILS ||
+			 rdm->wireless == USB_WIRELESS_STATUS_NA)
+			wireless = USB_WIRELESS_STATUS_DISCONNECTED;
 	}
 
 	/* Without a link the dongle reports when it comes back */
