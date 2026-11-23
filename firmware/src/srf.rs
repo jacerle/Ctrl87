@@ -73,11 +73,9 @@
 //!   make a report at an event a duplicate and lose it; one under another PID could become 1.05's stored PID (nothing
 //!   is stored after a connect) and leave the packet in flight unanswerable until the link is lost. The disconnect
 //!   request gets no lead (a dongle that takes the lead ends the link before the try).
-//!   **More leads (0.41, a test):** `Device::set_leads` sends up to `LEADS_MAX` leads. With dongle 1.05 the try after
-//!   one lead was still lost in about 40 % of events; hypothesis: the dongle did not hear the lead at all then, so its
-//!   flag dropped the try instead. A second lead would take the flag in those events, and in the others the dongle
-//!   answers it (we do not listen) and the try is a duplicate. So after every lead but the first, the try waits
-//!   `lead_answer_gap` for that answer to end, else it would go out while the dongle transmits.
+//!   A second lead (M3 0.41, removed again in 0.42) got the try answered in about 94 % of events instead of about
+//!   57 %, but added about 100 µs to every event, so the time to the answered try did not improve
+//!   (docs/analysis-log.md 2026-11-23 19:10–19:27).
 //! - Diagnostics: an event log (`LogEntry`, the last `LOG_ENTRIES`, with the result of each event's first try), event
 //!   counts per channel, and the result of every data packet's transmission (`TryStats`: answered, or why not).
 //! - **Idle sleep:** `Device::next_deadline` tells the application how long the polling loop may sleep before `poll`
@@ -125,16 +123,12 @@ pub const EVENT_DELAY_MAX_US: u32 = 20_000;
 /// The default lead gap (`Device::set_lead`): µs from the end of the lead's transmission to the start of the event's
 /// first try, so that dongle 1.05 is receiving again after dropping the lead. Its own path from that reception to the
 /// next is short: its answers to our packets start about 10 µs after their end (the answer's sync word 79–82 µs after
-/// our transmit start, a 1-byte transmission done after about 44 µs, its sync 26 µs after its transmit enable).
-pub const LEAD_GAP_US: u16 = 30;
+/// our transmit start, a 1-byte transmission done after about 44 µs, its sync 26 µs after its transmit enable). 0 µs
+/// (since 0.42) answered as many first tries as 30 µs on the keyboard (2026-11-23: 57.6 % against 63.3 %, within
+/// the spread of the other gaps) and saves 27 µs per event.
+pub const LEAD_GAP_US: u16 = 0;
 /// The largest lead gap `Device::set_lead` accepts: beyond the receive window a plain retry costs no more.
 pub const LEAD_GAP_MAX_US: u16 = 200;
-/// The most leads `Device::set_leads` accepts.
-pub const LEADS_MAX: u8 = 3;
-/// The default wait after a lead the dongle may answer (every lead but the first): its answer starts about 10 µs after
-/// the lead's end and its 1-byte transmission is done about 44 µs later (`LEAD_GAP_US`), so it is over about 55 µs
-/// after the lead's end; the rest is room for the dongle to receive again.
-pub const LEAD_ANSWER_GAP_US: u16 = 80;
 /// A report goes between events only while the dongle's next hop (the next event less `event_delay`) is at least this
 /// far away, and an event's retries stop this close to the next event. The vendor uses 171 µs; we keep room for one
 /// whole exchange and the polling loop's jitter.
@@ -588,9 +582,6 @@ pub struct Device {
     event_delay: u32,
     /// The lead gap in µs, or `None` for no lead (see the module doc; `LEAD_GAP_US` by default).
     lead: Option<u16>,
-    /// Leads per event (1 to `LEADS_MAX`) and the gap after each lead but the first (`Device::set_leads`).
-    leads: u8,
-    lead_answer_gap: u16,
     /// Tune to the next event's channel when the between-events window closes (see the module doc), and the channel
     /// so tuned (0: none since the last event).
     tune_ahead: bool,
@@ -652,8 +643,6 @@ impl Device {
             next_event: 0,
             event_delay: EVENT_DELAY_US,
             lead: Some(LEAD_GAP_US),
-            leads: 1,
-            lead_answer_gap: LEAD_ANSWER_GAP_US,
             tune_ahead: true,
             tuned: 0,
             in_event: false,
@@ -743,22 +732,6 @@ impl Device {
             return false;
         }
         self.lead = gap;
-        true
-    }
-
-    /// Leads per event and the gap after each lead but the first (see the module doc).
-    pub fn leads(&self) -> (u8, u16) {
-        (self.leads, self.lead_answer_gap)
-    }
-
-    /// Set the leads per event (1 to `LEADS_MAX`) and the gap after each lead but the first (0 to `LEAD_GAP_MAX_US`);
-    /// else false and unchanged. It applies from the next event on, while the lead is on (`set_lead`).
-    pub fn set_leads(&mut self, n: u8, answer_gap: u16) -> bool {
-        if !(1..=LEADS_MAX).contains(&n) || answer_gap > LEAD_GAP_MAX_US {
-            return false;
-        }
-        self.leads = n;
-        self.lead_answer_gap = answer_gap;
         true
     }
 
@@ -1070,23 +1043,16 @@ impl Device {
         self.end_event(r, true)
     }
 
-    /// The leads (module doc): the packet in flight, unchanged and under its PID, with no receive window, each followed
-    /// by its gap (the lead gap after the first, `lead_answer_gap` after the others). Not for the disconnect request,
-    /// and not when the lead is off.
+    /// The lead (module doc): the packet in flight once, unchanged and under its PID, with no receive window, then the
+    /// gap. Not for the disconnect request, and not when the lead is off.
     fn send_lead(&mut self, r: &Radio) {
         let (Some(gap), Some(p)) = (self.lead, self.inflight) else { return };
-        if p.kind == Packet::Disconnect {
+        if p.kind == Packet::Disconnect || self.transmit(r, p.len as usize, self.pid).is_err() {
             return;
         }
-        for i in 0..self.leads {
-            if self.transmit(r, p.len as usize, self.pid).is_err() {
-                return;
-            }
-            self.stats.leads += 1;
-            let wait = if i == 0 { gap } else { self.lead_answer_gap } as u32;
-            let done = radio::timer();
-            while radio::timer().wrapping_sub(done) < wait {}
-        }
+        self.stats.leads += 1;
+        let done = radio::timer();
+        while radio::timer().wrapping_sub(done) < gap as u32 {}
     }
 
     /// The event is over: the next one is due at the start of the answered transmission plus the interval, as fw 1.13

@@ -51,7 +51,7 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 | `link.x` | The SRAM part (code linked for the `0x3000` view, data for the `0x2000` view, loaded through the `0x1000` view; `.data` on a 32-byte cache line for DMA buffers; `.lowram` in the bootloader's 8 KiB below the image) and the XIP part at image offset `0x28000` (runs at `0x1302A000`) |
 | `link/<app>/xip-sections.x` | Per binary: which input sections (functions) go into the XIP part |
 | `link-ram.x` | The RAM probe: everything in SRAM from `0x20002980` (entered at `0x10002980`, where the loader's stage 1 jumps), at most up to `0x20011DB0`; no XIP part |
-| `src/xip.rs` | The start-up that must not depend on XIP (`early_start`: safe pins, matrix, Esc check, check that the XIP window shows our image), `Cold` and `Hot` (futures polled from a function of their own in XIP or in SRAM, so a state machine is not inlined into its caller), the cache-miss benchmark |
+| `src/xip.rs` | The start-up that must not depend on XIP (`early_start`: safe pins, matrix, Esc check, check that the XIP window shows our image), `Cold` and `Hot` (futures polled from a function of their own in XIP or in SRAM, so a state machine is not inlined into its caller), `xip_bytes!` (read-only bytes in XIP: the console help, about 5 KiB, since M3 0.42), the cache-miss benchmark |
 | `src/rt.rs` | Entry stub, `.bss`, stack watermark (`_start` fills the free stack with a pattern), trap handler (recovers from faults in `probe_read` only), critical section, clock bookkeeping, `embassy-time` driver on `mtime`, panic handler |
 | `src/soc.rs` | Clock gates, pinmux, pads, GPIO, eFuse read, the safe pin states, the USB prelude, soft reset |
 | `src/clock.rs` | Core voltage (PMU, eFuse trims, the regulator change in `wfi`), PLL and clock selectors for 160 MHz |
@@ -304,7 +304,8 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
   "Dongle 1.05's host, connected"), so up to 0.39 an event's first try was never answered and the retry, about
   311 µs later after the 200 µs receive window, carried every event (fw 1.13 loses its first packet the same way and
   retries after about 258 µs). Since 0.40 an event's packet goes out once with no receive window (the lead), and the
-  first try follows `US` µs after that transmission's end (default 30, 0–200; `off` = no lead; not stored). The lead
+  first try follows `US` µs after that transmission's end (default 0 since 0.42, 30 before; 0–200; `off` = no lead;
+  not stored). The lead
   is the packet in flight itself, same content and PID, so a dongle that does take it (`0x0102`, or 1.05 if
   something else took its flag) has the packet and answers the try as a duplicate, or the try is retried; nothing
   is lost or doubled. The disconnect request gets no lead. `radio lead` shows the setting and the leads sent, `radio`
@@ -313,14 +314,8 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
   any gap from 0 to 200 µs; from an event's due time to its answered try 532 µs without, 237 µs with 30 µs, 210 µs
   with 0 µs. In the other ~40 % of events the try after the lead is lost as well and the retry is answered
   (docs/analysis-log.md 2026-11-23 17:50–18:35).
-- **`radio leads [N [US]]` (0.41, a test):** N leads per event (1–3, default 1 = as 0.40), and `US` µs after each
-  lead but the first (default 80, 0–200; not stored). Hypothesis tested: in the ~40 % of events where the try after
-  one lead is lost, dongle 1.05 did not hear the lead at all, so its flag dropped the try. A second lead would take the
-  flag then, and in the other events the dongle answers the second lead (M3 does not listen) and the try is a
-  duplicate, answered under its PID; the wait after it lets the dongle's answer end (about 55 µs after the lead's end).
-  Expected if the hypothesis holds: first tries answered about 100 %. In the emulator with 2 leads (a throwaway
-  build, 2026-11-23): every second lead answered 43 µs after the dropped first, 27 tries answered as duplicates, no
-  report lost. SRAM: `.bss` ends 128 bytes below the 16 KiB stack reserve (0.40: 512).
+  A second lead (0.41, `radio leads`, removed in 0.42) got the try answered in about 94 % of events, but added about
+  100 µs to each, so the time to the answered try stayed the same (docs/analysis-log.md 2026-11-23 19:10–19:27).
 - **`radio timer`** (radio on) measures the engine's µs timer and `mtime` against the USB (micro)frame counter over
   about 1 s and prints both errors in ppm, plus the engine against `mtime`.
 - **Emulator test** (every `tools/build-firmware.sh m3` with the keyboard's flash dump and the venv): M3 in bank A of a

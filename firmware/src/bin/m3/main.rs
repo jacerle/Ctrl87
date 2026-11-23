@@ -64,7 +64,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.41";
+const VERSION: &str = "M3 0.42";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -550,32 +550,6 @@ async fn radio_lead(arg: Option<&str>) {
     }
 }
 
-/// `radio leads [N [US]]`: show or set the leads per event and the gap after each lead but the first
-/// (`srf::Device::set_leads`); not stored, 1 lead after a reset.
-async fn radio_leads(n: Option<&str>, us: Option<&str>) {
-    if let Some(n) = n {
-        let gap = match us {
-            Some(us) => us.parse::<u16>().ok(),
-            None => Some(srf::LEAD_ANSWER_GAP_US),
-        };
-        let set = n.parse::<u8>().ok().zip(gap).is_some_and(|(n, g)| with_link(|l| l.device.set_leads(n, g)));
-        if !set {
-            return outln!(
-                "usage: radio leads [N [US]] (N 1 to {}, US 0 to {} us, default {})",
-                srf::LEADS_MAX,
-                srf::LEAD_GAP_MAX_US,
-                srf::LEAD_ANSWER_GAP_US
-            );
-        }
-    }
-    let ((n, gap), on) = with_link(|l| (l.device.leads(), l.device.lead().is_some()));
-    outln!(
-        "radio leads: {n} per event, {gap} us after each but the first (default 1, {} us){}",
-        srf::LEAD_ANSWER_GAP_US,
-        if on { "" } else { "; the lead is off" }
-    );
-}
-
 async fn radio_command(args: &str) {
     let mut words = args.split_ascii_whitespace();
     match (words.next(), words.next(), words.next()) {
@@ -591,9 +565,8 @@ async fn radio_command(args: &str) {
         (Some("delay"), us, None) => return xip::cold(radio_delay(us)).await,
         (Some("tune"), w, None) => return xip::cold(radio_tune(w)).await,
         (Some("lead"), w, None) => return xip::cold(radio_lead(w)).await,
-        (Some("leads"), n, us) => return xip::cold(radio_leads(n, us)).await,
         (None, None, _) => {}
-        _ => return outln!("usage: radio [on|off|log|timer|delay [US]|tune [on|off]|lead [off|US]|leads [N [US]]]"),
+        _ => return outln!("usage: radio [on|off|log|timer|delay [US]|tune [on|off]|lead [off|US]]"),
     }
     xip::cold(radio_status()).await;
 }
@@ -853,7 +826,7 @@ impl App for M3 {
     }
 
     fn help(&self) -> &'static [u8] {
-        b"  hid on|off       HID reports (default on)\r\n\
+        ctrl87_fw::xip_bytes!(b"  hid on|off       HID reports (default on)\r\n\
   nkro on|off      NKRO bitmap instead of the 6-key boot report (default on)\r\n\
   radio [on|off]   key output: on = 2.4 GHz through the vendor dongle (pairing record of the vendor firmware; USB HID\r\n\
                    reports stay empty), off = USB; as Fn+4 / Fn+5, until the next reset (start-up: radio if\r\n\
@@ -862,8 +835,7 @@ impl App for M3 {
   radio timer      the radio's timer and mtime against the USB frames over 1 s (ppm)\r\n\
   radio delay [US] the connection events' delay after anchor + interval (default 850 us, 0 to 20000; not stored)\r\n\
   radio tune [on|off] tune to the next event's channel ahead of the event (default on; not stored)\r\n\
-  radio lead [off|US] an event's packet once more, US before its first try (default 30, 0 to 200; not stored)\r\n\
-  radio leads [N [US]] N leads per event (default 1, 1 to 3), US after each but the first (default 80; not stored)\r\n\
+  radio lead [off|US] an event's packet once more, US before its first try (default 0, 0 to 200; not stored)\r\n\
   power [auto|off] idle sleep in wfi between the polling loop's passes: auto (default) = when the radio is the key\r\n\
                    output and no USB host is active, off = never (not stored); without an argument: counters\r\n\
   power test N     sleep for N seconds even with USB active (the console gets slower), then back to the mode\r\n\
@@ -889,7 +861,7 @@ impl App for M3 {
   tilt [up|down [MS]]  the tilt motor: a run for MS ms or to the estimated end, never past its limit (the time to\r\n\
                    the end from the position estimate, plus 1 s); tilt stop; without an argument: state, estimate,\r\n\
                    limits, last run and PWM registers. The tilt buttons run it while held, within the same limit\r\n\
-  tilt travel UP_MS DOWN_MS  full travel times for the estimate (RAM only); tilt forget: position unknown\r\n"
+  tilt travel UP_MS DOWN_MS  full travel times for the estimate (RAM only); tilt forget: position unknown\r\n")
     }
 }
 
