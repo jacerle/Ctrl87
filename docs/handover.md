@@ -22,8 +22,10 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      v2 for any reroll). b4 is in `work/b4venv`; the patatt key `ed25519:20261122` is in `~/.local/share/patatt/`.
      **2026-11-23: Sashiko AI review answered in code** (two fixes, analysis-log.md 2026-11-23); v2 is ready in
      `work/linux-hid` (cover's "Changes in v2" filled), built and `checkpatch` clean, **not hardware-tested, not sent**.
-     Next: load the new build (`sudo kernel/install-module.sh --now` after signing), test power switch off/on through
-     the dongle (battery back within ~5 s), then reply to the review and send v2 (Next steps 1.1).
+     Next: load the new build (signed 2026-11-23 with the MOK key in `~/.local/share/ctrl87-mok/`:
+     `/usr/src/kernels/$(uname -r)/scripts/sign-file sha256 ~/.local/share/ctrl87-mok/MOK.{priv,der}
+     kernel/hid-rdmctmzt.ko`, `.ko` `4a8156ab…`; then `sudo kernel/install-module.sh --now`), test power switch off/on
+     through the dongle (battery back within ~5 s), then reply to the review and send v2 (Next steps 1.1).
   4. **Dongle now on vendor 1.05** (2026-11-22 20:12; way back `work/xloader/dongle-flash-1.bin` via
      `sudo tools/vendor-loader.py --dongle` + `xloader.py restore … --flash-size 0x40000`). Re-paired with 1.13. M3 0.38
      works through it, but every first try per event goes unanswered (about 6 retries per event, 3.4 % failed events;
