@@ -3539,7 +3539,8 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   `tools/build-firmware.sh m3` passes, with the lost-edge scenario added as a check. Image `04192794…1c84`,
   `0x38000` bytes, `work/fwbuild/m3-0.38/`; deepest stack 4464 bytes above `.bss`.
 - **UPower showed the dongle's battery as `gaming-input`** (`upower -i`): udev's `input_id` marks the split-off
-  "System Control" input `ID_INPUT_JOYSTICK=1` (key bits `0x110`–`0x117`), and UPower takes the type from the sibling
+  "System Control" input `ID_INPUT_JOYSTICK=1` (key bits `0x110`–`0x117`; corrected 2026-11-23: the cause is the
+  two hat axes, see the entry of 19:30), and UPower takes the type from the sibling
   inputs. hid-generic splits the same way (`HID_QUIRK_INPUT_PER_APP`); the driver did not before `67a35db`. Fix:
   `tools/udev/70-ctrl87-input.hwdb` (`ID_INPUT_JOYSTICK=0`; the match checked with `systemd-hwdb --root … query`).
 
@@ -3757,6 +3758,53 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   the same counts at another place.
 - **`tools/radio-hop-offset.py --capture 120`** (19:05–19:07, 1200 events): **0 hops ahead in every window**; two
   windows fitted 27/30 and 25/30 (the failed events on channel 44). The 0.39 fix holds.
+
+## 2026-11-23 19:10–19:27 – M3 0.41: a second lead; first tries answered about 94 %
+
+- **M3 0.41** (`work/fwbuild/m3-0.41/`, SHA-256 `4ff0f468…db7f`, `0x39000` bytes): 0.40 plus `radio leads [N [US]]`
+  (1–3 leads per event, `US` after each but the first, default 80 µs; default 1 = 0.40; firmware/README.md). SRAM:
+  `.bss` ends at `0x20023E80`, 128 bytes below the 16 KiB stack reserve (0.40: 512); deepest emulated stack 3504
+  bytes above `.bss`. **Emulated with 2 leads** (a throwaway build with that default, against the 1.05 model): the
+  second lead answered 43 µs after the dropped first in all 27 events, the tries answered as duplicates
+  (duplicate-PID drops 27, payloads lost 0).
+- **Flashed 19:18** (approved, cable secured; `c87-console.py loader`, `xloader.py write 0x2000`, verify OK; console
+  `M3 0.41`, connected).
+- **Sweep** (61 s per setting, about 610 events each, counters from `radio`; "retries" include those between events):
+
+  | `radio leads` | events | failed | first tries answered | retries per event |
+  |---|---|---|---|---|
+  | 1 | 611 | 2 | 57.0 % | 0.94 |
+  | 2 (80 µs) | 610 | 0 | **93.9 %** | 0.52 |
+  | 2 60 | 610 | 0 | 92.1 % | 0.75 |
+  | 2 120 | 608 | 10 | 85.0 % | 1.59 |
+  | 3 (80 µs) | 609 | 7 | 90.1 % | 1.03 |
+  | 1 (again) | 609 | 7 | 54.5 % | 1.49 |
+
+- **The hypothesis of 17:50–18:35 holds for most events:** with a second lead the try is answered in about 94 % of
+  events instead of about 56 %, so in most of the events that lost the try after one lead, dongle 1.05 had not heard
+  the first lead (its flag was still set). The remaining ~6 % are open. A longer wait after the second lead (120 µs)
+  did worse than 60–80 µs, and a third lead brought nothing. The failed events (per channel not split here) vary
+  from minute to minute and do not separate the settings. Not yet measured: the time from an event's due time to its
+  answered try with 2 leads (`radio log`); estimate about 210 + 45 + 80 µs when the try is answered, against
+  about 237 µs + 40 % × 311 µs with one lead, so roughly equal: the second lead is mainly a finding, not a gain.
+
+## 2026-11-23 19:30–19:50 – systemd hwdb pull request: why input_id calls the System Control input a joystick
+
+- **Cause (corrected):** the System Control collection (report ID 3) has a usage range `0x01`–`0xB7` (`05 01 09 80 A1
+  01 85 03 19 01 2A B7 00 …`, the same bytes in keyboard fw 1.13 at file offsets `0x438A9` and `0x46817`, dongle 1.05
+  at `0x11A09`, dongle `0x0102` at `0x11429`). The range includes the D-pad usages `0x90`–`0x93`, which hid-input maps
+  to `ABS_HAT0X`/`ABS_HAT0Y` (`hid-input.c`, "SystemControl & D-pad"). The input's `abs` capabilities are
+  `0x10000030000` (`ABS_HAT0X`, `ABS_HAT0Y`, `ABS_MISC`); `input_id` counts the hats as 2 joystick axes, and with fewer
+  than 4 of its "well-known keyboard keys" it keeps the joystick label (`udevadm test-builtin input_id` on event4:
+  `ID_INPUT_JOYSTICK=1`; the keyboard, mouse and consumer inputs: not). The key bits named on 2026-11-22 were not the
+  cause.
+- **The input's modalias is identical to the Hangsheng R75 QMK's** in systemd's merged #43513 (`…e0,1,3,4,k74,8A,8B,8E,
+  8F,94,AE,E3,F8,161,164,198,1B6,24E,24F,ra10,11,28,m4,lsfw`), so it is probably the same vendor descriptor template.
+- **Pull request:** https://github.com/systemd/systemd/pull/45006 (opened as `jacerle`, the user approved; fork
+  `jacerle/systemd`, branch `hwdb-ctrl87`, local clone `work/systemd`): `hwdb.d/60-input-id.hwdb` gets
+  `ID_INPUT_JOYSTICK=0` for `b0003v36B0p2002*` and `b0003v36B0p2009*`. `hwdb.d/parse_hwdb.py` passes; `systemd-hwdb
+  --root … query` gives `ID_INPUT_JOYSTICK=0` for both. The 2009 match rests on fw 1.13's descriptor bytes, not on a
+  live check.
 
 ## Open questions
 

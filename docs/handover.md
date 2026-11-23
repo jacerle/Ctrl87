@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-23 19:10. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-23 19:50. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -37,12 +37,17 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      0.38 (2026-11-23, analysis-log.md 16:50–17:40) every event's first try was lost and the dongle's hop index had
      drifted 3 ahead of ours (43 % failed events). **M3 0.39 flashed 17:22** (keeps the event grid after a failed
      event): 0 hops ahead after 2 and 23 min, 0.74 % failed events after 23 min, 1.2 % after 58 min. **M3 0.40 flashed
-     18:20** (the lead, below): first tries answered about 60 % instead of 0 %. Next: Next steps 1.2 and 1.3.
-  5. **Where things are:** keyboard M3 0.40 in bank A, vendor 1.13 in bank B, on the radio through the dongle, cable in
-     (console only), `radio lead 30` (the default); dongle 1.05 in the PC, paired; driver v2 build `4a8156ab…`
-     installed in `/var`, loaded at boot.
-- **Keyboard: M3 0.40 in bank A** (SHA-256 `24400105…46f1`, `0x38000` bytes, flashed 2026-11-23 18:20, verify OK,
-  console reports `M3 0.40`; `work/fwbuild/m3-0.40/`): 0.39 plus **the lead**: an event's packet goes once with no
+     18:20** (the lead, below): first tries answered about 60 % instead of 0 %. **M3 0.41 flashed 19:18** (`radio
+     leads N`): with 2 leads about 94 % (analysis-log.md 19:10–19:27). Next: Next steps 1.3.
+  5. **Where things are:** keyboard M3 0.41 in bank A, vendor 1.13 in bank B, on the radio through the dongle, cable in
+     (console only), `radio lead 30` and `radio leads 1` (the defaults; the sweep ended on 1); dongle 1.05 in the PC,
+     paired; driver v2 build `4a8156ab…` installed in `/var`, loaded at boot.
+- **Keyboard: M3 0.41 in bank A** (SHA-256 `4ff0f468…db7f`, `0x39000` bytes, flashed 2026-11-23 19:18, verify OK,
+  console reports `M3 0.41`; `work/fwbuild/m3-0.41/`): 0.40 plus `radio leads [N [US]]` (1–3 leads per event, `US` after
+  each but the first, default 1 and 80 µs, RAM only). SRAM: 128 bytes left below the 16 KiB stack reserve; move code
+  to XIP before the next addition.
+- **Before 0.41: M3 0.40** (SHA-256 `24400105…46f1`, `0x38000` bytes, flashed 2026-11-23 18:20;
+  `work/fwbuild/m3-0.40/`): 0.39 plus **the lead**: an event's packet goes once with no
   receive window, then the first try after a gap (`radio lead [off|US]`, default 30 µs, RAM only), because dongle
   1.05 drops the first packet after its event (analysis-log.md 2026-11-23 17:50–18:35).
 - **Before 0.40: M3 0.39** (SHA-256 `dd80519d…bb2`, flashed 2026-11-23 17:22; `work/fwbuild/m3-0.39/`): 0.38 plus the
@@ -189,16 +194,17 @@ Everything on the keyboard needs the user's approval for that action and the cab
       105`) its first packet was dropped in 22 of 22 events, the retry answered. A dongle quirk, not ours. **M3 0.40's
       lead** (an event's packet once with no receive window, then the first try; `radio lead [off|US]`): first tries
       answered about 60 % at any gap from 0 to 200 µs; from an event's due time to its answered try 532 µs without the
-      lead, 237 µs with 30 µs, 210 µs with 0 µs. Open, optional:
-      - **The other ~40 %:** one more packet is lost (0.39: the second try, 0.40: the try after the lead), the same
-        share as the unanswered first tries with `0x0102`, which has no flag. Hypothesis: in those events the first
-        packet after the dongle's event is not received at all. Test: a second lead (an M3 change; the try must then
-        wait about 60 µs after the second lead, since the dongle answers it in the other 60 % of events); expected
-        first tries about 100 %, but about 180 µs instead of 210 µs: mainly a test of the hypothesis, little gain.
-      - **Gap default:** 0 µs worked as well as 30 µs (and saves 27 µs per event); change `LEAD_GAP_US` in a later
-        build if wanted.
-   4. **systemd hwdb:** a pull request with `tools/udev/70-ctrl87-input.hwdb`'s match (the dongle's "System Control"
-      input is not a joystick), so UPower types the battery `keyboard` for everyone.
+      lead, 237 µs with 30 µs, 210 µs with 0 µs. **The other ~40 %, tested with M3 0.41** (analysis-log.md
+      19:10–19:27): with `radio leads 2` the try was answered in 93.9 % of events (one lead: 57 %, three: 90 %, a 120 µs
+      wait after the second lead: 85 %), so the hypothesis (dongle 1.05 often does not hear the first packet after its
+      event at all) holds for most of them. Open, optional:
+      - **Make 2 leads the default?** First measure the cost: `radio log` with `radio leads 1` and `2` (the mean time
+        from an event's due time to its answered try; estimated roughly equal), and check a longer run for failed
+        events. If it is no worse, set the default to 2 in a later build (and maybe `LEAD_GAP_US` to 0, which worked
+        as well as 30 µs). The remaining ~6 % of tries are unexplained.
+   4. **systemd hwdb: PR opened 2026-11-23** (https://github.com/systemd/systemd/pull/45006, as `jacerle`; branch
+      `hwdb-ctrl87` in `work/systemd`). Next: watch it for review and CI; for changes, amend there and
+      `git push --force fork hwdb-ctrl87`.
    5. **Optional driver follow-up (v2 or later):** with dongle 1.05 (`bcdDevice >= 0x0105`) the link byte is reliable
       (`04` = connected), so the driver could trust it and skip queries to an absent keyboard; not needed for
       correctness.
