@@ -34,7 +34,7 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      `sudo tools/vendor-loader.py --dongle` + `xloader.py restore … --flash-size 0x40000`). Re-paired with 1.13. With M3
      0.38 (2026-11-23, analysis-log.md 16:50–17:40) every event's first try was lost and the dongle's hop index had
      drifted 3 ahead of ours (43 % failed events). **M3 0.39 flashed 17:22** (keeps the event grid after a failed
-     event): first 2 min 0 hops ahead, 2.3 % failed. Next: Next steps 1.2.
+     event): 0 hops ahead after 2 and 23 min, 0.74 % failed events after 23 min. Next: Next steps 1.2.
   5. **Where things are:** keyboard M3 0.39 in bank A, vendor 1.13 in bank B, on the radio through the dongle, cable in
      (console only); dongle 1.05 in the PC, paired; driver v2 build `4a8156ab…` installed in `/var`, loaded at boot.
 - **Keyboard: M3 0.39 in bank A** (SHA-256 `dd80519d…bb2`, `0x38000` bytes, flashed 2026-11-23 17:22, verify OK,
@@ -169,8 +169,8 @@ Everything on the keyboard needs the user's approval for that action and the cab
    2. **M3's radio through dongle 1.05** (analysis-log.md 2026-11-23 16:50–17:40): two problems. (a) The dongle's hop
       index drifts ahead of ours during a connection (3 ahead after ~15 min: every event on another channel fails);
       inferred cause: after a failed event we anchored on the last try and fell behind the dongle. **M3 0.39 keeps the
-      grid, flashed 2026-11-23 17:22**: 0 hops ahead in the first 2 min. Next: after an hour or more of use, `radio`
-      (failed events a few %) and `tools/radio-hop-offset.py --capture 120` (still 0 hops ahead). If the offset grows
+      grid, flashed 2026-11-23 17:22**: 0 hops ahead after 2 and 23 min, 0.74 % failed (was 43 %). Next: after hours of
+      use, `radio` (failed events about 1 %) and `tools/radio-hop-offset.py --capture 120` (still 0). If the offset grows
       again, the cause is elsewhere. (b) Every event's first try is lost at any event delay [H: the dongle's "aborted"
       flag swallows the first reception after its event]; it costs one 311 µs retry per event. If (a) is fixed, (b)
       may be left as is.

@@ -3666,6 +3666,10 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   `dd80519d…bb2`, console `M3 0.39`; connected at once). First 2 min (`tools/radio-hop-offset.py --capture 120`, 1202
   events): **0 hops ahead in every window**; `radio` after 1305 events: 30 failed (2.3 %; 23 of them on channel 44),
   first tries still answered 0 of 1305, answered events mostly at try 2 (anchor +310 µs) or 3.
+- **After 23 min (17:44, normal use):** `radio-hop-offset.py --capture 120` (1205 events, 13 failed): **0 hops
+  ahead in all 40 windows**. `radio` since the start: 14 303 events answered, **107 failed (0.74 %**; with 0.38 43 %),
+  link losses 0, latency mean 981 µs; failed by channel 16: 12, 44: 41, 68: 54; first tries still 0 answered of
+  14 410. So the drift did not come back in this run; the lost first try (b) remains.
 
 ## 2026-11-23 – `hid-rdmctmzt` v2: Sashiko review, one fix for v3
 
