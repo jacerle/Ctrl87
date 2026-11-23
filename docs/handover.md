@@ -1,13 +1,15 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-23 21:05. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-23 21:00 (session end). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **State at the end of the session (2026-11-22 20:40); next work in "Next steps" item 1:**
+- **State at the end of the session (2026-11-23 21:00): keyboard M3 0.43, dongle 1.05 (item 5 below). Next: watch
+  the v3 driver review (Proton inbox) and systemd PR #45006; then "Next steps" (item 1.2: `radio` and
+  `tools/radio-hop-offset.py --capture 120` after a day of use):**
   1. **System update: done 2026-11-22.** Kernel `7.3.4-ogc8.1.fc45` (image 45.20261117), RPM uninstalled; driver
      rebuilt, signed and installed from `/var` (`hid-rdmctmzt-load.service` enabled); UPower shows
      `battery_rdmctmzt_2002_199712170414_battery`, 99 %, charging. After each kernel update: rebuild, sign, rerun
