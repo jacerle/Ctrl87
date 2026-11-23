@@ -1,4 +1,4 @@
-From 03be943c97ed6852f775c10cccf529e8ee1193eb Mon Sep 17 00:00:00 2001
+From 130f12f91d7679dba27e5b336fc2e9238bab8f10 Mon Sep 17 00:00:00 2001
 From: Erlend Jacobsen <erlendjacobsen@pm.me>
 Date: Sun, 22 Nov 2026 20:28:42 +0100
 Subject: [PATCH] HID: rdmctmzt: add RDMCTMZT keyboard battery driver
@@ -51,8 +51,8 @@ Notes:
  drivers/hid/Kconfig        |  12 +
  drivers/hid/Makefile       |   1 +
  drivers/hid/hid-ids.h      |   4 +
- drivers/hid/hid-rdmctmzt.c | 657 +++++++++++++++++++++++++++++++++++++
- 5 files changed, 680 insertions(+)
+ drivers/hid/hid-rdmctmzt.c | 660 +++++++++++++++++++++++++++++++++++++
+ 5 files changed, 683 insertions(+)
  create mode 100644 drivers/hid/hid-rdmctmzt.c
 
 diff --git a/MAINTAINERS b/MAINTAINERS
@@ -124,10 +124,10 @@ index c40d818417a2..59549ff57583 100644
  
 diff --git a/drivers/hid/hid-rdmctmzt.c b/drivers/hid/hid-rdmctmzt.c
 new file mode 100644
-index 000000000000..cad89c22577d
+index 000000000000..fc740c7a4e48
 --- /dev/null
 +++ b/drivers/hid/hid-rdmctmzt.c
-@@ -0,0 +1,657 @@
+@@ -0,0 +1,660 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * HID driver for RDMCTMZT keyboards and their 2.4 GHz dongles (USB vendor
@@ -513,6 +513,9 @@ index 000000000000..cad89c22577d
 +		rdm->fails = 0;
 +		wireless = USB_WIRELESS_STATUS_DISCONNECTED;
 +	} else {
++		/* So does one that answers after being taken as gone */
++		if (answered && rdm->silent >= RDM_MAX_FAILS)
++			rdm->fails = 0;
 +		rdm->silent = answered ? 0 : min(rdm->silent + 1, RDM_MAX_FAILS);
 +		rdm->fails = got ? 0 : min(rdm->fails + 1, RDM_MAX_FAILS);
 +		if (answered)
