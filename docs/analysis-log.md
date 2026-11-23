@@ -3294,6 +3294,379 @@ on, the lights fade over about a second.
   `tilt: position 0 %, kept across the restart`: the estimate survived the loader entry and the flash write (SRAM
   stays powered); limits 19000 ms up, 1000 ms down.
 
+## 2026-11-18 09:30–10:25 (offline, static) – fw 1.13's display pictures and animations located and extracted
+
+Details in [display-fw113.md](display-fw113.md); tool `tools/c87-display-images.py` (renders into `work/`, not
+committed).
+
+- **Read:** the display part of the renderer `0x1301E250`, the mode set-up `0x1301DDC2`, the one-colour draw
+  `0x1301CE68`, the label draws `0x1301CBCE`/`0x3000800A`, the scheduler's display counters in `0x1302C642`, the vendor
+  dispatcher's display cases (`0x13020B40`, switch on function − 9), and the default writes of `0xFC000`/`0xFD000`.
+- **Found:** modes 1–3 are in the image (mode 1: 7 mono frames at `0x13048E3C` in the order `0x130452C4`; modes 2
+  and 3: 24 and 30 BGR frames of 576 bytes behind the pointer tables `0x13048EE4`/`0x13048F44`); 11 status pictures
+  (start-up heart, USB, 2.4 GHz, BT1–3, battery ×3, Windows, Apple); the 96 key labels at `0x13050BA8` (image n = key
+  index n); mode 4's picture and mode 5's GIF are RGB565 (little-endian) in flash at `0xFC000`/`0xFD000`, with
+  defaults in `.data` (`0x2000D05C`: a heart; `0x2000D1DC`: one pink frame). `flash-1.bin` holds the defaults.
+- **Checked:** every group rendered as a recognisable picture (dinosaur with fire, green code rain, eyes, icons,
+  heart), so the formats, byte order (B, G, R; RGB565 LE) and frame tables are right; the pixel map `0x130482A0` is
+  `89 + 16 r + c` for all 192 entries; the bytes after key label 95 are not pictures; the APNG output decodes (ffprobe:
+  24 frames for mode 2).
+- **Corrections:** `C203` is "no key labels", not an orientation flag (lighting-fw113.md); flash `0xFD000`–`0x100000`
+  is the GIF area, not "lighting / profile config" (flash-map.md); the `ABIN` header word at `0x08` is not the payload
+  CRC (that is word `0x10`; comment in `firmware/src/display.rs`).
+- **The display button (10:40, on the keyboard, with the user):** the inference above that `v2B` is on no key was
+  wrong. Cable in, `tools/c87-console.py "log on" --log 45`; the user pressed a capless, unlit button left of the tilt
+  buttons, below the display's lower left corner: `key (3,12) down Vendor(43, 0)` / `up` each time, then Esc as
+  `key (0,0) down Key(41)`. So (3,12) is fw 1.13's display-mode button (`v2B`; with Fn `v51`, labels on/off).
+  layout.md and display-fw113.md corrected.
+
+## 2026-11-18 10:30–10:57 – M3 0.35: fw 1.13's display modes on the keyboard, all work
+
+- **Built** (`dotmatrix.rs`, firmware/README.md "The display's modes"): all emulator checks pass, including the new
+  `LED_SELFTEST` 9/11 (mode 2's dinosaur frame and mode 4's heart equal the vendor data at level 4). First link failed
+  "RAM full": functions with `link_section` were inlined into SRAM callers; `#[inline(never)]` fixed it.
+- **Flashed 10:51 with approval** (verify OK, `83f4cf19…7c76`). Start-up: `display: off, mode 1 …; custom picture at
+  0xfc000, 1 GIF frame(s)`. **The user: every mode, the keys, labels and the stored settings work.**
+- **Stack:** `info` 3780 of 16 768 bytes never used. The emulator's deepest SP is `0x20024C30` for both 0.34 and
+  0.35, so the peak did not grow; the margin shrank (4816 → 3760 bytes above `.bss`) because `.bss` ends 1 KiB later.
+- The console log of the morning (`work/console/2026-11-18.txt`, which held the user's typing from `log on`) was
+  deleted at the user's request.
+
+## 2026-11-18 20:00–20:17 – the driver reports the dongle's link as `wireless_status`
+
+- **Change** (`kernel/hid-rdmctmzt.c`, copied into `work/linux-hid`): on the dongle (`36b0:2002`), each poll first
+  sends `AA D0`; the dongle's answer and its own `AA D0` on a link change set the USB interface's `wireless_status`
+  from byte 13 (`00` connected, anything else disconnected). checkpatch `--strict` clean; builds against 7.3.4.
+- **On the hardware (the user, temporary `rmmod`/`insmod` of the new build, M3 0.35):** after loading, `connected`
+  and the battery in UPower; Fn+5 → `disconnected`, the battery gone from `upower -e`; Fn+4 → `connected`, the battery
+  back. UPower named it `battery_…` at first and `keyboard_…` after it came back (UPower's type detection; not
+  investigated).
+- The layered RPM still holds the old module: the next reboot loads it until the RPM is rebuilt (`kernel/build-rpm.sh`).
+
+## 2026-11-18 (offline, static) – what the dongle's `AA D0` link byte shows when the keyboard goes away
+
+For the driver's link handling (kernel/README.md): can `wireless_status` stay `connected` while the keyboard is off?
+Sources: `work/out/dongle0102_flash.asm`, the 1.05 SRAM code decompiled into `work/out/d105-sram-all.c`
+(`DecompByName.java FUN_ram_3000`), the earlier `work/out/dongle-0102-vs-0105.md` §3.
+
+- **0102's SmartRF event handler** (flash `0x13007510`, the SRF event strings at `0x13012EF0`–`0x13012F70`) [C]:
+  event 0 `PAIR_START` → link byte `gp+116` = 1; 2 `PAIR_FAILED` → 0; 3 `CONNECTE_START` → 2; 5 `CONNECTE_FAILED` → 0;
+  7 `CONNECTED` → 0; 11 `DISCONNECTED` → 2 and a type-3 message to the main loop; event 1 sets the flag `gp+114`.
+  This is the byte 13 that `AA D0` reports. So **after a failed (re)connect the dongle reports `00`, the same as
+  connected**; the handler for event 5 starts nothing new.
+- **The SmartRF state machine (1.05, `0x3000AF60`, next to `srf_link_layer_host.c` asserts)** [C for 1.05; H that
+  0102 does the same, it has the same SmartRF files]: event 3 starts a connect attempt with a deadline (start time plus
+  a 16-bit configured value); while the attempt runs and the deadline has not passed, it retries every 1000 ticks; at
+  the deadline it returns event 5 (`CONNECTE_FAILED`). A link is dropped after a count of missed connection events
+  (the limit from bits 20–27 of a connection parameter, `0x3000AF60`/`0x3000B188`). The deadline's value was not found.
+- **0102's main loop, `0x1300F94C`–`0x1300F96A` and `0x1300FAA8`** [C for the code, H for the meaning]: when `gp+114`
+  is set (event 1), it asks the link layer whether a link is up (`0x30009F98`, link-layer state 8 or 9): yes →
+  byte `00`; no → byte `02` and a call to `0x13011CC6` (probably a new connect attempt). So `00` can also be corrected
+  back to `02`, but only on event 1, whose source was not found.
+- **The periodic `AA D0`** goes out every fifth 2-s tick only when the byte changed (`0x1300FBE2`); a host `AA D0`
+  gets the byte at once (`0x1300FAF4`).
+- **Conclusion:** keyboard off → `DISCONNECTED` (`02`) after the missed-event limit → reconnect attempts → possibly
+  `CONNECTE_FAILED` (`00`) at an unknown deadline. Measured the same evening (next entry): not within 7.5 min, but a
+  freshly powered dongle reports `00` without a keyboard.
+
+## 2026-11-18 20:44–21:36 – the dongle's link byte with the keyboard off (observed, read-only)
+
+Keyboard M3 0.35 on the radio, dongle `0x0102`, driver loaded (its usual poll: `AA D0`, `AA 10`, `AA 30`, `AA 11`
+once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's interface-1 `AA` reports from hidraw, plus
+`wireless_status` and the battery's sysfs values; nothing sent) and `upower --monitor-detail`; logs
+`work/link-watch-20261118-2044*.txt` and `-2053*.txt`. The user switched and plugged.
+
+- **Power switch off with the link up** (20:45:22, cable out): the dongle sent its own `AA D0` with byte 13 = `02`
+  at once; `disconnected`, UPower removed the battery 27 ms later. **Byte 13 stayed `02` for 7.5 min** (every poll). On
+  at 20:52:47: an `AA D0` with `00`, the query right after, 98 % discharging in UPower 0.4 s later. So the
+  `CONNECTE_FAILED` → `00` path (static entry above) did not show within 7.5 min.
+- **Dongle replugged with the keyboard off** (off 20:55:02, `02` at once as above; replug 20:56:00–20:56:08): the
+  fresh dongle answered **`00` for 38 min** (20:56:10–21:34:04, 38 polls) with no keyboard: `wireless_status` =
+  `connected` the whole time. The battery stayed unregistered, since the keyboard never answered, so UPower showed
+  nothing. This is the "never started" `00` (bss).
+- **Keyboard on again** (21:33:49, it enumerated on USB: the cable was in): the dongle sent **no** `AA D0` (the byte
+  did not change), so the driver found the keyboard only at its next poll (21:34:04). `AA 10` was answered (`55`),
+  but **`AA 30` was refused (byte 7 = `0x0F`) at 21:34, 21:35 and 21:36**: M3 has no charge to report after a start
+  with USB power (`battery::cell_now` is `None` "with USB power since start-up", `battery::status`), so the battery
+  does not appear while the cable stays in. Firmware gap, not the driver's.
+- **Consequences for the driver:** byte 13 = `00` does not mean the keyboard is there (after a dongle power-up it
+  never does until a link has come and gone). A keyboard that appears in that state is only seen by polling. A
+  refused command (`0x0F`) still proves the link; only a missing answer does not.
+
+## 2026-11-18 21:40–21:59 – the driver: retries, and the link taken from the keyboard's answers
+
+- **Change** (`kernel/hid-rdmctmzt.c`, copied into `work/linux-hid`; the user's choices: 3 failures, `disconnected`
+  after 3 silent polls, 10 s polls while the keyboard is missing): kernel/README.md "Link status" and "Polling".
+  checkpatch `--strict` clean, built against 7.3.4, signed with the MOK key; loaded by the user with `rmmod`/`insmod`.
+- **Fake keyboard** (`work/uhid-rdm-test.py`, `/dev/uhid`, `36b0:2009`; the user ran it with `sudo`): polls at
+  2.0 s (OK 85 %), 62.6 s (dropped, battery still 1/85), 68.7 s (OK, 1/80), 132.2 s (battery refused), 137.3 s
+  (dropped), 143.5 s (dropped; not present at 144.7 s), 205.9 s (OK, 1/75). Retries came 5.1–6.1 s apart (the 1 s
+  timeout included) and the minute polls 60.5–63.5 s apart (timer slack at 60 s). As designed.
+- **On the hardware** (M3 0.35, cable out, `work/link-watch-20261118-2155.txt`): power off 21:55:34 → `02`,
+  `disconnected` at once; on 21:55:47 → `connected`, 100 % 0.4 s later. Off 21:56:57 → `disconnected`, not present.
+  Dongle replugged 21:57:34 with the keyboard off: byte `00` again, no `wireless_status` at first, polls at 21:57:40,
+  :46, :53 without an answer → `disconnected` at 21:57:55; then a poll every 11.3 s (10 s + the 1 s timeout). Keyboard
+  on → found at the 21:59:00 poll: `connected`, 100 %. Before that (21:43, cable in since its start) M3 refused
+  `AA 30`; the driver retried twice after 5 s, kept `connected` (the keyboard answered `AA 10`) and went to the minute.
+
+## 2026-11-18 22:20–22:43 – M3 0.36: the last cell reading kept in flash, on the keyboard
+
+- **Why:** after a start with USB power M3 had no cell reading, refused the host's `AA 30` (`0x0F`) and showed `CHG`
+  (entry 20:44–21:36 above). Fw 1.13 keeps its percentage in flash for this (hardware.md, "When the vendor samples").
+- **Change** (firmware/README.md, "The stored cell reading"): battery sector `0x6E000` (erased in the vendor dump
+  `flash-1.bin`, as bank B's `0xE4000`); `flash.rs` allows writes from there, the XIP limit moved to `0x1306E000`.
+  Writes: once per plug-in, on battery at ≥ 10 mV change and at most every 30 min; 16-byte records, one erase per 256.
+  SRAM was full: the new code and `write_adc` run from XIP; 128 bytes left above the 16 KiB stack reserve.
+- **Emulator:** all checks pass; the new one stores 3919 mV on battery as record 1 and reads it back at a start with
+  USB power without writing.
+- **On the keyboard** (approved by the user, cable in; `c87-console.py loader`, `xloader.py write 0x2000 … --yes
+  --reboot`, verify OK `63c779ab…3082`, 22:38): started with the cable in, nothing stored. Cable out 2 min → record 1
+  4114 mV; back in → record 2 4112 mV (the reading before the replug); off/on with the cable in → Fn+B 99 % with the
+  bolt (the user), and over the radio `AA 30` = `55 63 01` (99 %, charging) at 22:42; UPower 99 %, charging.
+
+## 2026-11-19 10:45 – UPower and Fn+B disagree (94 % against 88 %): load on single readings; M3 0.37
+
+- **Observed** (the user, M3 0.36, on battery over the radio): UPower showed 94 %, Fn+B 88 %. UPower's history
+  (`GetHistory charge`, 09:59–10:45, one value per driver poll a minute) swung 94, 88, 93, 91, 88, 94, 89, 93, 94, 88;
+  the last 88 was probably the Fn+B's reading, which UPower got at its next poll.
+- **Cause (from the code):** both use `battery::level` through `Sample::percent`; neither smooths. `AA 30` answers
+  `level(cell_now)`, the latest single mean of 4 readings (the history's once a minute, or the gauge's); Fn+B takes a
+  fresh reading at the key press and also sets `cell_now`. On the curve near 90 % one point is about 6.5 mV (88 % =
+  4023–4028 mV, 94 % = 4063–4069 mV), so the swing is about 40 mV. **Inference:** the load after key presses (the
+  lighting woken from its idle dim or dark, the display, the radio). fw 1.13 hides this with its smoothing (on battery
+  its percentage only falls, 1 % per about 30 s; hardware.md).
+- **Fix (M3 0.37, the user's choice of three):** on battery the cell is the highest reading of the last 10 minutes
+  (the history's on-battery entries and the reading now, `State::rest`, from XIP); the host's query, the gauge, the
+  low-battery gauge, the charge lead and the stored cell use it. It can rise after an idle stretch; under a load for the
+  whole window it is the loaded cell. Alternatives not taken: fw 1.13's falling-only rule, or both.
+- **The user's check (11:17, M3 0.36, lighting off, 3 min idle):** Fn+B and UPower both 88 %. Not independent: the
+  Fn+B reading becomes `cell_now`, and UPower's history shows 88 at 11:17:24 only, 93 again at 11:18:26. So Fn+B reads
+  about 5 points low even with the lighting off; the load at the key press is not (only) the lighting (open: the
+  radio's report, the LED chain's supply). The GNOME extension's popup was also stale (its own bug: upstream issue
+  #166, PR #167), which explained the user's screenshot, but not the swing in UPower's D-Bus history.
+- **Flashed** (approved, cable secured; `c87-console.py loader`, `xloader.py write 0x2000 … --yes --reboot`) at
+  11:25: verify OK `d77bd30a…b8b0`; the console reports `M3 0.37`.
+
+## 2026-11-19 12:05 – `hid-rdmctmzt`: upstream kernel review fixes (offline)
+
+- **Fixes in `kernel/hid-rdmctmzt.c` and `kernel/0001-HID-rdmctmzt-add-driver-for-RDMCTMZT-keyboard-batter.patch`:**
+  - **Unbind / hot-unplug / PM teardown:** wake `rdm->done` (`complete_all`) in `.remove` and `.suspend`, bail out of
+    in-flight polls on `stopping` / `-ENODEV` / `-ESHUTDOWN` (preventing multi-second stalls while `hid_device_remove()`
+    holds `driver_input_lock` and post-`stopping` `devm_power_supply_register()` / uevents), reset `wireless_status` to
+    `USB_WIRELESS_STATUS_NA` on unbind, and add `.suspend` / `.resume` / `.reset_resume` callbacks.
+  - **HID report framing & validation:** prepend report ID `0x00` (`raw_len = rdm->len + 1`) for `hid_hw_output_report`
+    so unnumbered reports match the HID/UHID/HID-BPF transport contract, reject short writes, validate both unnumbered
+    `HID_INPUT_REPORT` and `HID_OUTPUT_REPORT` (`RDM_ANSWER_LEN`..`U8_MAX`) before `hid_hw_start()`, and copy replies
+    out under `rdm->lock`.
+  - **Dongle `0x0105` & link/workqueue handling:** map `bcdDevice >= 0x0105` connected byte `0x04` alongside `0x0102`'s
+    raw `0x00`, abort pending RF waits on unsolicited link-down `AA D0`, report `disconnected` immediately on the first
+    unanswered poll while `wireless_status` is still `NA`, move delayed work from deprecated `system_wq` to
+    `system_dfl_wq`, and wait with `wait_for_completion_interruptible_timeout()` so idle 10 s searches do not add
+    `TASK_UNINTERRUPTIBLE` load.
+  - **Power supply & metadata:** add `POWER_SUPPLY_PROP_MANUFACTURER` (`"RDMCTMZT"`), strip the `"RDMCTMZT "` prefix
+    from `MODEL_NAME`, check `power_supply_powers()`, log with `%pe` / `hid_err_ratelimited()`, use `scoped_guard` /
+    `guard(spinlock_irqsave)`, and set `erlendj@gmail.com` in `From:`, `Signed-off-by:` and `MAINTAINERS`.
+- **Checked offline:** builds cleanly with `W=1` against `7.3.4-ogc6.1.fc45.x86_64`; `checkpatch.pl --strict --no-tree`
+  reports 0 errors, 0 warnings, 0 checks on both `kernel/hid-rdmctmzt.c` and the generated patch. Not yet reloaded on
+  the running host.
+
+## 2026-11-22 16:25 – `hid-rdmctmzt`: match `hid-generic` quirks and `reset_resume` on input interfaces
+
+- **Why:** `hid-generic` sets `HID_QUIRK_INPUT_PER_APP` before `hid_parse()` (splitting interface 2's Mouse, System
+  Control, Consumer Control and NKRO Keyboard collections into separate `input_dev` nodes instead of merging them into
+  one) and calls `hidinput_reset_resume()` in `.reset_resume` when `HID_CLAIMED_INPUT` is set.
+- **Change:** added both to `kernel/hid-rdmctmzt.c`, synced `work/linux-hid` and `work/upstream-patch`, regenerated
+  `kernel/0001-HID-rdmctmzt-add-driver-for-RDMCTMZT-keyboard-batter.patch`. Builds cleanly with `W=1`; `checkpatch.pl
+  --strict --no-tree` reports 0 errors, 0 warnings, 0 checks.
+
+## 2026-11-22 16:30–17:06 – `hid-rdmctmzt`: firmware-independent link byte, hardware test, boot loading without RPM
+
+- **Link byte:** the `bcdDevice >= 0x0105` branch (link up only on `0x04`) is removed. It rested on static analysis of
+  dongle 1.05 only (hardware.md: "what the states mean is a hypothesis"). Now only byte 13 = `0x02` rules out a link
+  and the keyboard's answers decide the rest, on any dongle firmware.
+- **Update blocked by the layered RPM:** `uupd` failed with `nothing provides kernel-uname-r = 7.3.4-ogc6.1.fc45.x86_64
+  needed by kmod-hid-rdmctmzt-0.1-1.git9de8ab7`: the new base image has a new kernel. The RPM is replaced by
+  `/var/lib/hid-rdmctmzt/<kernel>/hid-rdmctmzt.ko` (SELinux `modules_object_t`) and `hid-rdmctmzt-load.service`
+  (`insmod` at boot, skipped without a module for the running kernel), installed by `kernel/install-module.sh`
+  (16:34, by the user; the label checked with `ls -Z`).
+- **Hardware test** (the user, approved; keyboard M3 0.37 over the radio, dongle `0x0102`; `work/kmod-watch.py` logged
+  sysfs and the kernel log to `work/kmod-test-20261122.txt`; build `b51eed26…`):
+  - **Dongle interface 1 hung since the boot at 15:51** (confirmed by behaviour): two fresh probes (16:35, 16:40) stayed
+    `disconnected` while 34 key reports came through the dongle in 75 s (16:45, read-only `hidraw0` count, contents not
+    kept) and no vendor report appeared on `hidraw1`. Replugged at 16:50:08 → `connected`, 95 % at 16:50:16. At that
+    boot `hid-generic` held the dongle for 5 s before `hid_rdmctmzt` bound (15:51:01.9 → 15:51:06.8), so **loading
+    the driver at boot does not always prevent the hang** (correcting 2026-11-18).
+  - Keyboard on the cable: the power switch did not drop the radio link (the cable powers it), nothing changed.
+  - Cable out: power off 16:58:18 → `disconnected`, battery `present=0` at once (its own `AA D0`); on → `connected`, 94 %
+    at 16:58:40. `rmmod` 19 s after power-off: 0.82 s (the driver was idle, link `02`; the in-flight wait path is not
+    covered by this test). `insmod` 17:00:56 → `connected` 17:01:06.
+  - Suspend 17:01:24 → resume 17:01:52 (USB reset of the dongle): still `connected`; read-only `hidraw1` at 17:04:56
+    shows the driver's poll answered (`AA D0` byte 13 `00`, `AA 10`/`30`/`11` with `55`, 0x5e = 94 %).
+  - Odd single reading: 86 % at 16:51:19 between 95 % and 96 % (M3, charging).
+- **Patch** regenerated with `git format-patch` in `work/linux-hid` (base `72080651`); the "Tested" paragraph now says
+  what was tested; `checkpatch.pl --strict` clean.
+
+## 2026-11-22 17:10–17:12 – M3 0.37: a held Shift is released after 7 ms and comes back only with the next key
+
+- **Symptom (the user):** Ctrl+Shift+V in the terminal sometimes does nothing and the next one pastes with `^[[200~`
+  … `~` around the text: bash got Ctrl+V (quoted insert), which eats the bracketed-paste `ESC`.
+- **Captured** (read-only `hidraw0` of the dongle, `work/combo-sniff.py`: modifiers and V only, other keys counted, not
+  identified; `work/combo-sniff-20261122.txt`; M3 0.37 over the radio): 2 of about 48 presses failed, both the same:
+  `LCtrl` → `LCtrl+LShift` → `LCtrl` again **7.0 ms later** (17:10:46 +21.0/+28.0 ms; 17:11:44 +58742.8/+58749.8 ms)
+  → `LCtrl+V` → `LCtrl+LShift+V` **10 ms after V** (+446.0/+456.0; +58816.2/+58826.2).
+- **Reading** (inference from the code, [C] for the timings): 7 ms is `RELEASE_US`, so the firmware saw Shift open
+  once (a bounce, `Report::Toggle`) and never the toggle back to closed. The row words that would correct it are only
+  asked for after a batch of events (`kscan::poll`, `+0x18` bit 16) and come up to one `+0x38` period (10 ms) later;
+  the V press asked for them, and they put Shift back 10 ms later (`Report::Rows`, `resync_fixes`). So a toggle lost
+  or filtered after the last event of a batch leaves the key wrong until any other key changes. Whether the block or
+  our row-word read loses it is open (the row words of the batch may have been read during the bounce).
+- Not the driver: the reports are wrong on the wire from the dongle.
+- **fw 1.13 for comparison** (static, `work/out/kscan-dec*.txt`; hardware.md "How fw 1.13 rides out a bounce"): it
+  drops every event byte within 10 ms of a key's last accepted toggle, so a bounce's later toggles never touch the
+  state; the row words set absolute levels; its 7 ms release debounce comes on top. M3 0.37 lacks the lock-out.
+
+## 2026-11-22 17:20–17:45 – M3 0.38 (built, not flashed): `kscan` bounce handling; UPower `gaming-input`
+
+- **Emulator model** (`tools/emu-vendor.py`): `--kscan` changes ending in `!` change a key without an event byte;
+  `--kscan-rows-period US` raises the row words only at multiples of the period (silicon: 10 ms).
+- **0.37 reproduces the field failure in the model** (`work/kscan-bounce.sh`, throwaway): a held key that bounces up
+  1 ms after its press and back silently gives `K down, K up, V down, K down, …` with row words at once (the capture's
+  pattern) and `K down, K up, K down, …` with a 10 ms period. Bounces with every edge delivered were fine in 0.37.
+- **0.38** (`matrix.rs`, `kscan.rs`; firmware/README.md "Bounces"): fw 1.13's 10 ms lock-out, the row-word request
+  kept when events came in the same pass, and releases confirmed by row words read after they fall due.
+  `<keymap::Action as Debug>::fmt` moved to XIP for the SRAM. All five scenarios (lost re-close, press bounce, release
+  bounce, 5 ms tap, retype after 12 ms) give the scripted key sequence with row words at once and every 10 ms;
+  `tools/build-firmware.sh m3` passes, with the lost-edge scenario added as a check. Image `04192794…1c84`,
+  `0x38000` bytes, `work/fwbuild/m3-0.38/`; deepest stack 4464 bytes above `.bss`.
+- **UPower showed the dongle's battery as `gaming-input`** (`upower -i`): udev's `input_id` marks the split-off
+  "System Control" input `ID_INPUT_JOYSTICK=1` (key bits `0x110`–`0x117`), and UPower takes the type from the sibling
+  inputs. hid-generic splits the same way (`HID_QUIRK_INPUT_PER_APP`); the driver did not before `67a35db`. Fix:
+  `tools/udev/70-ctrl87-input.hwdb` (`ID_INPUT_JOYSTICK=0`; the match checked with `systemd-hwdb --root … query`).
+
+## 2026-11-22 19:19–19:27 – M3 0.38 on silicon: Ctrl+Shift+V test, the full-speed fallback seen
+
+- **Flashed 19:19** (`xloader.py write 0x2000`, verify OK, console `M3 0.38`).
+- **Ctrl+Shift+V test** (`work/combo-sniff.py`, read-only; capture
+  `work/console/combo-sniff-038-20261122-1924.txt`): 103 V presses with Ctrl+Shift held, **0 with Ctrl and no
+  Shift**; the user did not see the failure. `scan`: 1214 `kscan` events, 0 bad bytes, 101 dropped by the 10 ms
+  lock-out, 5 keys corrected by row words. The failure was intermittent, so this is good evidence, not proof; the
+  user keeps watching in daily use.
+- **The full-speed fallback, first seen on silicon:** the PC restart for the system update (kernel
+  `7.3.4-ogc8.1`) at about 19:22 gave `usb: bus reset, full speed` at 137 100 ms, `full-speed link: reconnecting
+  with full-speed descriptors`, and the keyboard works at 12 Mbit/s (sysfs `speed` = 12). It stays at full speed
+  until a replug or restart (the flag survives the soft reset by design). Why the host chose full speed at boot is
+  not known (inference: the PC firmware's enumeration).
+
+## 2026-11-22 19:30–19:55 – `hid-rdmctmzt`: upstream review round, stable battery name upstream
+
+- **Review** (reviewer subagent, read-only): ready after fixes. Fixed in `kernel/hid-rdmctmzt.c`: the probe error
+  path left the work queued (a dongle `AA D0` between `hid_hw_start()` and a failed `hid_hw_open()` could run it on
+  freed memory) → `rdm_stop_polling()`, shared with remove and suspend; `#ifdef CONFIG_PM` → `pm_ptr()`; a transport
+  `-ESHUTDOWN` (endpoint flushed by a USB reset) is now a lost poll instead of the end of polling. Commit message:
+  the not-present rule corrected, why not hid-input's battery or a descriptor fixup, shorter subject, the dongle hang
+  as a note below `---`.
+- **The stable battery name is now upstream** (`rdmctmzt-<product>-<serial>-battery`, the device name without a
+  serial; precedent: `hid-asus`, hid-input use `uniq`); `kernel/local-stable-name.patch` is gone.
+- **Checks:** `make W=1` clean, `checkpatch.pl --strict` clean, the patch applies on hid.git `for-next`
+  `4a30b295fc34`. On the hardware (M3 0.38 through the dongle, module `8771e86a…` installed with
+  `install-module.sh --now`): name unchanged after the reload and a dongle replug (HID `.000B`–`.000D`), suspend
+  19:53:12 → resume 19:53:31 polled at once (UPower updated 19:53:31), `wireless_status` `connected`, no kernel warnings.
+- **Still open before sending:** the retest with vendor fw 1.13 over USB and through the dongle (the "Tested"
+  paragraph lists only what this revision ran with), and whether the minute poll disturbs the vendor's web
+  configurator session.
+
+## 2026-11-22 19:55–20:30 – driver with vendor fw 1.13; dongle updated to 1.05; M3 0.38 through 1.05
+
+- **Driver with 1.13** (bank A erased with `ff-4k.bin` 19:55, bank B booted): over USB `rdmctmzt-2009-199712170414-battery`
+  (100 %, full), the dongle's battery hidden by `wireless_status` = `disconnected`; through the dongle (Fn+4) the
+  dongle's battery present at once. The vendor web configurator connected to the keyboard over USB and used for about
+  3 min with the driver polling: no error or disconnect (the user). Through the dongle the configurator only shows the
+  dongle. "Tested" paragraph of the patch updated to this revision's actual runs.
+- **Dongle updated `0x0102` → 1.05** with the vendor web configurator (the user, about 20:12) after a fresh dump
+  (`work/xloader/dongle-flash-4-pre105.bin`, identical to `dongle-flash-1.bin`, `8d46244e…`: the way back). Now
+  `bcdDevice` 1.05, product string `Ctrl 87 2.4G`. Release note: 优化接收器连接驱动卡顿问题 ("improve the receiver
+  connection / driver lag"). **The update erased the pairing** (static: the DFU task erases the KV store
+  `0x3E000`–`0x40000`); re-paired with 1.13: long Fn+4 (display blinks fast with a Wi-Fi icon), then the dongle replugged.
+- **Static 1.05 against `0x0102`** (subagent, decompiles in `work/out/q105*.c`): the interface-1 hang is **not**
+  fixed (busy flag `gp+168` set at `0x1300C25A`, cleared only in the completion `0x1300BB88`); the PID lag is fixed
+  (answers carry the received PID; a packet needs stored PID + 1, the same PID is a duplicate, others get no answer;
+  reset on connect); `AA D0` byte 13 is mapped (table `0x13013060`): connected `04`, disconnected/reconnecting `02`,
+  failed/never connected `00`, pairing `03`, and an unsolicited `AA D0` goes out when the mapped byte changes (so also
+  when the keyboard connects after a power-up); `txen_sync_offset_us` (about 50 µs [H]) re-anchors the dongle's next
+  event on the latch time of our packet instead of on its own answer; the pairing exchange is unchanged.
+- **Driver with dongle 1.05 and 1.13:** battery present after the pairing (20:19:58); Fn+5 → `disconnected` within
+  0.5 s, Fn+4 → `connected` 0.5 s after the keyboard left USB. The power switch with the cable in does not drop the
+  link (the keyboard stays powered).
+- **M3 0.38 back in bank A** (20:24:26, verify OK). Through dongle 1.05 with 1.13's new pairing record (device
+  `f810e6be`, host `ed31ac4a`): types and "feels responsive" (the user). But `radio` after 348 events: **every first
+  try timed out** (`rx-timeout` 348/348 first tries, 0 first-try ok), 2090 retries (about 6 per event; with `0x0102`
+  0.9–2.5), 12 failed events (3.4 %; 11 of them on channel 68), latency mean 1077 µs (`0x0102`: 274 µs) and max 66.5 ms,
+  no `ok-previous-pid`. So the link works but on 1.05 our first try is never answered [cause open: the 1.05 PID rule
+  (stored + 1) or the new anchor; check with the try diagnostics and an event-delay sweep].
+
+## 2026-11-23 – `hid-rdmctmzt` v1: Sashiko AI review, two fixes for v2
+
+- **Review** (Sashiko, on the v1 patch, two "Medium"):
+  1. *Polling stops for good on `-ENODEV` during a USB reset.* The stated mechanism does not hold: `usb_submit_urb()`
+     returns `-ENODEV` only for `dev->state < USB_STATE_UNAUTHENTICATED` (`drivers/usb/core/urb.c`), a reset passes
+     through `DEFAULT` and `ADDRESS` (both above it), and `NOTATTACHED` is terminal (`usb_set_device_state()` in
+     `hub.c` ignores later changes), so the device is gone and `rdm_remove()` follows. Fixed anyway for v2, because it
+     makes the rule simple: the work ends only on `-ESHUTDOWN`, which `rdm_command()` returns only for `rdm->stopping`
+     (`rdm_send()` already maps the transport's own `-ESHUTDOWN` to `-EIO`); every transport error is a lost poll.
+  2. *A stale `fails` count delays the reconnect retry to 60 s.* Confirmed: a poll without a link set `fails` to
+     `RDM_MAX_FAILS`, so after the dongle's `AA D0` (keyboard back) a refused `AA 30` (battery not measured yet) or a
+     timeout fell through to `RDM_POLL_MS`. Fixed: while there is no link, `fails` and `silent` are reset to 0
+     (presence is already false through `linked`), so a reconnected keyboard is retried after `RDM_RETRY_MS`.
+- **Checks:** builds against the running kernel, `checkpatch.pl --strict` clean.
+  `work/linux-hid` branch `b4/rdmctmzt`: commit amended, "Changes in v2" filled in the cover; not sent.
+- **On the hardware** (M3 0.38 through dongle 1.05, build `4a8156ab…` signed and installed with `install-module.sh
+  --now` at 16:31:48, `dyndbg` `+p`): first **no battery**: every poll logged `no link status: -110` (the dongle did
+  not answer its own `AA D0`) and `linked 0`, `wireless_status` `disconnected` while the keyboard typed through the
+  dongle. That is the known dongle interface-1 hang [H: set off by the `rmmod`/`insmod` with an unread report
+  queued]; a dongle replug (16:39:44) cleared it: battery 97 %, `connected`. Power switch test: off → poll at
+  16:40:32 `linked 0` (battery not present); on at about 16:40 → battery present, 97 %, `connected` by 16:41:10,
+  before the next scheduled 60 s poll (16:41:32), and with no failed poll logged after the reconnect, so the `AA D0`
+  poll got the battery at its first try. The exact reconnect time was not measured (a successful poll logs nothing).
+
+## 2026-11-23 16:50–17:40 – M3 through dongle 1.05: first tries lost, and the dongle 3 hops ahead; M3 0.39
+
+- **Console (approved; keyboard M3 0.38 on the radio since about 16:40, cable in for the console only):** `radio`
+  after about 15 min: events 5010 answered, **3795 failed** (43 %), first tries answered 0 of 8805, retries 1.17 M,
+  latency mean 30.6 ms, link losses 0. `radio log`: retries 311 µs apart; answered events mostly at try 2 or 3, answer
+  +79 µs; failed events run 21 tries over 6.2 ms and come in runs of 2–4.
+- **Event-delay sweep** (`radio delay` 0, 150, 400, 1500, 3000 µs, 30 s each, then back to 850): no difference: about
+  150 answered and 140 failed events per step, first tries answered 0 in every step. So neither problem depends on
+  when in the interval we send.
+- **The failed events are a hop offset** (`radio log` every 4 s for 293 s: 2813 consecutive events, the longest gap
+  110.7 ms, so none lost): our channels follow BLE CSA #1 from one index with no mismatch (map indices 6, 20, 32,
+  increment 5). An event was answered exactly when the channel of the index **3 hops ahead** equals ours: 30 of 30 in
+  every 30-event window over the whole capture, and 373 of 379 events in the sweep logs. No other offset, channel map
+  (all maps of 1–4 indices tried) or remap rule fits. So the dongle's hop index is 3 ahead of ours and stayed there;
+  events on a channel that happens to match carry the link (so it is never lost). On 2026-11-22 (fresh connection,
+  first 58 events) no event failed, so the offset grew during a connection [I].
+- **How it can grow [I, not seen]:** with a failed event we (as fw 1.13) anchored the next event on the last try,
+  6.2 ms after the first, and the dongle (which heard nothing) kept its own timing: each failed event put us 7 ms
+  behind its hops (seen in the logs: after 0, 1, 2 and 3 failed events our first tries came 0.85, 8, 15 and 22 ms after
+  the dongle's expected hop). The unanswered event packet is then resent between events until the window closes 1 ms
+  before *our* next event, i.e. up to that lag after the dongle's next hop; if the dongle's new channel equals ours,
+  it answers there, both re-anchor on that packet, and from then on the dongle is one hop ahead.
+- **The lost first tries:** static reading of 1.05's host (docs/hardware.md, "Dongle 1.05's host, connected"): the
+  PID rule (only stored + 1 is new, the stored PID is a duplicate, other PIDs get no answer) does not explain a lost
+  *first* try, since ours carries stored + 1. Candidate [H]: at its event the dongle stops its running reception and
+  flags it as aborted (`0x3000ACD4`, `gp+0x18D`), and the RX interrupt treats the next reception after that flag as
+  invalid (`0x3000ADB8`), which would be our first try every time. It costs one retry (311 µs) per event, not a
+  failed event.
+- **M3 0.39 (built, emulator checks pass, not flashed; `work/fwbuild/m3-0.39/`, SHA-256 `dd80519d…bb2`):** a failed
+  event keeps the grid (next = its due time + 100 ms, not its last try + 100.85 ms), and the between-events window now
+  closes 1 ms before the dongle's expected hop (next event less the event delay) instead of 1 ms before our event.
+  Expected: no lag after failed events, so no answer on the dongle's next channel, so the offset stays at 0 after a
+  (re)connect. Flashing restarts the keyboard, which reconnects with offset 0. Check: `radio` after an hour of use
+  (failed events near 0, first tries still lost), and the offset from `radio log` as above.
+- **M3 0.39 flashed 17:22** (approved; `c87-console.py loader`, `xloader.py write 0x2000`, verify OK, SHA-256
+  `dd80519d…bb2`, console `M3 0.39`; connected at once). First 2 min (`tools/radio-hop-offset.py --capture 120`, 1202
+  events): **0 hops ahead in every window**; `radio` after 1305 events: 30 failed (2.3 %; 23 of them on channel 44),
+  first tries still answered 0 of 1305, answered events mostly at try 2 (anchor +310 µs) or 3.
+
 ## Open questions
 
 Highest priority first:

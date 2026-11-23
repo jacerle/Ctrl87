@@ -11,8 +11,9 @@ flash offsets. The CPU sees raw flash at `0x13000000` + offset; the app remaps i
 |---|---|---|---|
 | `0x00000`–`0x01000` | 4 KiB | **Bootloader**, magic `BINH`. The mask ROM loads it into SRAM. It boots the valid `ABIN` bank with the higher `bin_boot_ver` (see below). | Confirmed (flash dump and disassembly, 2026-11-13) |
 | `0x01000`–`0x02000` | 4 KiB | **`bootenv`**, magic `BENV`, version 1. Bank A `0x2000`, bank B `0x78000`. CRC-32 at `0x1FFC`. | Confirmed (dump, disassembly) |
-| `0x02000`–`0x51DD0` | ~320 KiB | **Bank A**: factory firmware (`ABIN`, built 2026-06-16, `bin_boot_ver` 0). Our images go here too: from M4 0.3 an SRAM part from `0x2000` and an XIP part from `0x2A000` (image offset `0x28000`, running at `0x1302A000`), which may reach up to `0x6F000`. | Confirmed (dump) |
+| `0x02000`–`0x51DD0` | ~320 KiB | **Bank A**: factory firmware (`ABIN`, built 2026-06-16, `bin_boot_ver` 0). Our images go here too: from M4 0.3 an SRAM part from `0x2000` and an XIP part from `0x2A000` (image offset `0x28000`, running at `0x1302A000`), which may reach up to `0x6E000` (`0x6F000` before M3 0.36). | Confirmed (dump) |
 | `0x51DD0`–`0x78000` | | Erased | Confirmed (dump) |
+| `0x6E000`–`0x6F000` | 4 KiB | Inside bank A, before the settings sector: **M3's battery sector** (the last cell reading without USB power, since M3 0.36; [firmware/README.md](../firmware/README.md)). Bank B's would be `0xE4000`. Our images may reach up to `0x6E000` since then. | Our choice (2026-11-18) |
 | `0x6F000`–`0x70000` | 4 KiB | Inside bank A, just before the settings storage: **M3's settings sector** (the lighting's settings and custom colours, since M3 0.25; [firmware/README.md](../firmware/README.md#the-lighting-m3-025-027)). Bank B's would be `0xE5000`. | Our choice (2026-11-17) |
 | `0x70000`–`0x78000` | 32 KiB | Inside bank A, after any image: **our firmware's settings storage** when it runs from bank A (keymap records in M4 0.2/0.3, RMK's storage from 0.4 on, see [firmware/README.md](../firmware/README.md#settings-storage-m4-04)) | Our choice; in use since 2026-11-14 |
 | `0x78000`–`0xC99A4` | ~327 KiB | **Bank B**: firmware 1.13 (`ABIN`, payload identical to the vendor file, `bin_boot_ver` 1, active) | Confirmed (dump) |
@@ -21,8 +22,7 @@ flash offsets. The CPU sees raw flash at `0x13000000` + offset; the app remaps i
 | `0xEE000`–`0xF0000` | 8 KiB | **EasyFlash KV store** (settings/NVS), RAM-cached at `0x20018D00` | Confirmed (`ef_port_load`/`sync`, address `0xEE000`, cache size `0x2000`) |
 | `0xF0000`–`0xFD000` | 13 × 4 KiB | **Settings records, one sector per record type**, see below. | Confirmed (loader `0x13024AD6`, dump) |
 | `0xFA000` | 0x400 | Config block, magic `AA 55` (older note; the sector is erased in the 2026-11-13 dump) | Weak |
-| `0xFD000` | 0x180 records | Lighting / profile config | Strong |
-| `0xFE000`–`0x100000` | 8 KiB | Erased in the dump; no flash-offset constant in 1.13 points there (`lui` survey, 2026-11-14) | Probably unused |
+| `0xFD000`–`0x100000` | 12 KiB | **Display mode 5's GIF frames**: frame n at `0xFD000` + n · `0x180`, RGB565, n < `C1FF` (at most 32, which fills the area to `0x100000`); one default frame written when blank ([display-fw113.md](display-fw113.md)). Corrected 2026-11-18: was "lighting / profile config", and `0xFE000`–`0x100000` ("erased, probably unused") holds frames 11–31 when there are that many. | Confirmed (renderer `0x1301E250`, `0x130251AA`, dump) |
 
 The flash is a Puya P25Q80L, **1 MiB** (JEDEC ID `85 60 14`, read by our `flash` console command on 2026-11-14; the vendor's
 part table lists it as `p25q80l`, size `0x100000`).
@@ -39,7 +39,7 @@ ends there, or the first one if the counter is below one record size.
 | `0xF1000`–`0xF4000` | 2–5 | `0x180` | `0x200105A0`, `0x200109C0`, `0x20010B40`, `0x20010CC0` | **Keymap layers 0–3**, format in [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13). In the backup they equal the firmware defaults. |
 | `0xF5000`–`0xF9000` | 6–10 | `0x180` | `0x20010260`, `0x20010E40`, `0x20010FC0`, `0x20011140`, `0x200112C0` | 128 × 3 bytes per table, indexed like the keymap. Default = `0x2000A8DC` (mostly zero, `FF FF FF` on 8 entries). Hypothesis: per-key RGB colours of five custom lighting profiles. |
 | `0xFB000` | 11 | 4 | `0x2000E12C` | **Battery percentage** (2026-11-15: the battery code requests this save whenever the percentage changes, `0x13025484(11, 1)`, see [hardware.md](hardware.md#battery-voltage-adc-fw-113-static-2026-11-15)). Appended many times; `0x32`, `0x33`, … in the backup = 50 %, 51 %. |
-| `0xFC000` | 12 | `0x180` | `0x20010420` | Looks like RGB565 pixels (`F8 00` = red). Hypothesis: a custom image for the dot-matrix display. |
+| `0xFC000` | 12 | `0x180` | `0x20010420` | **Display mode 4's custom picture**, RGB565 little-endian; default a red heart from `0x2000D05C` ([display-fw113.md](display-fw113.md)). Confirmed 2026-11-18 by rendering. |
 
 ## Boot flow (bootloader `BINH`, confirmed by disassembly 2026-11-13)
 

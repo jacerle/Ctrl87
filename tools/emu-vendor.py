@@ -197,32 +197,39 @@ class Kscan:
     | buffer). Hypotheses, as fw 1.13's driver reads them: an event toggles the key; +0x18 bit 16 (enable) makes the
     block raise +0x1C bit 16 (cleared by writing it to +0x20) at its next scan, with the current key levels in the row
     words +0x3C + 4 row (bit = kscan column). Every new status bit sets interrupt 45 pending in the CLIC. Times are the
-    emulator's microseconds (the engine timer), from the block's first enable (+0x28 bit 0 and +0x1004 bit 0)."""
+    emulator's microseconds (the engine timer), from the block's first enable (+0x28 bit 0 and +0x1004 bit 0).
+    A change written `T:+K!` / `T:-K!` changes the key's level without an event byte (a lost edge). With rows_period
+    (--kscan-rows-period) the block raises +0x1C bit 16 only at the next multiple of that period from its first enable,
+    as measured on silicon for +0x38 (docs/hardware.md); the row words stay live."""
 
     BASE, SIZE, IRQ = 0xB0800000, 0x2000, 45
     # Key-index column -> kscan column: fw 1.13's table at 0x2000C204 maps kscan columns 8-15 to key-index columns
     # 15, 14, 13, 12, 8, 9, 10, 11 (docs/layout.md); this is its inverse.
     KCOL = list(range(8)) + [12, 13, 14, 15, 11, 10, 9, 8]
 
-    def __init__(self, uc, script, timeout_us):
+    def __init__(self, uc, script, timeout_us, rows_period=0):
         self.uc = uc
         self.script = sorted(script)
         self.timeout_us = timeout_us
+        self.rows_period = rows_period
+        self.row_due = None
         self.down = set()
         self.status = self.state = 0
         self.buf = self.pos = 0
         self.t0 = self.timeout_at = None
         self.r18 = self.r28 = self.r1004 = 0
         self.log = []
-        self.delivered = self.missed = self.wakes = 0
+        self.delivered = self.missed = self.silent = self.wakes = 0
 
     @staticmethod
     def parse(spec):
-        """`T:+K` / `T:-K`, comma-separated: key index K (row * 16 + column) pressed or released at T us."""
+        """`T:+K` / `T:-K`, comma-separated: key index K (row * 16 + column) pressed or released at T us; a trailing
+        `!` makes the change silent (no event byte)."""
         out = []
         for item in spec.split(","):
             t, k = item.split(":")
-            out.append((int(t), int(k[1:], 0), k[0] == "+"))
+            silent = k.endswith("!")
+            out.append((int(t), int(k[1:].rstrip("!"), 0), k[0] == "+", silent))
         return out
 
     def reg(self, off):
@@ -244,6 +251,10 @@ class Kscan:
         """Before the CPU's write lands; the registers the model owns are restored in on_read."""
         if off == 0x18:
             self.r18 = value
+            if not value & 0x10000:
+                self.row_due = None
+            elif self.row_due is None and self.rows_period and self.t0 is not None:
+                self.row_due = self.t0 + ((now - self.t0) // self.rows_period + 1) * self.rows_period
         elif off == 0x28:
             self.r28 = value
         elif off == 0x1004:
@@ -277,16 +288,20 @@ class Kscan:
         due = []
         if self.t0 is not None and self.script:
             due.append(self.t0 + self.script[0][0])
+        if self.row_due is not None:
+            due.append(self.row_due)
         if self.timeout_at is not None:
             due.append(self.timeout_at)
         return min(due) if due else None
 
     def step(self, now):
-        if self.r18 & 0x10000 and self.enabled() and not self.state & 0x10000:
+        if self.r18 & 0x10000 and self.enabled() and not self.state & 0x10000 and \
+                (self.row_due is None or self.row_due <= now):
             self.state |= 0x10000
+            self.row_due = None
             self.irq()
         while self.t0 is not None and self.script and self.t0 + self.script[0][0] <= now:
-            t, k, down = self.script.pop(0)
+            t, k, down, silent = self.script.pop(0)
             if down == (k in self.down):
                 sys.exit(f"--kscan: key {k} is already {'down' if down else 'up'} at {t} us")
             (self.down.add if down else self.down.discard)(k)
@@ -294,6 +309,10 @@ class Kscan:
             if not self.enabled():
                 self.missed += 1
                 self.log.append(f"{what}, block off: no event")
+                continue
+            if silent:
+                self.silent += 1
+                self.log.append(f"{what}, silent: no event byte")
                 continue
             byte = (k // 16) << 5 | self.KCOL[k % 16]
             self.log.append(f"{what}, event byte {byte:#04x} into buffer {self.buf} at {self.pos}")
@@ -433,6 +452,9 @@ def main():
     ap.add_argument("--kscan-timeout", type=int, default=100, metavar="US",
                     help="--kscan: us after an event until a partly filled DMA buffer is reported (status bit 4; "
                          "default 100, a guess: the silicon's value is not known)")
+    ap.add_argument("--kscan-rows-period", type=int, default=0, metavar="US",
+                    help="--kscan: raise the row-word report only at multiples of this period from the block's first "
+                         "enable (silicon: the +0x38 period, 10 000 under fw 1.13); default 0: at the next step")
     ap.add_argument("--dump", action="append", default=[], metavar="ADDR:LEN",
                     help="print LEN bytes of memory at ADDR (hex) at the end (repeatable)")
     args = ap.parse_args()
@@ -471,8 +493,8 @@ def main():
         a, v = (int(x, 0) for x in item.split("="))
         uc.mem_write(a, struct.pack("<I", v))
     spi = Flash(uc, flash, bytes.fromhex(args.jedec))
-    kscan = Kscan(uc, Kscan.parse(args.kscan) if args.kscan else [], args.kscan_timeout) if args.kscan is not None \
-        else None
+    kscan = Kscan(uc, Kscan.parse(args.kscan) if args.kscan else [], args.kscan_timeout, args.kscan_rows_period) \
+        if args.kscan is not None else None
 
     traced = (lambda a: True) if not args.trace else (lambda a: any(lo <= a < hi for lo, hi in args.trace))
     read_seq = {int(a, 16): [int(n), int(v, 16), 0] for a, n, v in (x.split(":") for x in args.read_seq)}
@@ -1126,7 +1148,7 @@ def main():
         start = st["insns"]
         end = min(start + -(-(due - mt) // args.time_scale), args.max_insns + 1)
         if Kscan.IRQ in enabled:
-            if kscan.r18 & 0x10000 and kscan.enabled() and not kscan.state & 0x10000:
+            if kscan.r18 & 0x10000 and kscan.enabled() and not kscan.state & 0x10000 and kscan.row_due is None:
                 return 0
             while (at := kscan.next_due()) is not None:
                 n = max(int(-(-(at - srf_time()) // engine_scale)), 1)
@@ -1177,7 +1199,7 @@ def main():
             print(line)
         print(f"kscan: {kscan.delivered} events delivered, {kscan.missed} key changes while the block was off, "
               f"{len(kscan.script)} not reached; {kscan.wakes} idle sleeps ended by interrupt 45; keys down at the "
-              f"end {sorted(kscan.down)}")
+              f"end {sorted(kscan.down)}; {kscan.silent} silent changes")
     for spec in args.dump:
         a, n = (int(v, 16) for v in spec.split(":"))
         print(f"dump {a:#010x}: {bytes(uc.mem_read(a, n)).hex(' ')}")

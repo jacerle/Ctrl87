@@ -81,7 +81,9 @@ the 2026-11-13 backup they equal the defaults. Default layer 0 (`.` = none):
 
 - The 84 keys of the layout table above all appear exactly once.
 - *Italic* entries have no key in the ANSI layout: ISO `\` (`0x64`) and JIS Ro (`0x87`) are probably unpopulated ISO/JIS
-  positions on a shared PCB (hypothesis). The vendor function `0x2B` at (3,12) is unknown; `0x4F` at (3,15) and `0x50` at
+  positions on a shared PCB (hypothesis). `0x2B` at (3,12) is the **display button** (fw 1.13: next display mode; with Fn
+  `0x51`, key labels on/off), capless and unlit, left of the tilt buttons below the display's lower left corner
+  (confirmed 2026-11-18 with M3's key log); `0x4F` at (3,15) and `0x50` at
   (3,14) are the upper (up) and lower (down) tilt buttons to the right of the display ([hardware.md](hardware.md#tilt-motor-2026-11-17)).
 - Row 6 (pad 29) has no entries in any layer. Entries 112–114 (beyond the 7 × 16 matrix) hold Volume Down, Volume Up and Mute,
   perhaps for an encoder or the dongle (hypothesis).

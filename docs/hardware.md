@@ -212,6 +212,13 @@ match exactly in shape, and 68 more by similarity.
   - Its `AA D0` reply carries the **raw** link state: 0 means connected, failed or never started. 1.05 maps it (connected
     → `4`).
   - So the web driver probably never sees `0x0102` as linked, and it gets no version from `D1` (hypothesis).
+  - **What the raw byte shows when the keyboard goes away** (static, 2026-11-18, analysis-log.md): `DISCONNECTED` → 2,
+    a reconnect attempt (`CONNECTE_START`) → 2, and a failed attempt (`CONNECTE_FAILED`, at a deadline in the SmartRF
+    connect state machine) → **0, the same as connected** [C for the mapping; H that 0102's SmartRF has the deadline
+    of 1.05's].
+  - **Observed** (2026-11-18 20:44–21:36, analysis-log.md): power switch off → its own `AA D0` with `02` at once,
+    still `02` after 7.5 min; on → `AA D0` with `00` at once. A dongle powered up without the keyboard reports **`00`
+    (38 min observed)** and sends no `AA D0` when the keyboard then connects (the byte does not change).
 - **SmartRF:** the same files and PHY defaults. 1.05 adds a `txen_sync_offset_us` computed in the PHY init and used by the
   link-layer host to shift a timer; `0x0102` lacks it. This is probably the 1.05 note "improve receiver connection / driver
   lag" (hypothesis). 1.05 also logs the CPU and XIP clocks at start.
@@ -388,6 +395,25 @@ event toggles the key. A toggle is accepted only if the key has none yet (bit 29
 release after the first toggle is filtered); an accepted toggle stores the time, calls `0x30007C6A`, which stores 1/0
 at `0x2001B594[table[scan code]]` (the table at `0x2000C204`, equal to the key-index table in [layout.md](layout.md)),
 and counts keys down. The vendor's own debounce `0x130223BA` follows.
+
+**How fw 1.13 rides out a bounce (static, 2026-11-22, `work/out/kscan-dec*.txt`):** three layers, of which M3 0.37
+has only the last two.
+1. **The 10 ms lock-out (`0x3000B4FA`):** an event byte within 10 000 µs of the key's last *accepted* toggle is dropped
+   without touching the key, so the toggles of a bounce after the first are ignored; the state it reports is "first
+   edge, then nothing for 10 ms".
+2. **The row words are the truth (`0x13032020`):** after any batch with event bytes (counted before the lock-out, so
+   a batch of only dropped bytes asks too, `0x3000B65E`), it asks once for the row words; when they come (within one
+   `+0x38` period, 10 ms) every key whose bit differs is set to the row word's level, without the lock-out and without
+   touching the key's time stamp, and the request is cleared. No request follows unless new event bytes come.
+3. **The 7 ms release debounce (`0x130223BA`)** in the main loop, on the key states `0x2001B594` that 1 and 2 write.
+
+So under fw 1.13 the toggles of a bounce cannot leave a wrong state: only the row words can, if they are read while
+the contact is open and no event byte follows that asks again. M3 0.37 accepts every toggle (no lock-out) and applies
+it relative to its own state, so once a row-word read or a missing edge has put a key out of step, the next toggle
+inverts it, and its release debounce then releases a held key after 7 ms (inference; analysis-log.md 2026-11-22
+17:10). Both firmwares set the request (`+0x18` bit 16) after the events and clear it in the same pass if the status
+already has bit 16, so row words latched before the last event can end the request (inference from the order in
+`0x3000B798`, the same in `kscan::poll`; whether the row words are latched or live is not known).
 
 **Power management.** After each batch of events: keys down = 0 → the `kscan` wake lock is released (`0x1301B2A4`),
 otherwise it is taken (`0x30007524`). The wake locks are the list at `0x2000E3C4` (`gp`+484) that the idle hook
@@ -1414,6 +1440,27 @@ Control and pairing packets carry a 32-bit little-endian opcode in bytes 1–4.
   2 = not paired, 3 = pairing, 6 = connecting, 8 = connected, 9 = waiting for an answer; host 1–2 = idle, 3 = pair
   response sent, 4 = listening, 6 = connect response sent, 7 = reconnect, 8 = connected. The application callback
   (keyboard `0x30008E46`) prints `SRF_EVENT_PAIR_START` (0), `…_CONNECTE_START` (3), `…_CONNECTED` (7) and so on.
+- **Dongle 1.05's host, connected (static, 2026-11-23; `work/ghidra-dongle`).** Host state table `0x3000BCD0` (state
+  8 = connected: `0x3000A592`). The engine's RX and TX-done interrupts call the link layer synchronously (`0x3000ADB8`
+  → callbacks `0x3000A006` (RX, event 7) and `0x30009FDE` (TX done, event 6, which restarts reception at
+  `0x3000AC82`)).
+  - *The PID rule* [C: `0x3000A6AA`–`0x3000A88A`]: the host keeps the last accepted PID and CRC, a flag "one stored"
+    and a flag "my last answer went out". A data packet is **new** if nothing is stored yet, or if its PID is the stored
+    one + 1 *and* the last answer went out; it is stored, its payload goes to the application (when longer than the
+    header), and it is answered with the next queued host data or an empty `12`, under its own PID. A packet with the
+    **stored PID** is a duplicate: answered with an empty packet, payload dropped. **Any other PID** (or + 1 while the
+    last answer did not go out) is dropped **without an answer**. So unlike `0x0102`, an answer carries the PID
+    received.
+  - *Re-anchoring* [C: `0x3000A844`, transport `0x3000B188` event 13]: on every event packet (header bit 6), new or
+    duplicate, and on the first valid packet after its own event, the next event is set to the reception's latch
+    (`0xA02000A4`) + interval − `txen_sync_offset_us` (`gp+0x1A0`, from `0x130127B4`: (rate + 63) / rate +
+    `0xA0200068` bits 31:24 + 5). So the dongle hops about when the device's next transmission *starts*, not ~80 µs
+    after it like `0x0102` (which anchored on its own answer).
+  - *Its event* [C: `0x3000A5FE`]: stop the engine (`0x3000ACD4`), hop (`0x3000AABC`), receive again (`0x3000AC82`);
+    the timer then runs on by one interval (`0x3000B188` event 12). `0x3000ACD4` sets an "aborted" flag (`gp+0x18D`)
+    when it stops a running reception, and the RX interrupt treats the next reception after that flag as invalid
+    (`0x3000ADB8`). [H: this is why with 1.05 the first packet of every event goes unanswered (2026-11-23: 0 of
+    10 638 first tries, at any event delay from 0 to 3000 µs) while the retransmission 311 µs later is answered.]
 
 **Emulated (2026-11-14):** with `--srf-host` the keyboard's fw 1.13 sent the connect request, took the modelled answer,
 reported `SRF_EVENT_CONNECTED`, and kept the connection: 4924 connection events in 25 million instructions, each an
@@ -1938,8 +1985,10 @@ Photos are in `work/photos/` (not committed). Some had to be rotated to read the
 - **`U6`: `TC118S`** (SOP-8, marked `TC118S CSC41T1`): a single-channel brushed **DC motor driver** (H-bridge) for the
   tilt motor on `M1` ([Tilt motor](#tilt-motor-2026-11-17), datasheet facts there). Its two direction inputs come from
   the SoC over the FPC (pins 36/41).
-- `U5` (SOT-23-6, marked **`LP5314`**, confirmed from a close-up photo by the user): function not verified.
-  It probably handles battery charging or protection (hypothesis).
+- `U5` (SOT-23-6, marked **`LP5314 AFT2`**): **LowPowerSemi LP5314, an over-voltage and over-current protection
+  switch** for the USB input (datasheet LP5314-01: OVP/OCP IC), **not a charger** (identified 2026-11-18 from the
+  marking). So no charger IC sits on this board: the charger is on the main PCB (not yet seen), and whether the SoC
+  can stop charging (wishlist B4) depends on how it is wired there.
 - `D7` (marked `K14`): diode. `EC5`: 100 µF 6.3 V bulk capacitor.
 - `M1`, `M2`: 3-position connectors with two pins each. `M1` holds the cable of the **only tilt motor** (the left
   piston); `M2` is empty by design (the producer, 2026-11-17).

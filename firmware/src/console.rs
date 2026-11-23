@@ -380,9 +380,9 @@ async fn cmd_scan(args: [Option<&str>; 3]) {
         }
         _ => return outln!("{USAGE}"),
     }
-    let (idle, scans, quick, presses, state, hw, fixes, until) = critical_section::with(|cs| {
+    let (idle, scans, quick, presses, state, hw, fixes, until, drops) = critical_section::with(|cs| {
         let m = matrix::MATRIX.borrow_ref(cs);
-        (m.idle_rows, m.scans, m.quick, m.presses, m.state, m.hw, m.resync_fixes, m.hw_until)
+        (m.idle_rows, m.scans, m.quick, m.presses, m.state, m.hw, m.resync_fixes, m.hw_until, m.lockout_drops)
     });
     let pads = match kscan::pads() {
         kscan::Pads::Vendor => "vendor",
@@ -407,10 +407,12 @@ async fn cmd_scan(args: [Option<&str>; 3]) {
     let k = kscan::stats();
     if k.events != 0 || k.rows != 0 || hw {
         outln!(
-            "kscan: {} events ({} bad bytes), DMA reports {} full {} partial, row-word reports {} ({} keys corrected), \
-             other status {} (bits {:#x}); rows {:08x} {:08x} {:08x} {:08x} {:08x} {:08x} {:08x}",
+            "kscan: {} events ({} bad bytes, {} dropped by the 10 ms lock-out), DMA reports {} full {} partial, \
+             row-word reports {} ({} keys corrected), other status {} (bits {:#x}); rows {:08x} {:08x} {:08x} {:08x} \
+             {:08x} {:08x} {:08x}",
             k.events,
             k.bad,
+            drops,
             k.full,
             k.partial,
             k.rows,

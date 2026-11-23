@@ -1,13 +1,63 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-18. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-23. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **Keyboard: M3 0.34 in bank A** (`0x2000`–`0x37000`, SHA-256 `9cbc189f…7716`, flashed 2026-11-17 22:18; `.nm`/`.asm`
+- **State at the end of the session (2026-11-22 20:40); next work in "Next steps" item 1:**
+  1. **System update: done 2026-11-22.** Kernel `7.3.4-ogc8.1.fc45` (image 45.20261117), RPM uninstalled; driver
+     rebuilt, signed and installed from `/var` (`hid-rdmctmzt-load.service` enabled); UPower shows
+     `battery_rdmctmzt_2002_199712170414_battery`, 99 %, charging. After each kernel update: rebuild, sign, rerun
+     `sudo kernel/install-module.sh --now`.
+  2. **M3 0.38's Shift fix: tested 19:24–19:27**, 103 Ctrl+Shift+V, none arrived without Shift (analysis-log.md
+     2026-11-22 19:19). Watch in daily use. The keyboard runs at **full speed** since the PC restart (fallback seen on
+     silicon for the first time); a replug brings back high speed.
+  3. **Upstream driver: sent 2026-11-22 20:3x** (v1, b4 web endpoint) to linux-input, Cc Jiri Kosina, Benjamin
+     Tissoires, linux-kernel. Message-ID `<20261122-b4-rdmctmzt-v1-1-d45883e1fe33@pm.me>`
+     (https://lore.kernel.org/all/20261122-b4-rdmctmzt-v1-1-d45883e1fe33@pm.me/), base hid.git `for-next`
+     `4a30b295fc34`, tag `sent/20261122-b4-rdmctmzt-61993add2ef2-v1` in `work/linux-hid` (branch `b4/rdmctmzt`).
+     b4 is in `work/b4venv`; the patatt key `ed25519:20261122` is in `~/.local/share/patatt/`.
+     **2026-11-23: Sashiko AI review** answered (the user's reply in Proton; draft `work/review-reply-v1.txt`) and
+     **v2 sent 2026-11-23 ~16:50** via the b4 web endpoint: Message-ID `<20261123-b4-rdmctmzt-v2-1-8c18d7dac4bc@pm.me>`
+     (https://lore.kernel.org/all/20261123-b4-rdmctmzt-v2-1-8c18d7dac4bc@pm.me/), tag
+     `sent/20261122-b4-rdmctmzt-61993add2ef2-v2`; the branch is now at v3 for any reroll. Two fixes (analysis-log.md
+     2026-11-23), tested on the hardware 16:31–16:41 (build `4a8156ab…`, signed with the MOK key:
+     `/usr/src/kernels/$(uname -r)/scripts/sign-file sha256 ~/.local/share/ctrl87-mok/MOK.{priv,der}
+     kernel/hid-rdmctmzt.ko`). After a module reload the dongle may need a replug (its interface-1 hang). Next: watch
+     for review of v2 (Next steps 1.1).
+  4. **Dongle now on vendor 1.05** (2026-11-22 20:12; way back `work/xloader/dongle-flash-1.bin` via
+     `sudo tools/vendor-loader.py --dongle` + `xloader.py restore … --flash-size 0x40000`). Re-paired with 1.13. With M3
+     0.38 (2026-11-23, analysis-log.md 16:50–17:40) every event's first try was lost and the dongle's hop index had
+     drifted 3 ahead of ours (43 % failed events). **M3 0.39 flashed 17:22** (keeps the event grid after a failed
+     event): first 2 min 0 hops ahead, 2.3 % failed. Next: Next steps 1.2.
+  5. **Where things are:** keyboard M3 0.39 in bank A, vendor 1.13 in bank B, on the radio through the dongle, cable in
+     (console only); dongle 1.05 in the PC, paired; driver v2 build `4a8156ab…` installed in `/var`, loaded at boot.
+- **Keyboard: M3 0.39 in bank A** (SHA-256 `dd80519d…bb2`, `0x38000` bytes, flashed 2026-11-23 17:22, verify OK,
+  console reports `M3 0.39`; `work/fwbuild/m3-0.39/`): 0.38 plus the kept event grid after a failed event (dongle
+  1.05 hop drift; analysis-log.md 2026-11-23 16:50–17:40).
+- **Before 0.39: M3 0.38** (SHA-256 `04192794…1c84`, flashed 2026-11-22 19:19; `work/fwbuild/m3-0.38/`): 0.37 plus the
+  fix for the held Shift released after a bounce (Ctrl+Shift+V arriving as Ctrl+V; analysis-log.md 2026-11-22
+  17:10–17:45).
+- **Before 0.38: M3 0.37** (SHA-256 `d77bd30a…b8b0`, flashed 2026-11-19 11:25; `work/fwbuild/m3-0.37/`): on battery
+  the cell is the highest reading of the last 10 minutes, so UPower
+  (`AA 30`) and Fn+B show the same charge. Why: UPower's own history swung 93–94 % with single-poll dips to 88 %;
+  the dips were Fn+B's reading, which reads about 5 points low even with the lighting off (analysis-log.md 2026-11-19).
+  Separately, the GNOME extension's popup was stale (extension bug; upstream issue #166, PR #167). Next: watch that
+  UPower no longer dips after Fn+B.
+- **Before 0.37: M3 0.36 in bank A** (SHA-256 `63c779ab…3082`, flashed 2026-11-18 22:38; `work/fwbuild/m3-0.36/`): 0.35
+  plus **the stored cell reading** (`0x6E000`, firmware/README.md): after a start with the cable in it answers `AA 30`
+  (checked 22:42: 99 %, charging, in UPower) and Fn+B shows 99 % (the user). Records 1 (4114 mV, on battery) and 2
+  (4112 mV, at the replug). SRAM: 128 bytes left above the 16 KiB stack reserve (0.35: 384); move code to XIP before
+  the next addition. **Before: M3 0.35** (SHA-256 `83f4cf19…7c76`, flashed 2026-11-18 10:51; `work/fwbuild/m3-0.35/`): 0.34
+  plus **fw 1.13's display modes and key labels** (`dotmatrix.rs`; display button = next mode, Fn+PgDn on/off, Fn+PgUp
+  colour, Fn+Ins/Del brightness, Fn+Home/End speed, Fn+display button labels; firmware/README.md). **The user,
+  10:55: everything works.** Pictures read from bank B / `0xFC000` / `0xFD000` at run time
+  ([display-fw113.md](display-fw113.md), `tools/c87-display-images.py`). Stack: peak use unchanged from 0.34 (emulator
+  deepest SP `0x20024C30` in both), but `.bss` grew 1 KiB, so 3.7 KiB of headroom is left (0.34: 4.8 KiB).
+- **Before 0.35: M3 0.34 in bank A** (`0x2000`–`0x37000`, SHA-256 `9cbc189f…7716`, flashed 2026-11-17 22:18; `.nm`/`.asm`
   in `work/fwbuild/m3-0.34/`): 0.31 plus **the tilt** (below); 0.31 is 0.24 plus **the lighting** (below). 0.24
   brought the full-speed fallback fix (emulator
   check passes; not yet seen on silicon: needs a PC firmware/BIOS enumeration or a USB 1.1 hub) and **the answer to
@@ -24,21 +74,20 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   registered after the first answer), and **the dongle forwarded no answer at all until it was replugged**:
   reproduced at 11:07. A USB reset while the dongle has an unread report on interface 1 hangs that interface until
   the dongle loses power (its busy flag `gp+168` is only cleared by a completed transfer). The loaded driver keeps the
-  interface read, and a reset then did no harm (11:12). **Vendor 1.13 answers over the radio too** (11:19). **Since
-  the PC restart (down 17:37, up 20:48) the driver is not loaded** (`insmod` only; the dongle is on `hid-generic`, no
-  battery in sysfs or UPower), **and the dongle's interface 1 hangs again** (22:25: no answer to `AA 10` from
-  `tools/vendor-battery.py`, nor to a host `AA D0`, which the dongle answers itself): the restart's USB reset with no
-  reader on interface 1, as above; the dongle apparently kept standby power through the shutdown (inference). To
-  restore: `sudo insmod kernel/hid-rdmctmzt.ko` (needs the user's password), then replug the dongle. Earlier finding:
-  UPower hid the dongle's battery (in sysfs: present, Full, 100 %): keyboard and dongle share the USB serial
+  interface read, and a reset then did no harm (11:12). **Vendor 1.13 answers over the radio too** (11:19). Without
+  the driver the hang came back after the PC restart of 2026-11-17 20:48 (no answer to `AA 10` or `AA D0` at 22:25);
+  with the driver loaded at boot (below) it has not. Earlier finding: UPower hid the dongle's battery (in sysfs:
+  present, Full, 100 %): keyboard and dongle share the USB serial
   `199712170414`, UPower hid the dongle's battery as a duplicate while 1.13 was on USB and never shows it again (a
   UPower bug, upower#326; analysis-log.md 11:17–11:24). `rmmod`/`insmod` brings it back.
-- **The driver is layered with rpm-ostree and loads at boot** (2026-11-18): `kernel/build-rpm.sh` packages the signed
-  `.ko` unchanged as `kmod-hid-rdmctmzt-0.1-1.git02c1634` (`work/kmod-rpm/`), installed with `rpm-ostree install`.
-  **First boot with it (08:57): udev loaded `hid_rdmctmzt`, the dongle answered without a replug, and UPower shows
-  `keyboard` at 97 %, discharging** (the hang question in step 1.2: no hang with the driver loaded at boot). Ways
-  back: `rpm-ostree uninstall kmod-hid-rdmctmzt`, or the previous deployment in the boot menu. A base-image kernel
-  update needs a rebuilt, re-signed module and package ([kernel/README.md](../kernel/README.md#load-at-boot-on-an-rpm-ostree-host-bazzite)).
+- **The driver loads at boot from `/var`, no longer as a layered RPM** (2026-11-22): the RPM's `kernel-uname-r`
+  requirement blocked the base-image update (`uupd`). `sudo kernel/install-module.sh --now` installs the signed `.ko`
+  as `/var/lib/hid-rdmctmzt/<kernel>/` and enables `hid-rdmctmzt-load.service` (done for 7.3.4 at 16:34). **Still
+  layered until the user runs `sudo rpm-ostree upgrade --uninstall=kmod-hid-rdmctmzt` and reboots**; after that,
+  rebuild + sign for the new kernel and run the script again ([kernel/README.md](../kernel/README.md#load-at-boot-on-an-rpm-ostree-host-bazzite)).
+  A boot can still leave the dongle's interface 1 hung (2026-11-22 15:51; replug the dongle). The driver names the
+  battery `rdmctmzt-2002-199712170414-battery` (upstream too since 19:55), so UPower's path is
+  stable; `tools/udev/70-ctrl87-input.hwdb` is installed, so UPower types it `keyboard` (checked 17:50, 94 %).
 - **Bank B: vendor 1.13.** RMK's storage `0x70000`–`0x78000` holds the user's Vial settings (CapsLock = Win, J =
   `TD0`), untouched since RMK 0.4.
 - **Battery runs A, B, C are done** (copies `work/console/run-a-…`, `run-b-…`, `run-c-power-auto-kscan-20261116.txt`).
@@ -78,13 +127,14 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   0.21's keymap change (Fn+B transparent to layer 0's B in RMK, the same key as before; `e51f477b…83ab`, `0x38000`
   bytes, not kept as a version).
 - **Kernel driver `kernel/hid-rdmctmzt.c`** (battery as a `power_supply` for UPower; [kernel/README.md](../kernel/README.md)):
-  builds against 7.3.4, checkpatch clean in upstream form (`work/linux-hid`, the HID `for-next` tree with Kconfig,
-  Makefile and hid-ids.h entries and the current driver, uncommitted there); signed with the user's own MOK key
-  (`~/.local/share/ctrl87-mok/MOK.{priv,der}`, never in the repo, enrolled). **Not loaded since the PC restart at
-  20:48** (the `.ko` still matches the kernel: vermagic `7.3.4-ogc6.1.fc45.x86_64`, signed). The udev rule
+  the upstream review fixes (2026-11-19, 2026-11-22) and the firmware-independent link byte (only `02` = no link) are
+  **tested on the hardware 2026-11-22** (power switch, reload, suspend/resume over the radio with M3 0.37; not the
+  `rmmod` during an in-flight wait); the review-round build `8771e86a…` loaded since 19:50. The upstream patch
+  [0001-HID-rdmctmzt-add-RDMCTMZT-keyboard-battery-driver.patch](../kernel/0001-HID-rdmctmzt-add-RDMCTMZT-keyboard-battery-driver.patch)
+  is generated with `git format-patch` from `work/linux-hid`, `checkpatch.pl --strict` clean. The udev rule
   `70-ctrl87-vendor.rules` is installed (hidraw access without sudo).
-- **Dongle:** vendor firmware `0x0102`, unchanged, in the PC; interface 1 hung since the restart at 20:48 (needs a
-  replug, after the `insmod`).
+- **Dongle:** vendor firmware **1.05** since 2026-11-22 20:12 (was `0x0102`; dump `work/xloader/dongle-flash-1.bin` is the
+  way back), paired again with 1.13 at about 20:18, in the PC.
 - Builds overwrite `work/fwbuild/ctrl87-<app>-abin.bin`; keep a copy per version in `work/fwbuild/<app>-<version>/`
   (M3 0.10–0.27, RMK 0.5 are there).
 - The modes were checked on the host with a throwaway harness (`work/fxharness/`, not committed: `effects.rs` against
@@ -94,33 +144,43 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 Everything on the keyboard needs the user's approval for that action and the cable secured ([AGENTS.md](../AGENTS.md)).
 
-0. **The tilt in daily use (M3 0.34):** watch that a hold through an end stops by itself about 1 s after it (the
+0. **The tilt in daily use (M3 0.35, same tilt code as 0.34):** watch that a hold through an end stops by itself about 1 s after it (the
    strain the user hears); after a restart the estimate is kept, after a power loss the first run gets the full travel
    plus 1 s. If an end is missed or the strain is long, adjust `UP_MS`/`DOWN_MS` (try with `tilt travel UP DOWN`).
    Then, if the user wants: preset positions or a hotkey (wishlist T2), and the motor's current with a meter.
 
    **Lighting follow-ups** (analysis-log.md 16:55–17:37): the dithering at other settings if the user wants (logo
-   modes 1 and 2 at level 2). SRAM: `.bss` ends 1.4 KiB below the stack limit (0.33); the next growth needs more code
-   in XIP: the remaining candidate in analysis-log.md 17:25–17:37 is `Action`'s `Debug`.
+   modes 1 and 2 at level 2). SRAM: 3.7 KiB of headroom below the stack limit (0.35); the next growth may need more
+   code in XIP: the remaining candidate in analysis-log.md 17:25–17:37 is `Action`'s `Debug`.
 
    Then the backlight's current (a USB power meter, or the multimeter in series with the cell): level 5 white against
    off. The tilt motor's current too, the stall included.
 
-1. **Upstream preparation** (each keyboard step needs the user's approval, cable secured):
-   1. **`wireless_status` on the dongle (the user decides):** the kernel's way to tell user space that a device behind
-      a receiver is connected (`usb_set_wireless_status()`; `hid-logitech-hidpp`, `hid-corsair-void`,
-      `hid-steelseries-arctis`). UPower hides a `disconnected` battery and shows it again on `connected`, which avoids
-      the duplicate bug above. The link state is byte 13 of the dongle's `AA D0` (`00` connected, `02` not; the dongle
-      answers a host `AA D0` itself and sends one on each link change). Driver change: on the dongle, query `AA D0` at
-      probe, set the status from each `AA D0`. Check on the keyboard: Fn+5/Fn+4 with 1.13 and M3, UPower each time.
-   2. The dongle hang (analysis-log.md 11:05–11:12): not in the first submission (the user, 2026-11-17: no "replug
-      the dongle" message for now); describe it in the commit message as a known dongle issue. Seen again after the
-      PC restart of 2026-11-17 20:48 without the driver loaded (above); with the driver loaded at boot it did not
-      happen (2026-11-18 08:57).
-   3. Then the upstream patch: `git -C work/linux-hid diff` plus the new file as one patch, `Signed-off-by:` with the
-      user's chosen name and e-mail (git has `Assgoblin <erlendj@gmail.com>`; ask), a MAINTAINERS entry if the user
-      wants to maintain it, to linux-input@vger.kernel.org (Jiri Kosina, Benjamin Tissoires).
-   4. ~~Install the module so it loads at boot~~: done 2026-11-18 as a layered RPM (above).
+1. **Upstream and the dongle on 1.05** (each keyboard step needs the user's approval, cable secured):
+   1. **The driver patch v1 is sent** (2026-11-22, above; history of the preparation in analysis-log.md 2026-11-18 to
+      2026-11-22). Next: watch the user's Proton inbox and lore for review mail and the kernel test robot; answer in
+      plain text, inline. For a v2: edit in `work/linux-hid` on branch `b4/rdmctmzt`, amend the commit, add "Changes in
+      v2" to the cover (`GIT_EDITOR=… work/b4venv/bin/b4 prep --edit-cover`; the editor gets the cover without the
+      tracking section), `b4 send -o /tmp/b4out` to check, then `printf '\n\n\n' | work/b4venv/bin/b4 send` (it asks
+      for Enter). `b4 prep --auto-to-cc` fails in the partial tree: put To/Cc as trailers in the cover by hand.
+      Copy the result back to `kernel/hid-rdmctmzt.c` and regenerate `kernel/0001-…patch`.
+   2. **M3's radio through dongle 1.05** (analysis-log.md 2026-11-23 16:50–17:40): two problems. (a) The dongle's hop
+      index drifts ahead of ours during a connection (3 ahead after ~15 min: every event on another channel fails);
+      inferred cause: after a failed event we anchored on the last try and fell behind the dongle. **M3 0.39 keeps the
+      grid, flashed 2026-11-23 17:22**: 0 hops ahead in the first 2 min. Next: after an hour or more of use, `radio`
+      (failed events a few %) and `tools/radio-hop-offset.py --capture 120` (still 0 hops ahead). If the offset grows
+      again, the cause is elsewhere. (b) Every event's first try is lost at any event delay [H: the dongle's "aborted"
+      flag swallows the first reception after its event]; it costs one 311 µs retry per event. If (a) is fixed, (b)
+      may be left as is.
+   3. **systemd hwdb:** a pull request with `tools/udev/70-ctrl87-input.hwdb`'s match (the dongle's "System Control"
+      input is not a joystick), so UPower types the battery `keyboard` for everyone.
+   4. **Optional driver follow-up (v2 or later):** with dongle 1.05 (`bcdDevice >= 0x0105`) the link byte is reliable
+      (`04` = connected), so the driver could trust it and skip queries to an absent keyboard; not needed for
+      correctness.
+   5. **Optional checks on 1.05:** the interface-1 hang repro (expected to still hang, static), and the driver after a
+      dongle power-up without the keyboard (byte `00`).
+   6. **The keyboard on USB full speed** since the PC restart of 2026-11-22: a replug brings back high speed; if it
+      keeps happening at boot, look at why the host chose full speed.
 
 2. **Watch the battery display in daily use:** the gauge's percentage over the next days against `battery history`,
    the one-off gauge below 20 %, and the red gauge that stays on at 10 % or less (with the bolt while charging). Then

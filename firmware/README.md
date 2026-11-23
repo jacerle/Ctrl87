@@ -57,7 +57,7 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 | `src/clock.rs` | Core voltage (PMU, eFuse trims, the regulator change in `wfi`), PLL and clock selectors for 160 MHz |
 | `src/matrix.rs` | Matrix scan (columns drive, rows read) with the vendor's debounce |
 | `src/keymap.rs` | The vendor's default layers 0 and 1 (Fn) as actions: key, consumer usage, Fn, vendor function |
-| `src/flash.rs` | SPI NOR flash through the DWC_ssi controller ([docs/hardware.md](../docs/hardware.md#spi-flash-controller-dwc_ssi-2026-11-14)): reads through the cached XIP window, status/erase/program commands with the XIP set-up saved and restored, writes only inside the boot bank's last 32 KiB (the storage partition) and the 4 KiB before it (the settings sector, M3 0.25), every write read back. The commands run from SRAM and block while the flash is busy |
+| `src/flash.rs` | SPI NOR flash through the DWC_ssi controller ([docs/hardware.md](../docs/hardware.md#spi-flash-controller-dwc_ssi-2026-11-14)): reads through the cached XIP window, status/erase/program commands with the XIP set-up saved and restored, writes only inside the boot bank's last 32 KiB (the storage partition), the 4 KiB before it (the settings sector, M3 0.25) and the 4 KiB before that (the battery sector, M3 0.36), every write read back. The commands run from SRAM and block while the flash is busy |
 | `src/console.rs` | Log ring buffer (3.75 KiB in `.lowram`), the console commands, the CDC-ACM console task; applications add commands through `console::App` |
 | `src/usb.rs` | Wraps `embassy-usb-synopsys-otg` 0.4.0: DWC2 core reset and PHY set-up, endpoint numbers from GHWCFG1/2 (this core has IN-only endpoints 1–6 and OUT-only 7–12), OUT endpoints re-armed with EPENA, high-speed `bInterval` encoding, full speed unless the clock switch succeeded. Back-ports two upstream fixes made after 0.4.0: queued IN transfers are stopped properly on a bus reset (and when an endpoint is disabled or stalled), and control-transfer stages end on a bus reset. Logs bus events to the console |
 | `src/bin/m3/main.rs` | M3: start-up, then the USB session: HID interfaces, console, scan and report tasks, the radio link task (`radio on`, the emulator's `SRF_SELFTEST`), remote wake-up, in a polling loop without interrupts |
@@ -158,6 +158,12 @@ All on the Fn layer (Fn held) unless noted; the lighting keys are fw 1.13's.
 | Fn+' | Next colour for the lights next to Esc | 0.27 |
 | Fn+= / Fn+- | Brightness of the lights next to Esc up / down | 0.27 |
 | Fn+] / Fn+[ | Lights next to Esc faster / slower | 0.27 |
+| Fn+PgDn | Display modes on/off | 0.35 |
+| Display button (below the display's lower left corner) | Next display mode: 1 eyes, 2 dinosaur, 3 code rain, 4 custom picture, 5 GIF, 0 dark | 0.35 |
+| Fn+display button | Key labels on the display on/off | 0.35 |
+| Fn+PgUp | Next display colour (modes 1 and the labels) | 0.35 |
+| Fn+Ins / Fn+Del | Display brightness up / down (levels 0–4) | 0.35 |
+| Fn+Home / Fn+End | Display faster / slower (speed 0–4) | 0.35 |
 
 A brightness or speed step that reaches its limit blinks the lights next to Esc white three times. Caps Lock lights
 them white. Changes are saved in flash 5 s after the last one. Console-only settings (custom colours, `backlight
@@ -194,10 +200,14 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
   channel 24, +9 dBm; about two calibrations' time, during which the polling loop stops) and connect requests on
   channel 4 for 20 s. After that window, a key press starts a new one.
 - **Connected:** a connection event about every 100 ms on the hopped channel (a 1-byte keep-alive when nothing is
-  queued). As in fw 1.13, each next event is due at the start of the event's last transmission (the answered one, or
-  the last of 21 tries) plus 100 000 µs, plus the event delay (default 850 µs, `radio delay`) so that the dongle has
-  hopped and listens on the new channel; the dongle re-anchors on its answer to our event packet, so the two sides
-  follow each other. A packet stays in flight, unchanged and under the same PID, until it is answered; only then does
+  queued). As in fw 1.13, after an answered event the next one is due at the start of the answered transmission plus
+  100 000 µs, plus the event delay (default 850 µs, `radio delay`) so that the dongle has hopped and listens on the
+  new channel; the dongle re-anchors on our event packets, so the two sides follow each other. Since 0.39, after a
+  failed event the next one is due at the failed one's due time plus 100 000 µs (fw 1.13 and M3 up to 0.38 took its
+  last try, about 6 ms later; the dongle heard nothing and kept its own timing, so each failed event put us behind it,
+  and dongle 1.05 was found 3 hops ahead, analysis-log.md 2026-11-23). Reports between events stop 1 ms before the
+  dongle's expected hop (the next event less the event delay). A packet stays in flight, unchanged and under the same
+  PID, until it is answered; only then does
   the PID advance and the next packet carry new content (the dongle drops new content under an old PID). After each
   connect the first packet is a keep-alive. The boot report of the held keys (modifiers and up to six keys, whatever
   `nkro` says; `12 0B` + 8 bytes) and, since 0.9, the consumer usage of the held media key (`12 0E` + the usage,
@@ -287,8 +297,8 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
   Healthy: all `E`; on the keyboard (2026-11-15) about 60 % `tries 1, first: ok-previous-pid`, the rest `tries 2,
   first: rx-timeout`, mostly on channel 16 and independent of `radio delay` (400–2000 µs).
 - **`radio delay [US]`** shows or sets the event delay, 0–20 000 µs (default 850; not stored, so a reset restores the
-  default). It applies from the next anchor on. Above about 1000 µs the between-events window reaches past the
-  dongle's hop, so reports sent late in an interval wait for the event.
+  default). It applies from the next anchor on. The between-events window closes 1 ms before the dongle's expected hop
+  (the next event less the delay), so a larger delay only shortens it.
 - **`radio timer`** (radio on) measures the engine's µs timer and `mtime` against the USB (micro)frame counter over
   about 1 s and prints both errors in ppm, plus the engine against `mtime`.
 - **Emulator test** (every `tools/build-firmware.sh m3` with the keyboard's flash dump and the venv): M3 in bank A of a
@@ -385,13 +395,22 @@ the CPU with interrupt 45 when a key changes
   a partly filled one with its position in `+0x1014`; the read position per buffer is ours), one byte per event = row
   << 5 | kscan column, mapped with the vendor's column table (kscan columns 8–15 → key-index columns 15, 14, 13, 12, 8,
   9, 10, 11). Each event toggles the key's raw level (fw 1.13's reading). After a batch, `+0x18` bit 16 asks for the
-  row words (`+0x1C` bit 16, `+0x3C` + 4 · row), which set every key's level again: a lost event costs at most one
-  batch. The debounce is the GPIO scan's (press at once, release 7 ms after the key opened), now in µs instead of scans.
+  row words (`+0x1C` bit 16, `+0x3C` + 4 · row), which set every key's level again. The debounce is the GPIO scan's
+  (press at once, release 7 ms after the key opened), now in µs instead of scans.
+- **Bounces (0.38):** M3 0.37 could release a held key 7 ms after its press when a bounce's last edge was missed
+  (Ctrl+Shift+V arrived as Ctrl+V; [docs/analysis-log.md](../docs/analysis-log.md) 2026-11-22). Now: (1) fw 1.13's
+  lock-out: an event within 10 ms of the key's last change is dropped (`scan` counts them), so a bounce's later edges
+  never flip the key; (2) row words read in a pass that also had events do not end the request, so the levels after
+  the last event are always read; (3) a release that falls due is reported only once row words read after that time
+  still show the key open (asked for then), so a release can come up to one row-word period (10 ms) later than 7 ms.
+  `tools/build-firmware.sh` checks a held key whose bounce ends without an event byte (`emu-vendor.py --kscan` `!`
+  changes, `--kscan-rows-period`).
 - **Idle sleep:** with the block scanning, M3 polls it on every pass, and `power.rs` sleeps until the radio's deadline,
-  a release that falls due, or 100 ms, with interrupt 45 enabled in the CLIC next to the machine timer (its pending bit
-  cleared and the block's status checked before each `wfi`). `power` counts the sleeps that interrupt 45 ended.
-- **`scan`** shows the mode, the GPIO counters, and for the block: events, bad bytes, DMA reports (full, partial),
-  row-word reports, keys the row words corrected, other status bits, the last row words.
+  a release that falls due (not one waiting for row words: they wake it with interrupt 45), or 100 ms, with interrupt
+  45 enabled in the CLIC next to the machine timer (its pending bit cleared and the block's status checked before
+  each `wfi`). `power` counts the sleeps that interrupt 45 ended.
+- **`scan`** shows the mode, the GPIO counters, and for the block: events, bad bytes, events dropped by the lock-out,
+  DMA reports (full, partial), row-word reports, keys the row words corrected, other status bits, the last row words.
 - **`+0x38` measured (M3 0.18's `scan latency`, a test removed again in 0.19;
   [docs/analysis-log.md](../docs/analysis-log.md)):** fw 1.13 calls it its "filter time" (10 ms; the same 10 ms is its
   software lock-out per key). On silicon it is the period of the row-word report while `+0x18` bit 16 is on (1, 2, 5,
@@ -498,12 +517,24 @@ replaces one of the same or a lower rank. The crash alert's pixel waits meanwhil
   that 4115 mV reads 100 %: this keyboard reads 4118–4129 mV just off the charger (on the plain curve 91 %, in 0.21).
   Not the vendor's table (100 % above 3934 mV, so it would read 100 % for days). Neither the curve nor the ADC's
   scale is calibrated; 0 % at 3.30 V is untested. Examples: 4068 mV 94 %, 3990 mV 83 %, 3900 mV 72 %.
+- **The cell at rest (0.37):** on battery the cell voltage is the highest reading of the last 10 minutes (the
+  history's on-battery entries and the reading now), because a load only pulls the cell down. Before 0.37 the gauge
+  and the host's `AA 30` each used the latest single reading, and they swung between 88 and 94 % within minutes
+  (2026-11-19; inference: the lighting, display and radio after key presses). The gauge, the low-battery gauge, `AA
+  30`, the charge lead and the stored cell use it. Under a load for the whole 10 minutes it is the loaded cell.
 - **With USB power** the ADC reads the charger's power-path node, not the cell. Since 0.22 the firmware takes the
   node's lead over the cell's last reading without USB power at the first reading 60 s after USB power came (in 0.21
   at once, which read about 90 mV high), shows the cell's last reading until then, and afterwards the node minus the
-  lead as an estimate, at most 99 %, until the charger's pin 25 says full (`FULL`); with USB power since start-up
-  there is no estimate (`CHG`). The lead was 174–344 mV at four replugs (2026-11-15 to 2026-11-17); it probably falls
-  with the charge current near the end, so the estimate runs low there (inference).
+  lead as an estimate, at most 99 %, until the charger's pin 25 says full (`FULL`). The lead was 174–344 mV at four
+  replugs (2026-11-15 to 2026-11-17); it probably falls with the charge current near the end, so the estimate runs low
+  there (inference).
+- **The stored cell reading (0.36):** the last cell reading without USB power goes to the battery sector (bank A
+  `0x6E000`, `flash::battery_sector`): 16-byte records (`C87B`, mV, zero, CRC-32), appended, the sector erased when
+  its 256 slots are full. Written once when USB power comes, and on battery when the cell is 10 mV or more from the
+  stored value, at most every 30 min. At start-up the last valid record is the cell's last reading, so a start with USB
+  power gives an estimate (before 0.36: `CHG`, and the host's battery query `AA 30` was refused). `battery` shows it
+  (`stored: cell … mV (n of 256 slots used)`). Emulator check: stored on battery as record 1, read back at a start
+  with USB power, nothing more written.
 - **Colour:** green above 50 %, yellow 20–50 %, red below 20 %, each channel `0x10`.
 - **Emulator check** (`tools/build-firmware.sh m3`): `LED_SELFTEST` = 7 draws the gauge for 3990 mV on battery with
   the radio: the frame must equal the picture above (83 %, 6 columns) in green, the rest of the chain dark. A run on
@@ -597,6 +628,31 @@ the hue wheel). **Off by default.** fw 1.13's lighting is described in [docs/lig
   of the vendor file (every mode and speed for 10 minutes with random key events, overflow checks on, no panic) and
   rendered every mode's first 10 s for a look.
 
+### The display's modes (M3 0.35)
+
+`src/bin/m3/dotmatrix.rs`: fw 1.13's five display modes and its key labels, drawn as fw 1.13 draws them
+([docs/display-fw113.md](../docs/display-fw113.md)). The pictures are read at run time from fw 1.13 in bank B
+(`display::vendor_bytes`, after the `ABIN` header check) and from the vendor's settings area (the custom picture at
+`0xFC000`, the GIF frames at `0xFD000` and their count in `0xF0000`), so nothing of the vendor's is in our image.
+
+- **Modes:** 0 dark, 1 blinking eyes, 2 dinosaur breathing fire, 3 code rain (each key press makes it 2 ms faster,
+  down to 20 ms a frame; it slows by 2 ms per 100 ms with no key held, up to 140 ms), 4 the custom picture (set with
+  the vendor's web driver under fw 1.13; a heart by default), 5 the GIF (one pink frame by default).
+- **Keys** (fw 1.13's): Fn+PgDn on/off; the **display button** (capless, below the display's lower left corner,
+  matrix (3,12)) next mode, only while on; Fn+PgUp next colour (8 colours, then the rainbow; not in modes 0 and 3);
+  Fn+Ins / Fn+Del brightness (levels 0–4 = fw 1.13's 0–80); Fn+Home / Fn+End faster / slower (fw 1.13's speed value
+  0–4, a display tick of max(value, 1) ms); Fn+display button key labels on/off.
+- **Key labels** (off by default, the user's choice of 2026-11-18): a key press shows fw 1.13's picture for that key
+  index for 2 s from the first press, not in mode 3.
+- **Sharing:** `screen.rs`'s pictures show over the modes, the crash alert keeps its pixel, and the idle dim and dark
+  of the lighting apply. Frames go out at most every 20 ms, only when the picture changed.
+- **Stored** in bytes 14–15 of the lighting's record (zero before 0.35, which reads as the defaults: off, mode 1,
+  level 2, speed 2, rainbow, labels off); `display` on the console shows and sets them.
+- **Cost:** the per-frame and per-key code is in XIP; the per-pass check `dotmatrix::poll` (62 bytes) is in SRAM.
+  `.bss` now ends 416 bytes below the 16 KiB stack limit (0.34: 1.4 KiB).
+- **Checks:** `tools/build-firmware.sh m3`: `LED_SELFTEST` 9 draws mode 2 and 11 mode 4 in the emulator; the frame
+  must equal fw 1.13's dinosaur frame (B, G, R) and the heart at `0xFC000` (RGB565) scaled to level 4, the rest dark.
+
 ### The tilt (M3 0.32, 0.33)
 
 One motor in the left piston lifts the back of the case; the right piston is passive. There is no end stop and no
@@ -658,6 +714,7 @@ starts and stops it as fw 1.13 does, `src/bin/m3/tilt.rs` decides when.
 | `led I[-J]\|all\|group\|keys\|display R G B`, `led pixel ROW COL R G B`, `led off`, `led delay N`, `led` | M3 only (since 0.15; on silicon 2026-11-16, default delay 3 since 0.16): the LED chain through IODMA (`src/led.rs`; [docs/hardware.md](../docs/hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15)): LEDs 0–4 five lights under one diffuser next to Esc, 5–88 the keys, 89–280 the display (`pixel`: row 0–11 from the top, column 0–15); each channel 0 to `0x50`; the first `led` sets the block up and drives pins 4 and 17 high; `off` sends a dark frame and drives them low again; `delay` = IODMA clocks per sample − 1 (24 MHz, default 3 = 167 ns; 2 lit only some LEDs on silicon); without an argument the state, frames sent and frames whose done bit (`+0x1010` bit 0) was not seen | pins 3, 4, 17, clock ID `0x16`, the IODMA block (RAM only; off after a reset) |
 | `led text R G B LINE [LINE]`, `led image N R G B` | M3 only (0.20; on silicon 2026-11-17): pictures on the display (`src/display.rs`), drawn in one colour (each channel 0 to `0x50`), the rest of the display dark, the keys unchanged. `text`: up to 2 lines of up to 4 characters in a 3 × 5 font of our own (A–Z, lower case drawn as upper case, 0–9, space and `. - : % / + ! ? = _ < >`), each line centred; a line is one console word. `image`: fw 1.13's display image N (0–95: key labels, large digits 1–0 as images 17–26, arrows and symbols), read from fw 1.13 in bank B at `0xC6BA8` (`0x13050BA8` in its own image) after checking bank B's `ABIN` header, so nothing of the vendor's is in our image | as `led` |
 | `backlight on\|off\|level N\|mode N\|mode custom\|speed N\|colour N\|colour rainbow`, `backlight logo …` (the same words, modes 0–5), `backlight logo dither on\|off`, `backlight I[-J]\|all R G B`, `backlight paint R G B`, `backlight paint off`, `backlight` | M3 only (0.25, 0.27; `logo dither` 0.29): the lighting ([above](#the-lighting-m3-025-027)): a zone's on/off, level (0–5), mode (keys 0 = dark to 20 or custom, logo 0–5), speed (0 fastest to 4), colour (0–7: red, orange, yellow, green, cyan, blue, purple, white) or the wheel, as the Fn keys; the logo's dithering on or off (RAM only); the custom colour of key LEDs I..J (5–88), 0–255 per channel at full brightness; `paint`: the custom mode on, keys pressed take the colour and are not typed, until Esc or 60 s without a key; without an argument both zones, idle state, Caps Lock, whether the effect tables loaded, the save state and counters | the settings (saved in the settings sector 5 s later; not `logo dither`) |
+| `display on\|off\|mode N\|level N\|speed N\|colour N\|colour rainbow\|labels on\|off`, `display` | M3 only (0.35): the display's modes ([above](#the-displays-modes-m3-035)), as the keys; without an argument the settings and where the custom picture and GIF frames are | the settings (saved with the lighting's, 5 s later) |
 | `radio [on\|off]`, `radio log`, `radio timer`, `radio delay [US]` | M3 only (0.7; `delay` 0.9; since 0.9 `on`/`off` switch the key output like Fn+4/Fn+5): the 2.4 GHz link through the vendor dongle ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); without an argument the output, the radio's state and counters | radio registers, radio clock, `0xB0700028`; reads the vendor's KV store; `delay` changes the event timing |
 | `tilt up\|down [MS]`, `tilt stop`, `tilt travel UP_MS DOWN_MS`, `tilt forget`, `tilt` | M3 only (0.32; up/down, `travel`, `forget` 0.33): a run of the tilt motor for MS ms or to the estimated end, never past its limit ([above](#the-tilt-m3-032-033)), or stop it; the full travel times for the estimate (1000–60000 ms each, RAM only); the position unknown again; without an argument the state, the estimate, both limits, the buttons held, the last run and the PWM registers | **yes: the motor moves** (`up`, `down`); the estimate |
 | `keymap` | M4 only: the storage partition, a migration, flash operations at start-up and since, errors, the keymap's CRC | no |

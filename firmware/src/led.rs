@@ -188,6 +188,22 @@ pub fn set_display(rows: &[u16; DISPLAY_ROWS], rgb: [u8; 3]) -> Result<(), Error
     Ok(())
 }
 
+/// Draw a full-colour picture on the display in the frame: pixel i (row by row from the top left) is `pixels[i]`, each
+/// channel capped at `MAX_LEVEL`; `skip` leaves one pixel as it is (the crash alert's). The rest of the chain keeps its
+/// colours. Shown by the next `show`.
+#[unsafe(link_section = ".xip.text.display")]
+pub fn set_display_rgb(pixels: &[[u8; 3]; DISPLAY_ROWS * DISPLAY_COLS], skip: Option<usize>) {
+    critical_section::with(|cs| {
+        let mut s = STATE.borrow_ref_mut(cs);
+        fill_dark(&mut s);
+        for (i, p) in pixels.iter().enumerate() {
+            if skip != Some(i) {
+                encode(FIRST_PIXEL + i, p.map(|c| c.min(MAX_LEVEL)));
+            }
+        }
+    });
+}
+
 fn fill_dark(s: &mut State) {
     if !s.filled {
         for i in 0..LEDS {

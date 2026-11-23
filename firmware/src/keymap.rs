@@ -53,6 +53,17 @@ pub const VENDOR_LOGO_SLOWER: u8 = 0x20;
 /// motor").
 pub const VENDOR_TILT_UP: u8 = 0x4F;
 pub const VENDOR_TILT_DOWN: u8 = 0x50;
+/// fw 1.13's display functions (dispatcher `0x13020B40`, cases `0x21`–`0x29`; docs/display-fw113.md): on/off Fn+PgDn,
+/// next mode on the display button (3,12) (capless, below the display's lower left corner), next colour Fn+PgUp,
+/// brightness Fn+Ins/Fn+Del, speed Fn+Home (faster)/Fn+End (slower); Fn+display button switches the key labels.
+pub const VENDOR_DISPLAY_TOGGLE: u8 = 0x2A;
+pub const VENDOR_DISPLAY_MODE: u8 = 0x2B;
+pub const VENDOR_DISPLAY_COLOUR: u8 = 0x2D;
+pub const VENDOR_DISPLAY_UP: u8 = 0x2F;
+pub const VENDOR_DISPLAY_DOWN: u8 = 0x30;
+pub const VENDOR_DISPLAY_FASTER: u8 = 0x31;
+pub const VENDOR_DISPLAY_SLOWER: u8 = 0x32;
+pub const VENDOR_DISPLAY_LABELS: u8 = 0x51;
 
 const NO: Action = Action::None;
 const FN: Action = Action::Fn;

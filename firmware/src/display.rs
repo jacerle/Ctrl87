@@ -15,13 +15,12 @@ const GLYPH_H: usize = 5;
 pub const MAX_LINES: usize = 2;
 pub const MAX_CHARS: usize = (DISPLAY_COLS + 1) / (GLYPH_W + 1);
 
-/// fw 1.13 in bank B: the first 16 bytes of its `ABIN` header (magic, header version, payload CRC 0x6A9925C3, payload
-/// length 0x51964), as in the vendor's update file and in both flash dumps.
+/// fw 1.13 in bank B: the first 16 bytes of its `ABIN` header (magic, header version, a word 0x6A9925C3, payload length
+/// 0x51964; the payload CRC-32 follows at 0x10), as in the vendor's update file and in both flash dumps.
 pub(crate) const VENDOR_BANK: u32 = 0x78000;
 pub(crate) const VENDOR_HEADER: [u8; 16] = *b"ABIN\x01\x00\x00\x00\xc3\x25\x99\x6a\x64\x19\x05\x00";
-/// Its images, 24 bytes each (`0x13050BA8` with the image at `0x13002000`, i.e. image offset `0x4EBA8`). Images 0–95
-/// are pictures (key labels, digits, symbols); what follows is no longer image data.
-const VENDOR_IMAGES: u32 = VENDOR_BANK + 0x4EBA8;
+/// Its key labels, 24 bytes each, at `0x13050BA8` (image offset `0x4EBA8`; `vendor_image`). Images 0–95 are pictures
+/// (key labels, digits, symbols); what follows is no longer image data.
 pub const VENDOR_IMAGE_COUNT: usize = 96;
 
 #[derive(Clone, Copy)]
@@ -216,13 +215,30 @@ pub fn vendor_image(n: usize) -> Result<Image, Error> {
     if n >= VENDOR_IMAGE_COUNT {
         return Err(Error::Range);
     }
+    vendor_mono(VENDOR_LINK + 0x4EBA8 + (n * 2 * DISPLAY_ROWS) as u32)
+}
+
+/// fw 1.13 is linked at this address, its `ABIN` header included (docs/display-fw113.md).
+pub const VENDOR_LINK: u32 = 0x1300_2000;
+
+/// The bytes at `addr` in fw 1.13's own view (`VENDOR_LINK` + image offset), read from bank B after checking that bank
+/// B holds fw 1.13 (docs/display-fw113.md has the addresses of its pictures and frames).
+#[unsafe(link_section = ".xip.text.display")]
+pub fn vendor_bytes(addr: u32, buf: &mut [u8]) -> Result<(), Error> {
     let mut header = [0u8; 16];
     flash::read_raw(VENDOR_BANK, &mut header).map_err(Error::Flash)?;
     if header != VENDOR_HEADER {
         return Err(Error::NoVendorFirmware);
     }
+    let off = addr.checked_sub(VENDOR_LINK).ok_or(Error::Range)?;
+    flash::read_raw(VENDOR_BANK + off, buf).map_err(Error::Flash)
+}
+
+/// A 24-byte mono picture of fw 1.13 at `addr` (a u16 LE per row, bit c = column c).
+#[unsafe(link_section = ".xip.text.display")]
+pub fn vendor_mono(addr: u32) -> Result<Image, Error> {
     let mut bytes = [0u8; 2 * DISPLAY_ROWS];
-    flash::read_raw(VENDOR_IMAGES + (n * bytes.len()) as u32, &mut bytes).map_err(Error::Flash)?;
+    vendor_bytes(addr, &mut bytes)?;
     let mut image = [0u16; DISPLAY_ROWS];
     for (row, pair) in image.iter_mut().zip(bytes.chunks_exact(2)) {
         *row = u16::from_le_bytes([pair[0], pair[1]]);

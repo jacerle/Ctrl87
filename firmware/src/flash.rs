@@ -8,10 +8,11 @@
 //!   restored around every command, so the XIP window keeps working. Commands that send more than their opcode hold
 //!   the chip select low in software (`0xA1001080` = 2), as the vendor's page program does, so a FIFO underrun cannot
 //!   end the transaction early.
-//! - **Writes are limited to the boot bank's last 36 KiB**: the storage partition, its last 32 KiB (bank A
-//!   `0x70000`–`0x78000`, bank B `0xE6000`–`0xEE000`; RMK's storage), and the settings sector, the 4 KiB before it
-//!   (`0x6F000`, `0xE5000`; M3's backlight). All of it is erased in the vendor layout. The bootloader, `BENV`, the other
-//!   bank and the vendor's settings (`0xEE000`+) cannot be erased or programmed through this module.
+//! - **Writes are limited to the boot bank's last 40 KiB**: the storage partition, its last 32 KiB (bank A
+//!   `0x70000`–`0x78000`, bank B `0xE6000`–`0xEE000`; RMK's storage), the settings sector, the 4 KiB before it
+//!   (`0x6F000`, `0xE5000`; M3's backlight), and the battery sector, the 4 KiB before that (`0x6E000`, `0xE4000`; M3's
+//!   last cell reading). All of it is erased in the vendor layout. The bootloader, `BENV`, the other bank and the
+//!   vendor's settings (`0xEE000`+) cannot be erased or programmed through this module.
 //!   Every erase and program is read back and compared.
 //!
 //! **Code placement:** while a command reconfigures the controller, and while the flash is busy with an erase or a
@@ -131,6 +132,11 @@ pub fn partition_range() -> Option<Range<u32>> {
 /// The settings sector: the `SECTOR` bytes just before the storage partition, outside RMK's storage (M3's backlight).
 pub fn settings_sector() -> Option<u32> {
     partition_range().map(|p| p.start - SECTOR)
+}
+
+/// The battery sector: the `SECTOR` bytes just before the settings sector (M3's last cell reading).
+pub fn battery_sector() -> Option<u32> {
+    settings_sector().map(|s| s - SECTOR)
 }
 
 const SAVED_REGS: [usize; 7] = [CTRLR0, CTRLR1, SER, TXFTLR, DMACR, SPI_CTRLR0, CS_CTRL];
@@ -336,9 +342,9 @@ fn verify(offset: u32, len: u32, expected: impl Fn(usize) -> u8) -> Result<(), E
     Ok(())
 }
 
-/// Inside the storage partition or the settings sector, not across both.
+/// Inside the storage partition or the battery and settings sectors, not across the partition's start.
 fn check_in_partition(offset: u32, len: u32) -> Result<(), Error> {
-    let (p, s) = partition_range().zip(settings_sector()).ok_or(Error::OutOfBounds)?;
+    let (p, s) = partition_range().zip(battery_sector()).ok_or(Error::OutOfBounds)?;
     match offset.checked_add(len) {
         Some(end) if offset >= s && end <= p.end && (end <= p.start || offset >= p.start) => Ok(()),
         _ => Err(Error::OutOfBounds),

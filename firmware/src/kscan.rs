@@ -15,6 +15,9 @@
 //!   driver and confirmed on the keyboard (2026-11-16): the events and row words come as described; an event byte is
 //!   reported within one pass of the polling loop of landing in its buffer, and while `+0x18` bit 16 is on the row
 //!   words come once per `+0x38` period (10 ms).
+//! - Unlike fw 1.13 (0.38): row words read in the same pass as new events end the request only if no events came,
+//!   so the levels after the last event are always read (row words raised before it may predate it); `matrix` also
+//!   asks for row words before it reports a release (`request_rows`).
 
 use core::cell::{RefCell, UnsafeCell};
 
@@ -133,6 +136,15 @@ pub fn pending() -> bool {
     read(BASE + 0x1010) != 0 || read(BASE + 0x1C) != 0
 }
 
+/// Ask the block for the row words (`+0x18` bit 16); `poll` reports them and ends the request.
+pub fn request_rows() {
+    critical_section::with(|cs| {
+        if STATE.borrow_ref(cs).on {
+            modify(BASE + 0x18, |v| v | 1 << 16);
+        }
+    });
+}
+
 /// Hand the matrix lines to the block and start it, as fw 1.13 does. The caller has stopped its GPIO scan.
 pub fn start(pads: Pads) {
     critical_section::with(|cs| {
@@ -235,9 +247,9 @@ pub fn poll(mut f: impl FnMut(Report)) {
             return;
         }
         let dma = read(BASE + 0x1010);
+        let mut events = 0;
         if dma != 0 {
             write(BASE + 0x1010, dma);
-            let mut events = 0;
             for i in 0..BUFFERS {
                 if dma & 1 << i != 0 {
                     events += drain(&mut s, i, BUF_LEN, &mut f);
@@ -265,7 +277,10 @@ pub fn poll(mut f: impl FnMut(Report)) {
                 }
                 s.stats.last_rows = words;
                 s.stats.rows = s.stats.rows.wrapping_add(1);
-                modify(BASE + 0x18, |v| v & !(1 << 16));
+                // Row words raised before this pass's events may predate them: keep asking then.
+                if events == 0 {
+                    modify(BASE + 0x18, |v| v & !(1 << 16));
+                }
                 let mut rows = [0u16; ROWS];
                 for (r, w) in words.iter().enumerate() {
                     for (k, &c) in KEY_COL.iter().enumerate() {

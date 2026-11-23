@@ -385,7 +385,8 @@ fn dither(rgb: [u8; 3], cap: u32, rest: &mut [u8; 3]) -> [u8; 3] {
     })
 }
 
-fn crc32(data: &[u8]) -> u32 {
+/// zlib's CRC-32 (also the battery sector's records, `battery.rs`).
+pub(crate) fn crc32(data: &[u8]) -> u32 {
     let mut crc = !0u32;
     for &b in data {
         crc ^= b as u32;
@@ -404,6 +405,7 @@ fn encode(s: &State) -> [u8; RECORD] {
     for (i, z) in [s.keys, s.logo].iter().enumerate() {
         r[6 + 4 * i..10 + 4 * i].copy_from_slice(&[z.level, z.mode, z.speed, z.colour]);
     }
+    r[14..16].copy_from_slice(&crate::dotmatrix::packed().to_le_bytes());
     for (i, c) in s.custom.iter().enumerate() {
         r[HEADER + 3 * i..HEADER + 3 * i + 3].copy_from_slice(c);
     }
@@ -412,8 +414,9 @@ fn encode(s: &State) -> [u8; RECORD] {
     r
 }
 
-/// The settings a record holds: both zones and the custom colours.
-type Stored = (Zone, Zone, [[u8; 3]; KEYS]);
+/// The settings a record holds: both zones, the custom colours and the display's settings (bytes 14–15, zero before
+/// 0.35; `dotmatrix::packed`).
+type Stored = (Zone, Zone, [[u8; 3]; KEYS], u16);
 
 fn crc_ok(r: &[u8]) -> bool {
     let (data, crc) = r.split_at(r.len() - 4);
@@ -438,7 +441,7 @@ fn decode(r: &[u8; RECORD_1]) -> Option<Stored> {
             for (i, c) in custom.iter_mut().enumerate() {
                 c.copy_from_slice(&r[HEADER + 3 * i..HEADER + 3 * i + 3]);
             }
-            Some((keys, logo, custom))
+            Some((keys, logo, custom, u16::from_le_bytes([r[14], r[15]])))
         }
         1 if crc_ok(r) && r[5] <= LEVELS => {
             for (i, c) in custom.iter_mut().enumerate() {
@@ -446,7 +449,7 @@ fn decode(r: &[u8; RECORD_1]) -> Option<Stored> {
                 c.copy_from_slice(&r[at..at + 3]);
             }
             let keys = Zone { on: r[5] > 0, level: r[5].max(1), mode: CUSTOM, ..KEYS_DEFAULT };
-            Some((keys, LOGO_DEFAULT, custom))
+            Some((keys, LOGO_DEFAULT, custom, 0))
         }
         _ => None,
     }
@@ -469,6 +472,7 @@ pub fn load() {
     });
     let Some(sector) = flash::settings_sector() else {
         console::log(b"backlight: no settings sector (unknown boot bank): defaults, changes not saved\r\n");
+        crate::dotmatrix::restore(None);
         return;
     };
     let mut buf = [0u8; RECORD_1];
@@ -485,7 +489,7 @@ pub fn load() {
     }
     with_state(|s| {
         s.next_slot = Some(used);
-        if let Some((_, _, (keys, logo, custom))) = found {
+        if let Some((_, _, (keys, logo, custom, _))) = found {
             s.keys = keys;
             s.logo = logo;
             s.custom = custom;
@@ -496,7 +500,7 @@ pub fn load() {
     });
     let mut l = Line::new();
     let _ = match found {
-        Some((slot, format, (keys, logo, _))) => write!(
+        Some((slot, format, (keys, logo, _, _))) => write!(
             l,
             "backlight: record {} of {SLOTS} (format {format}) in the settings sector {sector:#x}: keys {}, logo {}",
             slot + 1,
@@ -507,6 +511,7 @@ pub fn load() {
         None => write!(l, "backlight: no valid record in {used} used slot(s) of {sector:#x}: defaults (off)"),
     };
     console::log_line(&l);
+    crate::dotmatrix::restore(found.map(|(_, _, (_, _, _, display))| display));
 }
 
 /// A zone for the log and the console: `off` or `mode M level L speed S colour C|rainbow`.
@@ -534,7 +539,17 @@ pub fn shown() -> bool {
 /// A picture or the alert pixel was taken away (its LEDs already dark in the frame): send the frame if anything is
 /// still lit, else turn the chain off.
 pub fn release() {
-    if shown() || screen::active() || alert::shown() { led::show() } else { led::off() }
+    if shown() || screen::active() || alert::shown() || crate::dotmatrix::lit() { led::show() } else { led::off() }
+}
+
+/// The display's settings changed (`dotmatrix.rs`): save the record `SAVE_AFTER_MS` later, like a lighting change.
+pub fn save_soon() {
+    with_state(|s| s.save_due = Some(rt::mtime() + ticks(SAVE_AFTER_MS)));
+}
+
+/// The idle dimming now, in 256ths of full: the display follows the keys' dim and dark.
+pub fn idle_brightness() -> u32 {
+    with_state(|s| s.brightness(rt::mtime()))
 }
 
 /// Every matrix event: a key press counts as activity (it ends the idle dimming), and the reactive modes see it.

@@ -1,0 +1,14 @@
+# Loads the signed hid-rdmctmzt module built for the running kernel (%v) from /var/lib/hid-rdmctmzt/, so the
+# rpm-ostree image stays unlayered. Installed by kernel/install-module.sh; skipped when no module matches the kernel.
+[Unit]
+Description=Load hid-rdmctmzt (CTRL87 battery) for the running kernel
+RequiresMountsFor=/var/lib/hid-rdmctmzt
+ConditionPathExists=/var/lib/hid-rdmctmzt/%v/hid-rdmctmzt.ko
+ConditionPathExists=!/sys/module/hid_rdmctmzt
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/insmod /var/lib/hid-rdmctmzt/%v/hid-rdmctmzt.ko
+
+[Install]
+WantedBy=multi-user.target

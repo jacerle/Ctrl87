@@ -124,6 +124,19 @@ It only reads files. See [docs/layout.md](../docs/layout.md#firmware-key-matrix-
 tools/c87-keymap.py work/fw/c87_keyboard_0113.bin --dump work/xloader/flash-1.bin
 ```
 
+## Display pictures and animations
+
+`c87-display-images.py` extracts fw 1.13's display pictures (key labels, status pictures) and the frames of display
+modes 1–3, plus the custom picture and GIF frames (defaults from the firmware; the user's own from a flash dump), and
+renders them as PNG contact sheets, one PNG per image, and APNG animations. It only reads the input and writes into the
+output directory; the output is vendor artwork, so keep it under `work/`. Where the data is and how to find it in
+another version: [docs/display-fw113.md](../docs/display-fw113.md).
+
+```sh
+tools/c87-display-images.py list   work/fw/c87_keyboard_0113.bin
+tools/c87-display-images.py render work/xloader/flash-1.bin work/display-flash1 [--scale 24]
+```
+
 ## Open firmware: build and offline smoke test (Linux)
 
 The firmware in [`firmware/`](../firmware/README.md) is Rust for `riscv32imafc-unknown-none-elf`. The host and the GNOME SDK
@@ -371,6 +384,16 @@ engine idle, and fails at the first difference or a missing window.
 work/venv/bin/python tools/compare-radio.py dongle work/fwbuild/ctrl87-probe.bin work/fwbuild/ctrl87-probe.nm \
   work/xloader/dongle-flash-1.bin
 work/venv/bin/python tools/compare-radio.py keyboard OURS_TRACE work/emu-vendor/kbd-113-bankA.bin
+```
+
+`radio-hop-offset.py` tells how many hops the dongle is ahead of M3 on the 2.4 GHz link, from `radio log` (M3's
+console): with `--capture S` it reads the log every 4 s for S seconds (the 64-entry log covers about 6.5 s, so no
+event is lost), or it reads saved outputs. It fits our channel sequence to BLE CSA #1 and, per window of events, finds
+the offset d for which exactly the answered events have the same channel d hops ahead. Healthy: 0 hops, no failed
+events. With dongle 1.05 and M3 0.38 it found 3 hops after about 15 min (docs/analysis-log.md 2026-11-23).
+
+```sh
+tools/radio-hop-offset.py --capture 120
 ```
 
 `compare-kscan.py OURS_TRACE VENDOR_KBD_DUMP` compares the key-scan block's set-up of our firmware (`src/kscan.rs`)
