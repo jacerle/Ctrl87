@@ -176,13 +176,11 @@ Everything on the keyboard needs the user's approval for that action and the cab
       of every event is unanswered (0 of 14 410 on 0.39, 0 of 10 638 on 0.38), at any `radio delay` from 0 to 3000 µs;
       the retry 311 µs later is answered (mostly try 2, some try 3). With dongle `0x0102` about 60 % of first tries were
       answered (2026-11-15), so it is new with 1.05. Cost now: one retry per event, about 0.3 ms of latency and radio
-      time; no failed events. Hypothesis [H, static only]: at its event the dongle stops its running reception and
-      sets an "aborted" flag (`0x3000ACD4`, `gp+0x18D`); the RX interrupt (`0x3000ADB8`) then treats the *next*
-      reception as invalid, which is always our first try (docs/hardware.md, "Dongle 1.05's host, connected").
-      Ideas, cheapest first:
-      - **Static:** compare 1.05's `0x3000ACD4`/`0x3000ADB8` with `0x0102`'s (`0x3000A9A4` and its stop routine) for
-        the abort flag; check whether the engine raises an interrupt for a stopped reception (if it does, the flag is
-        consumed there and the hypothesis fails).
+      time; no failed events. **Cause found statically (2026-11-23, analysis-log.md "the lost first try"):** 1.05's
+      radio stop at its event (`0x3000ACD4`) sets an "aborted" flag (`gp+0x18D`), and the radio interrupt
+      (`0x3000ADB8`) invalidates the next reception after it, which is always our first try. `0x0102` has the same
+      engine stop but no flag. The one step left as [H]: that the aborted reception raises no interrupt of its own
+      (the stop acknowledges every status bit, so very probably not). A dongle quirk, not ours. Ideas left:
       - **With the original firmware (fw 1.13 in bank B):** does 1.13 lose its first try too? It has no counters we can
         read, so: (1) static, what 1.13 sends first at an event and how fast it retries (`0x30009E6A`, the 21 tries);
         (2) in `tools/emu-vendor.py --srf-host`, give the host model 1.05's rule (drop the first packet after each

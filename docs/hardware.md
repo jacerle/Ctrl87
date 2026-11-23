@@ -1457,10 +1457,21 @@ Control and pairing packets carry a 32-bit little-endian opcode in bytes 1–4.
     `0xA0200068` bits 31:24 + 5). So the dongle hops about when the device's next transmission *starts*, not ~80 µs
     after it like `0x0102` (which anchored on its own answer).
   - *Its event* [C: `0x3000A5FE`]: stop the engine (`0x3000ACD4`), hop (`0x3000AABC`), receive again (`0x3000AC82`);
-    the timer then runs on by one interval (`0x3000B188` event 12). `0x3000ACD4` sets an "aborted" flag (`gp+0x18D`)
-    when it stops a running reception, and the RX interrupt treats the next reception after that flag as invalid
-    (`0x3000ADB8`). [H: this is why with 1.05 the first packet of every event goes unanswered (2026-11-23: 0 of
-    10 638 first tries, at any event delay from 0 to 3000 µs) while the retransmission 311 µs later is answered.]
+    the timer then runs on by one interval (`0x3000B188` event 12). The stop is called only here (and once in the PHY
+    start, `0x130128E6`), and the dongle is always receiving between events, so it stops a running reception at
+    every event.
+  - *The aborted flag, new in 1.05* [C, compared with `0x0102` on 2026-11-23]: 1.05's stop sets a flag (`gp+0x18D`)
+    when the radio was busy, then calls the PHY's engine stop `0x130125D0` (abort command `0xC` to `0xA0200008`, then
+    **all status bits acknowledged**, `0xA0200014` |= `0x7FFFFF`) and writes 3 to `0xA0200128`. The radio interrupt
+    (`0x3000ADB8`) reads and clears the flag on its next run: in a reception it zeroes the status, so the packet counts
+    as invalid and gets no answer (the state handler just receives again); in a transmission or while idle it only
+    counts it (link-layer statistics `+0x20`, `+0x24`). `0x0102` has the same engine stop (`0x13011FDA`, same writes)
+    but no flag: its stop `0x3000A8D8` and interrupt `0x3000A9A4` never invalidate a reception. Because the stop
+    acknowledges every status bit right after the abort, the aborted reception very probably raises no interrupt of
+    its own, so the flag stays set until the next real reception: the first packet after every dongle event. [H for
+    the "no interrupt" step, which needs the hardware; it matches what we see: 0 of 24 000+ first tries answered with
+    1.05 at any event delay from 0 to 3000 µs, about 60 % with `0x0102`.] Any keyboard firmware loses that packet,
+    fw 1.13 too [I]; the keyboard's retry recovers it.
 
 **Emulated (2026-11-14):** with `--srf-host` the keyboard's fw 1.13 sent the connect request, took the modelled answer,
 reported `SRF_EVENT_CONNECTED`, and kept the connection: 4924 connection events in 25 million instructions, each an

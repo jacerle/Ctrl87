@@ -3671,6 +3671,24 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   link losses 0, latency mean 981 µs; failed by channel 16: 12, 44: 41, 68: 54; first tries still 0 answered of
   14 410. So the drift did not come back in this run; the lost first try (b) remains.
 
+## 2026-11-23 – the lost first try: dongle `0x0102` against 1.05 (static)
+
+- **Compared** the radio stop, start and interrupt of both images (`work/ghidra-dongle`, `work/ghidra-dongle-0102`;
+  decompiles in `work/out/d0102-*.c`, `d105-*.c`). Details in docs/hardware.md, "The aborted flag, new in 1.05".
+- **Same in both [C]:** the PHY's engine stop (1.05 `0x130125D0`, `0x0102` `0x13011FDA`: abort `0xC` to `0xA0200008`,
+  `0xA020001C` bits 5:1 = 1, then every status bit acknowledged in `0xA0200014`), the clock gate helper, the start of a
+  reception, the shape of the interrupt's report.
+- **New in 1.05 [C]:** its stop `0x3000ACD4` masks interrupts, sets an "aborted" flag (`gp+0x18D`) when the radio was
+  busy, and writes 3 to `0xA0200128` (also at the interrupt's start); the interrupt `0x3000ADB8` clears the flag and,
+  in a reception, zeroes the status so the packet is invalid and unanswered. `0x0102`'s stop `0x3000A8D8` and interrupt
+  `0x3000A9A4` have nothing like it. The stop is called only at the dongle's event (`0x3000A5FE`; once more in the PHY
+  start), where it always ends a running reception.
+- **Conclusion:** the handover's hypothesis holds on the code side. One step needs the hardware [H]: that the aborted
+  reception raises no interrupt of its own (the stop acknowledges all status bits at once, so very probably not); if it
+  did, that interrupt would consume the flag and our first try would be answered. The data agrees: 0 of 24 000+ first
+  tries with 1.05, about 60 % with `0x0102`. It is a dongle quirk; fw 1.13 should lose its first packet per event too
+  [I]. The retry recovers it; a 1-byte throwaway at the event with no receive window would cost less (handover).
+
 ## 2026-11-23 – `hid-rdmctmzt` v2: Sashiko review, one fix for v3
 
 - **Review** (Sashiko, "Low"): with a dongle whose link byte stays "may be up" while the keyboard is silent
