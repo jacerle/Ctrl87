@@ -3701,6 +3701,48 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   `cf785b75…`). Not loaded yet; the scenario needs dongle `0x0102` (1.05 reports `02`, no link, instead).
   `work/linux-hid` amended, "Changes in v3" in the cover; reply draft `work/review-reply-v2.txt`; not sent.
 
+## 2026-11-23 17:50–18:35 – the lost first try: fw 1.13 too; M3 0.40's lead on silicon
+
+- **fw 1.13, static** (`work/out/kbd113_sram.asm`; docs/hardware.md "fw 1.13 against 1.05"): at its event it hops
+  and sends the event's packet at once, nothing before it (`0x3000A412`–`0x3000A448`); the reception starts in the
+  transmit-done interrupt, and when the 200 µs window ends unanswered the receive interrupt sends again at once
+  (`0x30009F3E`–`0x30009F7E`): about 258 µs per retry on air. 1.05's event comes about 60 µs before 1.13's packet
+  (both timed from the same packet start; `txen_sync_offset_us` = 26 µs at 4 Mbit/s, `0x130128BE`–`0x130128DA`).
+  fw 1.13's own stop sets a similar flag (`gp+0x44D`) that nothing reads.
+- **fw 1.13, emulated:** new `tools/emu-vendor.py --srf-host-fw 105` (1.05's flag, PID rule and anchor; an empty
+  reception now ends when the device's receive window runs out). 22 of 22 events: the first `52` dropped, resent
+  234–235 µs later (emulated) and answered; no failed event. So **fw 1.13 loses its first try with 1.05 too**: a dongle
+  quirk. Against the `0x0102` model 1.13 also sends two packets per event (its strict PID check rejects the
+  previous-PID answer and resends at once). M3 0.39 against the 1.05 model: 14 of 14 first tries dropped, the retry
+  403–406 µs later answered, as on silicon.
+- **M3 0.40 (the lead; `work/fwbuild/m3-0.40/`, SHA-256 `24400105…46f1`, `0x38000` bytes):** an event's packet goes
+  once with no receive window, then its first try after a gap (`radio lead [off|US]`, default 30 µs). The lead is the
+  packet in flight itself (same content and PID): a header-only lead under the same PID would make a report at an
+  event a duplicate, one under another PID could become 1.05's stored PID after a connect and block the real packet.
+  Emulated against the 1.05 model: the answered packet 45–46 µs after the dropped one (0.39: 403–406). `build-firmware.sh
+  m3` now runs its radio check against the 1.05 model and requires this. SRAM: `.bss` ends 512 bytes below the 16 KiB
+  stack reserve; deepest emulated stack 3888 bytes above `.bss`.
+- **Flashed 18:20** (approved, cable secured; `c87-console.py loader`, `xloader.py write 0x2000`, verify OK; console
+  `M3 0.40`, connected at once). Before it, 0.39 after 58 min: 33 544 events answered, 408 failed (1.2 %), first tries
+  answered 0 of 33 952.
+- **Gap sweep** (`radio lead`, 61 s each, about 600 events per step): first tries answered off 0 %, 0 µs 57.6 %,
+  10 µs 57.6 %, 30 µs 63.3 %, 60 µs 58.8 %, 100 µs 63.2 %, 200 µs 63.4 %; retries per event off 2.66, with a lead
+  0.41–0.93; failed events 0–2 per step. **The gap does not matter** (0 µs is enough).
+- **Cost** (`radio log`, about 446 events per setting, 18:30–18:34): from the event's due time to the start of its
+  answered try, mean **532 µs without the lead** (tries 2: 63 %, 3: 33 %), **237 µs with 30 µs** (first try answered 62 %),
+  **210 µs with 0 µs** (63 %). The lead removes a 200 µs receive window from every event, so the radio is also on for
+  less time.
+- **Not solved: in about 37 % of events a second packet after the dongle's event is lost** (0.39: the second try; 0.40:
+  the first try after the lead), on every channel and transition (16 → 68 26 %, 68 → 44 55 %, 44 → 44 41 %), at any
+  gap from 0 to 200 µs; the next packet is then answered (tries 3 or more: under 1 %). The dongle's flag invalidates
+  exactly one reception (its only reader is `0x3000ADC8`). Hypothesis [H]: in those events the dongle does not hear
+  the first packet after its event at all (no receive interrupt), so the flag survives to the next one. That would
+  also explain why about 40 % of first tries went unanswered with `0x0102`, which has no flag (2026-11-15), at any
+  event delay. Whether our first transmission after an idle interval or the dongle's first reception after its hop
+  is at fault is open. A second lead would test the hypothesis (expected: first tries answered about 100 %), but in
+  the other 63 % the dongle hears and answers that second lead, so the try must wait until that answer is over
+  (about 60 µs after the second lead's end) or it collides with it.
+
 ## Open questions
 
 Highest priority first:
@@ -3773,10 +3815,12 @@ Highest priority first:
    frames. **Since 05:58 the user types through the dongle** (1318 reports, 0 failed events, latency mean 274 µs,
    subjectively as good as the factory firmware). **Answered 06:39–06:50 (M3 0.9 on the keyboard):** the radio starts
    by itself, Fn+4/Fn+5 and media keys work; the never-answered first try was the dongle's PID lag (it answers a new
-   packet with the previous PID; accepted since `2d74ba4`). Open: distance; channel 16's first tries that are not
-   heard (not timing); what the dongle does with held keys on a link loss, what its transport event 9 after a
-   disconnect does, the vendor's long press on Fn+1–4 (pairing?), and whether pin 2 is USB power (a pulled cable
-   already shows as a USB suspend, 2026-11-15; pin 2 would tell it from a suspended host).
+   packet with the previous PID; accepted since `2d74ba4`). Open: distance; why one more packet after the dongle's
+   event is lost in about 37–40 % of events (`0x0102` and 1.05 alike, at any timing; hypothesis: the first one is not
+   heard at all, and 1.05 then drops the next with its aborted flag; 2026-11-23); what the dongle does with held keys
+   on a link loss, what its transport event 9 after a disconnect does, the vendor's long press on Fn+1–4 (pairing?),
+   and whether pin 2 is USB power (a pulled cable already shows as a USB suspend, 2026-11-15; pin 2 would tell it from
+   a suspended host).
 9. **Battery life** (deferred by the user on 2026-11-17, to follow later): run C (2026-11-16 18:42–2026-11-17 05:22)
    showed that 99 % `wfi` instead of 65 % did not lower the idle drain (about 20–80 mA, a rough inference from −4 mV/h
    on 8000 mAh). The `kscan` block and the flash controller on the PLL are probably a few % each at most (inference),

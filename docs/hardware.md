@@ -1497,6 +1497,11 @@ Control and pairing packets carry a 32-bit little-endian opcode in bytes 1–4.
     1.05 too, and pays one retry per event** (about 258 µs; M3 0.39: 311 µs). Against the `0x0102` model it also sent
     two packets per event, for another reason: the answer to a new packet carries the previous PID, which its strict
     check rejects, so it resent at once after that answer (about 46 µs later in the model; "The PID rule" above).
+  - *On silicon with M3 0.40's lead* (2026-11-23, analysis-log.md 17:50–18:35): sending the event's packet once with
+    no receive window before the first try raised the first tries answered from 0 to about 60 %, at any gap from 0 to
+    200 µs. In the other ~40 % the try after the lead was lost too and the next answered, which matches the ~40 %
+    unanswered first tries with `0x0102` (no flag): [H] in those events the first packet after the dongle's event is
+    not received at all, so the flag survives to the second.
 
 **Emulated (2026-11-14):** with `--srf-host` the keyboard's fw 1.13 sent the connect request, took the modelled answer,
 reported `SRF_EVENT_CONNECTED`, and kept the connection: 4924 connection events in 25 million instructions, each an

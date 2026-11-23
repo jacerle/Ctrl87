@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-23. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-23 18:40. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -34,12 +34,17 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      `sudo tools/vendor-loader.py --dongle` + `xloader.py restore … --flash-size 0x40000`). Re-paired with 1.13. With M3
      0.38 (2026-11-23, analysis-log.md 16:50–17:40) every event's first try was lost and the dongle's hop index had
      drifted 3 ahead of ours (43 % failed events). **M3 0.39 flashed 17:22** (keeps the event grid after a failed
-     event): 0 hops ahead after 2 and 23 min, 0.74 % failed events after 23 min. Next: Next steps 1.2.
-  5. **Where things are:** keyboard M3 0.39 in bank A, vendor 1.13 in bank B, on the radio through the dongle, cable in
-     (console only); dongle 1.05 in the PC, paired; driver v2 build `4a8156ab…` installed in `/var`, loaded at boot.
-- **Keyboard: M3 0.39 in bank A** (SHA-256 `dd80519d…bb2`, `0x38000` bytes, flashed 2026-11-23 17:22, verify OK,
-  console reports `M3 0.39`; `work/fwbuild/m3-0.39/`): 0.38 plus the kept event grid after a failed event (dongle
-  1.05 hop drift; analysis-log.md 2026-11-23 16:50–17:40).
+     event): 0 hops ahead after 2 and 23 min, 0.74 % failed events after 23 min, 1.2 % after 58 min. **M3 0.40 flashed
+     18:20** (the lead, below): first tries answered about 60 % instead of 0 %. Next: Next steps 1.2 and 1.3.
+  5. **Where things are:** keyboard M3 0.40 in bank A, vendor 1.13 in bank B, on the radio through the dongle, cable in
+     (console only), `radio lead 30` (the default); dongle 1.05 in the PC, paired; driver v2 build `4a8156ab…`
+     installed in `/var`, loaded at boot.
+- **Keyboard: M3 0.40 in bank A** (SHA-256 `24400105…46f1`, `0x38000` bytes, flashed 2026-11-23 18:20, verify OK,
+  console reports `M3 0.40`; `work/fwbuild/m3-0.40/`): 0.39 plus **the lead**: an event's packet goes once with no
+  receive window, then the first try after a gap (`radio lead [off|US]`, default 30 µs, RAM only), because dongle
+  1.05 drops the first packet after its event (analysis-log.md 2026-11-23 17:50–18:35).
+- **Before 0.40: M3 0.39** (SHA-256 `dd80519d…bb2`, flashed 2026-11-23 17:22; `work/fwbuild/m3-0.39/`): 0.38 plus the
+  kept event grid after a failed event (dongle 1.05 hop drift; analysis-log.md 2026-11-23 16:50–17:40).
 - **Before 0.39: M3 0.38** (SHA-256 `04192794…1c84`, flashed 2026-11-22 19:19; `work/fwbuild/m3-0.38/`): 0.37 plus the
   fix for the held Shift released after a bounce (Ctrl+Shift+V arriving as Ctrl+V; analysis-log.md 2026-11-22
   17:10–17:45).
@@ -169,27 +174,25 @@ Everything on the keyboard needs the user's approval for that action and the cab
    2. **M3's radio through dongle 1.05** (analysis-log.md 2026-11-23 16:50–17:40): two problems. (a) The dongle's hop
       index drifts ahead of ours during a connection (3 ahead after ~15 min: every event on another channel fails);
       inferred cause: after a failed event we anchored on the last try and fell behind the dongle. **M3 0.39 keeps the
-      grid, flashed 2026-11-23 17:22**: 0 hops ahead after 2 and 23 min, 0.74 % failed (was 43 %). Next: after hours of
-      use, `radio` (failed events about 1 %) and `tools/radio-hop-offset.py --capture 120` (still 0). If the offset grows
-      again, the cause is elsewhere. (b) see item 3.
-   3. **The never-answered first try of each event (open; to investigate):** with dongle 1.05, M3's first transmission
-      of every event is unanswered (0 of 14 410 on 0.39, 0 of 10 638 on 0.38), at any `radio delay` from 0 to 3000 µs;
-      the retry 311 µs later is answered (mostly try 2, some try 3). With dongle `0x0102` about 60 % of first tries were
-      answered (2026-11-15), so it is new with 1.05. Cost now: one retry per event, about 0.3 ms of latency and radio
-      time; no failed events. **Cause found statically (2026-11-23, analysis-log.md "the lost first try"):** 1.05's
-      radio stop at its event (`0x3000ACD4`) sets an "aborted" flag (`gp+0x18D`), and the radio interrupt
-      (`0x3000ADB8`) invalidates the next reception after it, which is always our first try. `0x0102` has the same
-      engine stop but no flag. The one step left as [H]: that the aborted reception raises no interrupt of its own
-      (the stop acknowledges every status bit, so very probably not). A dongle quirk, not ours. Ideas left:
-      - **With the original firmware (fw 1.13 in bank B):** does 1.13 lose its first try too? It has no counters we can
-        read, so: (1) static, what 1.13 sends first at an event and how fast it retries (`0x30009E6A`, the 21 tries);
-        (2) in `tools/emu-vendor.py --srf-host`, give the host model 1.05's rule (drop the first packet after each
-        event) and see whether 1.13 copes the same way (retry) or differently; (3) on the hardware, compare typing
-        latency or battery life with 1.13 and M3 only if (1)–(2) suggest a difference. If 1.13 loses its first try too,
-        it is a dongle quirk and we leave it.
-      - **M3 experiment** (needs a build and approval to flash): skip the 200 µs receive window on an event's first try
-        (send it, then the retry at once) and see whether the second try is still answered; that would halve the cost.
-        Or send a 1-byte throwaway first.
+      grid, flashed 2026-11-23 17:22**: 0 hops ahead after 2 and 23 min, 0.74 % failed (was 43 %), 1.2 % after 58 min.
+      Next: after hours of use, `radio` (failed events about 1 %) and `tools/radio-hop-offset.py --capture 120` (still
+      0). If the offset grows again, the cause is elsewhere. (b) see item 3.
+   3. **The lost first try of each event (cause known; M3 0.40 halves the cost):** dongle 1.05's radio stop at its
+      event (`0x3000ACD4`) sets an "aborted" flag (`gp+0x18D`) and its radio interrupt (`0x3000ADB8`) drops the next
+      reception, so the first packet after the dongle's event is never answered (0 of 33 952 on 0.39). **fw 1.13 loses
+      it too** (2026-11-23, analysis-log.md 17:50–18:35): statically it sends the event's packet first and retries
+      after its 200 µs window (about 258 µs), and against the new 1.05 model (`tools/emu-vendor.py --srf-host-fw
+      105`) its first packet was dropped in 22 of 22 events, the retry answered. A dongle quirk, not ours. **M3 0.40's
+      lead** (an event's packet once with no receive window, then the first try; `radio lead [off|US]`): first tries
+      answered about 60 % at any gap from 0 to 200 µs; from an event's due time to its answered try 532 µs without the
+      lead, 237 µs with 30 µs, 210 µs with 0 µs. Open, optional:
+      - **The other ~40 %:** one more packet is lost (0.39: the second try, 0.40: the try after the lead), the same
+        share as the unanswered first tries with `0x0102`, which has no flag. Hypothesis: in those events the first
+        packet after the dongle's event is not received at all. Test: a second lead (an M3 change; the try must then
+        wait about 60 µs after the second lead, since the dongle answers it in the other 60 % of events); expected
+        first tries about 100 %, but about 180 µs instead of 210 µs: mainly a test of the hypothesis, little gain.
+      - **Gap default:** 0 µs worked as well as 30 µs (and saves 27 µs per event); change `LEAD_GAP_US` in a later
+        build if wanted.
    4. **systemd hwdb:** a pull request with `tools/udev/70-ctrl87-input.hwdb`'s match (the dongle's "System Control"
       input is not a joystick), so UPower types the battery `keyboard` for everyone.
    5. **Optional driver follow-up (v2 or later):** with dongle 1.05 (`bcdDevice >= 0x0105`) the link byte is reliable

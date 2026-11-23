@@ -103,6 +103,7 @@ Vendor code or device dumps: never commit. SHA-256 prefixes as in the docs; deta
 | `work/ghidra-dongle` / `work/ghidra-dongle-0102` | `dongle`: 1.05 / installed `0x0102` | `work/ghidra_scratch/dongle-ghidra.sh` / `dongle0102-ghidra.sh` | Dongle decompilation |
 | `work/ghidra-bootx` | `bootx` (bootx.exe) and `sagitta_s2` (Sagitta stage 2) | Scratch scripts in `work/ghidra_scratch/` | Loader protocol |
 | `work/fwbuild/`, `work/console/`, `work/probe-dongle-*.txt` | Our build outputs + emulator logs `emu-*.txt`; console logs; on-air probe logs (0.3–0.7) | `build-firmware.sh`; `c87-console.py`; probe runs | Checks, history |
+| `work/emu-vendor/runs/` | Emulator runs of 2026-11-23: fw 1.13 and M3 0.39/0.40 against the dongle models (`fw113-host*.txt`, `m3-*-host105.txt`), flash copies `flash-1.bin` + M3 in bank A (`m3-0.39-flash.bin`, `m3-0.40-flash.bin`), the run script `m3-host105.sh` | `tools/emu-vendor.py --srf-host-fw` | The lost first try (analysis-log.md 2026-11-23) |
 
 Backups outside the repo, `~/Documents/ctrl87-backup/` (with `SHA256SUMS`): `ctrl87-flash-20261113.bin` (= `flash-1.bin`),
 `flash-rmk04.bin`, `dongle-flash-1.bin`, `dongle-flash-2-512k.bin`.

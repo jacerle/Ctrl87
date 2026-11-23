@@ -309,6 +309,10 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
   something else took its flag) has the packet and answers the try as a duplicate, or the try is retried; nothing
   is lost or doubled. The disconnect request gets no lead. `radio lead` shows the setting and the leads sent, `radio`
   counts them (`leads`). With the lead on, `late` in `radio log` includes the lead (its transmission and the gap).
+  **On the keyboard (2026-11-23, dongle 1.05):** first tries answered 0 % without the lead, about 60 % with it at
+  any gap from 0 to 200 µs; from an event's due time to its answered try 532 µs without, 237 µs with 30 µs, 210 µs
+  with 0 µs. In the other ~40 % of events the try after the lead is lost as well and the retry is answered
+  (docs/analysis-log.md 2026-11-23 17:50–18:35).
 - **`radio timer`** (radio on) measures the engine's µs timer and `mtime` against the USB (micro)frame counter over
   about 1 s and prints both errors in ppm, plus the engine against `mtime`.
 - **Emulator test** (every `tools/build-firmware.sh m3` with the keyboard's flash dump and the venv): M3 in bank A of a
