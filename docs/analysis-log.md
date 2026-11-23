@@ -3821,6 +3821,25 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   --root … query` gives `ID_INPUT_JOYSTICK=0` for both. The 2009 match rests on fw 1.13's descriptor bytes, not on a
   live check.
 
+## 2026-11-23 20:10–20:26 – M3 0.42: lead gap 0, console help in XIP; 5.1 KiB of SRAM back
+
+- **SRAM use** (0.41's `.nm`): the largest SRAM data besides the buffers was the console help text, about 5 KiB of
+  `.rodata` (M3's part 3.4 KiB in one constant, the console's 1.6 KiB in five). The buffers: battery history 12 KiB
+  (1024 entries; kept, the user's choice), LED frame 6.6 KiB, console log ring 3.75 KiB. The test commands left from
+  experiments (`radio tune`, `power test`/`cost`, `xip`) already run from XIP (`xip::Cold`) and cost no SRAM.
+- **0.42** (`work/fwbuild/m3-0.42/`, SHA-256 `f36e7bbe…63a4`, `0x3A000` bytes): `xip_bytes!` (`src/xip.rs`) puts
+  the help text in a `.xip.rodata.bytes` section (the RAM probe's `link-ram.x` keeps it in `.rodata`); 0.41's
+  `radio leads` removed (no gain, entry above); `LEAD_GAP_US` 0. The SRAM part's copy shrank from `0x1CB80` to
+  `0x1B7C0` bytes; `.bss` ends at `0x20022AC0`, **5.1 KiB below the 16 KiB stack reserve** (0.41: 128 bytes);
+  deepest emulated stack 8560 bytes above `.bss`. Emulated against the 1.05 model: the answered packet 16–17 µs after
+  the dropped lead (0.41 with a 30 µs gap: 45–46 µs). RMK builds and passes its storage check.
+- **The RAM probe does not link** (`tools/build-firmware.sh probe`: "the image runs past 0x20011DB0"), at the commit
+  before these changes too (checked in a separate worktree), so not caused by them. Open; the probe is only needed for
+  dongle experiments.
+- **Flashed 20:24** (approved; `c87-console.py loader`, `xloader.py write 0x2000`, verify OK; console `M3 0.42`):
+  `help` prints the whole text from XIP, `radio lead` reports gap 0. After 60 s: 687 events, 0 failed, first tries
+  answered 393 (57.2 %, as with 30 µs).
+
 ## Open questions
 
 Highest priority first:

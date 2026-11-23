@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-23 20:10. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-23 20:30. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -38,14 +38,16 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      drifted 3 ahead of ours (43 % failed events). **M3 0.39 flashed 17:22** (keeps the event grid after a failed
      event): 0 hops ahead after 2 and 23 min, 0.74 % failed events after 23 min, 1.2 % after 58 min. **M3 0.40 flashed
      18:20** (the lead, below): first tries answered about 60 % instead of 0 %. **M3 0.41 flashed 19:18** (`radio
-     leads N`): with 2 leads about 94 % (analysis-log.md 19:10–19:27). Next: Next steps 1.3.
-  5. **Where things are:** keyboard M3 0.41 in bank A, vendor 1.13 in bank B, on the radio through the dongle, cable in
-     (console only), `radio lead 30` and `radio leads 1` (the defaults; the sweep ended on 1); dongle 1.05 in the PC,
-     paired; driver v2 build `4a8156ab…` installed in `/var`, loaded at boot.
-- **Keyboard: M3 0.41 in bank A** (SHA-256 `4ff0f468…db7f`, `0x39000` bytes, flashed 2026-11-23 19:18, verify OK,
-  console reports `M3 0.41`; `work/fwbuild/m3-0.41/`): 0.40 plus `radio leads [N [US]]` (1–3 leads per event, `US` after
-  each but the first, default 1 and 80 µs, RAM only). SRAM: 128 bytes left below the 16 KiB stack reserve; move code
-  to XIP before the next addition.
+     leads N`): with 2 leads about 94 %, but no faster (analysis-log.md 19:10–19:27). **M3 0.42 flashed 20:24**.
+  5. **Where things are:** keyboard M3 0.42 in bank A, vendor 1.13 in bank B, on the radio through the dongle, cable in
+     (console only), `radio lead 0` (the default); dongle 1.05 in the PC, paired; driver v2 build `4a8156ab…`
+     installed in `/var`, loaded at boot.
+- **Keyboard: M3 0.42 in bank A** (SHA-256 `f36e7bbe…63a4`, `0x3A000` bytes, flashed 2026-11-23 20:24, verify OK,
+  console reports `M3 0.42`; `work/fwbuild/m3-0.42/`): 0.40 with the lead gap 0 (was 30 µs), the console help text in
+  XIP (`xip_bytes!`), and 0.41's `radio leads` test removed. SRAM: 5.1 KiB below the 16 KiB stack reserve (0.41: 128
+  bytes). Further room if needed: the battery history (12 KiB, 1024 entries; the user keeps it for now; 256 entries
+  would free 9 KiB) (analysis-log.md 2026-11-23 20:10–20:26).
+- **Before 0.42: M3 0.41** (SHA-256 `4ff0f468…db7f`, flashed 19:18; `work/fwbuild/m3-0.41/`): 0.40 plus `radio leads`.
 - **Before 0.41: M3 0.40** (SHA-256 `24400105…46f1`, `0x38000` bytes, flashed 2026-11-23 18:20;
   `work/fwbuild/m3-0.40/`): 0.39 plus **the lead**: an event's packet goes once with no
   receive window, then the first try after a gap (`radio lead [off|US]`, default 30 µs, RAM only), because dongle
