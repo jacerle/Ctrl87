@@ -1471,7 +1471,32 @@ Control and pairing packets carry a 32-bit little-endian opcode in bytes 1–4.
     its own, so the flag stays set until the next real reception: the first packet after every dongle event. [H for
     the "no interrupt" step, which needs the hardware; it matches what we see: 0 of 24 000+ first tries answered with
     1.05 at any event delay from 0 to 3000 µs, about 60 % with `0x0102`.] Any keyboard firmware loses that packet,
-    fw 1.13 too [I]; the keyboard's retry recovers it.
+    fw 1.13 too (next item); the keyboard's retry recovers it.
+  - *When 1.05's event comes* [C: `0x130128BE`–`0x130128DA`, transport `0x3000B188`]: `txen_sync_offset_us` (`gp+0x1A0`)
+    = the preamble and address bits at the rate, rounded up (((1 << `0xA0200020` bits 3:2) + 4) · 8 = 64 bits, 16 µs
+    at 4 Mbit/s) + (`0xA0200068` >> 24) + 1 (6) + 4 = **26 µs**. Event 13 sets the compare to `0xA02000A4` − 26 +
+    interval, event 12 to the old compare (`0xA02000A8`) + interval. So the dongle's event comes at about the device's
+    transmit enable of the anchoring packet plus the interval [I: that the latch comes 26 µs after the sender's
+    transmit enable is what the name says, not measured].
+  - *fw 1.13 against 1.05* (static 2026-11-23, `work/out/kbd113_sram.asm` [C]; emulated, below): at its event (state 8
+    event 8, `0x3000A412`–`0x3000A448`: engine stop `0x3000A87C`, hop, tries = 0, state 9, `0x30009DB2(…, 2)`) it sends
+    the event's packet at once and nothing before it: the packet in flight unchanged, else the queue's head or the
+    keep-alive `52`. The transmit-done interrupt starts the reception (`0x3000A03E` → `0x3000A82A`); when the 200 µs
+    window ends without an accepted answer, the receive interrupt sends again at once (`0x30009F3E`–`0x30009F7E`, up
+    to the 21st transmission). So its retry period is the transmission, 200 µs and the interrupts: about 258 µs on air
+    (probe 0.6/0.7, above). Its packet leaves 55–64 µs after its compare (on air), which is timed from the same packet
+    start as the dongle's event, so it comes about 60 µs after the dongle's stop, and between events it sends nothing
+    in the last 171 µs before its compare (`0x3000AE6E`): its event packet is the first reception after the flag is
+    set and is dropped [I: assumes the dongle listens again within the ~85 µs to the packet's sync word; if not, the
+    first packet goes unheard and the resend is dropped instead]. fw 1.13's own stop `0x3000A87C` sets a similar flag
+    (`gp+0x44D`), but nothing in its SRAM code reads it.
+  - *Emulated* (2026-11-23, `tools/emu-vendor.py --srf-host-fw 105`, the model of the items above; `--time-scale 20
+    --srf-time-scale 0.05`, 50 M instructions): fw 1.13 connected and kept the link for 22 events; in every one its
+    first `52` was dropped, it sent the packet again 234–235 µs later (the model's transmission lasts 10 µs instead of
+    about 44) and that was answered; no event failed. **So fw 1.13 loses its first packet at every event with dongle
+    1.05 too, and pays one retry per event** (about 258 µs; M3 0.39: 311 µs). Against the `0x0102` model it also sent
+    two packets per event, for another reason: the answer to a new packet carries the previous PID, which its strict
+    check rejects, so it resent at once after that answer (about 46 µs later in the model; "The PID rule" above).
 
 **Emulated (2026-11-14):** with `--srf-host` the keyboard's fw 1.13 sent the connect request, took the modelled answer,
 reported `SRF_EVENT_CONNECTED`, and kept the connection: 4924 connection events in 25 million instructions, each an

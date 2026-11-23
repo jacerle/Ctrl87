@@ -388,6 +388,13 @@ def main():
     ap.add_argument("--srf-host-off", type=lambda s: tuple(int(v) for v in s.split("-")), metavar="START-END",
                     help="--srf-host: the host hears nothing from START to END us on the engine timer (decimal), as if "
                          "it were unplugged; for checking that the device gives the link up and connects again")
+    ap.add_argument("--srf-host-fw", choices=("0102", "105"), default="0102",
+                    help="--srf-host: the dongle firmware whose link layer the host follows (default 0102). 105: the "
+                         "first packet heard after each host event is dropped unanswered (1.05's aborted-reception "
+                         "flag), answers carry the received PID (only stored + 1 is new, the stored PID a duplicate, "
+                         "any other PID dropped unanswered; nothing stored after a connect), and the next event is "
+                         "timed from the start of every answered event-start packet and of the first answered packet "
+                         "after a host event, with no latency (--srf-host-anchor and --srf-host-latency do not apply)")
     ap.add_argument("--srf-host-anchor", choices=("rx", "tx", "grid"), default="tx",
                     help="--srf-host: what an event-start packet (header bit 6) re-times the host's next event from "
                          "(next = anchor + interval): rx = the start of the device's packet, tx = the start of the "
@@ -505,6 +512,7 @@ def main():
         injected.append({"n": int(parts[0]), "period": int(parts[1]), "next": int(parts[1]), "regs": regs})
     st = {"insns": 0, "idle": 0, "last_pc": 0, "unhandled": None}
     srf = None
+    fw105 = args.srf_host_fw == "105"
     if args.srf_host:
         host_addr, gen = (int(x, 16) for x in args.srf_host.split(":"))
         srf = {"role": "host", "mode": None, "due": None, "answer": None, "crc": 0x3A5C11, "host": (host_addr, gen),
@@ -512,20 +520,25 @@ def main():
                "offsets": [], "logged": 0, "last_payload": None, "rng": random.Random(args.srf_seed),
                "types": collections.Counter(), "host_data": sorted((int(us), bytes.fromhex(h)) for us, h in
                                                                   (d.split(":") for d in args.srf_host_data)),
-               "vendor": []}
+               "vendor": [], "aborted": False, "invalidated_at": None, "after_invalid": []}
         early, _, late = args.srf_host_window.partition(":")
         late = late or early
         srf["window"] = (int(early), None if late == "next" else int(late))
-        print(f"srf host: next event = {args.srf_host_anchor} anchor + interval "
-              + {"rx": "(anchor: the start of the device's event-start packet)",
-                 "tx": f"(anchor: the answer's start, {args.srf_host_turnaround} us after the device's event-start "
-                       "packet or when it starts receiving if later)",
-                 "grid": "(a strict grid)"}[args.srf_host_anchor]
-              + (f", without one timer + {args.srf_host_latency} us + interval" if args.srf_host_anchor != "grid"
-                 else "")
-              + f"; window -{srf['window'][0]}/+{'next event' if late == 'next' else late} us; clock "
-              f"{args.srf_host_ppm:+g} ppm; injected loss up {args.srf_loss_up:g} down {args.srf_loss_down:g} "
-              f"(seed {args.srf_seed})")
+        if fw105:
+            timing = ("next event = the start of the device's anchoring packet + interval (dongle 1.05: its latch "
+                      "less txen_sync_offset_us), else the last event + interval; the first packet heard after each "
+                      "event is dropped (aborted-reception flag)")
+        else:
+            timing = (f"next event = {args.srf_host_anchor} anchor + interval "
+                      + {"rx": "(anchor: the start of the device's event-start packet)",
+                         "tx": f"(anchor: the answer's start, {args.srf_host_turnaround} us after the device's "
+                               "event-start packet or when it starts receiving if later)",
+                         "grid": "(a strict grid)"}[args.srf_host_anchor]
+                      + (f", without one timer + {args.srf_host_latency} us + interval"
+                         if args.srf_host_anchor != "grid" else ""))
+        print(f"srf host (dongle {args.srf_host_fw}): {timing}; window -{srf['window'][0]}/"
+              f"+{'next event' if late == 'next' else late} us; clock {args.srf_host_ppm:+g} ppm; injected loss up "
+              f"{args.srf_loss_up:g} down {args.srf_loss_down:g} (seed {args.srf_seed})")
     elif args.srf_device:
         srf = {"role": "device", "mode": None, "due": None, "timer_events": 0, "phase": "connecting", "sent": None,
                "index": 10, "hop": 5, "map": bytes.fromhex("4000100001"), "seq": 0, "event": 0, "tries": 0,
@@ -565,6 +578,11 @@ def main():
                     uc.mem_write(0xA0200094, struct.pack("<I", srf_now()))
             if srf["role"] == "host" and srf["mode"] == "rx":
                 srf["rx_start"] = srf_time()
+                if srf["answer"] is None:
+                    # Nothing to receive: the reception ends when the device's receive window (0xA0200074 bits
+                    # 23:8, us) runs out, as on air, not after --srf-delay.
+                    window = struct.unpack("<I", uc.mem_read(0xA0200074, 4))[0] >> 8 & 0xFFFF
+                    srf["due"] = st["insns"] + max(args.srf_delay, int(-(-window // engine_scale)))
         if srf is not None and addr == 0xA0200014:
             # Acknowledge: clear the written status bits (the register reads 0, see on_read).
             status = struct.unpack("<I", uc.mem_read(0xA0200010, 4))[0]
@@ -655,6 +673,16 @@ def main():
     # 0x3000A3C8 store; docs/hardware.md "The PID rule"): a new packet gets the previous PID, a retransmission its own.
     # One with the stored PID is answered, but its payload is dropped (dongle 0x3000A24E). The stored PID starts at 0
     # (inference: zeroed RAM) and survives reconnects: no code clears state bits 17:16 except the store at 0x3000A3B0.
+    # --srf-host-fw 105 follows dongle 1.05 instead (docs/hardware.md, "Dongle 1.05's host, connected"): its event
+    # (0x3000A5FE) stops the running reception through 0x3000ACD4, which flags it as aborted (gp+0x18D), and the radio
+    # interrupt 0x3000ADB8 then zeroes the status of the next reception, so the first packet heard after each event is
+    # dropped unanswered (connect requests after a link loss too). Data packets follow 1.05's PID rule (0x3000A6AA-
+    # 0x3000A88A): nothing stored (after a connect) or the stored PID + 1 is new (stored, answered with its own PID, with
+    # host data if any); the stored PID is a duplicate (answered empty, payload dropped); any other PID is dropped
+    # unanswered. An answered data packet with header bit 6, or the first answered one after a host event, re-times the
+    # next event to its latch less txen_sync_offset_us + interval (transport 0x3000B188 event 13), i.e. the start of the
+    # device's packet + interval, and resets the counter; a timer event sets the next one to its own time + interval
+    # (event 12). The first event comes the first-event delay after the start of the connect response (event 7).
     def host_clock(t):
         """The host's clock at engine time t."""
         return t + t * args.srf_host_ppm / 1e6
@@ -684,7 +712,21 @@ def main():
             link["n"] += 1
             link["ch"], link["start"], link["got"] = link["ech"], link["e"], False
             host_hop(link)
-            link["e"] += link["T"] + (args.srf_host_latency if args.srf_host_anchor != "grid" else 0)
+            if fw105:
+                srf["aborted"] = link["first_valid"] = True
+                link["e"] += link["T"]
+            else:
+                link["e"] += link["T"] + (args.srf_host_latency if args.srf_host_anchor != "grid" else 0)
+
+    def dropped_aborted(what, t):
+        """--srf-host-fw 105: the first packet heard after a host event is dropped unanswered (the aborted flag)."""
+        if not srf["aborted"]:
+            return False
+        srf["aborted"] = False
+        srf["invalidated_at"] = t
+        srf["stats"]["dropped by the aborted flag"] += 1
+        host_log(f"dropped by the aborted flag (the first packet after the host's event) {what}")
+        return True
 
     def lost_up(what):
         """--srf-loss-up: the host would hear this packet, but it is lost on the way (deterministic, --srf-seed)."""
@@ -711,6 +753,8 @@ def main():
                 stats["wrong channel" if ch != CONNECT_CH else "wrong address"] += 1
                 host_log(f"not connected, listens on ch {CONNECT_CH} at {PAIR_BASE:#010x}; missed {what}")
                 return None
+            if fw105 and dropped_aborted(what, t):
+                return None
             if lost_up(what):
                 return None
             answer = srf_host_answer(pkt, pipe, pid, *srf["host"])
@@ -721,17 +765,22 @@ def main():
             if answer[0][:5] == bytes([0x10, 1, 0, 0, 0]) and len(pkt) >= 20:
                 link = {"T": int.from_bytes(pkt[5:9], "little"), "first": int.from_bytes(pkt[9:11], "little"),
                         "limit": pkt[12] or 16, "index": pkt[13], "hop": pkt[14], "map": pkt[15:20], "n": -1,
-                        "missed": 0, "ch": None, "start": None, "got": False}
+                        "missed": 0, "ch": None, "start": None, "got": False, "first_valid": False}
                 host_hop(link)
-                link["e"] = d + link["first"] + (args.srf_host_turnaround if args.srf_host_anchor != "rx" else 0)
-                if args.srf_host_anchor != "rx":  # timed from the response's start once it is known
+                # Timed from the response's start once it is known (1.05: 0xA0200094 + the first-event delay).
+                from_response = fw105 or args.srf_host_anchor != "rx"
+                link["e"] = d + link["first"] + (args.srf_host_turnaround if from_response else 0)
+                if from_response:
                     srf["pending"] = (link, link["first"])
-                srf["link"] = link  # the stored PID and payload survive (see above)
+                srf["link"] = link
+                if fw105:  # 1.05 starts with nothing stored; 0x0102 keeps its stored PID and payload (see above)
+                    srf["last_pid"] = srf["last_payload"] = None
                 stats["connects"] += 1
                 stats["reconnects"] += stats["connects"] > 1
                 host_log(f"connected by the request {what}; first event on ch {link['ech']}", True)
             else:
                 host_log(f"heard {what}")
+            srf["invalidated_at"] = None  # only data packets that follow a dropped one are timed
             return answer
         if base != srf["host"][1]:
             stats["wrong address"] += 1
@@ -745,17 +794,27 @@ def main():
             stats["wrong channel"] += 1
             host_log(f"listens on ch {link['ch']} (event {link['n']}); missed {what}")
             return None
+        if fw105 and dropped_aborted(what, t):
+            return None
         if lost_up(what):
             return None
         answer = srf_host_answer(pkt, pipe, pid, *srf["host"])
         note = ""
         if kind == 0x12:
             report = len(pkt) >= 2 and pkt[1] == 0x0B
-            answer = (answer[0], srf["last_pid"], answer[2])
-            if pid != srf["last_pid"]:
-                stats["answers with the previous PID"] += 1
-                note = f" (answered with the previous PID {srf['last_pid']})"
-            if pid == srf["last_pid"]:
+            stored = srf["last_pid"]
+            if fw105:
+                answer = (answer[0], pid, answer[2])  # 1.05 answers with the PID received
+                if stored is not None and pid not in (stored, (stored + 1) & 3):
+                    stats["other-PID drops"] += 1
+                    host_log(f"dropped {what} (PID neither the stored {stored} nor the next: no answer)", True)
+                    return None
+            else:
+                answer = (answer[0], stored, answer[2])
+                if pid != stored:
+                    stats["answers with the previous PID"] += 1
+                    note = f" (answered with the previous PID {stored})"
+            if stored is not None and pid == stored:
                 stats["duplicate-PID drops"] += 1
                 stats["dropped key reports"] += report
                 if pkt == srf["last_payload"] or srf["last_payload"] is None:
@@ -777,9 +836,14 @@ def main():
                     data = srf["host_data"].pop(0)[1]
                     answer = (bytes([answer[0][0] | 0x20]) + data, answer[1], answer[2])
                     note += f" (answered with host data {data.hex(' ')})"
+            if srf["invalidated_at"] is not None:
+                after = t - srf["invalidated_at"]
+                srf["after_invalid"].append(after)
+                srf["invalidated_at"] = None
+                note += f" ({after} us after the dropped packet)"
         offset = d - link["start"]
         counted = False
-        if kind == 0x12 and pkt[0] & 0x40:
+        if kind == 0x12 and (pkt[0] & 0x40 or fw105 and link["first_valid"]):
             if srf["window"][1] is not None and offset > srf["window"][1]:
                 stats["late event-start packets"] += 1
                 note += f" (event-start packet {offset:+.0f} us after event {link['n']}: too late, not counted)"
@@ -792,11 +856,15 @@ def main():
                     stats["event-start packets again"] += 1
                 note += f" (event {link['n']}{'' if counted else ' again'}, {offset:+.0f} us)"
                 link["got"], link["missed"] = True, 0
-                if args.srf_host_anchor != "grid":
-                    anchor = d + (args.srf_host_turnaround if args.srf_host_anchor == "tx" else 0)
-                    link["e"] = anchor + link["T"]
-                if args.srf_host_anchor == "tx":
-                    srf["pending"] = (link, link["T"])
+                if fw105:
+                    link["first_valid"] = False
+                    link["e"] = d + link["T"]
+                else:
+                    if args.srf_host_anchor != "grid":
+                        anchor = d + (args.srf_host_turnaround if args.srf_host_anchor == "tx" else 0)
+                        link["e"] = anchor + link["T"]
+                    if args.srf_host_anchor == "tx":
+                        srf["pending"] = (link, link["T"])
         else:
             stats["between events"] += 1
         if kind == 0x10 and pkt[1:5] == (2).to_bytes(4, "little"):
@@ -1212,7 +1280,8 @@ def main():
         host_advance(host_clock(srf_time()))
         s, off = srf["stats"], srf["offsets"]
         late = "next event" if srf["window"][1] is None else srf["window"][1]
-        print(f"srf host: anchor {args.srf_host_anchor}, window -{srf['window'][0]}/+{late} us, clock "
+        print(f"srf host: dongle {args.srf_host_fw}, anchor {'1.05' if fw105 else args.srf_host_anchor}, window "
+              f"-{srf['window'][0]}/+{late} us, clock "
               f"{args.srf_host_ppm:+g} ppm; connects {s['connects']} (reconnects {s['reconnects']}), events ok "
               f"{s['events ok']} missed {s['events missed']}, event-start packets again "
               f"{s['event-start packets again']}, too late {s['late event-start packets']}, between events "
@@ -1228,6 +1297,12 @@ def main():
         if off:
             print(f"srf host event timing: {len(off)} events' first event-start packets, {min(off):+.0f} to "
                   f"{max(off):+.0f} us from the host's event time, mean {sum(off) / len(off):+.0f} us")
+        if fw105:
+            after = srf["after_invalid"]
+            print(f"srf host 1.05: {s['dropped by the aborted flag']} packets dropped by the aborted flag (the first "
+                  f"after a host event); {len(after)} answered packets followed one"
+                  + (f", {min(after)} to {max(after)} us after it (mean {sum(after) // len(after)} us)" if after else "")
+                  + f"; other-PID drops {s['other-PID drops']}")
         print("srf host payload types (accepted data payloads by byte 1): "
               + (", ".join(f"{t:#04x} {n}" for t, n in sorted(srf["types"].items())) or "none"))
         print("srf host vendor replies: " + (" | ".join(v.hex(" ") for v in srf["vendor"]) or "none"))
