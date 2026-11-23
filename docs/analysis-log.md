@@ -3667,6 +3667,18 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   events): **0 hops ahead in every window**; `radio` after 1305 events: 30 failed (2.3 %; 23 of them on channel 44),
   first tries still answered 0 of 1305, answered events mostly at try 2 (anchor +310 µs) or 3.
 
+## 2026-11-23 – `hid-rdmctmzt` v2: Sashiko review, one fix for v3
+
+- **Review** (Sashiko, "Low"): with a dongle whose link byte stays "may be up" while the keyboard is silent
+  (`0x0102`'s `00`), three silent polls leave `silent` and `fails` at `RDM_MAX_FAILS`; when the keyboard comes back and
+  refuses `AA 30` at first (battery not measured yet), `silent` resets but `fails` stays, so the retry waited 60 s.
+  Confirmed by reading the delay logic. **Fixed:** an answer after `RDM_MAX_FAILS` silent polls resets `fails` too
+  (the keyboard was taken as gone, like the no-link reset of v2); a keyboard whose answers alternate with timeouts
+  still reaches `RDM_MAX_FAILS` and is marked not present.
+- **Checks:** builds against the running kernel, `checkpatch.pl --strict` clean (file and patch), signed (`.ko`
+  `cf785b75…`). Not loaded yet; the scenario needs dongle `0x0102` (1.05 reports `02`, no link, instead).
+  `work/linux-hid` amended, "Changes in v3" in the cover; reply draft `work/review-reply-v2.txt`; not sent.
+
 ## Open questions
 
 Highest priority first:

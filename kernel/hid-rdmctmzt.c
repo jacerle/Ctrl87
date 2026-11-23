@@ -383,6 +383,9 @@ static void rdm_battery_work(struct work_struct *work)
 		rdm->fails = 0;
 		wireless = USB_WIRELESS_STATUS_DISCONNECTED;
 	} else {
+		/* So does one that answers after being taken as gone */
+		if (answered && rdm->silent >= RDM_MAX_FAILS)
+			rdm->fails = 0;
 		rdm->silent = answered ? 0 : min(rdm->silent + 1, RDM_MAX_FAILS);
 		rdm->fails = got ? 0 : min(rdm->fails + 1, RDM_MAX_FAILS);
 		if (answered)
