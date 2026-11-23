@@ -3787,6 +3787,21 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   from minute to minute and do not separate the settings. Not yet measured: the time from an event's due time to its
   answered try with 2 leads (`radio log`); estimate about 210 + 45 + 80 µs when the try is answered, against
   about 237 µs + 40 % × 311 µs with one lead, so roughly equal: the second lead is mainly a finding, not a gain.
+- **Cost** (19:58–20:06, `radio log` read every 5 s, 90 s and about 929 events per setting; cost = `late` + the
+  answered try's `anchor`, i.e. the event's due time to the start of its answered try, lead included):
+
+  | `radio leads` | first tries answered | mean µs | median µs | 90th percentile µs | failed |
+  |---|---|---|---|---|---|
+  | 1 | 58.5 % | 392 | 127 | 437 | 3 |
+  | 2 (80 µs) | 89.0 % | 489 | 229 | 425 | 1 |
+  | 2 60 | 92.7 % | 408 | 206 | 234 | 5 |
+  | 1 (again) | 54.4 % | 530 | 133 | 447 | 2 |
+  | 2 (80 µs, again) | 90.4 % | 446 | 231 | 396 | 0 |
+
+  The means are dominated by a few events with many retries and swing 140 µs between runs of the same setting.
+  **No gain:** the second lead adds about 100 µs to every event (median 127–133 → 206–231 µs) and saves a retry
+  (about 310 µs) in about a third of them, so the means come out about equal; only the 90th percentile improves
+  (with 60 µs). The default stays at 1 lead; `radio leads 1` was set again after the run.
 
 ## 2026-11-23 19:30–19:50 – systemd hwdb pull request: why input_id calls the System Control input a joystick
 

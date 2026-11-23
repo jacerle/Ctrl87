@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-23 19:50. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-23 20:10. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -198,10 +198,9 @@ Everything on the keyboard needs the user's approval for that action and the cab
       19:10–19:27): with `radio leads 2` the try was answered in 93.9 % of events (one lead: 57 %, three: 90 %, a 120 µs
       wait after the second lead: 85 %), so the hypothesis (dongle 1.05 often does not hear the first packet after its
       event at all) holds for most of them. Open, optional:
-      - **Make 2 leads the default?** First measure the cost: `radio log` with `radio leads 1` and `2` (the mean time
-        from an event's due time to its answered try; estimated roughly equal), and check a longer run for failed
-        events. If it is no worse, set the default to 2 in a later build (and maybe `LEAD_GAP_US` to 0, which worked
-        as well as 30 µs). The remaining ~6 % of tries are unexplained.
+      - **2 leads as the default: measured 2026-11-23 20:06, no gain** (analysis-log.md 19:10–19:27, "Cost"): the
+        median time to the answered try rises from about 130 to about 220 µs, the means are equal within the noise.
+        The default stays at 1. Optional: `LEAD_GAP_US` 0 (worked as well as 30 µs). The remaining ~6 % unexplained.
    4. **systemd hwdb: PR opened 2026-11-23** (https://github.com/systemd/systemd/pull/45006, as `jacerle`; branch
       `hwdb-ctrl87` in `work/systemd`). Next: watch it for review and CI; for changes, amend there and
       `git push --force fork hwdb-ctrl87`.
