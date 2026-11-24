@@ -1,4 +1,4 @@
-From 290ed1832a6af2d06debe7466daa1ff2981b24e9 Mon Sep 17 00:00:00 2001
+From 181a1dc7099b44e0491c424b8e7f5e9c262fe044 Mon Sep 17 00:00:00 2001
 From: Erlend Jacobsen <erlendjacobsen@pm.me>
 Date: Sun, 22 Nov 2026 20:28:42 +0100
 Subject: [PATCH] HID: rdmctmzt: add RDMCTMZT keyboard battery driver
@@ -44,8 +44,8 @@ Signed-off-by: Erlend Jacobsen <erlendjacobsen@pm.me>
  drivers/hid/Kconfig        |  12 +
  drivers/hid/Makefile       |   1 +
  drivers/hid/hid-ids.h      |   4 +
- drivers/hid/hid-rdmctmzt.c | 664 +++++++++++++++++++++++++++++++++++++
- 5 files changed, 687 insertions(+)
+ drivers/hid/hid-rdmctmzt.c | 669 +++++++++++++++++++++++++++++++++++++
+ 5 files changed, 692 insertions(+)
  create mode 100644 drivers/hid/hid-rdmctmzt.c
 
 diff --git a/MAINTAINERS b/MAINTAINERS
@@ -117,10 +117,10 @@ index c40d818417a2..59549ff57583 100644
  
 diff --git a/drivers/hid/hid-rdmctmzt.c b/drivers/hid/hid-rdmctmzt.c
 new file mode 100644
-index 000000000000..391d7c934f5b
+index 000000000000..278380565f48
 --- /dev/null
 +++ b/drivers/hid/hid-rdmctmzt.c
-@@ -0,0 +1,664 @@
+@@ -0,0 +1,669 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * HID driver for RDMCTMZT keyboards and their 2.4 GHz dongles (USB vendor
@@ -197,6 +197,7 @@ index 000000000000..391d7c934f5b
 +#define RDM_MAX_CAPACITY		100
 +
 +#define RDM_LINK_NONE			0x02
++/* No link byte received yet: probe, or a reset during suspend */
 +#define RDM_LINK_UNKNOWN		0xff
 +
 +enum rdm_charge_state {
@@ -234,7 +235,7 @@ index 000000000000..391d7c934f5b
 +	size_t len;
 +	u8 expect;
 +	u8 answer[RDM_ANSWER_LEN];
-+	/* Byte 13 of the dongle's last 0xd0 */
++	/* Byte 13 of the dongle's last 0xd0, or RDM_LINK_UNKNOWN */
 +	u8 link;
 +	bool present;
 +	int status;
@@ -292,10 +293,14 @@ index 000000000000..391d7c934f5b
 +	}
 +}
 +
-+/* Only 0x02 rules out a link; the keyboard's answers decide the rest */
++/*
++ * Only 0x02 rules out a link; the keyboard's answers decide the rest. That
++ * includes RDM_LINK_UNKNOWN, so a lost link status is a lost poll, not a
++ * report of no link.
++ */
 +static bool rdm_link_may_be_up(u8 link)
 +{
-+	return link != RDM_LINK_NONE && link != RDM_LINK_UNKNOWN;
++	return link != RDM_LINK_NONE;
 +}
 +
 +static int rdm_decode_status(struct rdm_device *rdm, u8 charge)

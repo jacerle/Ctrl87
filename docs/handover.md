@@ -1,20 +1,23 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-24 07:15. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-24 16:55. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **State (2026-11-24 07:40): keyboard M3 0.43, dongle 1.05 (item 5 below).**
+- **State (2026-11-24 16:55): keyboard M3 0.43, dongle 1.05 (item 5 below).**
   **Driver v4 sent 2026-11-24 ~07:40** via the b4 web endpoint (the review reply was sent by the user first):
   Message-ID `<20261124-b4-rdmctmzt-v4-1-9cb23d1ad876@pm.me>`
   (https://lore.kernel.org/all/20261124-b4-rdmctmzt-v4-1-9cb23d1ad876@pm.me/), tag
-  `sent/20261122-b4-rdmctmzt-61993add2ef2-v4`; the branch is now at v5 for any reroll. The kernel is now
-  `7.3.4-ogc10.1`; the v4 `.ko` (`5fdcae94…`) is loaded with `insmod`. **Next:** `sudo kernel/install-module.sh
-  --now` (the `/var` copy is still for ogc8.1, so nothing loads at boot until then); wait for review. Also
-  watch systemd PR #45006; then "Next steps" item 1.2 (`radio`, `tools/radio-hop-offset.py --capture 120`):
+  `sent/20261122-b4-rdmctmzt-61993add2ef2-v4`. **v4 review (Sashiko, one "Medium") fixed for v5** (analysis-log.md
+  2026-11-24 16:30): a lost `AA D0` before the first link byte now counts as a lost poll. v5 is amended in
+  `work/linux-hid` (branch at revision 5, "Changes in v5" filled), tested on the hardware (normal paths), and
+  installed for kernel `7.3.5-ogc2.1` in `/var` (`.ko` `70d5649f…`, loaded at boot). **Next:** the user sends the
+  reply (`work/review-reply-v4.txt`), then `b4 send` v5 via the web endpoint (dry run first: `b4 send -o /tmp/v5`);
+  wait for review. Also watch systemd PR #45006; then "Next steps" item 1.2 (`radio`,
+  `tools/radio-hop-offset.py --capture 120`):
   1. **System update: done 2026-11-22.** Kernel `7.3.4-ogc8.1.fc45` (image 45.20261117), RPM uninstalled; driver
      rebuilt, signed and installed from `/var` (`hid-rdmctmzt-load.service` enabled); UPower shows
      `battery_rdmctmzt_2002_199712170414_battery`, 99 %, charging. After each kernel update: rebuild, sign, rerun
@@ -47,9 +50,9 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      18:20** (the lead, below): first tries answered about 60 % instead of 0 %. **M3 0.41 flashed 19:18** (`radio
      leads N`): with 2 leads about 94 %, but no faster (analysis-log.md 19:10–19:27). **M3 0.42 flashed 20:24**, **M3
      0.43 flashed 20:54**.
-  5. **Where things are:** keyboard M3 0.43 in bank A, vendor 1.13 in bank B, on the radio through the dongle, cable in
-     (console only), `radio lead 0` (the default); dongle 1.05 in the PC, paired; driver v2 build `4a8156ab…`
-     installed in `/var`, loaded at boot.
+  5. **Where things are:** keyboard M3 0.43 in bank A, vendor 1.13 in bank B, on the radio through the dongle, cable
+     unplugged since 2026-11-24 16:46 (the v5 test), `radio lead 0` (the default); dongle 1.05 in the PC, paired;
+     driver v5 (`70d5649f…`) installed in `/var` for `7.3.5-ogc2.1`, loaded, and loaded at boot.
 - **Before 0.43: M3 0.42** (SHA-256 `f36e7bbe…63a4`, `0x3A000` bytes, flashed 2026-11-23 20:24, verify OK,
   console reports `M3 0.42`; `work/fwbuild/m3-0.42/`): 0.40 with the lead gap 0 (was 30 µs), the console help text in
   XIP (`xip_bytes!`), and 0.41's `radio leads` test removed. SRAM: 5.1 KiB below the 16 KiB stack reserve (0.41: 128

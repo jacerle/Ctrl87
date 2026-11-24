@@ -74,6 +74,7 @@
 #define RDM_MAX_CAPACITY		100
 
 #define RDM_LINK_NONE			0x02
+/* No link byte received yet: probe, or a reset during suspend */
 #define RDM_LINK_UNKNOWN		0xff
 
 enum rdm_charge_state {
@@ -111,7 +112,7 @@ struct rdm_device {
 	size_t len;
 	u8 expect;
 	u8 answer[RDM_ANSWER_LEN];
-	/* Byte 13 of the dongle's last 0xd0 */
+	/* Byte 13 of the dongle's last 0xd0, or RDM_LINK_UNKNOWN */
 	u8 link;
 	bool present;
 	int status;
@@ -169,10 +170,14 @@ static int rdm_battery_get_property(struct power_supply *psy,
 	}
 }
 
-/* Only 0x02 rules out a link; the keyboard's answers decide the rest */
+/*
+ * Only 0x02 rules out a link; the keyboard's answers decide the rest. That
+ * includes RDM_LINK_UNKNOWN, so a lost link status is a lost poll, not a
+ * report of no link.
+ */
 static bool rdm_link_may_be_up(u8 link)
 {
-	return link != RDM_LINK_NONE && link != RDM_LINK_UNKNOWN;
+	return link != RDM_LINK_NONE;
 }
 
 static int rdm_decode_status(struct rdm_device *rdm, u8 charge)

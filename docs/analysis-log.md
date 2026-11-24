@@ -3879,6 +3879,30 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   after the keyboard was switched off ~10 s and on (94 %). v4 amended in `work/linux-hid`, "Changes in v4" in the
   cover, `b4 send -o` dry run and `checkpatch.pl --no-tree --strict` clean; `kernel/0001-…patch` regenerated.
 
+## 2026-11-24 16:30–16:50 – `hid-rdmctmzt` v4: Sashiko review, one fix for v5
+
+- **Review** (Sashiko, "Medium", on v4): while `rdm->link` is still `RDM_LINK_UNKNOWN` (probe, or after
+  `rdm_reset_resume()`), a failed or timed-out `AA D0` query left it there, and `rdm_link_may_be_up()` returned false
+  for it. So the lost query was taken as the dongle reporting no link: after a reset-resume a present battery was
+  marked not present and `wireless_status` set to `disconnected` at once, and in both cases the next poll came after
+  60 s instead of 5 s. **Valid.** The exclusion was left over from the per-firmware mapping dropped on 2026-11-22
+  (`0ddd95f`), where `0xFF` simply never equalled the "connected" value; nothing relied on it. The v1 hardware test
+  (2026-11-23, dongle interface-1 hang: `no link status: -110`, `linked 0`) showed the old behaviour.
+- **Fix:** `rdm_link_may_be_up()` rules out a link only for `0x02`. `RDM_LINK_UNKNOWN` remains the value before the
+  first link byte, so that byte always counts as a change in `rdm_raw_event()`. A lost link status is now a lost
+  poll: the keyboard is asked anyway; without an answer `fails`/`silent` count up, the retry comes after 5 s, and a
+  present battery stays until 3 polls fail. With a hung interface 1 the driver now also sends `AA 10` each poll, every
+  5 s and then every 10 s (`RDM_SEARCH_MS`), and `wireless_status` goes `disconnected` at the first poll (from `NA`), as
+  before.
+- **Checks:** builds with W=1 against `7.3.5-ogc2.1` (the system updated again), `checkpatch.pl --no-tree --strict`
+  clean on the file and the patch; signed `.ko` `70d5649f…`, installed with `sudo kernel/install-module.sh --now`
+  (16:44:05). Watcher log `work/link-watch-20261124-v5.txt`: battery 92 % and `connected` 3 s after the reload; at
+  16:45:00 the dongle reported no link by itself for 0.2 s (`disconnected`, then `connected` and 92 % again; cause
+  unknown, the user did nothing then); keyboard cable unplugged 16:46:28 (link down for 1.3 s), switched off
+  16:46:36 → `disconnected` at once, on → `connected`, 91 % at 16:46:49. The changed path (a lost `AA D0` while
+  unknown) was not reproduced on the hardware. `work/linux-hid` amended, "Changes in v5" in the cover,
+  `kernel/0001-…patch` regenerated; reply draft `work/review-reply-v4.txt`.
+
 ## Open questions
 
 Highest priority first:
