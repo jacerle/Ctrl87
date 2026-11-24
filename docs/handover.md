@@ -201,7 +201,11 @@ Everything on the keyboard needs the user's approval for that action and the cab
       Next: after hours of use, `radio` (failed events about 1 %) and `tools/radio-hop-offset.py --capture 120` (still
       0). If the offset grows again, the cause is elsewhere. **Checked 19:03–19:08 on 0.40 (42 min):** 0.29 % failed,
       all on RF channel 44, 0 hops ahead; [H] the channel-44 failures are a neighbour's Wi-Fi on channel 9
-      (analysis-log.md 2026-11-23 19:03). Check once more after a day. (b) see item 3.
+      (analysis-log.md 2026-11-23 19:03). Check once more after a day. **Deferred by the user to 2026-11-25** (M3
+      restarted 2026-11-24 ~16:46 by the power switch with the cable out, so its counters start then): plug the cable
+      in, then `tools/c87-console.py radio`, `tools/radio-hop-offset.py --capture 120`, `radio` again, and
+      `nmcli dev wifi` (the channel-44 hypothesis). Read-only, but ask the user to approve it first. (b) see
+      item 3.
    3. **The lost first try of each event (cause known; M3 0.40 halves the cost):** dongle 1.05's radio stop at its
       event (`0x3000ACD4`) sets an "aborted" flag (`gp+0x18D`) and its radio interrupt (`0x3000ADB8`) drops the next
       reception, so the first packet after the dongle's event is never answered (0 of 33 952 on 0.39). **fw 1.13 loses
