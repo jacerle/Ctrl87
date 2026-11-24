@@ -7,12 +7,13 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 ## Where things are now
 
-- **State (2026-11-24 07:15): keyboard M3 0.43, dongle 1.05 (item 5 below).**
-  **Next: send driver v4.** The kernel is now `7.3.4-ogc10.1`; the v4 `.ko` (`5fdcae94…`) is rebuilt, signed and
-  loaded with `insmod`, and passed the test (analysis-log.md 2026-11-23 21:10). v4 is amended in `work/linux-hid` with
-  "Changes in v4"; dry run in `/tmp/b4out`. Steps: (1) the user answers the v3 review (draft
-  `work/review-reply-v3.txt`); (2) `printf '\n\n\n' | work/b4venv/bin/b4 send` from `work/linux-hid`; (3) `sudo
-  kernel/install-module.sh --now` (the `/var` copy is still for ogc8.1, so nothing loads at boot until then). Also
+- **State (2026-11-24 07:40): keyboard M3 0.43, dongle 1.05 (item 5 below).**
+  **Driver v4 sent 2026-11-24 ~07:40** via the b4 web endpoint (the review reply was sent by the user first):
+  Message-ID `<20261124-b4-rdmctmzt-v4-1-9cb23d1ad876@pm.me>`
+  (https://lore.kernel.org/all/20261124-b4-rdmctmzt-v4-1-9cb23d1ad876@pm.me/), tag
+  `sent/20261122-b4-rdmctmzt-61993add2ef2-v4`; the branch is now at v5 for any reroll. The kernel is now
+  `7.3.4-ogc10.1`; the v4 `.ko` (`5fdcae94…`) is loaded with `insmod`. **Next:** `sudo kernel/install-module.sh
+  --now` (the `/var` copy is still for ogc8.1, so nothing loads at boot until then); wait for review. Also
   watch systemd PR #45006; then "Next steps" item 1.2 (`radio`, `tools/radio-hop-offset.py --capture 120`):
   1. **System update: done 2026-11-22.** Kernel `7.3.4-ogc8.1.fc45` (image 45.20261117), RPM uninstalled; driver
      rebuilt, signed and installed from `/var` (`hid-rdmctmzt-load.service` enabled); UPower shows
