@@ -12,8 +12,7 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   loaded with `insmod`, and passed the test (analysis-log.md 2026-11-23 21:10). v4 is amended in `work/linux-hid` with
   "Changes in v4"; dry run in `/tmp/b4out`. Steps: (1) the user answers the v3 review (draft
   `work/review-reply-v3.txt`); (2) `printf '\n\n\n' | work/b4venv/bin/b4 send` from `work/linux-hid`; (3) `sudo
-  kernel/install-module.sh --now` (the `/var` copy is still for ogc8.1, so nothing loads at boot until then). Note:
-  b4 records v3's Message-ID as `…-v3-1-5ce2359df0aa@pm.me` (item 3 below says `4d1f95fda3cb`; check on lore). Also
+  kernel/install-module.sh --now` (the `/var` copy is still for ogc8.1, so nothing loads at boot until then). Also
   watch systemd PR #45006; then "Next steps" item 1.2 (`radio`, `tools/radio-hop-offset.py --capture 120`):
   1. **System update: done 2026-11-22.** Kernel `7.3.4-ogc8.1.fc45` (image 45.20261117), RPM uninstalled; driver
      rebuilt, signed and installed from `/var` (`hid-rdmctmzt-load.service` enabled); UPower shows
@@ -36,8 +35,8 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      kernel/hid-rdmctmzt.ko`). After a module reload the dongle may need a replug (its interface-1 hang).
      **v2 review (Sashiko, one "Low") fixed for v3** (analysis-log.md 2026-11-23): amended in `work/linux-hid`,
     "Changes in v3" filled, signed `.ko` `cf785b75…` (not installed). **v3 sent 2026-11-23** via the b4 web endpoint:
-    Message-ID `<20261123-b4-rdmctmzt-v3-1-4d1f95fda3cb@pm.me>`
-    (https://lore.kernel.org/all/20261123-b4-rdmctmzt-v3-1-4d1f95fda3cb@pm.me/), tag
+    Message-ID `<20261123-b4-rdmctmzt-v3-1-5ce2359df0aa@pm.me>` (checked on lore 2026-11-24 with `b4 mbox`)
+    (https://lore.kernel.org/all/20261123-b4-rdmctmzt-v3-1-5ce2359df0aa@pm.me/), tag
     `sent/20261122-b4-rdmctmzt-61993add2ef2-v3`; the branch is now at v4 for any reroll. Next: wait for review.
   4. **Dongle now on vendor 1.05** (2026-11-22 20:12; way back `work/xloader/dongle-flash-1.bin` via
      `sudo tools/vendor-loader.py --dongle` + `xloader.py restore … --flash-size 0x40000`). Re-paired with 1.13. With M3
