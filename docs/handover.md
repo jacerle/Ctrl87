@@ -7,16 +7,15 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 ## Where things are now
 
-- **State (2026-11-24 16:55): keyboard M3 0.43, dongle 1.05 (item 5 below).**
-  **Driver v4 sent 2026-11-24 ~07:40** via the b4 web endpoint (the review reply was sent by the user first):
-  Message-ID `<20261124-b4-rdmctmzt-v4-1-9cb23d1ad876@pm.me>`
-  (https://lore.kernel.org/all/20261124-b4-rdmctmzt-v4-1-9cb23d1ad876@pm.me/), tag
-  `sent/20261122-b4-rdmctmzt-61993add2ef2-v4`. **v4 review (Sashiko, one "Medium") fixed for v5** (analysis-log.md
-  2026-11-24 16:30): a lost `AA D0` before the first link byte now counts as a lost poll. v5 is amended in
-  `work/linux-hid` (branch at revision 5, "Changes in v5" filled), tested on the hardware (normal paths), and
-  installed for kernel `7.3.5-ogc2.1` in `/var` (`.ko` `70d5649f…`, loaded at boot). **Next:** the user sends the
-  reply (`work/review-reply-v4.txt`), then `b4 send` v5 via the web endpoint (dry run first: `b4 send -o /tmp/v5`);
-  wait for review. Also watch systemd PR #45006; then "Next steps" item 1.2 (`radio`,
+- **State (2026-11-24 17:05): keyboard M3 0.43, dongle 1.05 (item 5 below).**
+  **Driver v5 sent 2026-11-24 ~17:05** via the b4 web endpoint (the user sent the v4 review reply first):
+  Message-ID `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`
+  (https://lore.kernel.org/all/20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me/), tag
+  `sent/20261122-b4-rdmctmzt-61993add2ef2-v5`; the branch is now at v6 for any reroll. v5 fixes the v4 review
+  (Sashiko, one "Medium"; analysis-log.md 2026-11-24 16:30): a lost `AA D0` before the first link byte counts as a
+  lost poll. Tested on the hardware (normal paths) and installed for kernel `7.3.5-ogc2.1` in `/var` (`.ko`
+  `70d5649f…`, loaded at boot). v4: `<20261124-b4-rdmctmzt-v4-1-9cb23d1ad876@pm.me>`. **Next:** wait for review.
+  Also watch systemd PR #45006; then "Next steps" item 1.2 (`radio`,
   `tools/radio-hop-offset.py --capture 120`):
   1. **System update: done 2026-11-22.** Kernel `7.3.4-ogc8.1.fc45` (image 45.20261117), RPM uninstalled; driver
      rebuilt, signed and installed from `/var` (`hid-rdmctmzt-load.service` enabled); UPower shows
