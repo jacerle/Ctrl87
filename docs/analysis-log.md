@@ -3874,6 +3874,10 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   dongle link byte under the lock, asked for or not, and reschedules the work when it changed and was not the awaited
   answer; `rdm_dongle_linked()` only reads `rdm->link`. Builds with W=1 against 7.3.4, `checkpatch.pl --strict`
   clean; signed `.ko` `91f39924…` (not loaded). **Not tested on the hardware yet.**
+- **Tested on the hardware 2026-11-24 07:07–07:09** (kernel now `7.3.4-ogc10.1`, so rebuilt and signed: `.ko`
+  `5fdcae94…`, loaded with `insmod`): UPower showed the battery at once (95 %, discharging) and again within seconds
+  after the keyboard was switched off ~10 s and on (94 %). v4 amended in `work/linux-hid`, "Changes in v4" in the
+  cover, `b4 send -o` dry run and `checkpatch.pl --no-tree --strict` clean; `kernel/0001-…patch` regenerated.
 
 ## Open questions
 

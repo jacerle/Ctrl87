@@ -1,21 +1,20 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-23 21:15 (session end). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-24 07:15. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **State at the end of the session (2026-11-23 21:15): keyboard M3 0.43, dongle 1.05 (item 5 below).**
-  **Next: driver v4.** The v3 Sashiko review found a link-byte race (analysis-log.md 2026-11-23 21:10); the fix is
-  in `work/linux-hid` (uncommitted there) and `kernel/hid-rdmctmzt.c`, signed `.ko` `91f39924…` in `kernel/`, not
-  loaded. Steps: (1) the user runs `cd kernel; sudo rmmod hid_rdmctmzt; sudo insmod hid-rdmctmzt.ko` (replug the
-  dongle if no battery after ~10 s), checks `upower -i $(upower -e | grep rdmctmzt)`, switches the keyboard off ~10 s
-  and on, and checks again within seconds; (2) if good: answer the review in plain text, amend in `work/linux-hid`,
-  add "Changes in v4" to the cover (`b4 prep --edit-cover`), `b4 send -o /tmp/b4out`, then send (as for v2/v3, item
-  1.1); regenerate `kernel/0001-…patch`; (3) `sudo kernel/install-module.sh --now`. Also watch systemd PR #45006;
-  then "Next steps" item 1.2 (`radio`, `tools/radio-hop-offset.py --capture 120` after a day of use):
+- **State (2026-11-24 07:15): keyboard M3 0.43, dongle 1.05 (item 5 below).**
+  **Next: send driver v4.** The kernel is now `7.3.4-ogc10.1`; the v4 `.ko` (`5fdcae94…`) is rebuilt, signed and
+  loaded with `insmod`, and passed the test (analysis-log.md 2026-11-23 21:10). v4 is amended in `work/linux-hid` with
+  "Changes in v4"; dry run in `/tmp/b4out`. Steps: (1) the user answers the v3 review (draft
+  `work/review-reply-v3.txt`); (2) `printf '\n\n\n' | work/b4venv/bin/b4 send` from `work/linux-hid`; (3) `sudo
+  kernel/install-module.sh --now` (the `/var` copy is still for ogc8.1, so nothing loads at boot until then). Note:
+  b4 records v3's Message-ID as `…-v3-1-5ce2359df0aa@pm.me` (item 3 below says `4d1f95fda3cb`; check on lore). Also
+  watch systemd PR #45006; then "Next steps" item 1.2 (`radio`, `tools/radio-hop-offset.py --capture 120`):
   1. **System update: done 2026-11-22.** Kernel `7.3.4-ogc8.1.fc45` (image 45.20261117), RPM uninstalled; driver
      rebuilt, signed and installed from `/var` (`hid-rdmctmzt-load.service` enabled); UPower shows
      `battery_rdmctmzt_2002_199712170414_battery`, 99 %, charging. After each kernel update: rebuild, sign, rerun
