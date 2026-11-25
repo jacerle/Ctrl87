@@ -64,7 +64,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.46";
+const VERSION: &str = "M3 0.47";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -399,8 +399,15 @@ async fn radio_status() {
     console::out_line(&l).await;
     let mut l = Line::new();
     let _ = write!(l, "  events per channel (ok/failed):");
+    let mut n_ch = 0usize;
     for (i, c) in counts.iter().enumerate().filter(|(_, c)| c.ok + c.failed > 0) {
+        if n_ch > 0 && n_ch % 6 == 0 {
+            console::out_line(&l).await;
+            l = Line::new();
+            let _ = write!(l, "   ");
+        }
         let _ = write!(l, " ch {} (index {i}) {}/{}", radio::rf_channel(i as u8, rate), c.ok, c.failed);
+        n_ch += 1;
     }
     console::out_line(&l).await;
     let mut l = Line::new();
@@ -562,6 +569,54 @@ async fn radio_lead(arg: Option<&str>) {
     }
 }
 
+/// `radio map [vendor|gaps|high|wide]`: show or change the SmartRF 5-byte channel map (RAM only; vendor after a reset).
+/// Changing it while connected disconnects politely and reconnects so dongle 1.05 picks up the new map.
+async fn radio_map(arg: Option<&str>) {
+    let preset = match arg {
+        Some("vendor") => Some(srf::CHANNEL_MAP_VENDOR),
+        Some("gaps") => Some(srf::CHANNEL_MAP_GAPS),
+        Some("high") => Some(srf::CHANNEL_MAP_HIGH),
+        Some("wide") => Some(srf::CHANNEL_MAP_WIDE),
+        Some(_) => return outln!("usage: radio map [vendor|gaps|high|wide]"),
+        None => None,
+    };
+    if let Some(map) = preset {
+        let was_on = RADIO_ON.load(Ordering::Relaxed);
+        if was_on {
+            with_link(|l| l.device.close());
+            while RADIO_ON.load(Ordering::Relaxed) {
+                yield_now().await;
+            }
+        }
+        with_link(|l| l.device.set_channel_map(map));
+        if was_on {
+            if let Err(e) = radio_on() {
+                outln!("radio map: reconnect failed: {}", kv_error(e));
+            }
+        }
+    }
+    let map = with_link(|l| l.device.channel_map());
+    let name = match map {
+        srf::CHANNEL_MAP_VENDOR => "vendor",
+        srf::CHANNEL_MAP_GAPS => "gaps",
+        srf::CHANNEL_MAP_HIGH => "high",
+        srf::CHANNEL_MAP_WIDE => "wide",
+        _ => "custom",
+    };
+    let mut l = Line::new();
+    let _ = write!(
+        l,
+        "radio map: {name} ({:02x} {:02x} {:02x} {:02x} {:02x}), RF ch:",
+        map[0], map[1], map[2], map[3], map[4]
+    );
+    for i in 0..37u8 {
+        if map[i as usize / 8] >> (i % 8) & 1 != 0 {
+            let _ = write!(l, " {}", radio::rf_channel(i, 4));
+        }
+    }
+    console::out_line(&l).await;
+}
+
 async fn radio_command(args: &str) {
     let mut words = args.split_ascii_whitespace();
     match (words.next(), words.next(), words.next()) {
@@ -578,8 +633,9 @@ async fn radio_command(args: &str) {
         (Some("tune"), w, None) => return xip::cold(radio_tune(w)).await,
         (Some("lead"), w, None) => return xip::cold(radio_lead(w)).await,
         (Some("gate"), w, None) => return xip::cold(radio_gate(w)).await,
+        (Some("map"), w, None) => return xip::cold(radio_map(w)).await,
         (None, None, _) => {}
-        _ => return outln!("usage: radio [on|off|log|timer|delay [US]|tune [on|off]|lead [off|US]|gate [on|off]]"),
+        _ => return outln!("usage: radio [on|off|log|timer|delay [US]|tune [on|off]|lead [off|US]|gate [on|off]|map [vendor|gaps|high|wide]]"),
     }
     xip::cold(radio_status()).await;
 }
@@ -850,6 +906,7 @@ impl App for M3 {
   radio tune [on|off] tune to the next event's channel ahead of the event (default on; not stored)\r\n\
   radio lead [off|US] an event's packet once more, US before its first try (default 0, 0 to 200; not stored)\r\n\
   radio gate [on|off] the radio's PHY clock off between transfers, as fw 1.13 (default off; not stored)\r\n\
+  radio map [vendor|gaps|high|wide]  channel map: vendor (16/44/68), gaps (24/28/52/72/76), high (52/72/76), wide (8..76)\r\n\
   power [auto|off] idle sleep in wfi between the polling loop's passes: auto (default) = when the radio is the key\r\n\
                    output and no USB host is active, off = never (not stored); without an argument: counters\r\n\
   power test N     sleep for N seconds even with USB active (the console gets slower), then back to the mode\r\n\

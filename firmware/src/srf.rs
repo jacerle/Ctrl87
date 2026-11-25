@@ -102,9 +102,16 @@ const INTERVAL_US: u32 = 100_000;
 const FIRST_EVENT_US: u16 = 65_000;
 const REQUEST_FIELD: u8 = 0x0F;
 const LINK_LOST_EVENTS: u8 = 16;
-/// The hop increment and channel map of the request (indices 6, 20 and 32).
+/// The hop increment and default channel map of the request (fw 1.13: indices 6, 20 and 32 -> RF 16, 44, 68).
 const HOP_INCREMENT: u8 = 5;
-const CHANNEL_MAP: [u8; 5] = [0x40, 0x00, 0x10, 0x00, 0x01];
+pub const CHANNEL_MAP_VENDOR: [u8; 5] = [0x40, 0x00, 0x10, 0x00, 0x01];
+/// Wi-Fi 1/6/11 guard gaps and above ch 11: indices 10, 12, 24, 34, 36 -> RF 24, 28, 52, 72, 76.
+pub const CHANNEL_MAP_GAPS: [u8; 5] = [0x00, 0x14, 0x00, 0x01, 0x14];
+/// Above Wi-Fi ch 6, mostly above ch 11: indices 24, 34, 36 -> RF 52, 72, 76.
+pub const CHANNEL_MAP_HIGH: [u8; 5] = [0x00, 0x00, 0x00, 0x01, 0x14];
+/// All 18 non-connect 4 MHz channels: even indices 2..=36 -> RF 8..=76.
+pub const CHANNEL_MAP_WIDE: [u8; 5] = [0x54, 0x55, 0x55, 0x55, 0x15];
+const CHANNEL_MAP: [u8; 5] = CHANNEL_MAP_VENDOR;
 /// Gap after an unanswered connect request, and the connect window (20 000 OS ticks of 1 ms, hypothesis).
 const REQUEST_GAP_US: u32 = 1_000;
 const CONNECT_WINDOW_US: u32 = 20_000_000;
@@ -746,6 +753,23 @@ impl Device {
             return false;
         }
         self.lead = gap;
+        true
+    }
+
+    /// The 5-byte BLE channel map sent in `OP_CONNECT_REQUEST`.
+    pub fn channel_map(&self) -> [u8; 5] {
+        self.hop.map
+    }
+
+    /// Set the 5-byte channel map for the next connection (at least 2 bits in `0..37`, as dongle 1.05 requires at
+    /// `0x30009F5C`; resets the unmapped hop index to 0).
+    pub fn set_channel_map(&mut self, map: [u8; 5]) -> bool {
+        let used = (0..37).filter(|&i| map[i / 8] >> (i % 8) & 1 != 0).count();
+        if used < 2 {
+            return false;
+        }
+        self.hop.map = map;
+        self.hop.index = 0;
         true
     }
 
