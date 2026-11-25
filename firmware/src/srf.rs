@@ -13,7 +13,8 @@
 //!   after the connect response (`0xA02000A4`, the time the engine latched at its start), plus the event delay
 //!   (`Device::event_delay`, default `EVENT_DELAY_US`).
 //!   Each event hops (BLE channel selection #1, `radio::Hop`, from the index the request carried) and sends one data
-//!   packet, tried up to 21 times. An answer counts if it is valid (status bits 2, 4, 6), on pipe 0, of type `0x12`
+//!   packet, tried up to `EVENT_TRIES` times (or `EVENT_TRIES_REPORT` while a report is queued or in flight; fw 1.13
+//!   uses 21, which is 6.6 ms). An answer counts if it is valid (status bits 2, 4, 6), on pipe 0, of type `0x12`
 //!   and carries the PID sent or the one before it; then the PID counts up (0–3). The dongle answers with the PID it
 //!   stored last and stores the received one only after its answer has gone out (dongle `0x3000A33C`–`0x3000A344`
 //!   answer, `0x3000A3A8`–`0x3000A3C8` store), so the answer to a new packet carries the previous PID and only a
@@ -30,8 +31,9 @@
 //!   ahead, 43 % failed events). When the next event uses the **same** RF channel (e.g. `44 -> 44` in our map), it
 //!   anchors on the last try (`last_tx` + interval + `event_delay`) instead, so even if the last try was heard by the
 //!   dongle and its answer lost on the downlink, the dongle has hopped before the next event begins and cannot answer
-//!   the new event on the old hop (`-1` hop desync). Each consecutive failed event also adds `EVENT_TRIES_STEP` tries
-//!   to the next event so it reaches past a downlink-loss-shifted hop plus dongle 1.05's aborted flag.
+//!   the new event on the old hop (`-1` hop desync). Each failed event on a different next channel also records its
+//!   elapsed span (`fail_shift_us`) so the next event keeps trying at least `SHIFT_MARGIN_US` past it, reaching past a
+//!   downlink-loss-shifted hop plus dongle 1.05's aborted flag even across polling-loop jitter.
 //! - **One content per PID, as fw 1.13:** a data packet stays in flight, unchanged and under the same PID, until it is
 //!   answered, at later events and between events too (`0x30009DB2`/`0x3000AF4E` resend the buffer as it was); only
 //!   an accepted answer advances the PID and lets the next packet carry new content (`0x30009D6A`). The dongle drops
@@ -106,13 +108,16 @@ const CHANNEL_MAP: [u8; 5] = [0x40, 0x00, 0x10, 0x00, 0x01];
 /// Gap after an unanswered connect request, and the connect window (20 000 OS ticks of 1 ms, hypothesis).
 const REQUEST_GAP_US: u32 = 1_000;
 const CONNECT_WINDOW_US: u32 = 20_000_000;
-/// Transmissions of an event's packet: the first and up to 20 retransmissions (`0x30009F42`: the event fails when the
-/// answer to the 20th retransmission is missing).
-const EVENT_TRIES: u8 = 21;
-/// Extra transmissions added to an event per consecutive failed event before it (`21, 24, 27, ...`), so if the last
+/// Transmissions of an event's packet before giving up: fw 1.13 uses 21 (~6.6 ms), which cuts through ~5–10 ms fades
+/// at 2.5 m (2026-11-25) and forces a 100 ms wait because between-events sends pause after a failed event. 48 tries
+/// (~15 ms) for keep-alives and 60 (~18.8 ms) when a report is queued or in flight bridge those fades while adding
+/// < 0.05 % radio duty cycle at typical failure rates.
+const EVENT_TRIES: u8 = 48;
+const EVENT_TRIES_REPORT: u8 = 60;
+/// Extra time (µs) the next event keeps trying past the previous failed event's span (`fail_shift_us`), so if the last
 /// try of a failed event was heard by dongle 1.05 and its answer lost on the downlink (shifting the dongle's next hop
-/// late by that event's duration), the next event keeps trying past the dongle's hop and past its aborted flag.
-const EVENT_TRIES_STEP: u8 = 3;
+/// late by that event's duration), the next event still reaches past the dongle's hop and its aborted flag (~5 tries).
+const SHIFT_MARGIN_US: u32 = 1_500;
 /// The default event delay (`Device::event_delay`): the next event is due this long after its anchor plus the interval.
 /// The dongle hops at its own event time, about 80 µs after our anchor plus the interval (it re-anchors on its answer
 /// to our event packet; the answer's `0xA02000A4` comes 79–82 µs after our transmit start), and only then starts
@@ -600,6 +605,8 @@ pub struct Device {
     tries: u8,
     /// Failed events in a row.
     failed: u8,
+    /// Span (`last_tx - event_due`, µs) of the previous failed event when the next channel differed, else 0.
+    fail_shift_us: u32,
     /// An event has ended since the connection: there is a last event's channel to send on.
     had_event: bool,
     /// No data packet has been answered since the connection: the next fresh packet is a keep-alive.
@@ -656,6 +663,7 @@ impl Device {
             event_first: 0,
             tries: 0,
             failed: 0,
+            fail_shift_us: 0,
             had_event: false,
             fresh: true,
             inflight: None,
@@ -785,6 +793,7 @@ impl Device {
         self.state = State::Off;
         self.len = 0;
         self.inflight = None;
+        self.fail_shift_us = 0;
         self.closing = None;
         self.closed = false;
     }
@@ -931,6 +940,7 @@ impl Device {
         self.fresh = true;
         self.in_event = false;
         self.failed = 0;
+        self.fail_shift_us = 0;
         self.had_event = false;
         self.state = State::Connected;
         self.stats.connects += 1;
@@ -939,8 +949,15 @@ impl Device {
 
     fn poll_connected(&mut self, r: &Radio) -> Option<Event> {
         if self.in_event {
-            let limit = EVENT_TRIES.saturating_add(EVENT_TRIES_STEP.saturating_mul(self.failed));
-            if self.tries >= limit || until(self.next_event) < BETWEEN_GUARD_US as i32 {
+            let base = if self.len > 0 || self.inflight.is_some_and(|p| p.kind == Packet::Report) {
+                EVENT_TRIES_REPORT
+            } else {
+                EVENT_TRIES
+            };
+            let elapsed = self.last_tx.wrapping_sub(self.event_due) as i32;
+            let past_shift = self.fail_shift_us == 0
+                || elapsed >= self.fail_shift_us.saturating_add(SHIFT_MARGIN_US) as i32;
+            if (self.tries >= base && past_shift) || until(self.next_event) < BETWEEN_GUARD_US as i32 {
                 return self.end_event(r, false);
             }
             return self.event_try(r);
@@ -1026,7 +1043,7 @@ impl Device {
         if self.tries == 0 {
             self.send_lead(r);
         }
-        self.tries += 1;
+        self.tries = self.tries.saturating_add(1);
         let report = self.inflight.is_some_and(|p| p.kind == Packet::Report);
         let answered = self.send(r);
         if self.tries == 1 {
@@ -1065,8 +1082,10 @@ impl Device {
         self.had_event = true;
         let same_next = radio::rf_channel(self.hop.mapped(), r.rate) == self.channel;
         self.next_event = if ok || same_next {
+            self.fail_shift_us = 0;
             self.last_tx.wrapping_add(INTERVAL_US + self.event_delay)
         } else {
+            self.fail_shift_us = (self.last_tx.wrapping_sub(self.event_due) as i32).max(0) as u32;
             self.event_due.wrapping_add(INTERVAL_US)
         };
         self.log_exchange(if ok { b'E' } else { b'F' }, self.event_due, self.event_first);
