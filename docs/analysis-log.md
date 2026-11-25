@@ -3903,6 +3903,20 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   unknown) was not reproduced on the hardware. `work/linux-hid` amended, "Changes in v5" in the cover,
   `kernel/0001-…patch` regenerated; reply draft `work/review-reply-v4.txt`.
 
+## 2026-11-25 16:50 – battery check after 24 h on the radio (M3 0.43)
+
+- **Read-only before the plug:** UPower (`keyboard_rdmctmzt_2002_199712170414_battery`) and sysfs showed 86 %,
+  `Discharging`; the user read 86 % on Fn+B. The cable had been out since 2026-11-24 16:46.
+- **Then** (user's approval) cable in, `c87-console.py "battery history"` → `work/console/bh-20261125.txt`
+  (not committed). Uptime 86 640 s (start 2026-11-24 ~16:47); the ring holds the last 1024 entries (25 260–86 580 s on
+  battery, 17 h). Start-up reading 4042 mV, last on-battery entry 4010 mV; `tools/battery-report.py`: −1.0 mV/h over
+  the last 17 h (4027 → 4010 mV), wfi 98.9 %, `power auto`, output radio.
+- **The gauge agrees with the history:** `battery::level(4010)` = 85 %, `level(4012)` = 86 % (stretched curve,
+  `FULL_MV` 4115). The vendor table (`percent`) still says 100 % (anything ≥ 3934 mV). The driver's percentage over the
+  radio is the same number as the display.
+- About 32 mV in 24 h, most of it in the first 7 h (cell relaxation after the charge, as in runs A–C); the drain at
+  rest is low enough that the gauge moves about 1 % per 6–8 h at this level (inference from the curve's 85–90 % band).
+
 ## Open questions
 
 Highest priority first:

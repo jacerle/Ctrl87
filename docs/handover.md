@@ -233,9 +233,10 @@ Everything on the keyboard needs the user's approval for that action and the cab
    7. **The keyboard on USB full speed** since the PC restart of 2026-11-22: a replug brings back high speed; if it
       keeps happening at boot, look at why the host chose full speed.
 
-2. **Watch the battery display in daily use:** the gauge's percentage over the next days against `battery history`,
+2. **Watch the battery display in daily use:** checked 2026-11-25 16:50 after 24 h on the radio: UPower, Fn+B and
+   `battery history` agree (86 %, 4010 mV, −1.0 mV/h over the last 17 h; analysis-log.md 2026-11-25). Still to see:
    the one-off gauge below 20 %, and the red gauge that stays on at 10 % or less (with the bolt while charging). Then
-   next for the display, the user's choice.
+   next for the display, the user's choice. The keyboard is on the cable again since 2026-11-25 16:50.
 3. **The `kscan` key latency against the contact:** needs a logic analyser on a row and a column line (the GPIO
    input registers read all matrix pins 0 while the block scans).
 4. **Open, not urgent:**
