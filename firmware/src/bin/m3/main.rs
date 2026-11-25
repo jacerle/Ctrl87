@@ -64,7 +64,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.47";
+const VERSION: &str = "M3 0.48";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -569,18 +569,39 @@ async fn radio_lead(arg: Option<&str>) {
     }
 }
 
-/// `radio map [vendor|gaps|high|wide]`: show or change the SmartRF 5-byte channel map (RAM only; vendor after a reset).
-/// Changing it while connected disconnects politely and reconnects so dongle 1.05 picks up the new map.
-async fn radio_map(arg: Option<&str>) {
-    let preset = match arg {
-        Some("vendor") => Some(srf::CHANNEL_MAP_VENDOR),
-        Some("gaps") => Some(srf::CHANNEL_MAP_GAPS),
-        Some("high") => Some(srf::CHANNEL_MAP_HIGH),
-        Some("wide") => Some(srf::CHANNEL_MAP_WIDE),
-        Some(_) => return outln!("usage: radio map [vendor|gaps|high|wide]"),
+/// `radio map [vendor|gaps|high|low|wide|CH CH...]`: show or change the SmartRF 5-byte channel map (RAM only; vendor
+/// after a reset). Channels are multiples of 4 in 8..=76 (2408–2476 MHz), at least two. Changing it while connected
+/// disconnects politely and reconnects so dongle 1.05 picks up the new map.
+async fn radio_map(rest: &str) {
+    let mut words = rest.split_ascii_whitespace();
+    let parsed = match words.next() {
         None => None,
+        Some("vendor") if words.next().is_none() => Some(srf::CHANNEL_MAP_VENDOR),
+        Some("gaps") if words.next().is_none() => Some(srf::CHANNEL_MAP_GAPS),
+        Some("high") if words.next().is_none() => Some(srf::CHANNEL_MAP_HIGH),
+        Some("low") if words.next().is_none() => Some(srf::CHANNEL_MAP_LOW),
+        Some("wide") if words.next().is_none() => Some(srf::CHANNEL_MAP_WIDE),
+        Some(first) => {
+            let mut map = [0u8; 5];
+            let mut count = 0usize;
+            for w in core::iter::once(first).chain(words) {
+                let Some(ch) = w.parse::<u8>().ok().filter(|&c| (8..=76).contains(&c) && c % 4 == 0) else {
+                    return outln!("usage: radio map [vendor|gaps|high|low|wide|CH CH...] (CH = 8, 12, ..., 76; min 2)");
+                };
+                let idx = (ch / 4 - 1) * 2;
+                let bit = 1u8 << (idx % 8);
+                if map[idx as usize / 8] & bit == 0 {
+                    map[idx as usize / 8] |= bit;
+                    count += 1;
+                }
+            }
+            if count < 2 {
+                return outln!("usage: radio map [vendor|gaps|high|low|wide|CH CH...] (CH = 8, 12, ..., 76; min 2)");
+            }
+            Some(map)
+        }
     };
-    if let Some(map) = preset {
+    if let Some(map) = parsed {
         let was_on = RADIO_ON.load(Ordering::Relaxed);
         if was_on {
             with_link(|l| l.device.close());
@@ -600,6 +621,7 @@ async fn radio_map(arg: Option<&str>) {
         srf::CHANNEL_MAP_VENDOR => "vendor",
         srf::CHANNEL_MAP_GAPS => "gaps",
         srf::CHANNEL_MAP_HIGH => "high",
+        srf::CHANNEL_MAP_LOW => "low",
         srf::CHANNEL_MAP_WIDE => "wide",
         _ => "custom",
     };
@@ -618,7 +640,11 @@ async fn radio_map(arg: Option<&str>) {
 }
 
 async fn radio_command(args: &str) {
-    let mut words = args.split_ascii_whitespace();
+    let trimmed = args.trim_start();
+    if let Some(rest) = trimmed.strip_prefix("map").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)) {
+        return xip::cold(radio_map(rest)).await;
+    }
+    let mut words = trimmed.split_ascii_whitespace();
     match (words.next(), words.next(), words.next()) {
         (Some(w @ ("on" | "off")), None, _) => {
             if let Some(l) = switch_output(w == "on", Why::Console) {
@@ -633,9 +659,8 @@ async fn radio_command(args: &str) {
         (Some("tune"), w, None) => return xip::cold(radio_tune(w)).await,
         (Some("lead"), w, None) => return xip::cold(radio_lead(w)).await,
         (Some("gate"), w, None) => return xip::cold(radio_gate(w)).await,
-        (Some("map"), w, None) => return xip::cold(radio_map(w)).await,
         (None, None, _) => {}
-        _ => return outln!("usage: radio [on|off|log|timer|delay [US]|tune [on|off]|lead [off|US]|gate [on|off]|map [vendor|gaps|high|wide]]"),
+        _ => return outln!("usage: radio [on|off|log|timer|delay [US]|tune [on|off]|lead [off|US]|gate [on|off]|map [vendor|gaps|high|low|wide|CH...]]"),
     }
     xip::cold(radio_status()).await;
 }
@@ -906,7 +931,7 @@ impl App for M3 {
   radio tune [on|off] tune to the next event's channel ahead of the event (default on; not stored)\r\n\
   radio lead [off|US] an event's packet once more, US before its first try (default 0, 0 to 200; not stored)\r\n\
   radio gate [on|off] the radio's PHY clock off between transfers, as fw 1.13 (default off; not stored)\r\n\
-  radio map [vendor|gaps|high|wide]  channel map: vendor (16/44/68), gaps (24/28/52/72/76), high (52/72/76), wide (8..76)\r\n\
+  radio map [vendor|gaps|high|low|wide|CH...]  channel map (vendor 16/44/68, low 8/24/32/72, wide 8..76, or RF chs)\r\n\
   power [auto|off] idle sleep in wfi between the polling loop's passes: auto (default) = when the radio is the key\r\n\
                    output and no USB host is active, off = never (not stored); without an argument: counters\r\n\
   power test N     sleep for N seconds even with USB active (the console gets slower), then back to the mode\r\n\

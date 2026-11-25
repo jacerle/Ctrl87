@@ -109,6 +109,8 @@ pub const CHANNEL_MAP_VENDOR: [u8; 5] = [0x40, 0x00, 0x10, 0x00, 0x01];
 pub const CHANNEL_MAP_GAPS: [u8; 5] = [0x00, 0x14, 0x00, 0x01, 0x14];
 /// Above Wi-Fi ch 6, mostly above ch 11: indices 24, 34, 36 -> RF 52, 72, 76.
 pub const CHANNEL_MAP_HIGH: [u8; 5] = [0x00, 0x00, 0x00, 0x01, 0x14];
+/// Lower band + high edge (avoids 2440–2468 MHz): indices 2, 10, 14, 34 -> RF 8, 24, 32, 72.
+pub const CHANNEL_MAP_LOW: [u8; 5] = [0x04, 0x44, 0x00, 0x00, 0x04];
 /// All 18 non-connect 4 MHz channels: even indices 2..=36 -> RF 8..=76.
 pub const CHANNEL_MAP_WIDE: [u8; 5] = [0x54, 0x55, 0x55, 0x55, 0x15];
 const CHANNEL_MAP: [u8; 5] = CHANNEL_MAP_VENDOR;
