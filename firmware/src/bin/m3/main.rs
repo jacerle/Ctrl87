@@ -64,7 +64,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.44";
+const VERSION: &str = "M3 0.45";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -531,6 +531,18 @@ async fn radio_tune(arg: Option<&str>) {
     outln!("radio tune: {} (the next event's channel is set ahead of it; default on)", if on { "on" } else { "off" });
 }
 
+/// `radio gate [on|off]`: show or set the PHY clock gating between transfers (`radio::Radio::gate`); not stored, off
+/// after a reset.
+async fn radio_gate(arg: Option<&str>) {
+    match arg {
+        Some(w @ ("on" | "off")) => with_link(|l| l.radio.set_gate(w == "on")),
+        Some(_) => return outln!("usage: radio gate [on|off]"),
+        None => {}
+    }
+    let on = with_link(|l| l.radio.gate);
+    outln!("radio gate: {} (the PHY clock off between transfers, as fw 1.13; default off)", if on { "on" } else { "off" });
+}
+
 /// `radio lead [off|US]`: show or set the lead (`srf::Device::set_lead`); not stored, `srf::LEAD_GAP_US` after a reset.
 async fn radio_lead(arg: Option<&str>) {
     if let Some(a) = arg {
@@ -565,8 +577,9 @@ async fn radio_command(args: &str) {
         (Some("delay"), us, None) => return xip::cold(radio_delay(us)).await,
         (Some("tune"), w, None) => return xip::cold(radio_tune(w)).await,
         (Some("lead"), w, None) => return xip::cold(radio_lead(w)).await,
+        (Some("gate"), w, None) => return xip::cold(radio_gate(w)).await,
         (None, None, _) => {}
-        _ => return outln!("usage: radio [on|off|log|timer|delay [US]|tune [on|off]|lead [off|US]]"),
+        _ => return outln!("usage: radio [on|off|log|timer|delay [US]|tune [on|off]|lead [off|US]|gate [on|off]]"),
     }
     xip::cold(radio_status()).await;
 }
@@ -836,12 +849,14 @@ impl App for M3 {
   radio delay [US] the connection events' delay after anchor + interval (default 850 us, 0 to 20000; not stored)\r\n\
   radio tune [on|off] tune to the next event's channel ahead of the event (default on; not stored)\r\n\
   radio lead [off|US] an event's packet once more, US before its first try (default 0, 0 to 200; not stored)\r\n\
+  radio gate [on|off] the radio's PHY clock off between transfers, as fw 1.13 (default off; not stored)\r\n\
   power [auto|off] idle sleep in wfi between the polling loop's passes: auto (default) = when the radio is the key\r\n\
                    output and no USB host is active, off = never (not stored); without an argument: counters\r\n\
   power test N     sleep for N seconds even with USB active (the console gets slower), then back to the mode\r\n\
   power cost       cycles of the loop's per-pass pieces (mtime read, critical section, battery poll, power decision)\r\n\
-  power slow off|xtal|pll|volt  sleeps of 2 ms or more without a USB host on the 24 MHz crystal: xtal = CPU only,\r\n\
-                   pll = also the PLL off, volt = also core voltage level 6 (default off; not stored)\r\n\
+  power slow off|xtal|pll|volt|idle  sleeps of 2 ms or more without a USB host on the 24 MHz crystal: xtal = CPU\r\n\
+                   only, pll = also the PLL off, volt = also core voltage level 6, idle = volt after 30 s without a\r\n\
+                   key event, pll before (default off; not stored)\r\n\
   battery          one battery reading now (mV, codes, vendor %), ADC calibration, charger pins 2/25, history state\r\n\
   battery history [clear] the battery history: one entry a minute since start-up (mean of 4 readings, power mode,\r\n\
                    time in wfi, USB state, key output, pins), the last 1024 kept (17 h); clear empties it\r\n\
@@ -1030,6 +1045,7 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
             let mut kb = keys.borrow_mut();
             matrix::scan(|e| {
                 backlight::key_event(&e);
+                power::key_event();
                 dotmatrix::key_event(&e);
                 if backlight::paint_key(&e) {
                     return;

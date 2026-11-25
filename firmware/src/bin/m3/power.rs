@@ -19,6 +19,7 @@
 //!   passes that did not sleep did not.
 //! - **Slow sleeps (0.44, `power slow`, off after a reset):** a sleep of at least `SLOW_MIN_US` with no active USB host
 //!   runs on the 24 MHz crystal (`clock::slow_sleep`), with the PLL off and the core voltage lowered by the mode.
+//!   `idle` (0.45) lowers the voltage only after `VOLT_IDLE_S` without a key event, and keeps the PLL off before that.
 //!   Counters for `power`: the sleeps, the time they took by `mtime` and by the radio's timer (to check `mtime`'s
 //!   adjustment against a clock of its own), and the PLL's relock and the voltage changes.
 
@@ -46,6 +47,8 @@ const MAX_SLEEP_US: u64 = 100_000;
 const TEST_MAX_S: u32 = 3600;
 /// Shorter sleeps stay at 160 MHz in `slow` mode (µs).
 const SLOW_MIN_US: u64 = 2_000;
+/// `power slow idle`: the voltage is lowered only after this long without a key event (s).
+const VOLT_IDLE_S: u64 = 30;
 
 /// Why a pass of the polling loop did not sleep.
 #[derive(Clone, Copy)]
@@ -95,8 +98,12 @@ struct Power {
     last: Option<Why>,
     /// `mtime` and `slept` at the last status output.
     shown: Option<(u64, u64)>,
-    /// `power slow`: how far sleeps go below 160 MHz; `None` = never.
+    /// `power slow`: how far sleeps go below 160 MHz; `None` = never. With `slow_idle`, `Slow::PllOff` until
+    /// `VOLT_IDLE_S` after the last key event, then `Slow::Voltage`.
     slow: Option<Slow>,
+    slow_idle: bool,
+    /// `mtime` of the last key event (`key_event`).
+    last_key: u64,
     slow_stats: SlowStats,
 }
 
@@ -104,6 +111,8 @@ struct Power {
 #[derive(Clone, Copy)]
 struct SlowStats {
     sleeps: u32,
+    /// Of those, with the voltage lowered.
+    volt: u32,
     /// Sleeps long enough but not slow because a USB host was active.
     usb: u32,
     /// `mtime` ticks (adjusted) over the slow sleeps that had the radio on, and the radio timer's µs over the same.
@@ -112,13 +121,24 @@ struct SlowStats {
     /// The CLINT's own ticks and `mcycle` over all slow sleeps (at 24 MHz both, if `mtime` counts the CPU clock).
     hw_ticks: u64,
     cycles: u64,
-    /// Cycles of the PLL's relock and of the voltage changes: the largest.
+    /// Cycles of the PLL's relock and of the voltage changes down and up: the largest.
     lock_max: u32,
-    volt_max: u32,
+    down_max: u32,
+    up_max: u32,
 }
 
-const SLOW_ZERO: SlowStats =
-    SlowStats { sleeps: 0, usb: 0, radio_ticks: 0, radio_us: 0, hw_ticks: 0, cycles: 0, lock_max: 0, volt_max: 0 };
+const SLOW_ZERO: SlowStats = SlowStats {
+    sleeps: 0,
+    volt: 0,
+    usb: 0,
+    radio_ticks: 0,
+    radio_us: 0,
+    hw_ticks: 0,
+    cycles: 0,
+    lock_max: 0,
+    down_max: 0,
+    up_max: 0,
+};
 
 static POWER: Mutex<RefCell<Power>> = Mutex::new(RefCell::new(Power {
     auto: true,
@@ -135,6 +155,8 @@ static POWER: Mutex<RefCell<Power>> = Mutex::new(RefCell::new(Power {
     last: None,
     shown: None,
     slow: None,
+    slow_idle: false,
+    last_key: 0,
     slow_stats: SLOW_ZERO,
 }));
 
@@ -197,7 +219,14 @@ impl Power {
                         self.slow_stats.usb = self.slow_stats.usb.wrapping_add(1);
                         rt::sleep_until(at, wake);
                     }
-                    Some(how) => self.slow_sleep(at, wake, how),
+                    Some(how) => {
+                        let how = if self.slow_idle && before - self.last_key < VOLT_IDLE_S * rt::mtime_hz() as u64 {
+                            Slow::PllOff
+                        } else {
+                            how
+                        };
+                        self.slow_sleep(at, wake, how)
+                    }
                     None => rt::sleep_until(at, wake),
                 }
                 let after = rt::mtime();
@@ -236,7 +265,11 @@ impl Power {
         s.hw_ticks += r.hw_ticks;
         s.cycles += r.cycles as u64;
         s.lock_max = s.lock_max.max(r.lock_cycles);
-        s.volt_max = s.volt_max.max(r.volt_cycles);
+        s.down_max = s.down_max.max(r.volt_down_cycles);
+        s.up_max = s.up_max.max(r.volt_up_cycles);
+        if r.volt_up_cycles != 0 {
+            s.volt = s.volt.wrapping_add(1);
+        }
     }
 
     /// The radio timer's rate against `mtime`, from a reference pair to one `RATE_BASE_US` later. If the timer does
@@ -391,27 +424,37 @@ pub async fn status() {
     let s = &p.slow_stats;
     let ms = |ticks: u64| ticks / tpu / 1000;
     outln!(
-        "slow: {}; {} sleeps (not slow with a USB host active: {}); CLINT {} ticks per {} cycles; with the radio on {} \
-         ms by mtime, {} ms by the radio timer; PLL relock max {} cycles, voltage changes max {} cycles (at 24 MHz)",
-        slow_name(p.slow),
+        "slow: {}; {} sleeps, {} with the voltage lowered (not slow with a USB host active: {}); CLINT {} ticks per {} \
+         cycles; with the radio on {} ms by mtime, {} ms by the radio timer; max cycles at 24 MHz: PLL relock {}, \
+         voltage down {}, up {}",
+        slow_name(p.slow, p.slow_idle),
         s.sleeps,
+        s.volt,
         s.usb,
         s.hw_ticks,
         s.cycles,
         ms(s.radio_ticks),
         s.radio_us / 1000,
         s.lock_max,
-        s.volt_max
+        s.down_max,
+        s.up_max
     );
 }
 
-fn slow_name(s: Option<Slow>) -> &'static str {
+fn slow_name(s: Option<Slow>, idle: bool) -> &'static str {
     match s {
         None => "off",
         Some(Slow::Crystal) => "xtal",
         Some(Slow::PllOff) => "pll",
+        Some(Slow::Voltage) if idle => "idle (volt after 30 s without a key event, pll before)",
         Some(Slow::Voltage) => "volt",
     }
+}
+
+/// A key event (pressed or released): `power slow idle` keeps the voltage up for `VOLT_IDLE_S` after it.
+pub fn key_event() {
+    let now = rt::mtime();
+    with_power(|p| p.last_key = now);
 }
 
 /// Calls per piece in `power cost`.
@@ -454,7 +497,7 @@ async fn cost() {
     );
 }
 
-/// `power [auto|off|test SECONDS|cost|slow off|xtal|pll|volt]`.
+/// `power [auto|off|test SECONDS|cost|slow off|xtal|pll|volt|idle]`.
 pub async fn command(args: &str) {
     let mut words = args.split_ascii_whitespace();
     match (words.next(), words.next(), words.next()) {
@@ -479,15 +522,16 @@ pub async fn command(args: &str) {
                 "off" => None,
                 "xtal" => Some(Slow::Crystal),
                 "pll" => Some(Slow::PllOff),
-                "volt" => Some(Slow::Voltage),
-                _ => return outln!("power slow: off, xtal, pll or volt"),
+                "volt" | "idle" => Some(Slow::Voltage),
+                _ => return outln!("power slow: off, xtal, pll, volt or idle"),
             };
             with_power(|p| {
                 p.slow = slow;
+                p.slow_idle = w == "idle";
                 p.slow_stats = SLOW_ZERO;
             });
         }
-        _ => return outln!("usage: power [auto|off|test SECONDS|cost|slow off|xtal|pll|volt]"),
+        _ => return outln!("usage: power [auto|off|test SECONDS|cost|slow off|xtal|pll|volt|idle]"),
     }
     status().await;
 }

@@ -54,6 +54,12 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      dongle when unplugged, `power slow pll` (off again after any restart), `radio lead 0` (the default); dongle 1.05
      in the PC, paired; driver v5 (`70d5649f…`) installed in `/var` for `7.3.5-ogc2.1`, loaded, and loaded at boot.
      Way back to 0.43: `work/fwbuild/m3-0.43/ctrl87-m3-abin.bin` the same way.
+  6. **Open (the user, 2026-11-25 evening): the keyboard lags a bit and registers some duplicate keys** on M3 0.44
+     (`power slow pll`, cable in). Not investigated yet; first `power`, `radio`, `radio log` read-only, then
+     `power slow off` to see whether the slow sleeps are the cause (with the cable in and a host active they should
+     not run at all). **M3 0.45 is built, not flashed** (`work/fwbuild/m3-0.45/`, SHA-256 `383fed62…3a44`): 0.44 plus
+     `radio gate on|off` (fw 1.13's PHY clock gating between transfers) and `power slow idle` (voltage lowered only
+     after 30 s without a key event; `volt` wakes `clock::VOLT_MARGIN_US` = 400 µs early); both off after a start.
 - **Before 0.43: M3 0.42** (SHA-256 `f36e7bbe…63a4`, `0x3A000` bytes, flashed 2026-11-23 20:24, verify OK,
   console reports `M3 0.42`; `work/fwbuild/m3-0.42/`): 0.40 with the lead gap 0 (was 30 µs), the console help text in
   XIP (`xip_bytes!`), and 0.41's `radio leads` test removed. SRAM: 5.1 KiB below the 16 KiB stack reserve (0.41: 128

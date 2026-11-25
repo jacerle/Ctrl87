@@ -442,9 +442,15 @@ pub struct SlowSleep {
     pub cycles: u32,
     /// Cycles (at 24 MHz) from the PLL's restart to its lock; 0 with `Slow::Crystal`.
     pub lock_cycles: u32,
-    /// Cycles (at 24 MHz) of the voltage changes, down and up; 0 unless `Slow::Voltage`.
-    pub volt_cycles: u32,
+    /// Cycles (at 24 MHz) of the voltage change down and up; 0 unless `Slow::Voltage` was used.
+    pub volt_down_cycles: u32,
+    pub volt_up_cycles: u32,
 }
+
+/// With `Slow::Voltage`, `slow_sleep` wakes this long (µs) before its time, so the voltage change up (measured up to
+/// about 350 µs for both changes together, 2026-11-25) and the PLL's relock are done by then, and sleeps the rest at
+/// 160 MHz. Shorter sleeps than twice this go without the voltage change.
+pub const VOLT_MARGIN_US: u64 = 400;
 
 /// Sleep like `rt::sleep_until`, with the CPU on the 24 MHz crystal instead of the 160 MHz PLL (and, by `how`, the PLL
 /// off and the core voltage lowered), then back to 160 MHz. `mtime` counts the CPU clock (inference: the vendor treats
@@ -463,26 +469,35 @@ pub fn slow_sleep(at: u64, wake: Option<usize>, how: Slow) -> Option<SlowSleep> 
         return None;
     }
     let trims = critical_section::with(|cs| TRIMS.borrow(cs).get());
-    let how = if how == Slow::Voltage && trims.is_none() { Slow::PllOff } else { how };
     let left = at.saturating_sub(rt::mtime());
+    let margin = VOLT_MARGIN_US * FAST / 1_000_000;
+    let how = match how {
+        Slow::Voltage if trims.is_none() || left < 2 * margin => Slow::PllOff,
+        h => h,
+    };
+    let early = if how == Slow::Voltage { margin } else { 0 };
     select_source(ID_CPU, false);
     let (a, c0) = (rt::mtime_hw(), rt::mcycle());
     if how != Slow::Crystal {
         modify(PLL, |v| v | 1 << 27);
     }
-    let mut volt_cycles = 0;
+    let mut volt_down_cycles = 0;
     if let (Slow::Voltage, Some(t)) = (how, trims) {
         let v0 = rt::mcycle();
         set_pmu_20(6, &t);
         regulator_mode(0x2052);
-        volt_cycles = rt::mcycle().wrapping_sub(v0);
+        volt_down_cycles = rt::mcycle().wrapping_sub(v0);
     }
-    rt::sleep_until_hw(a + left * XTAL / FAST, wake);
+    let target = a + (left - early) * XTAL / FAST;
+    rt::sleep_until_hw(target, wake);
+    // Woken by its time rather than by `wake` or another interrupt: then sleep the margin's rest below.
+    let timer_woke = rt::mtime_hw() >= target;
+    let mut volt_up_cycles = 0;
     if let (Slow::Voltage, Some(t)) = (how, trims) {
         let v0 = rt::mcycle();
         set_pmu_20(8, &t);
         regulator_mode(0x3043);
-        volt_cycles = volt_cycles.wrapping_add(rt::mcycle().wrapping_sub(v0));
+        volt_up_cycles = rt::mcycle().wrapping_sub(v0);
     }
     let mut lock_cycles = 0;
     if how != Slow::Crystal {
@@ -498,5 +513,8 @@ pub fn slow_sleep(at: u64, wake: Option<usize>, how: Slow) -> Option<SlowSleep> 
     select_source(ID_CPU, true);
     let hw_ticks = b - a;
     rt::mtime_adjust(hw_ticks * (FAST - XTAL) / XTAL);
-    Some(SlowSleep { hw_ticks, cycles: c1.wrapping_sub(c0), lock_cycles, volt_cycles })
+    if early != 0 && timer_woke {
+        rt::sleep_until(at, wake);
+    }
+    Some(SlowSleep { hw_ticks, cycles: c1.wrapping_sub(c0), lock_cycles, volt_down_cycles, volt_up_cycles })
 }

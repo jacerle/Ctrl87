@@ -259,7 +259,18 @@ pub struct Radio {
     /// Reads of `0xB40400CC` that never showed the I/Q measurement done (we give up after a bound; the vendor waits).
     pub iq_timeouts: u32,
     pub rate: u32,
+    /// Gate the PHY clock between transfers (`set_gate`), as fw 1.13 does: its PHY configuration (`0x2000D550` =
+    /// `0x618`) has bit 9 set, so the SmartRF driver gates after each finished transfer and after the idle command
+    /// (`0x3000A960`, `0x3000A87C` → `0x13031818(0)` → `0x3000B8B4(0)`: `0xB0600104` = 0, `0xB06000C0` = saved &
+    /// `0x521FFFFF`) and ungates before each transmission, reception and channel change (`0x3000B8B4(1)`: 1 and the
+    /// saved value). The SmartRF engine (`0xA0200000`) and its timer are not behind this clock.
+    pub gate: bool,
+    /// The PHY clock is gated now.
+    gated: core::cell::Cell<bool>,
 }
+
+/// The bits of the radio clock register that stay on while the PHY clock is gated (fw 1.13 `0x3000B8B4`).
+const CLK_RADIO_GATED: u32 = 0x521F_FFFF;
 
 /// What the engine reports for a finished reception (the inputs of the vendor's callback `0x3000A9A4`; field meanings
 /// from both link layers, docs/hardware.md "SmartRF link layer").
@@ -368,6 +379,8 @@ impl Radio {
             saved_clock: 0,
             iq_timeouts: 0,
             rate: 0,
+            gate: false,
+            gated: core::cell::Cell::new(false),
         }
     }
 
@@ -427,6 +440,32 @@ impl Radio {
         modify(SRF + 0x1C, |v| v & !0x3E | 2);
         modify(SRF + 0x14, |v| v | 0x7F_FFFF);
         write(SRF_DMA + 0x04, 0);
+        self.gated.set(false);
+        self.clock_gate();
+    }
+
+    /// Switch the PHY clock gating between transfers on or off (`gate`); off ungates at once.
+    pub fn set_gate(&mut self, on: bool) {
+        self.gate = on;
+        if !on && self.gated.get() {
+            self.clock_ungate();
+        }
+    }
+
+    /// The PHY clock gated, if `gate` is on (fw 1.13 `0x3000B8B4(0)`).
+    fn clock_gate(&self) {
+        if self.gate {
+            write(CLK_RADIO_EN, 0);
+            write(CLK_RADIO, self.saved_clock & CLK_RADIO_GATED);
+            self.gated.set(true);
+        }
+    }
+
+    /// The PHY clock on with its value after the set-up (fw 1.13 `0x3000B8B4(1)`).
+    fn clock_ungate(&self) {
+        write(CLK_RADIO_EN, 1);
+        write(CLK_RADIO, self.saved_clock);
+        self.gated.set(false);
     }
 
     /// `0x3000674C(0, rate, 1)`: the whole RF set-up of mode 0 with both calibrations.
@@ -623,7 +662,14 @@ impl Radio {
             return;
         }
         modify(SRF + 0x134, |v| v & !0xFF | ch as u32);
+        let gated = self.gated.get();
+        if gated {
+            self.clock_ungate();
+        }
         load_synth(self.synth.table[ch as usize]);
+        if gated {
+            self.clock_gate();
+        }
     }
 
     /// `0x30006726`: the three synthesizer registers held (`0x7AA`) or released (0).
@@ -673,8 +719,7 @@ impl Radio {
         write(SRF + 0x48, 1 << (pipe & 7));
         modify(SRF + 0x20, |v| v & 0xFF00_FFFF | (data.len() as u32 & 0xFF) << 16);
         modify(SRF + 0x18C, |v| v & 0xFFFF_8000 | flag as u32 | (pid as u32 & 3) << 1);
-        write(CLK_RADIO_EN, 1);
-        write(CLK_RADIO, self.saved_clock);
+        self.clock_ungate();
         soc::dcache_clean(data.as_ptr() as usize, data.len());
         write(SRF_DMA + 0x18, data.as_ptr() as u32 & 0x0FFF_FFFF);
         write(SRF_DMA + 0x1C, data.len() as u32 & 0xFF);
@@ -693,6 +738,7 @@ impl Radio {
         }
         modify(SRF + 0x14, |v| v | status);
         write(SRF_DMA + 0x04, 0);
+        self.clock_gate();
         Some(status)
     }
 
@@ -700,8 +746,7 @@ impl Radio {
     /// set-up, then the engine and its DMA. The buffer's cache lines are cleaned and invalidated first.
     pub fn rx_start(&self, buf: &mut RxBuf) {
         soc::dcache_clean_invalidate(buf.0.as_ptr() as usize, buf.0.len());
-        write(CLK_RADIO_EN, 1);
-        write(CLK_RADIO, self.saved_clock);
+        self.clock_ungate();
         write(SRF + 0x04, 1);
         write(SRF + 0x08, 1);
         write(SRF_DMA + 0x18, buf.0.as_mut_ptr() as u32 & 0x0FFF_FFFF);
@@ -727,6 +772,7 @@ impl Radio {
             time: read(SRF + 0xA4),
         };
         write(SRF_DMA + 0x04, 0);
+        self.clock_gate();
         // SAFETY: the lines of an `RxBuf` hold nothing but the buffer, and the CPU has not written it since `rx_start`.
         unsafe { soc::dcache_invalidate(buf.0.as_ptr() as usize, buf.0.len()) };
         Some(info)
@@ -737,6 +783,7 @@ impl Radio {
     pub fn abort(&self) {
         write(SRF + 0x08, 0xC);
         write(SRF_DMA + 0x04, 0);
+        self.clock_gate();
     }
 
     /// Stop the engine and the DMA, and switch the radio clock off (the vendor's PHY stop `0x130125C0`).
@@ -744,6 +791,7 @@ impl Radio {
         modify(SRF + 0x0C, |v| v & 0xFF80_0000);
         write(SRF_DMA + 0x04, 0);
         clock_off();
+        self.gated.set(false);
     }
 }
 
