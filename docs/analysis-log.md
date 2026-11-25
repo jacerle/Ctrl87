@@ -4118,10 +4118,21 @@ to understand step (b) before considering any silicon experiment. Updated
   (`radio map CH CH...`, 4 MHz channels `8..=76`) plus temporary `low` preset (`8, 24, 32, 72`) as an AFH
   proof-of-concept. Booted cleanly (`stack: 6084 of 19072 bytes never used`), switched to `radio map low` with `radio
   gate on` and `power slow idle`.
-- **Couch proof-of-concept on `radio map low` (the user, 21:45):** typing lag is **much less than before** (only one
-  brief hiccup noticed), validating that dodging the locally noisy 2.4 GHz band works. **Next (general, upstreamable):**
-  implement automatic Adaptive Frequency Hopping (AFH) — briefly scan `wide` when interference rises during idle and
-  automatically pick the quietest 4–5 channels for *any* room — and drop the temporary `gaps`/`high`/`low` presets.
+- **Couch proof-of-concept on `radio map low` (21:43–21:48, ~206 s unplugged at 2.5 m, `radio gate on` + `power slow
+  idle`):**
+  - Typing lag felt much lower than before (only one brief hiccup noticed).
+  - Counters (`2,432` ok / `359` failed, `0` skipped, `0` link losses, `1,144` reports, `0` replaced, mean latency
+    `12.6 ms`, max `277.8 ms`; `power slow idle`: `2,103` sleeps, `991` voltage-lowered, `latest wake-up 18 µs`):
+    - `ch 24` (2424 MHz): `740 / 16` (**2.1 %**)
+    - `ch 32` (2432 MHz): `433 / 19` (**4.2 %**)
+    - `ch 8` (2408 MHz): `784 / 45` (**5.4 %**)
+    - **`ch 72` (2472 MHz): `475 / 279` (`37.0 %` — 78 % of all failures!)**
+  - `radio log` also caught `E ch 24 tries 43 (+13.1 ms)` succeeding thanks to M3 0.46's 48-try cap.
+  - **Key takeaway:** `ch 72` jumped from `3.4 %` during the 21:31 scan to `37.0 %` just 15 minutes later — proving that
+    no static channel map stays optimal even in the same room. **Next (tomorrow):** implement **general automatic AFH**
+    (continuously monitor per-channel failure/retry rates, probe `wide` while idle when any active channel degrades or
+    overall loss rises, automatically select the quietest 4–5 well-spaced channels for *any* environment, and drop the
+    temporary `gaps`/`high`/`low` presets).
 
 ## Open questions
 
