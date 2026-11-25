@@ -929,39 +929,74 @@ as `0x3000728E` uses it for `+0xB8`) and `*(gp-0x420)` = `0xB0700000` (as `0x300
   1. If any wake lock count is non-zero: plain `wfi`, return.
   2. Notifier(2); each PM device's suspend. One returning < 0 undoes it (`0x1301A6E0`: the `undo` callbacks,
      notifier(3)) and returns without sleeping.
-  3. The time to the next OS timer (`0x13030C08`, in OS ticks; now = `0x1302F196`). If it is 4 ticks or less
+  3. The time to the next OS timer (`0x13030C08`, in OS ticks = ms; now = `0x1302F196`). If it is 4 ms or less
      (`0x13045254` = 4.0): undo and plain `wfi`. Else the **AON sleep timer at `0xB0720000`** (clock ID `0x0E` on,
-     interrupt `0x3F` → `0x1300E4DC`) is set to wake after (ticks − 4) · 48000 · 8 / `rate` counts (`0x13045258` =
-     48000.0, `0x1304525C` = 8.0, `rate` = `*0x2000E3D0`, the OS tick rate as set by `0x13015D6A`; so the timer runs at
-     384 kHz if the tick rate is 1000 Hz, inference): `+0x0C` = 0, then bit 4 with `+0x20` = count (one mode) or bit 2,
-     `+0x08` = 0, `+0x04` = now + count, `+0x0C` bit 0 = 1 (enable). `0x2000BDA0` bit 2 records "timer wake".
-  4. `0xB0700010` bit 8 and `0xB0700028` bit 20 cleared; the OS tick (interrupt 7) stopped (`0x1302F296`); the wake set-up
-     in `0x2000BDA0`… written to AON `+0x14` and `+0x60`…`+0x7C` (`0x13026B08`); then a context save (`0x13030D48`,
-     `0x1302A46C`) that calls the power-down `0x1301A9B8`.
-  5. **Power-down `0x1301A9B8`:** notifier(4), AON `+0x2C` |= `0x80002180` (the image's reset handler, bit 31 set),
-     `th.dcache` flush, **AON `+0x00` = 2**, `wfi`, then spin. (Unless `0x2000BDA0` bit 5 is set, which only the BLE
-     sleep path `0x1300F728` sets: then the BLE core's deep sleep is armed instead, `0xB0710044` and `0xB4000030` |= 5.)
-  6. After the wake (below): the OS tick advanced by the time the AON timer counted (count · `rate` / 384000.0,
+     interrupt `0x3F` → `0x1300E4DC`) is set to wake after `(ms − 4) · 48000 · 8 / rc_period` counts (`0x13045258` =
+     48000.0, `0x1304525C` = 8.0, `rc_period` = `*0x2000E3D0`, the AON RC oscillator period measured by the hardware
+     frequency meter at `0xB0600300`: `0x1301A97C` starts it with `0xB0600304 = 0xB4000007`, and IRQ 55 `0x13015D22`
+     latches `(0xB060030C & 0xFFFF) + 1` into `0x2000E3D0` at `0x13015D6A` — for a ~32 kHz RC oscillator, `rc_period`
+     ≈ 12,000, giving ~32 ticks/ms, confirmed statically): `+0x0C` = 0, then bit 4 with `+0x20` = `0x8000` (if
+     `0x2000BBE8 == 1`) or bit 2, `+0x08` = 0, two sync waits on `*0xB0720000` changing while setting `+0x0C |= 4`,
+     `+0x04` = now + count, `+0x0C` bit 0 = 1 (enable). `0x2000BDA0` bit 2 records "timer wake".
+  4. `0xB0700010` bit 8 and `0xB0700028` bit 20 (RF PA rail) cleared; the OS tick (interrupt 7) stopped (`0x1302F296`);
+     the wake set-up in `0x2000BDA0`… written to AON `+0x14` and `+0x60`…`+0x7C` (`0x13026B08`); then a context save
+     (`0x13030D48`, `0x1302A46C`) that calls the power-down `0x1301A9B8`.
+  5. **Power-down `0x1301A9B8`:** notifier(4), **AON `+0x2C` |= `(0x10002180 & 0x3FFFF) | 0x80000000`** (bit 31 =
+     warm-wake enable, bits 17:0 = SRAM offset of reset handler `0x10002180`), `th.dcache.call` flush (`0x13010820`),
+     **AON `+0x00` = 2**, `wfi`, then spin. (Unless `0x2000BDA0` bit 5 is set, which only the BLE sleep path
+     `0x1300F728` sets: then the BLE core's deep sleep is armed instead, `0xB0710044` and `0xB4000030` |= 5.)
+     Compare software reboot `0x1301AC4C`, which also writes `AON +0x00 = 2` (with `AON +0x14 = 1`, `+0x60..+0x7C = 0`,
+     and `AON +0x2C` bit 31 clear) to cold-boot through mask ROM and bootloader.
+  6. After the wake (below): the OS tick advanced by the time the AON timer counted (`count · rc_period / 384000.0`,
      `0x13045260`), the AON timer stopped (`0x130286EE`), each PM device's resume, overdue OS timers run, notifier(1).
-- **Wake-up runs the reset handler** `0x10002180` → `0x3000269A`. The wake reason `0x300072CE` (from `0xB0710004`…`0C`,
-  latched into `0x2000DDCC`…`D4` by `0x3000730C`) is 5 after this power-down. With 5, `.data` and `.bss` are **not**
-  re-initialised (SRAM was kept), the clock and PMU set-up and the XIP set-up run again, and `0x1302F25E` →
-  `0x13030270` goes back to the saved context (inference: the restore at `0x1302A574` loads `mepc`, `mstatus`, `tp`).
-- **What the drivers do around it:**
-  - `kscan` (PM device `0x2000D658`): suspend `0x13031E7A` puts the 7 row pins into a wake mode (`0x13010AB4(pin, 1)`);
-    resume `0x13031F5C` re-initialises the block completely (clock `0x17` at 8 MHz, registers, DMA buffers, interrupt
-    45). Which pins wake the chip is set once by `0x1303212A` (rows and columns, AON wake masks `+0x18`, `+0x24`,
-    `+0x28` through `0x1301AA26`).
-  - SmartRF link layer (`0x13031118`): its wake lock (at `+0x1F0` of its state) is taken in link states 0, 3 and 7 and
-    released in states 1, 2, 4, 5 and 11 (`0x30009BEA`; the meaning of the states is not known, hypothesis: released
-    while connected and idle). The radio engine also locks `0x2000E540` around an exchange (`0x300095FE`/`0x300095F6`).
-    Its PM device `0x2000D57C`: suspend `0x1303180A` refuses while `*0x2000E63C` ≠ 0 (busy); resume `0x13031B6C` runs
-    the PHY init `0x13031A2E` again (the same as at start-up) and restores the address, pipe mask and pipe prefixes
-    (`0xA0200024`, `0xA020004C`, `0xA0200028`+).
+- **Wake-up bypasses mask ROM and bootloader completely (confirmed, 2026-11-25):** mask ROM (`work/out/rom.asm`,
+  `0x140`→`0x47F6`) never reads `0xB071002C` (and would overwrite `0x20022000`–`0x20023D7C` if executed). With
+  `0xB071002C` bit 31 set, hardware jumps directly to `0x1000_0000 | (0xB071002C & 0x3FFFF)` = `0x10002180` →
+  `0x3000269A`:
+  - **What survives:** SRAM (`0x20000000`–`0x20028000`, so `.data`, `.bss`, stack, and PMU eFuse trims stay intact), AON
+    block (`0xB0710000`, including `+0x2C` and wake status), and the AON sleep timer (`0xB0720000`).
+  - **What is reset and re-initialized in `0x3000269A` on wake reason 5:** FPU enable (`mstatus |= 0x2000`), CSR
+    `0x7E1 |= 4`, CLIC (`0xE0800000`..), PMU init `0x3000730C` (its **very first write clears `0xB071002C` bit 31**;
+    then latches/clears AON `+0x88`/`+0x8C`, `+0x78`/`+0x80`, `+0x04`/`+0x10`, `+0x08`/`+0x0C`/`+0x1C`/`+0x20`; skips
+    eFuse trim reads on wake reason 5), early clock init `0x30002604` (gates all peripheral clocks off, re-runs
+    `0x3000494C(8, 8)`, restores the saved CPU clock from 24 MHz via `0x300024C2`), **skips `.bss` zeroing**, re-inits
+    XIP/SPI flash from SRAM (`0x30003CCE(40, 1)`, `0x300027E4`, `0x30003430`), re-enables I/D caches (`0x130108A0`,
+    `0x1301085E`), re-inits `ht` (`0x13015738`), resets pad/pinmux (`0x13010A2C`: clears pad bit 3 across pins 0–44 and
+    sets pins other than 10, 11, 24 to mode 8), restarts the RC frequency meter (`0x1301A97C`), and jumps via
+    `0x1302F25E` → `0x13030270` back to the saved context in `0x1301A704`. The main-domain watchdog (`0xB0000000`, clock
+    `0x0B`) is likewise reset/off across power-down.
+- **What the drivers do around it (updated 2026-11-25):**
+  - `kscan` (PM device `0x2000D658`, wake lock `kscan` at `0x2000E664`): suspend `0x13031E7A` sets pad bit 15 on the
+    row pins (`0x13010AB4(pin, 1)` → `0xB0730100 + 4·pin |= 0x8000`); resume `0x13031F5C` re-initialises the block
+    completely (clock `0x17` at 8 MHz, registers, DMA buffers, interrupt 45). Pin wake is configured by `0x1301AA26` →
+    `0x13026CD0` (rejects pins 22, 23, 35; maps pins 0–21 to `AON +0x6C`/`+0x24` bit `pin`, pins 24–38 and 40–44 to
+    `AON +0x70`/`+0x28` bit `pin − 24`, polarity bit 1 = active-low; also writes `1` to `0xB0730000 + 4·pin`).
+  - **SmartRF link layer (`0x13031118`) and `app_kb` (`0x13020668` → `0x1301DA4E`) — confirmed statically (2026-11-25)
+    that fw 1.13 does NOT power down between 100 ms connected SmartRF events:**
+    - Decoding the app event callback `0x30008E46` (strings `0x130516B0`–`0x1305174C`) identifies the `SRF_EVENT_*`
+      values: `0` = `PAIR_START`, `1` = paired, `2` = `PAIR_FAILED`, `3` = `CONNECTE_START`, `4` = `CONNECTE_CANCEL`,
+      `5` = `CONNECTE_FAILED`, **`7` = `CONNECTED`**, **`11` = `DISCONNECTED`**, `15` = RX data.
+    - In `0x30009BEA`, mask `0x89` (bits **0, 3, 7**) **locks** the `srf` wake lock (`0x30007524`), and mask `0x836`
+      (bits **1, 2, 4, 5, 11**) **unlocks** it (`0x30007546`); no other caller unlocks `srf`. So the `srf` wake lock is
+      held for the entire time SmartRF is pairing, connecting, or **connected**.
+    - In `0x13020668` → `0x1301DA4E` (`"enter sleep!\n"` at `0x1301DB02` / `"enter deepsleep!\n"` at `0x1301DC30`): when
+      the keyboard's idle timeout fires in 2.4 GHz mode (`844(gp) == 1`), `app_kb` clears its own wake lock (`gp+344`),
+      turns off LEDs/IODMA and `kscan`, and calls **`User_24G_Mode_Disable` (`0x1301B4DE` → `0x13031532`)**, which
+      sends a disconnect packet and triggers event 11 (`DISCONNECTED`) to release the `srf` lock. Only then does
+      `0x1301A704` enter `AON +0x00 = 2`. On keypress wake (`"exit sleep!\n"` at `0x1301DB86`), it re-enables LEDs and
+      `kscan` and calls **`User_24G_Mode_Enable` (`0x1301B3CC`)** to reconnect.
+    - Consistently, the SmartRF PM device `0x2000D57C` resume (`0x13031B6C` → `0x13031A2E` → `0x130326A8` →
+      `0x30004AA4(0, rate, 1)`) runs the **full synthesizer + I/Q calibration** on every wake and resets the SmartRF
+      engine timer (`0x13031988`: `0xA02000A8 = 0xFFFFFFFF`), confirming it is designed for idle-disconnect wake rather
+      than 100 ms connected intervals. (By contrast, BLE mode `844(gp) == 2` can enter `AON +0x00 = 2` between BLE
+      connection intervals via `0x1301B2C6` / `0x1300F728`.)
   - The settings store (PM device `0x2000BE38`) writes its 8 KiB cache at `0xEE000` back to flash on suspend if dirty.
-- **So with the radio connected,** fw 1.13 probably powers down for most of each 100 ms connection interval
-  (inference: the radio's deadline is the next OS timer, the link releases its lock in some states) and pays a PHY
-  re-init per wake. Our M3 stays at 160 MHz with every block clocked and only executes `wfi`.
+- **Implication for M3:** while connected on 2.4 GHz, fw 1.13 stays out of `AON +0x00 = 2` (it gates the PHY clock
+  between transfers and uses `wfi`, and enters `AON +0x00 = 2` only after an idle timeout disconnects the 2.4 GHz link,
+  waking on a keypress to reconnect). Step (a) in M3 0.45 (`radio gate on` + `power slow idle`) already goes *further*
+  than fw 1.13 during connected 2.4 GHz intervals (dropping to 24 MHz, PLL off, and voltage level 6 between 100 ms
+  events), while step (b) (`AON +0x00 = 2`) is the right mechanism for **long-idle sleep** (after minutes of inactivity,
+  disconnecting the 2.4 GHz link and waking on keypress).
 
 ### Watchdog (stage 2, static, 2026-11-16)
 

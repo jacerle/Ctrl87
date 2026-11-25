@@ -4020,6 +4020,43 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
     the link cleanly** on the very next event [C].
 - Left in `radio gate on`, `power slow idle` (both RAM only; off after a reset).
 
+## 2026-11-25 19:50 – deeper sleep step (b) static analysis (`AON +0x00 = 2` in fw 1.13)
+
+Purely static check of fw 1.13's power-down path (`work/out/deepsleep*.txt`, `kbd113_sram.asm`, `app113_flash.asm`, `rom.asm`)
+to understand step (b) before considering any silicon experiment. Updated
+[hardware.md](hardware.md#idle-power-down-with-sram-kept-fw-113-static-2026-11-25):
+
+- **Earlier hypothesis refuted [C]: fw 1.13 does NOT power down between 100 ms connected SmartRF events.**
+  - Decoding the SmartRF app callback `0x30008E46` (strings `0x130516B0`–`0x1305174C`) maps `SRF_EVENT_*`: `0` =
+    `PAIR_START`, `1` = paired, `2` = `PAIR_FAILED`, `3` = `CONNECTE_START`, `4` = `CONNECTE_CANCEL`, `5` =
+    `CONNECTE_FAILED`, **`7` = `CONNECTED`**, **`11` = `DISCONNECTED`**, `15` = RX data.
+  - `0x30009BEA` locks `srf` on bits `0x89` (**0, 3, 7**) and unlocks only on `0x836` (**1, 2, 4, 5, 11**); no other
+    caller unlocks `srf`. So the `srf` wake lock stays held the whole time SmartRF is connected.
+  - In `0x13020668` → `0x1301DA4E` (`"enter sleep!\n"` / `"enter deepsleep!\n"`): on idle timeout in 2.4 GHz mode
+    (`844(gp) == 1`), `app_kb` clears its wake lock (`gp+344`), shuts down LEDs and `kscan`, and calls
+    **`User_24G_Mode_Disable` (`0x1301B4DE` → `0x13031532`)** to disconnect the 2.4 GHz link, which triggers event 11
+    (`DISCONNECTED`) and releases the `srf` lock so `0x1301A704` can enter `AON +0x00 = 2`. On keypress pin-wake
+    (`"exit sleep!\n"`), it calls **`User_24G_Mode_Enable` (`0x1301B3CC`)** to reconnect.
+  - Consistently, SmartRF resume (`0x13031B6C` → `0x13031A2E` → `0x130326A8` → `0x30004AA4(0, rate, 1)`) runs the full
+    synth + I/Q calibration on every wake and resets the SmartRF engine timer (`0xA02000A8 = 0xFFFFFFFF`).
+- **Warm-wake hardware path and state retention [C]:**
+  - `0xB071002C` bit 31 + bits 17:0 (`0x80002180`) causes hardware to jump directly to SRAM `0x10002180`, bypassing mask
+    ROM and bootloader completely (`rom.asm` never reads `0xB071002C`). `0x3000730C` clears bit 31 as its first write.
+  - Kept: SRAM (including `.data`, `.bss`, stack, eFuse trims), AON (`0xB0710000`), AON sleep timer (`0xB0720000`).
+  - Lost / re-initialized in `0x3000269A` on wake reason 5: CPU core/FPU/caches (D-cache flushed before sleep), CLIC,
+    clocks/PLL (starts on 24 MHz crystal), XIP/flash mapping (re-init must run from SRAM), pinmux/GPIO (`0x13010A2C`),
+    `kscan` (`0x13031F5C`), LEDs/IODMA, USB, RF/SmartRF (`0x13031B6C`), and the main-domain watchdog (`0xB0000000`).
+- **AON sleep timer (`0xB0720000`) calibration [C]:** `*0x2000E3D0` is the AON ~32 kHz RC oscillator period measured by
+  the hardware frequency meter at `0xB0600300` (`0x1301A97C` writes `0xB0600304 = 0xB4000007`; IRQ 55 `0x13015D22` stores
+  `(0xB060030C & 0xFFFF) + 1`), not the OS tick rate.
+- **Pin-wake mapping [C]:** `0x1301AA26` → `0x13026CD0` rejects pins 22, 23, 35; maps pins 0–21 to `AON +0x6C`/`+0x24`
+  and pins 24–38, 40–44 to `AON +0x70`/`+0x28` (polarity bit 1 = active-low), plus `0xB0730000 + 4·pin = 1`; `kscan`
+  suspend (`0x13031E7A`) sets pad bit 15 (`0xB0730100 + 4·pin |= 0x8000`) on row pins.
+- **Design takeaway:** M3 0.45 (`radio gate on` + `power slow idle`) already does *more* power saving between connected
+  100 ms SmartRF events than fw 1.13. Step (b) (`AON +0x00 = 2`) makes sense as **long-idle sleep** (after minutes of
+  inactivity, disconnecting 2.4 GHz and waking on keypress to reconnect), not per-100 ms interval. Still wait for the
+  USB-C power meter to measure M3 0.45 first.
+
 ## Open questions
 
 Highest priority first:
@@ -4102,13 +4139,13 @@ Highest priority first:
    instead of 65 % did not lower the idle drain (about 20–80 mA, a rough inference from −4 mV/h on 8000 mAh); on
    2026-11-25, −1.0 mV/h at 4.01 V over 17 h (very roughly 8–15 mA, inference from a generic Li-ion curve). The
    `kscan` block and the flash controller on the PLL are probably a few % each at most (inference). The candidates:
-   - **fw 1.13 powers the core down between radio events** (answered statically 2026-11-25,
-     [hardware.md](hardware.md#idle-power-down-with-sram-kept-fw-113-static-2026-11-25)): with no wake lock and the
-     next OS timer more than 4 ticks away, AON `+0x00` = 2 with SRAM kept, the AON sleep timer `0xB0720000` or a
-     matrix pin wakes it, and the reset handler resumes the saved context. We stay at 160 MHz with only `wfi`. Steps
-     of increasing effort: (a) on the crystal with the PLL off and core voltage level 6 during long sleeps; (b) the
-     vendor's power-down, which needs a resume path in our reset handler, the AON timer, and a radio PHY re-init per
-     wake (the vendor's resume `0x13031B6C` does it).
+   - **fw 1.13's `AON +0x00 = 2` power-down is for long-idle sleep (not 100 ms SmartRF intervals)** (confirmed statically
+     2026-11-25 19:50, [hardware.md](hardware.md#idle-power-down-with-sram-kept-fw-113-static-2026-11-25)): `srf` holds
+     its wake lock for the whole time SmartRF is connected (event 7) and only releases it on `DISCONNECTED` (event 11)
+     after the keyboard's idle timeout calls `User_24G_Mode_Disable` (`0x1301B4DE`). Step (a) in M3 0.45 (`radio gate
+     on` + `power slow idle`) already drops to 24 MHz, PLL off, and voltage level 6 between connected 100 ms intervals;
+     step (b) (`AON +0x00 = 2` + SRAM warm-wake via `0xB071002C` + pin wake) fits long-idle disconnect/sleep (minutes of
+     inactivity, waking on keypress to reconnect).
    - **The radio block between events:** our radio clock (`CLK_RADIO`, `CLK_RADIO_EN`) stays on from the start to
      `Radio::stop` (confirmed in `radio.rs`), the PHY idle; what that costs is not known.
    - **The matrix in sleep:** fw 1.13's `kscan` suspend makes the 7 rows wake pins, its resume re-initialises the block.

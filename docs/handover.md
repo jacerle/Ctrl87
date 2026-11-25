@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-25 19:40. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-25 19:55. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -64,6 +64,15 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      - `srf.rs` failed-event fix caught live in `radio log`: after `F` at try 21 (+6,287 µs) on ch 44, the next event
        on ch 16 answered on **try 23 (+6,917 µs)**, proving dongle 1.05's downlink-loss hop shift + aborted flag and
        clean recovery.
+     - **Deeper sleep step (b) checked statically (19:50, analysis-log.md, hardware.md):** refuted the earlier hypothesis
+       that fw 1.13 powers down (`AON +0x00 = 2`) between 100 ms connected SmartRF events — `srf` holds its wake lock
+       for the entire time SmartRF is connected (`0x30009BEA` bit 7 = `CONNECTED`), and `app_kb` only enters
+       `AON +0x00 = 2` after an idle timeout calls `User_24G_Mode_Disable` (`0x1301B4DE`, disconnecting the link), waking
+       on keypress to reconnect (`User_24G_Mode_Enable`). Mapped the warm-wake vector (`0xB071002C` bit 31 + SRAM offset,
+       bypassing mask ROM), what survives vs resets across power-down, the RC frequency meter (`0xB0600300`), and pin
+       wake masks (`0x1301AA26`). M3 0.45's `radio gate on` + `power slow idle` already saves more power between
+       connected 100 ms intervals than fw 1.13; step (b) is the right design for long-idle sleep (minutes of inactivity)
+       once the USB-C power meter measures M3 0.45.
      - Next: watch M3 0.45 in daily use (zero link losses / zero hop drift), measure current savings of `radio gate`
        and `power slow xtal|pll|volt|idle` when the USB-C power meter arrives, and consider making `radio gate on` /
        `power slow idle` default once proven over a longer run.
