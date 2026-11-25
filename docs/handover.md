@@ -1,13 +1,13 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-25 19:25. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-25 19:37. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **State (2026-11-25 19:25): keyboard M3 0.45 (`radio gate off`, `power slow off`, cable in), dongle 1.05 (item 5 below).**
+- **State (2026-11-25 19:37): keyboard M3 0.45 (`radio gate on`, `power slow idle`, RAM only, cable in), dongle 1.05 (item 5 below).**
   **Driver v5 sent 2026-11-24 ~17:05** via the b4 web endpoint (the user sent the v4 review reply first):
   Message-ID `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`
   (https://lore.kernel.org/all/20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me/), tag
@@ -51,17 +51,22 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      0.43 flashed 20:54**.
   5. **Where things are:** keyboard M3 0.45 in bank A (flashed 2026-11-25 19:23, verify OK; `work/fwbuild/m3-0.45/`,
      SHA-256 `3b3919ed…d3a7`; 0.44 plus `radio gate`, `power slow idle`, and the `srf.rs` failed-event hop-desync fix),
-     vendor 1.13 in bank B, cable in, on the radio through the dongle, `power slow off`, `radio gate off`, `radio lead
-     0` (all defaults); dongle 1.05 in the PC, paired; driver v5 (`70d5649f…`) installed in `/var` for `7.3.5-ogc2.1`,
-     loaded, and loaded at boot. Way back to 0.44: `work/fwbuild/m3-0.44/ctrl87-m3-abin.bin` the same way.
-  6. **Lag and duplicate keys on M3 0.44 investigated and fixed in M3 0.45 (2026-11-25 18:50–19:25, analysis-log.md):**
-     `power slow pll` was not the cause (40,489 slow sleeps over 59 min had 0.06 % failed events); instead, M3 0.44
-     suffered a 54.8 % radio failure stretch (17:32–17:50, max latency 595 ms, ~310 retries/fail, cleared by Link Loss
-     2) and 3 more link losses (4–6) in 18:54–19:23 with the cable in. Offline simulation showed that retrying
-     unanswered event packets between events (`B`) up to `window_closes()` risks a late downlink loss pushing dongle
-     1.05's hop ~98 ms late into `-1` hop desync (and burning 92 ms of active radio/CPU time). **M3 0.45 is flashed and
-     running** (connected at once, 113/0 ok/failed, 214 µs mean latency). Next: test `radio gate on` and `power slow
-     idle` on silicon, and watch for zero link losses / zero hop drift in daily use.
+     vendor 1.13 in bank B, cable in, on the radio through the dongle, `radio gate on` and `power slow idle` (both RAM
+     only, off again after a restart), `radio lead 0` (default); dongle 1.05 in the PC, paired; driver v5 (`70d5649f…`)
+     installed in `/var` for `7.3.5-ogc2.1`, loaded, and loaded at boot. Way back to 0.44:
+     `work/fwbuild/m3-0.44/ctrl87-m3-abin.bin` the same way.
+  6. **M3 0.45 tested on silicon (2026-11-25 19:23–19:36, analysis-log.md):**
+     - `radio gate on`: 2,220 ok / 0 failed, 358 typed reports, mean latency 151 µs, 60.7 % first-try rate (same as off),
+       0 link losses.
+     - `power slow idle` + `radio gate on` (~3 min cable out): 1,750 slow sleeps (410 with voltage lowered; down 208 µs,
+       up 141 µs, PLL relock 7.0 µs), **`latest wake-up 18 µs`** (was 159 µs in 0.44 `volt`), 2,003 ok / 9 failed
+       (0.45 %, 8 on ch 44), 0 link losses.
+     - `srf.rs` failed-event fix caught live in `radio log`: after `F` at try 21 (+6,287 µs) on ch 44, the next event
+       on ch 16 answered on **try 23 (+6,917 µs)**, proving dongle 1.05's downlink-loss hop shift + aborted flag and
+       clean recovery.
+     - Next: watch M3 0.45 in daily use (zero link losses / zero hop drift), measure current savings of `radio gate`
+       and `power slow xtal|pll|volt|idle` when the USB-C power meter arrives, and consider making `radio gate on` /
+       `power slow idle` default once proven over a longer run.
 - **Before 0.43: M3 0.42** (SHA-256 `f36e7bbe…63a4`, `0x3A000` bytes, flashed 2026-11-23 20:24, verify OK,
   console reports `M3 0.42`; `work/fwbuild/m3-0.42/`): 0.40 with the lead gap 0 (was 30 µs), the console help text in
   XIP (`xip_bytes!`), and 0.41's `radio leads` test removed. SRAM: 5.1 KiB below the 16 KiB stack reserve (0.41: 128

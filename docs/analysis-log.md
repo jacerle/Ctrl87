@@ -4002,6 +4002,23 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   18:54–19:23 with the cable in; write log `work/xloader/20261125-192341-write.txt`, verify OK, SHA-256
   `3b3919ed…d3a7`). Booted cleanly: `M3 0.45`, 160 MHz, USB high speed, 6,532 bytes stack unused, connected at once
   (113 ok / 0 failed, 4 reports between events, mean latency 214 µs, vendor battery queries answered).
+- **Silicon test of `radio gate on` (19:26–19:30, ~3.7 min, cable in, typing):** baseline before enabling: 1,454 ok /
+  0 failed (first-try rate 58.5 %). With `radio gate on`: **+2,220 ok / 0 failed**, +358 typed reports (mean latency
+  151 µs, max 2.1 ms), first-try rate 60.7 %, `latch +4..+6`, `answer +78..+80`, 0 link losses, 0 timeouts/invalid.
+  PHY clock gating between transfers works with zero radio degradation [C].
+- **Silicon test of `power slow idle` + `radio gate on` (19:32–19:36, ~3 min cable out: typing, >1 min idle, wake
+  typing, cable back in):**
+  - **1,750 slow sleeps, 410 with the voltage lowered**; `CLINT` 2,571,192,434 ticks / 2,571,180,184 cycles; radio on
+    107,245 ms by `mtime` vs 107,259 ms by the radio timer (0.013 %).
+  - Max 24 MHz transition cycles: PLL relock 167 (7.0 µs), voltage down 4,999 (208 µs), voltage up 3,376 (141 µs).
+  - **`latest wake-up 18 µs`** (down from 159 µs in 0.44's `volt` thanks to `clock::VOLT_MARGIN_US = 400 µs`).
+  - Radio: **+2,003 ok / +9 failed (0.45 %**, vs 3.1 % in 0.44 `volt`; 8 on ch 44, 1 on ch 16, 0 on ch 68), +657
+    between-events reports, **0 link losses**.
+  - **Live proof of `EVENT_TRIES_STEP = 3` in `radio log`:** `F 737880034 us ch 44 pid 2 tries 21 anchor +6287` was
+    followed by `E 737980034 us ch 16 pid 2 tries 23 anchor +6917 answer +79` — try 21 on ch 44 had been heard by
+    dongle 1.05 with downlink loss (+6.29 ms hop shift), try 22 consumed 1.05's aborted flag, and **try 23 re-anchored
+    the link cleanly** on the very next event [C].
+- Left in `radio gate on`, `power slow idle` (both RAM only; off after a reset).
 
 ## Open questions
 
