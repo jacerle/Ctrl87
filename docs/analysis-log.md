@@ -4091,6 +4091,38 @@ to understand step (b) before considering any silicon experiment. Updated
   USB high speed, `stack: 6436 of 19424 bytes never used`, connected at once: `133 ok / 0 failed`, mean latency `197 µs`,
   vendor battery queries answered). Enabled `radio gate on` and `power slow idle` (RAM only).
 
+## 2026-11-25 21:14–21:45 – 18-channel RF spectrum scan; M3 0.47 & 0.48 `radio map` (AFH proof-of-concept)
+
+- **M3 0.46 couch test (21:14–21:18):** lag still appeared at 2.5 m (`228 / 3,502 = 6.51 %` failed, max latency
+  `457.5 ms`, 2 replaced). An in-place A/B check on the cable (`radio gate on`: `60 / 778 = 7.7 %` failed, ch 16
+  `16.1 %`; `radio gate off` in place for 22 s: `22 / 227 = 9.7 %` failed, ch 16 `25.0 %`, ch 44 `0.0 %` taking 9–21
+  tries) ruled out `radio gate` as well [C] and showed strong external 2.4 GHz interference bursts (>15 ms on ch 16,
+  3–6 ms on ch 44) switching channels live in `radio log`.
+- **Dongle 1.05 channel-map check (static, `work/out/d105-sram-all.c`):** `0x30009F5C` (`srf_afh_set_channel_map`)
+  accepts **any** 5-byte BLE channel map with ≥ 2 bits set in `OP_CONNECT_REQUEST` (no mid-connection map-update opcode;
+  changes apply on reconnect), and `0x30009E78`/`0x30009DD6` match `radio::Hop` bit-for-bit [C].
+- **M3 0.47 (`a70ab77`, flashed 21:28, `work/fwbuild/m3-0.47/`, SHA-256 `ba36b593…50d6`):** added `srf::Device::
+  set_channel_map` / `channel_map` and `radio map [vendor|gaps|high|wide]` (RAM-only; polite disconnect + reconnect).
+  - **Desk check on `radio map wide`** (all 18 non-connect 4 MHz channels `8..76`, 40 s, `radio gate on` + `power slow
+    idle`): **`396 ok / 0 failed` (`0.00 %`)**, 124 reports, mean latency `1.01 ms`, max `21.5 ms`, proving dongle 1.05
+    hops cleanly across all 18 channels [C]. (First-try rate was ~9 %, with nearly every event answering on try 2 at
+    `+311 µs`.)
+  - **Couch scan on `radio map wide` (~55 s unplugged at 2.5 m, 1,050 events):** exposed a wideband interferer across
+    **`2440–2468 MHz`** (Wi-Fi channels 7–11): `ch 40: 14.3 %`, `ch 44: 17.6 %`, `ch 48: 24.1 %`, `ch 52: 18.6 %`,
+    `ch 56: 10.7 %`, `ch 60: 11.9 %`, `ch 64: 21.4 %`, `ch 68: 11.8 %`. Meanwhile lower/edge channels were far cleaner:
+    **`ch 8: 0.0 %` (58/0)**, **`ch 32: 0.0 %` (28/0)**, `ch 24: 3.4 %` (28/1), `ch 12: 3.5 %` (82/3), `ch 16: 3.6 %`
+    (27/1), `ch 72: 3.4 %` (28/1). Overall `wide` fail rate at the couch was `9.6 %` (`101 / 1,050`, max latency
+    `311 ms`).
+- **M3 0.48 (`a65ac57`, flashed 21:43, `work/fwbuild/m3-0.48/`, SHA-256 `c7568999…f5a8`, write log
+  `work/xloader/20261125-214302-write.txt`, verify OK):** added custom RF channel list support to `radio map`
+  (`radio map CH CH...`, 4 MHz channels `8..=76`) plus temporary `low` preset (`8, 24, 32, 72`) as an AFH
+  proof-of-concept. Booted cleanly (`stack: 6084 of 19072 bytes never used`), switched to `radio map low` with `radio
+  gate on` and `power slow idle`.
+- **Couch proof-of-concept on `radio map low` (the user, 21:45):** typing lag is **much less than before** (only one
+  brief hiccup noticed), validating that dodging the locally noisy 2.4 GHz band works. **Next (general, upstreamable):**
+  implement automatic Adaptive Frequency Hopping (AFH) — briefly scan `wide` when interference rises during idle and
+  automatically pick the quietest 4–5 channels for *any* room — and drop the temporary `gaps`/`high`/`low` presets.
+
 ## Open questions
 
 Highest priority first:

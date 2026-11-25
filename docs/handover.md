@@ -1,13 +1,13 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-25 21:11. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-25 21:45. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **State (2026-11-25 21:11): keyboard M3 0.46 (`radio gate on`, `power slow idle`, RAM only, cable in), dongle 1.05 (item 5 below).**
+- **State (2026-11-25 21:45): keyboard M3 0.48 (`radio map low`, `radio gate on`, `power slow idle`, RAM only, cable out on couch), dongle 1.05 (item 5 below).**
   **Driver v5 sent 2026-11-24 ~17:05** via the b4 web endpoint (the user sent the v4 review reply first):
   Message-ID `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`
   (https://lore.kernel.org/all/20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me/), tag
@@ -49,41 +49,30 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      18:20** (the lead, below): first tries answered about 60 % instead of 0 %. **M3 0.41 flashed 19:18** (`radio
      leads N`): with 2 leads about 94 %, but no faster (analysis-log.md 19:10–19:27). **M3 0.42 flashed 20:24**, **M3
      0.43 flashed 20:54**.
-  5. **Where things are:** keyboard **M3 0.46** in bank A (flashed 2026-11-25 21:10, verify OK; `work/fwbuild/m3-0.46/`,
-     SHA-256 `cc13b0d5…ff52`; 0.45 plus `EVENT_TRIES = 48` / `EVENT_TRIES_REPORT = 60` and time-based `fail_shift_us`
-     tracking in `srf.rs` to bridge ~7–19 ms couch-distance fades without 100 ms stalls), vendor 1.13 in bank B, cable
-     in, on the radio through the dongle, `radio gate on` and `power slow idle` (both RAM only, off again after a
-     restart), `radio lead 0` (default); dongle 1.05 in the PC, paired; driver v5 (`70d5649f…`) installed in `/var` for
-     `7.3.5-ogc2.1`, loaded, and loaded at boot. Way back to 0.45: `work/fwbuild/m3-0.45/ctrl87-m3-abin.bin` (SHA-256
-     `3b3919ed…d3a7`) the same way.
-  6. **M3 0.45 / 0.46 tested on silicon (2026-11-25 19:23–21:11, analysis-log.md):**
-     - `radio gate on`: 2,220 ok / 0 failed, 358 typed reports, mean latency 151 µs, 60.7 % first-try rate (same as off),
-       0 link losses.
-     - `power slow idle` + `radio gate on` (~3 min cable out at desk): 1,750 slow sleeps (410 with voltage lowered; down
-       208 µs, up 141 µs, PLL relock 7.0 µs), **`latest wake-up 18 µs`** (was 159 µs in 0.44 `volt`), 2,003 ok / 9
-       failed (0.45 %, 8 on ch 44), 0 link losses.
-     - Couch distance (~2.5 m, 58 min unplugged on 0.45): 3.91 % failed across all 3 channels (`ch 16: 3.91 %`, `ch 44:
-       3.03 %`, `ch 68: 4.96 %`), 0 link losses, 0 skipped, 36,009 slow sleeps (`latest wake-up 18 µs`), max latency
-       334.5 ms (2–3 key lag bursts). A/B with `radio gate off` + `power slow off` (130 s unplugged) still had 4.59 %
-       failed and ch 44 hitting `tries 19–21`, confirming both power-saving features are innocent and the 21-try
-       (6.6 ms) cap was causing the 100 ms stalls → **M3 0.46 flashed 21:10** (`48`/`60` tries + `fail_shift_us`;
-       booted cleanly, `133 ok / 0 failed`, `radio gate on`, `power slow idle`).
-     - `srf.rs` failed-event fix caught live in `radio log` (0.45): after `F` at try 21 (+6,287 µs) on ch 44, the next
-       event on ch 16 answered on **try 23 (+6,917 µs)**, proving dongle 1.05's downlink-loss hop shift + aborted flag
-       and clean recovery.
-     - **Deeper sleep step (b) checked statically (19:50, analysis-log.md, hardware.md):** refuted the earlier hypothesis
-       that fw 1.13 powers down (`AON +0x00 = 2`) between 100 ms connected SmartRF events — `srf` holds its wake lock
-       for the entire time SmartRF is connected (`0x30009BEA` bit 7 = `CONNECTED`), and `app_kb` only enters
-       `AON +0x00 = 2` after an idle timeout calls `User_24G_Mode_Disable` (`0x1301B4DE`, disconnecting the link), waking
-       on keypress to reconnect (`User_24G_Mode_Enable`). Mapped the warm-wake vector (`0xB071002C` bit 31 + SRAM offset,
-       bypassing mask ROM), what survives vs resets across power-down, the RC frequency meter (`0xB0600300`), and pin
-       wake masks (`0x1301AA26`). M3 0.45/0.46's `radio gate on` + `power slow idle` already saves more power between
-       connected 100 ms intervals than fw 1.13; step (b) is the right design for long-idle sleep (minutes of inactivity)
-       once the USB-C power meter measures M3 0.46.
-     - Next: test **M3 0.46** on the couch (~2.5 m) to verify failed-event rate and typing lag drop sharply (0 link
-       losses / 0 hop drift), measure current savings of `radio gate` and `power slow xtal|pll|volt|idle` when the USB-C
-       power meter arrives, and consider making `radio gate on` / `power slow idle` default once proven over a longer
-       run.
+  5. **Where things are:** keyboard **M3 0.48** in bank A (flashed 2026-11-25 21:43, verify OK; `work/fwbuild/m3-0.48/`,
+     SHA-256 `c7568999…f5a8`; 0.45 plus `EVENT_TRIES = 48`/`60` + `fail_shift_us` in 0.46, and `radio map
+     [vendor|gaps|high|low|wide|CH...]` in 0.47/0.48), vendor 1.13 in bank B, cable out (on the couch), on the radio
+     through the dongle with `radio map low` (`RF ch: 8, 24, 32, 72`), `radio gate on`, and `power slow idle` (all RAM
+     only, reset after a restart), `radio lead 0` (default); dongle 1.05 in the PC, paired; driver v5 (`70d5649f…`)
+     installed in `/var` for `7.3.5-ogc2.1`, loaded, and loaded at boot. Way back to 0.45:
+     `work/fwbuild/m3-0.45/ctrl87-m3-abin.bin` (`3b3919ed…d3a7`) or 0.46/0.47 the same way.
+  6. **M3 0.45–0.48 tested on silicon (2026-11-25 19:23–21:45, analysis-log.md):**
+     - `radio gate on` and `power slow idle`: both ruled out as RF lag causes by controlled A/B tests at desk and couch
+       (0 link losses, `latest wake-up 18 µs`, 36,009 slow sleeps).
+     - **18-channel couch RF scan on M3 0.47 (`radio map wide`):** dongle 1.05 accepts any ≥2-channel map in
+       `OP_CONNECT_REQUEST` (`396 ok / 0 failed` at desk). At 2.5 m on the couch, `2440–2468 MHz` (`ch 40–68`) had
+       **11–24 %** failed events (wideband Wi-Fi ch 7–11), whereas `ch 8` (`0.0 %`, 58/0) and `ch 32` (`0.0 %`, 28/0)
+       and `ch 24`/`72` (`3.4 %`) were clean.
+     - **AFH proof-of-concept on M3 0.48 (`radio map low` = `8, 24, 32, 72`):** couch typing lag dropped sharply (the
+       user: "a lot less now, working very well").
+     - **Deeper sleep step (b) checked statically (19:50, analysis-log.md, hardware.md):** fw 1.13 does NOT power down
+       (`AON +0x00 = 2`) between connected 100 ms events — it only enters `AON +0x00 = 2` on long idle after
+       disconnecting 2.4 GHz (`User_24G_Mode_Disable`). M3 0.45–0.48's `radio gate on` + `power slow idle` already saves
+       more between connected intervals than fw 1.13; step (b) fits long-idle sleep after the USB-C power meter arrives.
+     - **Next:** read `radio` / `radio log` after this couch run on `radio map low`; then implement **general automatic
+       AFH** (auto-scan `wide` while idle whenever failure rate rises, automatically pick the quietest 4–5 channels for
+       any apartment, and drop the temporary `gaps`/`high`/`low` presets); measure power with the USB-C meter when it
+       arrives; and consider making `radio gate on` / `power slow idle` default once proven over a longer run.
 - **Before 0.43: M3 0.42** (SHA-256 `f36e7bbe…63a4`, `0x3A000` bytes, flashed 2026-11-23 20:24, verify OK,
   console reports `M3 0.42`; `work/fwbuild/m3-0.42/`): 0.40 with the lead gap 0 (was 30 µs), the console help text in
   XIP (`xip_bytes!`), and 0.41's `radio leads` test removed. SRAM: 5.1 KiB below the 16 KiB stack reserve (0.41: 128
