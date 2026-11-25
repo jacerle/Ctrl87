@@ -23,15 +23,15 @@
 //! - **Re-anchoring:** after an answered event the next one is due at the start of the answered try plus the interval,
 //!   as in fw 1.13 (transport `0x3000AB08`: events 12, 13 and 14 set the compare to `0xA0200094` + 100 000, read after
 //!   the transmit start and after the answer). The dongle re-anchors its own next event on every event packet it
-//!   answers (header bit 6; dongle transport `0x3000AD4E` event 13, 1.05 `0x3000B188` event 13), so both sides follow
-//!   each other instead of two free-running grids. **Unlike fw 1.13**, a failed event keeps the grid: the next event
-//!   is due at the failed one's due time plus the interval, not at its last try plus the interval. The dongle heard
-//!   nothing, so it did not re-anchor; anchoring on the last try (about 6.2 ms after the first) put us that much
-//!   behind the dongle's hops per failed event. Seen with dongle 1.05 on 2026-11-23: the dongle's hop index was 3
-//!   ahead of ours for the whole log, so every event whose channel differed failed (docs/analysis-log.md). How it got
-//!   ahead is inferred, not seen: a packet sent between events late in an interval we were behind in can be answered
-//!   on the dongle's *next* channel when that is the same as ours; both sides re-anchor on it, and from then on the
-//!   dongle is one hop ahead.
+//!   answers (header bit 6, or on 1.05 the first valid data packet after a host event; dongle transport `0x3000AD4E`
+//!   event 13, 1.05 `0x3000B188` event 13), so both sides follow each other instead of two free-running grids.
+//!   **Unlike fw 1.13**, a failed event keeps the grid (`event_due` + interval) when the next event is on another
+//!   channel, so uplink losses do not put us behind the dongle's hops (seen with dongle 1.05 on 2026-11-23: 3 hops
+//!   ahead, 43 % failed events). When the next event uses the **same** RF channel (e.g. `44 -> 44` in our map), it
+//!   anchors on the last try (`last_tx` + interval + `event_delay`) instead, so even if the last try was heard by the
+//!   dongle and its answer lost on the downlink, the dongle has hopped before the next event begins and cannot answer
+//!   the new event on the old hop (`-1` hop desync). Each consecutive failed event also adds `EVENT_TRIES_STEP` tries
+//!   to the next event so it reaches past a downlink-loss-shifted hop plus dongle 1.05's aborted flag.
 //! - **One content per PID, as fw 1.13:** a data packet stays in flight, unchanged and under the same PID, until it is
 //!   answered, at later events and between events too (`0x30009DB2`/`0x3000AF4E` resend the buffer as it was); only
 //!   an accepted answer advances the PID and lets the next packet carry new content (`0x30009D6A`). The dongle drops
@@ -48,11 +48,13 @@
 //!   (dongle `0x3000A402` → `0x13011962`); then `poll` reports `Event::Closed` and the device is off.
 //! - **After each connect** the PID starts at 0, as in fw 1.13 (`0x3000A0A8`), and the first packet is a keep-alive:
 //!   whatever PID the dongle kept from before, only a keep-alive can be dropped as a duplicate.
-//! - **Between events** (`0x3000A4D6`): the packet in flight, else a queued report (header `12`), goes at once on the
-//!   last event's channel, where the dongle listens until its next event, retried until answered while the dongle's
-//!   next hop (the next event less `event_delay`) is at least `BETWEEN_GUARD_US` away (the vendor's bound is 171 µs
-//!   before its own event, `0x3000AE6E`). This is what makes typing fast. An event packet answered there (after a
-//!   failed event) re-anchors the next event, as in fw 1.13.
+//! - **Between events** (`0x3000A4D6`): only after an answered event (`failed == 0`), a queued report (header `12`,
+//!   without bit 6) goes at once on the last event's channel, where the dongle listens until its next event, retried
+//!   until answered while the dongle's next hop (the next event less `event_delay`) is at least `BETWEEN_GUARD_US`
+//!   away (the vendor's bound is 171 µs before its own event, `0x3000AE6E`). This is what makes typing fast. **Unlike
+//!   fw 1.13**, nothing is sent between events after a failed event (`failed != 0`): retrying an unanswered event
+//!   packet up to `BETWEEN_GUARD_US` before the next hop burns ~92 ms of active radio/CPU time on an interfered
+//!   channel and risks a late-interval downlink loss pushing the dongle's hop ~98 ms late into a hop desync (2026-11-25).
 //! - Events that passed while the polling loop was elsewhere are hopped over (and count as failed), so the device stays
 //!   on the dongle's channel sequence.
 //! - **Tuning ahead:** once the between-events window has closed (`BETWEEN_GUARD_US` before the dongle's hop), the
@@ -107,6 +109,10 @@ const CONNECT_WINDOW_US: u32 = 20_000_000;
 /// Transmissions of an event's packet: the first and up to 20 retransmissions (`0x30009F42`: the event fails when the
 /// answer to the 20th retransmission is missing).
 const EVENT_TRIES: u8 = 21;
+/// Extra transmissions added to an event per consecutive failed event before it (`21, 24, 27, ...`), so if the last
+/// try of a failed event was heard by dongle 1.05 and its answer lost on the downlink (shifting the dongle's next hop
+/// late by that event's duration), the next event keeps trying past the dongle's hop and past its aborted flag.
+const EVENT_TRIES_STEP: u8 = 3;
 /// The default event delay (`Device::event_delay`): the next event is due this long after its anchor plus the interval.
 /// The dongle hops at its own event time, about 80 µs after our anchor plus the interval (it re-anchors on its answer
 /// to our event packet; the answer's `0xA02000A4` comes 79–82 µs after our transmit start), and only then starts
@@ -811,7 +817,8 @@ impl Device {
         match self.state {
             State::Off | State::Failed => None,
             State::Connecting => Some(self.next_try.wrapping_sub(WAKE_EARLY_US)),
-            State::Connected if self.in_event || self.inflight.is_some() || self.len > 0 => Some(now),
+            State::Connected if self.in_event => Some(now),
+            State::Connected if self.failed == 0 && (self.inflight.is_some() || self.len > 0) => Some(now),
             State::Connected if until(self.window_closes()) >= 0 => {
                 Some(self.window_closes().wrapping_sub(WAKE_EARLY_US))
             }
@@ -932,7 +939,8 @@ impl Device {
 
     fn poll_connected(&mut self, r: &Radio) -> Option<Event> {
         if self.in_event {
-            if self.tries >= EVENT_TRIES || until(self.next_event) < BETWEEN_GUARD_US as i32 {
+            let limit = EVENT_TRIES.saturating_add(EVENT_TRIES_STEP.saturating_mul(self.failed));
+            if self.tries >= limit || until(self.next_event) < BETWEEN_GUARD_US as i32 {
                 return self.end_event(r, false);
             }
             return self.event_try(r);
@@ -988,10 +996,10 @@ impl Device {
             }
             return None;
         }
-        if !self.had_event {
+        if !self.had_event || self.failed != 0 {
             return None;
         }
-        // Between events: the packet in flight, else the oldest report (after the first keep-alive was answered).
+        // Between events (only after an answered event): an unanswered between-events packet, else the oldest report.
         if self.inflight.is_none() {
             if self.len == 0 && self.closing.is_some() {
                 self.load_disconnect(0);
@@ -1002,7 +1010,6 @@ impl Device {
             }
         }
         let report = self.inflight.is_some_and(|p| p.kind == Packet::Report);
-        let event_packet = self.tx[0] & EVENT_START != 0;
         self.tries = self.tries.saturating_add(1);
         if !self.send(r) {
             self.stats.retries += 1;
@@ -1010,13 +1017,6 @@ impl Device {
         }
         if report {
             self.stats.reports_between += 1;
-        }
-        if event_packet {
-            // The answered event packet re-anchors the next event (fw 1.13 `0x3000A584` → transport event 13), as on
-            // the dongle, which re-anchors on every event packet it answers.
-            self.next_event = self.last_tx.wrapping_add(INTERVAL_US + self.event_delay);
-            self.failed = 0;
-            self.log_exchange(b'B', self.last_tx, self.last_tx);
         }
         None
     }
@@ -1057,12 +1057,14 @@ impl Device {
 
     /// The event is over: the next one is due at the start of the answered transmission plus the interval, as fw 1.13
     /// sets it (transport events 13 and 14, `0x3000AD0C`), or, when none was answered, at the failed event's due time
-    /// plus the interval (unlike fw 1.13, which takes the last try; the module doc). An unanswered packet stays in
-    /// flight.
+    /// plus the interval when the next event is on another channel, and at the last try plus the interval and
+    /// `event_delay` when the next event uses the same RF channel (so the dongle has hopped even if it heard the last
+    /// try and its answer was lost; see the module doc). An unanswered packet stays in flight.
     fn end_event(&mut self, r: &Radio, ok: bool) -> Option<Event> {
         self.in_event = false;
         self.had_event = true;
-        self.next_event = if ok {
+        let same_next = radio::rf_channel(self.hop.mapped(), r.rate) == self.channel;
+        self.next_event = if ok || same_next {
             self.last_tx.wrapping_add(INTERVAL_US + self.event_delay)
         } else {
             self.event_due.wrapping_add(INTERVAL_US)

@@ -3952,6 +3952,51 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   wake-ups come late and more events fail. Whether it saves enough to pay for that needs the meter.
 - Left in `power slow pll` (RAM only; a restart turns it off).
 
+## 2026-11-25 18:50–19:20 – M3 0.44 lag/duplicates investigation; M3 0.45 failed-event radio fix
+
+- **Read-only host + keyboard diagnostics** (user's approval for `c87-console.py info power radio "radio log"`,
+  `work/console/2026-11-25.txt`):
+  - `journalctl -k` showed `hid-rdmctmzt` logging `no battery status (linked 0, answered 0)` at 17:32:14 (followed by
+    `linked 1, answered 1` at 17:32:15, while the USB-C cable was plugged in), 17:50:14 (cable out), and 18:49:04
+    (after PC resume from S3 at 18:45:26).
+  - Keyboard console counters across the four stretches of M3 0.44's run (started 17:17:55):
+    - 17:17:55–17:24:55 (testing `xtal`/`pll`/`volt`): 3,945 ok / 95 failed (2.3 %, 83 on ch 44), max latency 73 ms.
+    - 17:24:55–17:32:14 (**cable in**, 0 slow sleeps): +3,829 ok / +485 failed (11.2 %), +120,540 retries (~249/fail),
+      **link loss 1** (17:32:14).
+    - 17:32:14–17:50:14 (**cable in until 17:41:26**, when the user saw lag and duplicate keys): +4,842 ok / +5,868
+      failed (**54.8 %**), +1,816,196 retries (**~310/fail** = full 100 ms interval hammering retries), latency mean
+      30.7 ms / **max 594.6 ms**, 2 reports replaced, **link loss 2** (17:50:14). Failures across the run were even
+      across all three channels (ch 16: 2,011, ch 44: 2,301, ch 68: 2,179).
+    - 17:50:14–18:49:04 (cable out, **40,489 `power slow pll` sleeps**, 3,855 s with PLL off, PC suspended 17:56–18:45):
+      +34,888 ok / **+22 failed (0.06 %)**; `mtime` vs radio timer 3,854,788 / 3,855,115 ms (0.008 %), PLL relock max
+      175 cycles (7.3 µs); **link loss 3** (18:49:04, after resume).
+    - 18:49:04–18:54:29: +3,211 ok / +21 failed (0.65 %); end of `radio log` all `E` ok (hop offset 0), with a 2.2 s
+      interference burst on ch 68 at 18:54:28 where `B` (between-events retries of an unanswered event packet) ran up to
+      +91 ms (`tries 63`) before succeeding.
+- **Conclusions:**
+  - **`power slow pll` was not the cause [C]:** 59 min of `pll` slow sleeps had 0.06 % failed events, while the failures
+    and lag/duplicates started with the cable plugged in (0 slow sleeps).
+  - **The lag and duplicate keys were Stretch 3's 54.8 % radio failure episode [C]:** up to 595 ms delay on key-release
+    reports triggers host key auto-repeat (duplicates) and typing lag; Link Loss 2's reconnect cleared it at once.
+  - **Cause of hop desync in `srf.rs` [C in offline simulation; H for Stretch 3's multi-hop state]:** after a failed
+    event `F`, `srf.rs` (like fw 1.13) kept resending the unanswered event packet between events (`B`) up to
+    `window_closes()` (1 ms before the dongle's next hop, +98 ms). If dongle 1.05 hears a late `B` try (or try 21 of
+    `F`) and its answer is lost on the downlink (454 CRC errors + 89 invalid receptions in this run), the dongle
+    re-anchors its next hop up to 98 ms late while the keyboard hops on schedule (`event_due + 100 ms`), landing 1 hop
+    ahead (`-1`) and locking in on `44 → 44` (`468/500` runs hit link loss under a heavy-loss + burst + dongle-1.05
+    aborted-flag simulation).
+- **Fix in `firmware/src/srf.rs` (folded into M3 0.45):**
+  1. Do not send between events after a failed event (`self.failed != 0`), and let `next_deadline()` sleep through the
+     interval instead of hammering ~295 retries over 92 ms (saves radio/CPU active time and eliminates late-`B`
+     desync). Normal between-events key reports after an answered event (`self.failed == 0`) are unchanged (< 1 ms).
+  2. When a failed event's next channel equals its current RF channel (`44 → 44`), anchor on `last_tx + 100 ms +
+     event_delay` instead of `event_due + 100 ms`, so the dongle has hopped even if it heard the last try with downlink
+     loss.
+  3. Add `EVENT_TRIES_STEP = 3` extra tries per consecutive failed event (`21, 24, 27, ...`), so the next event reaches
+     past a downlink-loss-shifted hop plus dongle 1.05's aborted flag.
+  - In the same offline torture simulation (25 % bursts, 10 % up / 30 % down loss, ±100 ppm, dongle 1.05 aborted flag):
+    **0 / 4,500 link losses and 0 stuck desyncs** (down from 1,408 / 1,500 link losses).
+
 ## Open questions
 
 Highest priority first:

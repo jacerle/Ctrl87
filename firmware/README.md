@@ -205,7 +205,13 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
   new channel; the dongle re-anchors on our event packets, so the two sides follow each other. Since 0.39, after a
   failed event the next one is due at the failed one's due time plus 100 000 µs (fw 1.13 and M3 up to 0.38 took its
   last try, about 6 ms later; the dongle heard nothing and kept its own timing, so each failed event put us behind it,
-  and dongle 1.05 was found 3 hops ahead, analysis-log.md 2026-11-23). Reports between events stop 1 ms before the
+  and dongle 1.05 was found 3 hops ahead, analysis-log.md 2026-11-23). Since 0.45, nothing is sent between events after
+  a failed event (`failed != 0`) so a late between-events packet whose answer is lost on the downlink cannot push the
+  dongle's hop ~98 ms late into a hop desync (and an empty keep-alive does not burn 92 ms of active retries on an
+  interfered channel); when the next event uses the same RF channel (`44 → 44`), a failed event anchors on its last try
+  plus 100 000 + `event_delay` so the dongle has hopped even if it heard the last try; and each consecutive failed event
+  adds 3 tries to the next event (21, 24, 27, …) so it reaches past a downlink-loss-shifted hop plus dongle 1.05's
+  aborted flag. Reports between events (only after an answered event) stop 1 ms before the
   dongle's expected hop (the next event less the event delay). A packet stays in flight, unchanged and under the same
   PID, until it is answered; only then does
   the PID advance and the next packet carry new content (the dongle drops new content under an old PID). After each
@@ -272,10 +278,12 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
     run): the awake part of a 1 ms pass went from 6215 to 3493 instructions (74.7 % → 85.8 % of the pass in `wfi`),
     49.2 M instead of 43.3 M of the run's 100 M instructions slept. Expected on the keyboard with the cable out:
     about 85–88 % in `wfi` instead of 65 % (inference: 225 µs of the 350 µs awake per ms are gone).
-  - **Slow sleeps (0.44, 2026-11-25), `power slow off|xtal|pll|volt`** (RAM only, `off` after a reset): a sleep of
+  - **Slow sleeps (0.44, 2026-11-25), `power slow off|xtal|pll|volt|idle`** (RAM only, `off` after a reset): a sleep of
     2 ms or more with no active USB host runs on the 24 MHz crystal (`clock::slow_sleep`): `xtal` the CPU only, `pll`
     also the PLL off (bit 27, relocked after the `wfi`), `volt` also core voltage level 6 (`+0x20` and regulator mode
-    `0x2052`, back to level 8 and `0x3043` before the PLL). The flash clock (ID 6) and ID 7 stay on the PLL, so nothing
+    `0x2052`, back to level 8 and `0x3043` before the PLL), `idle` (0.45) lowers the voltage only after 30 s without a
+    key event (and `pll` before that). In 0.45, `volt` wakes 400 µs (`clock::VOLT_MARGIN_US`) early so the voltage
+    change and PLL relock finish before the deadline, then sleeps the rest at 160 MHz. The flash clock (ID 6) and ID 7 stay on the PLL, so nothing
     may read XIP meanwhile (`slow_sleep` is a `check-xip.py` root). The CLINT's `mtime` counts the CPU clock, so the
     wake-up time is scaled by 24/160 and `rt::mtime` adds the ticks it missed afterwards (`rt::mtime_adjust`).
     `power` shows `slow:` with the sleeps, CLINT ticks against `mcycle`, the time by `mtime` and by the radio timer,
@@ -286,6 +294,9 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
     late (10–17 µs otherwise) and 3.1 % of events failed (`xtal` 2.4 %, `pll` 1.6 %); no link losses, typing normal
     in all three. What each mode saves is not measured yet (a USB power meter is coming). With a USB host active
     nothing is slowed, so a measurement needs the meter on a USB charger, not on the PC.
+  - **PHY clock gating (0.45), `radio gate [on|off]`** (RAM only, `off` after a reset): gates the radio PHY clock
+    between transfers (`0xB0600104` = 0, `0xB06000C0` = saved & `0x521FFFFF`, as fw 1.13 `0x3000B8B4`), ungating before
+    each TX, RX, and channel change. The SmartRF engine and its timer keep running.
 - **Console:** `radio` and `info` show the state, the channel, the queue, the pairing record's addresses and counters
   (connect requests, connects, events answered/failed/skipped, reports at events and between events, retries, link
   losses, latency from queueing to the answer, the last host data), the events answered/failed per channel, and the
