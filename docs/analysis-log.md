@@ -3996,6 +3996,12 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
      past a downlink-loss-shifted hop plus dongle 1.05's aborted flag.
   - In the same offline torture simulation (25 % bursts, 10 % up / 30 % down loss, ±100 ppm, dongle 1.05 aborted flag):
     **0 / 4,500 link losses and 0 stuck desyncs** (down from 1,408 / 1,500 link losses).
+  - In `emu-vendor.py --srf-host-fw 105 --srf-loss-up 0.2 --srf-loss-down 0.4` on the compiled M3 0.45 image: 48 ok / 0
+    missed, 22 up / 37 down injected losses, 0 wrong channel, 0 link losses.
+- **M3 0.45 flashed at 19:23** (user's approval; right before `loader`, M3 0.44 logged three more link losses 4–6 in
+  18:54–19:23 with the cable in; write log `work/xloader/20261125-192341-write.txt`, verify OK, SHA-256
+  `3b3919ed…d3a7`). Booted cleanly: `M3 0.45`, 160 MHz, USB high speed, 6,532 bytes stack unused, connected at once
+  (113 ok / 0 failed, 4 reports between events, mean latency 214 µs, vendor battery queries answered).
 
 ## Open questions
 

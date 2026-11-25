@@ -1,13 +1,13 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-25 19:20. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-25 19:25. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **State (2026-11-25 19:20): keyboard M3 0.44 (`power slow pll` set, RAM only, cable in), dongle 1.05 (item 5 below).**
+- **State (2026-11-25 19:25): keyboard M3 0.45 (`radio gate off`, `power slow off`, cable in), dongle 1.05 (item 5 below).**
   **Driver v5 sent 2026-11-24 ~17:05** via the b4 web endpoint (the user sent the v4 review reply first):
   Message-ID `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`
   (https://lore.kernel.org/all/20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me/), tag
@@ -49,22 +49,19 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      18:20** (the lead, below): first tries answered about 60 % instead of 0 %. **M3 0.41 flashed 19:18** (`radio
      leads N`): with 2 leads about 94 %, but no faster (analysis-log.md 19:10–19:27). **M3 0.42 flashed 20:24**, **M3
      0.43 flashed 20:54**.
-  5. **Where things are:** keyboard M3 0.44 in bank A (flashed 2026-11-25 17:17, verify OK; `work/fwbuild/m3-0.44/`,
-     SHA-256 `cfccccd9…d449`; 0.43 plus `power slow`), vendor 1.13 in bank B, cable in, on the radio through the
-     dongle when unplugged, `power slow pll` (off again after any restart), `radio lead 0` (the default); dongle 1.05
-     in the PC, paired; driver v5 (`70d5649f…`) installed in `/var` for `7.3.5-ogc2.1`, loaded, and loaded at boot.
-     Way back to 0.43: `work/fwbuild/m3-0.43/ctrl87-m3-abin.bin` the same way.
-  6. **Lag and duplicate keys on M3 0.44 investigated (2026-11-25 18:50–19:20, analysis-log.md):** `power slow pll` was
-     not the cause (40,489 slow sleeps over 59 min had 0.06 % failed events); instead, M3 0.44 suffered a 54.8 % radio
-     failure stretch (17:32–17:50, max latency 595 ms, ~310 retries/fail, cleared by Link Loss 2). Offline simulation
-     showed that retrying unanswered event packets between events (`B`) up to `window_closes()` risks a late downlink
-     loss pushing dongle 1.05's hop ~98 ms late into `-1` hop desync (and burning 92 ms of active radio/CPU time).
-     **M3 0.45 is rebuilt with the `srf.rs` fix, not flashed yet** (`work/fwbuild/m3-0.45/`, SHA-256 `3b3919ed…d3a7`,
-     all emulator checks pass): 0.44 plus `radio gate on|off` (fw 1.13's PHY clock gating between transfers), `power
-     slow idle` (voltage lowered only after 30 s without a key event; `volt` wakes `clock::VOLT_MARGIN_US` = 400 µs
-     early), and the failed-event fix (no between-events sends while `failed != 0`, same-channel `44 → 44` failed
-     events anchor on `last_tx + 100 ms + event_delay`, +3 tries per consecutive failure). Way back to 0.44:
-     `work/fwbuild/m3-0.44/ctrl87-m3-abin.bin`.
+  5. **Where things are:** keyboard M3 0.45 in bank A (flashed 2026-11-25 19:23, verify OK; `work/fwbuild/m3-0.45/`,
+     SHA-256 `3b3919ed…d3a7`; 0.44 plus `radio gate`, `power slow idle`, and the `srf.rs` failed-event hop-desync fix),
+     vendor 1.13 in bank B, cable in, on the radio through the dongle, `power slow off`, `radio gate off`, `radio lead
+     0` (all defaults); dongle 1.05 in the PC, paired; driver v5 (`70d5649f…`) installed in `/var` for `7.3.5-ogc2.1`,
+     loaded, and loaded at boot. Way back to 0.44: `work/fwbuild/m3-0.44/ctrl87-m3-abin.bin` the same way.
+  6. **Lag and duplicate keys on M3 0.44 investigated and fixed in M3 0.45 (2026-11-25 18:50–19:25, analysis-log.md):**
+     `power slow pll` was not the cause (40,489 slow sleeps over 59 min had 0.06 % failed events); instead, M3 0.44
+     suffered a 54.8 % radio failure stretch (17:32–17:50, max latency 595 ms, ~310 retries/fail, cleared by Link Loss
+     2) and 3 more link losses (4–6) in 18:54–19:23 with the cable in. Offline simulation showed that retrying
+     unanswered event packets between events (`B`) up to `window_closes()` risks a late downlink loss pushing dongle
+     1.05's hop ~98 ms late into `-1` hop desync (and burning 92 ms of active radio/CPU time). **M3 0.45 is flashed and
+     running** (connected at once, 113/0 ok/failed, 214 µs mean latency). Next: test `radio gate on` and `power slow
+     idle` on silicon, and watch for zero link losses / zero hop drift in daily use.
 - **Before 0.43: M3 0.42** (SHA-256 `f36e7bbe…63a4`, `0x3A000` bytes, flashed 2026-11-23 20:24, verify OK,
   console reports `M3 0.42`; `work/fwbuild/m3-0.42/`): 0.40 with the lead gap 0 (was 30 µs), the console help text in
   XIP (`xip_bytes!`), and 0.41's `radio leads` test removed. SRAM: 5.1 KiB below the 16 KiB stack reserve (0.41: 128
