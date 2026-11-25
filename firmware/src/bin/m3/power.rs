@@ -17,6 +17,10 @@
 //!   converted with the measured rate, 160 `mtime` ticks per µs on the keyboard, but not in the emulator.
 //! - Counters for `power`: sleeps, the time in `wfi`, early wake-ups and the latest wake-up after its time, and why the
 //!   passes that did not sleep did not.
+//! - **Slow sleeps (0.44, `power slow`, off after a reset):** a sleep of at least `SLOW_MIN_US` with no active USB host
+//!   runs on the 24 MHz crystal (`clock::slow_sleep`), with the PLL off and the core voltage lowered by the mode.
+//!   Counters for `power`: the sleeps, the time they took by `mtime` and by the radio's timer (to check `mtime`'s
+//!   adjustment against a clock of its own), and the PLL's relock and the voltage changes.
 
 use core::cell::RefCell;
 use core::fmt::Write;
@@ -25,6 +29,7 @@ use core::sync::atomic::Ordering;
 
 use critical_section::Mutex;
 use ctrl87_fw::console::{self, Line};
+use ctrl87_fw::clock::{self, Slow};
 use ctrl87_fw::{kscan, outln, radio, rt};
 
 use crate::{RADIO_ON, RADIO_OUTPUT, SCAN_SELFTEST, SRF_SELFTEST, SUSPENDED, USB_CONFIGURED, USB_RESET, with_link};
@@ -39,6 +44,8 @@ const MIN_SLEEP_US: u64 = 20;
 const MAX_SLEEP_US: u64 = 100_000;
 /// `power test` accepts up to this many seconds.
 const TEST_MAX_S: u32 = 3600;
+/// Shorter sleeps stay at 160 MHz in `slow` mode (µs).
+const SLOW_MIN_US: u64 = 2_000;
 
 /// Why a pass of the polling loop did not sleep.
 #[derive(Clone, Copy)]
@@ -88,7 +95,30 @@ struct Power {
     last: Option<Why>,
     /// `mtime` and `slept` at the last status output.
     shown: Option<(u64, u64)>,
+    /// `power slow`: how far sleeps go below 160 MHz; `None` = never.
+    slow: Option<Slow>,
+    slow_stats: SlowStats,
 }
+
+/// Counters of the slow sleeps since the last `power slow` command.
+#[derive(Clone, Copy)]
+struct SlowStats {
+    sleeps: u32,
+    /// Sleeps long enough but not slow because a USB host was active.
+    usb: u32,
+    /// `mtime` ticks (adjusted) over the slow sleeps that had the radio on, and the radio timer's µs over the same.
+    radio_ticks: u64,
+    radio_us: u64,
+    /// The CLINT's own ticks and `mcycle` over all slow sleeps (at 24 MHz both, if `mtime` counts the CPU clock).
+    hw_ticks: u64,
+    cycles: u64,
+    /// Cycles of the PLL's relock and of the voltage changes: the largest.
+    lock_max: u32,
+    volt_max: u32,
+}
+
+const SLOW_ZERO: SlowStats =
+    SlowStats { sleeps: 0, usb: 0, radio_ticks: 0, radio_us: 0, hw_ticks: 0, cycles: 0, lock_max: 0, volt_max: 0 };
 
 static POWER: Mutex<RefCell<Power>> = Mutex::new(RefCell::new(Power {
     auto: true,
@@ -104,6 +134,8 @@ static POWER: Mutex<RefCell<Power>> = Mutex::new(RefCell::new(Power {
     awake: [0; 7],
     last: None,
     shown: None,
+    slow: None,
+    slow_stats: SLOW_ZERO,
 }));
 
 fn with_power<R>(f: impl FnOnce(&mut Power) -> R) -> R {
@@ -158,7 +190,16 @@ impl Power {
         match decision {
             Ok(at) => {
                 let before = rt::mtime();
-                rt::sleep_until(at, keys.then_some(kscan::IRQ));
+                let wake = keys.then_some(kscan::IRQ);
+                let long = at - before >= SLOW_MIN_US * ticks_per_us();
+                match self.slow.filter(|_| long) {
+                    Some(_) if usb_active() => {
+                        self.slow_stats.usb = self.slow_stats.usb.wrapping_add(1);
+                        rt::sleep_until(at, wake);
+                    }
+                    Some(how) => self.slow_sleep(at, wake, how),
+                    None => rt::sleep_until(at, wake),
+                }
                 let after = rt::mtime();
                 self.sleeps = self.sleeps.wrapping_add(1);
                 self.slept += after - before;
@@ -177,6 +218,25 @@ impl Power {
                 self.last = Some(why);
             }
         }
+    }
+
+    /// One sleep through `clock::slow_sleep`, counted; the radio timer read around it if the radio runs.
+    fn slow_sleep(&mut self, at: u64, wake: Option<usize>, how: Slow) {
+        let radio = RADIO_ON.load(Ordering::Relaxed);
+        let (m0, r0) = (rt::mtime(), if radio { radio::timer() } else { 0 });
+        let Some(r) = clock::slow_sleep(at, wake, how) else {
+            return rt::sleep_until(at, wake);
+        };
+        let s = &mut self.slow_stats;
+        if radio {
+            s.radio_ticks += rt::mtime() - m0;
+            s.radio_us += radio::timer().wrapping_sub(r0) as u64;
+        }
+        s.sleeps = s.sleeps.wrapping_add(1);
+        s.hw_ticks += r.hw_ticks;
+        s.cycles += r.cycles as u64;
+        s.lock_max = s.lock_max.max(r.lock_cycles);
+        s.volt_max = s.volt_max.max(r.volt_cycles);
     }
 
     /// The radio timer's rate against `mtime`, from a reference pair to one `RATE_BASE_US` later. If the timer does
@@ -328,6 +388,30 @@ pub async fn status() {
         }
     }
     console::out_line(&l).await;
+    let s = &p.slow_stats;
+    let ms = |ticks: u64| ticks / tpu / 1000;
+    outln!(
+        "slow: {}; {} sleeps (not slow with a USB host active: {}); CLINT {} ticks per {} cycles; with the radio on {} \
+         ms by mtime, {} ms by the radio timer; PLL relock max {} cycles, voltage changes max {} cycles (at 24 MHz)",
+        slow_name(p.slow),
+        s.sleeps,
+        s.usb,
+        s.hw_ticks,
+        s.cycles,
+        ms(s.radio_ticks),
+        s.radio_us / 1000,
+        s.lock_max,
+        s.volt_max
+    );
+}
+
+fn slow_name(s: Option<Slow>) -> &'static str {
+    match s {
+        None => "off",
+        Some(Slow::Crystal) => "xtal",
+        Some(Slow::PllOff) => "pll",
+        Some(Slow::Voltage) => "volt",
+    }
 }
 
 /// Calls per piece in `power cost`.
@@ -370,7 +454,7 @@ async fn cost() {
     );
 }
 
-/// `power [auto|off|test SECONDS|cost]`.
+/// `power [auto|off|test SECONDS|cost|slow off|xtal|pll|volt]`.
 pub async fn command(args: &str) {
     let mut words = args.split_ascii_whitespace();
     match (words.next(), words.next(), words.next()) {
@@ -390,7 +474,20 @@ pub async fn command(args: &str) {
             _ => return outln!("power test: 1 to {TEST_MAX_S} seconds"),
         },
         (Some("cost"), None, _) => return cost().await,
-        _ => return outln!("usage: power [auto|off|test SECONDS|cost]"),
+        (Some("slow"), Some(w), None) => {
+            let slow = match w {
+                "off" => None,
+                "xtal" => Some(Slow::Crystal),
+                "pll" => Some(Slow::PllOff),
+                "volt" => Some(Slow::Voltage),
+                _ => return outln!("power slow: off, xtal, pll or volt"),
+            };
+            with_power(|p| {
+                p.slow = slow;
+                p.slow_stats = SLOW_ZERO;
+            });
+        }
+        _ => return outln!("usage: power [auto|off|test SECONDS|cost|slow off|xtal|pll|volt]"),
     }
     status().await;
 }

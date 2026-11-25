@@ -193,8 +193,30 @@ pub fn set_mtime_hz(hz: u32) {
     SYSCLK_HZ.store(hz, Ordering::Relaxed);
 }
 
-/// `mtime` of the CLINT.
+/// Ticks added to the CLINT's `mtime` (`mtime_adjust`), low and high word. Written only by `clock::slow_sleep` from the
+/// polling loop with interrupts off (nothing traps), so the two words cannot be read half-updated.
+static MTIME_ADJ_LO: AtomicU32 = AtomicU32::new(0);
+static MTIME_ADJ_HI: AtomicU32 = AtomicU32::new(0);
+
+fn mtime_adj() -> u64 {
+    (MTIME_ADJ_HI.load(Ordering::Relaxed) as u64) << 32 | MTIME_ADJ_LO.load(Ordering::Relaxed) as u64
+}
+
+/// Add ticks to `mtime`: the CLINT's `mtime` counts the CPU clock, so it falls behind while the CPU runs from the
+/// crystal in `clock::slow_sleep`, which adds the difference afterwards.
+pub fn mtime_adjust(ticks: u64) {
+    let v = mtime_adj() + ticks;
+    MTIME_ADJ_LO.store(v as u32, Ordering::Relaxed);
+    MTIME_ADJ_HI.store((v >> 32) as u32, Ordering::Relaxed);
+}
+
+/// The time in ticks of `mtime_hz`: the CLINT's `mtime` plus what `mtime_adjust` added.
 pub fn mtime() -> u64 {
+    mtime_hw() + mtime_adj()
+}
+
+/// `mtime` of the CLINT itself.
+pub fn mtime_hw() -> u64 {
     const LO: *const u32 = 0xE000_BFF8usize as *const u32;
     const HI: *const u32 = 0xE000_BFFCusize as *const u32;
     loop {
@@ -206,8 +228,8 @@ pub fn mtime() -> u64 {
     }
 }
 
-/// The CLINT's `mtimecmp` (docs/hardware.md, memory map). Its only users: `clock::set_regulator_mode` during the clock
-/// switch at start-up, and `sleep_until`; both leave it at its maximum.
+/// The CLINT's `mtimecmp` (docs/hardware.md, memory map). Its only users: `clock::regulator_mode` (the clock switch at
+/// start-up and `clock::slow_sleep`) and `sleep_until`/`sleep_until_hw`; all leave it at its maximum.
 const MTIMECMP_LO: *mut u32 = 0xE000_4000usize as *mut u32;
 const MTIMECMP_HI: *mut u32 = 0xE000_4004usize as *mut u32;
 /// The CLIC's per-interrupt bytes, 4 per interrupt: pending (`+0`), enable (`+1`, bit 0), attributes, control.
@@ -229,8 +251,14 @@ pub fn clic_ip(irq: usize) -> u8 {
     unsafe { ((CLIC_IP + 4 * irq) as *const u8).read_volatile() }
 }
 
-/// Set `mtimecmp`: the high word to all ones first, so the compare never passes through a value below both.
+/// Set `mtimecmp` for the time `at` (of `mtime`, with the adjustment; `u64::MAX` = never).
 pub fn set_mtimecmp(at: u64) {
+    set_mtimecmp_hw(if at == u64::MAX { at } else { at.saturating_sub(mtime_adj()) });
+}
+
+/// Set the CLINT's `mtimecmp` itself: the high word to all ones first, so the compare never passes through a value
+/// below both.
+fn set_mtimecmp_hw(at: u64) {
     // SAFETY: CLINT registers.
     unsafe {
         MTIMECMP_HI.write_volatile(u32::MAX);
@@ -250,7 +278,13 @@ pub fn set_mtimecmp(at: u64) {
 /// interrupt disabled.
 #[inline(never)]
 pub fn sleep_until(at: u64, wake: Option<usize>) {
-    set_mtimecmp(at);
+    sleep_until_hw(at.saturating_sub(mtime_adj()), wake);
+}
+
+/// `sleep_until` for a time of the CLINT's own `mtime` (`mtime_hw`), for `clock::slow_sleep`.
+#[inline(never)]
+pub fn sleep_until_hw(at: u64, wake: Option<usize>) {
+    set_mtimecmp_hw(at);
     // SAFETY: CLIC enable and pending bytes of interrupts below 64 and `mie`; with `mstatus.MIE` = 0 nothing traps.
     unsafe {
         clic_ie(IRQ_MTIMER).write_volatile(clic_ie(IRQ_MTIMER).read_volatile() | 1);
@@ -259,7 +293,7 @@ pub fn sleep_until(at: u64, wake: Option<usize>) {
         }
         asm!("csrs mie, {}", in(reg) MIE_MTIE);
         // Past `at` already: the interrupt is pending, and `wfi` would return at once anyway.
-        if mtime() < at {
+        if mtime_hw() < at {
             asm!("wfi");
         }
         asm!("csrc mie, {}", in(reg) MIE_MTIE);
@@ -268,7 +302,7 @@ pub fn sleep_until(at: u64, wake: Option<usize>) {
         }
         clic_ie(IRQ_MTIMER).write_volatile(clic_ie(IRQ_MTIMER).read_volatile() & !1);
     }
-    set_mtimecmp(u64::MAX);
+    set_mtimecmp_hw(u64::MAX);
     // The timer interrupt is level-triggered (pending while `mtime` ≥ `mtimecmp`), so this is a no-op; should the
     // CLIC latch it, the next sleep would end at once.
     // SAFETY: CLIC pending byte of the timer interrupt.

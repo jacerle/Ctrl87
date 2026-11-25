@@ -272,6 +272,20 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
     run): the awake part of a 1 ms pass went from 6215 to 3493 instructions (74.7 % → 85.8 % of the pass in `wfi`),
     49.2 M instead of 43.3 M of the run's 100 M instructions slept. Expected on the keyboard with the cable out:
     about 85–88 % in `wfi` instead of 65 % (inference: 225 µs of the 350 µs awake per ms are gone).
+  - **Slow sleeps (0.44, 2026-11-25), `power slow off|xtal|pll|volt`** (RAM only, `off` after a reset): a sleep of
+    2 ms or more with no active USB host runs on the 24 MHz crystal (`clock::slow_sleep`): `xtal` the CPU only, `pll`
+    also the PLL off (bit 27, relocked after the `wfi`), `volt` also core voltage level 6 (`+0x20` and regulator mode
+    `0x2052`, back to level 8 and `0x3043` before the PLL). The flash clock (ID 6) and ID 7 stay on the PLL, so nothing
+    may read XIP meanwhile (`slow_sleep` is a `check-xip.py` root). The CLINT's `mtime` counts the CPU clock, so the
+    wake-up time is scaled by 24/160 and `rt::mtime` adds the ticks it missed afterwards (`rt::mtime_adjust`).
+    `power` shows `slow:` with the sleeps, CLINT ticks against `mcycle`, the time by `mtime` and by the radio timer,
+    and the longest PLL relock and voltage change. **On the keyboard** (cable out about 2 min each, typing, then idle):
+    CLINT ticks = `mcycle` (831 306 156 / 831 289 188 in `xtal`: `mtime` counts the CPU clock, confirmed); `mtime`
+    and the radio timer agreed within 0.03 % in every mode (`pll`: 52 237 / 52 247 ms); PLL relock at most 166 cycles
+    at 24 MHz (6.9 µs); voltage changes up to 8413 cycles (350 µs), and with `volt` the latest wake-up came 159 µs
+    late (10–17 µs otherwise) and 3.1 % of events failed (`xtal` 2.4 %, `pll` 1.6 %); no link losses, typing normal
+    in all three. What each mode saves is not measured yet (a USB power meter is coming). With a USB host active
+    nothing is slowed, so a measurement needs the meter on a USB charger, not on the PC.
 - **Console:** `radio` and `info` show the state, the channel, the queue, the pairing record's addresses and counters
   (connect requests, connects, events answered/failed/skipped, reports at events and between events, retries, link
   losses, latency from queueing to the answer, the last host data), the events answered/failed per channel, and the
@@ -727,7 +741,7 @@ starts and stops it as fw 1.13 does, `src/bin/m3/tilt.rs` decides when.
 | `crash clear` | dismiss the alert (as Fn+Backspace held 2 s) | the record's alert (SRAM) |
 | `crash test trap\|panic\|hang` | crash on purpose: an illegal instruction, a panic, or interrupts off for ever (`hang` only while the watchdog runs); recorded, then the chip restarts | **yes** (restart) |
 | `hid on/off`, `nkro on/off` | M3 only: HID reports, NKRO bitmap vs. the 6-key boot report | no |
-| `power [auto\|off]`, `power test N`, `power cost` | M3 only (0.9, 2026-11-15): the idle sleep in `wfi` ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); `off` busy-polls as before, `test N` sleeps for N s even with USB active; without an argument the mode and counters. `cost` (0.13): cycles per call (mean of 1000, from the console task, so the loop stands still for a few ms) of an `mtime` read, a critical section, an atomic load, a 32-bit division, `battery::poll` and the idle sleep's decision without the sleep | the sleep mode (RAM only) |
+| `power [auto\|off]`, `power test N`, `power cost`, `power slow off\|xtal\|pll\|volt` | M3 only (0.9, 2026-11-15): the idle sleep in `wfi` ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); `off` busy-polls as before, `test N` sleeps for N s even with USB active; without an argument the mode and counters. `cost` (0.13): cycles per call (mean of 1000, from the console task, so the loop stands still for a few ms) of an `mtime` read, a critical section, an atomic load, a 32-bit division, `battery::poll` and the idle sleep's decision without the sleep. `slow` (0.44): long sleeps without a USB host on the 24 MHz crystal, with the PLL off (`pll`) and the core voltage lowered (`volt`) | the sleep mode (RAM only) |
 | `battery` | M3 only (0.10): one battery reading through the SAR ADC with the vendor's percentage, the ADC's reference, trim and calibration, charger pins 2/25, the history's state ([above](#battery-voltage-and-its-history-m3-010)) | no (the ADC and pins 2/25 are set up at start-up by the history's first entry, as fw 1.13 does: clock ID `0x19`, `0xB5000038`–`0x44`, calibration in `0xB030000C`, pins 2/25 GPIO inputs) |
 | `battery history [clear]` | M3 only (0.10): the history, one entry a minute since start-up, oldest first; `clear` empties it | `clear`: the history (RAM) |
 | `led I[-J]\|all\|group\|keys\|display R G B`, `led pixel ROW COL R G B`, `led off`, `led delay N`, `led` | M3 only (since 0.15; on silicon 2026-11-16, default delay 3 since 0.16): the LED chain through IODMA (`src/led.rs`; [docs/hardware.md](../docs/hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15)): LEDs 0–4 five lights under one diffuser next to Esc, 5–88 the keys, 89–280 the display (`pixel`: row 0–11 from the top, column 0–15); each channel 0 to `0x50`; the first `led` sets the block up and drives pins 4 and 17 high; `off` sends a dark frame and drives them low again; `delay` = IODMA clocks per sample − 1 (24 MHz, default 3 = 167 ns; 2 lit only some LEDs on silicon); without an argument the state, frames sent and frames whose done bit (`+0x1010` bit 0) was not seen | pins 3, 4, 17, clock ID `0x16`, the IODMA block (RAM only; off after a reset) |

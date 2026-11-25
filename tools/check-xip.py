@@ -35,6 +35,7 @@ ROOTS = [
     (r"ctrl87_fw::flash::erase_sector", False),
     (r"ctrl87_fw::flash::program", False),
     (r"ctrl87_fw::clock::switch_to_160mhz", True),
+    (r"ctrl87_fw::clock::slow_sleep", False),
     (r"c87_crash_trap", False),
     (r"__rustc::rust_begin_unwind", False),
     (r"ctrl87_fw::crash::start", False),

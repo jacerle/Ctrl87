@@ -220,10 +220,26 @@ unsafe extern "C" {
 /// Deviation: if `mtime` runs, the machine timer is enabled as well, 50 ms ahead, so a missing PMU interrupt cannot
 /// hang the firmware. Interrupts stay globally off (`mstatus.MIE` = 0); `wfi` wakes on a pending enabled interrupt.
 fn set_regulator_mode(value: u32, log: &mut Line) {
+    match regulator_mode(value) {
+        None => {
+            let _ = write!(log, " b8 already {value:#06x};");
+        }
+        Some((ip_before, ip_after, slept)) => {
+            let _ = write!(
+                log,
+                " b8 {value:#06x}: ip11 {ip_before}->{ip_after}, {slept} cycles, now {:#x};",
+                read(AON_BASE + 0xB8)
+            );
+        }
+    }
+}
+
+/// `set_regulator_mode` without the log: `None` if the mode is set already, else the PMU interrupt's pending bit
+/// before and after and the cycles spent in the `wfi`.
+fn regulator_mode(value: u32) -> Option<(u8, u8, u32)> {
     let reg = AON_BASE + 0xB8;
     if read(reg) & 0xFFFF == value {
-        let _ = write!(log, " b8 already {value:#06x};");
-        return;
+        return None;
     }
     let mut saved = [0u8; 64];
     for (irq, s) in saved.iter_mut().enumerate() {
@@ -263,11 +279,7 @@ fn set_regulator_mode(value: u32, log: &mut Line) {
         // SAFETY: as above.
         unsafe { clic_ie(irq).write_volatile(*s) };
     }
-    let _ = write!(
-        log,
-        " b8 {value:#06x}: ip11 {ip_before}->{ip_after}, {slept} cycles, now {:#x};",
-        read(reg)
-    );
+    Some((ip_before, ip_after, slept))
 }
 
 /// `0x300071B2`: the field in `0xB0700024` bits 16:12, with the handshake on `0xB0710090` and the second trim.
@@ -326,6 +338,7 @@ pub fn switch_to_160mhz(log: &mut Line) -> Result<(), ()> {
         return Err(());
     }
     let t = check_chip(log)?;
+    critical_section::with(|cs| TRIMS.borrow(cs).set(Some(t)));
     let _ = write!(log, " PLL was {pll:#x}, now off;");
     modify(PLL, |v| v | 1 << 27);
 
@@ -402,4 +415,88 @@ pub fn switch_to_160mhz(log: &mut Line) -> Result<(), ()> {
     let (dt, dc) = rt::calibrate_mtime();
     let _ = write!(log, " 160 MHz; mtime {dt} per {dc} cycles");
     Ok(())
+}
+
+/// The PMU trims, kept by `switch_to_160mhz` for `slow_sleep`'s voltage changes.
+static TRIMS: critical_section::Mutex<core::cell::Cell<Option<Trims>>> =
+    critical_section::Mutex::new(core::cell::Cell::new(None));
+
+/// How far `slow_sleep` goes, each step including the ones before.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Slow {
+    /// The CPU on the 24 MHz crystal; the PLL keeps running.
+    Crystal,
+    /// Also the PLL off (power-down bit 27), relocked after the `wfi`.
+    PllOff,
+    /// Also the core voltage at level 6, as the vendor sets it for 24 MHz (`0x3000730C`), and back to level 8 before the
+    /// PLL starts again.
+    Voltage,
+}
+
+/// What one `slow_sleep` measured.
+#[derive(Clone, Copy)]
+pub struct SlowSleep {
+    /// Ticks of the CLINT's own `mtime` from the switch to the crystal to the switch back.
+    pub hw_ticks: u64,
+    /// `mcycle` over the same stretch.
+    pub cycles: u32,
+    /// Cycles (at 24 MHz) from the PLL's restart to its lock; 0 with `Slow::Crystal`.
+    pub lock_cycles: u32,
+    /// Cycles (at 24 MHz) of the voltage changes, down and up; 0 unless `Slow::Voltage`.
+    pub volt_cycles: u32,
+}
+
+/// Sleep like `rt::sleep_until`, with the CPU on the 24 MHz crystal instead of the 160 MHz PLL (and, by `how`, the PLL
+/// off and the core voltage lowered), then back to 160 MHz. `mtime` counts the CPU clock (inference: the vendor treats
+/// its rate as the system clock, and at 160 MHz it equals `mcycle`), so the wake-up time is scaled to the crystal and
+/// `mtime` is adjusted afterwards for the ticks it missed (`rt::mtime_adjust`). Returns `None`, doing nothing, unless the
+/// CPU runs from the PLL at 160 MHz.
+///
+/// The flash controller (ID 6) and ID 7 stay on the PLL: with the PLL off they have no clock, so nothing may read the
+/// XIP window until it runs again. This runs from SRAM (`tools/check-xip.py`). A PLL that never locks again is waited
+/// for until the watchdog resets the chip.
+#[inline(never)]
+pub fn slow_sleep(at: u64, wake: Option<usize>, how: Slow) -> Option<SlowSleep> {
+    const FAST: u64 = 160_000_000;
+    const XTAL: u64 = 24_000_000;
+    if rt::sysclk_hz() as u64 != FAST || read(CLOCK_BASE + ID_CPU.offset) & 1 == 0 {
+        return None;
+    }
+    let trims = critical_section::with(|cs| TRIMS.borrow(cs).get());
+    let how = if how == Slow::Voltage && trims.is_none() { Slow::PllOff } else { how };
+    let left = at.saturating_sub(rt::mtime());
+    select_source(ID_CPU, false);
+    let (a, c0) = (rt::mtime_hw(), rt::mcycle());
+    if how != Slow::Crystal {
+        modify(PLL, |v| v | 1 << 27);
+    }
+    let mut volt_cycles = 0;
+    if let (Slow::Voltage, Some(t)) = (how, trims) {
+        let v0 = rt::mcycle();
+        set_pmu_20(6, &t);
+        regulator_mode(0x2052);
+        volt_cycles = rt::mcycle().wrapping_sub(v0);
+    }
+    rt::sleep_until_hw(a + left * XTAL / FAST, wake);
+    if let (Slow::Voltage, Some(t)) = (how, trims) {
+        let v0 = rt::mcycle();
+        set_pmu_20(8, &t);
+        regulator_mode(0x3043);
+        volt_cycles = volt_cycles.wrapping_add(rt::mcycle().wrapping_sub(v0));
+    }
+    let mut lock_cycles = 0;
+    if how != Slow::Crystal {
+        // As in `switch_to_160mhz`, with N, M and the dividers still set.
+        let l0 = rt::mcycle();
+        modify(PLL, |v| v | 1 << 26);
+        modify(PLL, |v| v & !(1 << 27));
+        while read(PLL) & 1 << 31 == 0 {}
+        modify(PLL, |v| v & !(1 << 26));
+        lock_cycles = rt::mcycle().wrapping_sub(l0);
+    }
+    let (b, c1) = (rt::mtime_hw(), rt::mcycle());
+    select_source(ID_CPU, true);
+    let hw_ticks = b - a;
+    rt::mtime_adjust(hw_ticks * (FAST - XTAL) / XTAL);
+    Some(SlowSleep { hw_ticks, cycles: c1.wrapping_sub(c0), lock_cycles, volt_cycles })
 }

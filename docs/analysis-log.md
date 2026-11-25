@@ -3932,6 +3932,26 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
   clocked, and the core sits in `wfi` at 160 MHz.
 - Decompiled output in `work/out/deepsleep.txt`…`deepsleep6.txt` (not committed).
 
+## 2026-11-25 18:00–18:30 – M3 0.44: slow sleeps on the crystal (step a)
+
+- **Built and flashed** (user's approval; 17:17, verify OK, console `M3 0.44`; `work/fwbuild/m3-0.44/`, SHA-256
+  `cfccccd9…d449`): 0.43 plus `power slow off|xtal|pll|volt` (firmware/README.md, idle sleep). Off after a reset.
+- **Test** (each mode: cable out about 2 min, typing, then idle; then `power`, `radio`):
+
+  | mode | slow sleeps | CLINT ticks / `mcycle` | radio on: `mtime` / radio timer | PLL relock max | voltage max | failed events | latest wake-up |
+  |---|---|---|---|---|---|---|---|
+  | `xtal` | 1203 | 831 306 156 / 831 289 188 | 34 646 / 34 655 ms | – | – | 32 / 1322 (2.4 %) | 10 µs |
+  | `pll` | 1262 | 1 253 491 320 / 1 253 473 652 | 52 237 / 52 247 ms | 165 cycles (6.9 µs) | – | 21 / 1316 (1.6 %) | 17 µs |
+  | `volt` | 1349 | 1 431 277 360 / 1 431 261 172 | 59 647 / 59 659 ms | 166 cycles | 8413 cycles (350 µs) | 42 / 1339 (3.1 %) | 159 µs |
+
+- **Confirmed:** the CLINT's `mtime` counts the CPU clock (ticks = `mcycle` at 24 MHz); the radio timer keeps its rate
+  with the CPU on the crystal and the PLL off (it agrees with the adjusted `mtime` within 0.03 %); the PLL relocks in
+  under 7 µs. No link losses, typing normal in all three modes (the user). Most failed events were on channel 44, as
+  before. Counts include the typing; the loop was mostly awake while the lighting ran after the key presses.
+- **`volt` costs latency:** the voltage changes take up to 350 µs (`regulator_mode` waits for the PMU in `wfi`), so
+  wake-ups come late and more events fail. Whether it saves enough to pay for that needs the meter.
+- Left in `power slow pll` (RAM only; a restart turns it off).
+
 ## Open questions
 
 Highest priority first:
@@ -4024,5 +4044,6 @@ Highest priority first:
    - **The radio block between events:** our radio clock (`CLK_RADIO`, `CLK_RADIO_EN`) stays on from the start to
      `Radio::stop` (confirmed in `radio.rs`), the PHY idle; what that costs is not known.
    - **The matrix in sleep:** fw 1.13's `kscan` suspend makes the 7 rows wake pins, its resume re-initialises the block.
-   Needed first: a current measurement. The user is getting a USB-C power meter (2026-11-25): with the cable in and the
-   cell full, `power test N` against `power off` and each variant gives the difference in minutes.
+   Needed first: a current measurement. The user is getting a USB-C power meter (2026-11-25). **Step (a) done in M3
+   0.44** (`power slow xtal|pll|volt`, analysis-log 2026-11-25 18:00): works on the keyboard; savings not measured.
+   Slow sleeps only happen without an active USB host, so measure through the meter on a USB charger, cell full.

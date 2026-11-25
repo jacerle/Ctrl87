@@ -64,7 +64,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.43";
+const VERSION: &str = "M3 0.44";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -840,6 +840,8 @@ impl App for M3 {
                    output and no USB host is active, off = never (not stored); without an argument: counters\r\n\
   power test N     sleep for N seconds even with USB active (the console gets slower), then back to the mode\r\n\
   power cost       cycles of the loop's per-pass pieces (mtime read, critical section, battery poll, power decision)\r\n\
+  power slow off|xtal|pll|volt  sleeps of 2 ms or more without a USB host on the 24 MHz crystal: xtal = CPU only,\r\n\
+                   pll = also the PLL off, volt = also core voltage level 6 (default off; not stored)\r\n\
   battery          one battery reading now (mV, codes, vendor %), ADC calibration, charger pins 2/25, history state\r\n\
   battery history [clear] the battery history: one entry a minute since start-up (mean of 4 readings, power mode,\r\n\
                    time in wfi, USB state, key output, pins), the last 1024 kept (17 h); clear empties it\r\n\

@@ -1,13 +1,13 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-25 17:40. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-25 18:30. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **State (2026-11-24 17:05): keyboard M3 0.43, dongle 1.05 (item 5 below).**
+- **State (2026-11-25 18:30): keyboard M3 0.44 (`power slow pll` set, RAM only), dongle 1.05 (item 5 below).**
   **Driver v5 sent 2026-11-24 ~17:05** via the b4 web endpoint (the user sent the v4 review reply first):
   Message-ID `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`
   (https://lore.kernel.org/all/20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me/), tag
@@ -49,9 +49,11 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      18:20** (the lead, below): first tries answered about 60 % instead of 0 %. **M3 0.41 flashed 19:18** (`radio
      leads N`): with 2 leads about 94 %, but no faster (analysis-log.md 19:10–19:27). **M3 0.42 flashed 20:24**, **M3
      0.43 flashed 20:54**.
-  5. **Where things are:** keyboard M3 0.43 in bank A, vendor 1.13 in bank B, on the radio through the dongle, cable
-     unplugged since 2026-11-24 16:46 (the v5 test), `radio lead 0` (the default); dongle 1.05 in the PC, paired;
-     driver v5 (`70d5649f…`) installed in `/var` for `7.3.5-ogc2.1`, loaded, and loaded at boot.
+  5. **Where things are:** keyboard M3 0.44 in bank A (flashed 2026-11-25 17:17, verify OK; `work/fwbuild/m3-0.44/`,
+     SHA-256 `cfccccd9…d449`; 0.43 plus `power slow`), vendor 1.13 in bank B, cable in, on the radio through the
+     dongle when unplugged, `power slow pll` (off again after any restart), `radio lead 0` (the default); dongle 1.05
+     in the PC, paired; driver v5 (`70d5649f…`) installed in `/var` for `7.3.5-ogc2.1`, loaded, and loaded at boot.
+     Way back to 0.43: `work/fwbuild/m3-0.43/ctrl87-m3-abin.bin` the same way.
 - **Before 0.43: M3 0.42** (SHA-256 `f36e7bbe…63a4`, `0x3A000` bytes, flashed 2026-11-23 20:24, verify OK,
   console reports `M3 0.42`; `work/fwbuild/m3-0.42/`): 0.40 with the lead gap 0 (was 30 µs), the console help text in
   XIP (`xip_bytes!`), and 0.41's `radio leads` test removed. SRAM: 5.1 KiB below the 16 KiB stack reserve (0.41: 128
@@ -251,14 +253,17 @@ Everything on the keyboard needs the user's approval for that action and the cab
    `kscan` block or the flash clock (a few % each at most, inference):
    1. **fw 1.13 powers the core down between radio events** (static, 2026-11-25,
       [hardware.md](hardware.md#idle-power-down-with-sram-kept-fw-113-static-2026-11-25)); we stay at 160 MHz in
-      `wfi`. Step (a): the crystal with the PLL off and voltage level 6 during long sleeps (`clock.rs` has the pieces,
-      measure the PLL relock time). Step (b): the vendor's power-down (AON `+0x00` = 2, AON timer `0xB0720000`, a
-      resume path for wake reason 5 in our reset handler, the radio PHY re-init per wake); a failed resume could leave
-      the keyboard dead until a reset (the power switch may not cut the cell; `JP1` `RST`), so only after (a) is measured.
+      `wfi`. **Step (a) is in M3 0.44** (`power slow xtal|pll|volt`; works on the keyboard, analysis-log.md
+      2026-11-25 18:00; `volt` adds up to 350 µs to a wake-up and more failed events). Step (b): the vendor's
+      power-down (AON `+0x00` = 2, AON timer `0xB0720000`, a resume path for wake reason 5 in our reset handler, the
+      radio PHY re-init per wake); a failed resume could leave the keyboard dead until a reset (the power switch may
+      not cut the cell; `JP1` `RST`), so only after (a) is measured.
    2. **The radio block between events:** our radio clock stays on from start to stop (confirmed); try gating it.
    3. **The matrix in sleep** (fw 1.13: the rows as wake pins, `kscan` re-initialised on resume).
-   **When the meter is here:** cable in through the meter, cell full (charger reports full), keyboard on the radio;
-   `tools/c87-console.py "power test 120"` and read the meter, then `power off` for comparison; then each variant.
+   **When the meter is here:** meter between the keyboard and a **USB charger** (not the PC: with a USB host active
+   nothing is slowed), cell full (charger reports full), keyboard on the radio, all lights dark (idle 2 min). Set the
+   mode with the cable on the PC first (`c87-console.py "power slow off"`, then `xtal`, `pll`, `volt`), move the
+   cable to the meter and charger, read the current after a minute, back to the PC for the next mode.
    Also compare run C's 1.3 % failed radio events and 1085 ms latency peak (B 0.4 %, 151 ms); on battery, compare idle
    stretches, not the first hours after an unplug (the cell relaxes).
 6. **M4 (RMK)** whenever RMK is tried next:
