@@ -4057,6 +4057,40 @@ to understand step (b) before considering any silicon experiment. Updated
   inactivity, disconnecting 2.4 GHz and waking on keypress to reconnect), not per-100 ms interval. Still wait for the
   USB-C power meter to measure M3 0.45 first.
 
+## 2026-11-25 20:45–21:11 – couch-distance typing lag on M3 0.45; M3 0.46 event retry budget
+
+- **Symptom (the user, ~2.5 m from dongle on couch):** occasional short bursts where 2–3 typed keys pause and then all
+  arrive at once.
+- **M3 0.45 counters (20:47, ~71 min / 58 min unplugged at 2.5 m, `radio gate on`, `power slow idle`):**
+  - Delta since 19:36 desk snapshot: `+40,473` ok / `+1,648` failed (**3.91 %**, vs 0.45 % at the desk), evenly across
+    all three RF channels (ch 16: `3.91 %`, ch 44: `3.03 %`, ch 68: `4.96 %`), `+5,036` reports (`212` at events,
+    `4,824` between, `0` replaced), delta mean latency **`15.2 ms`**, **max `334.5 ms`** (`334,481 µs` = 3 consecutive
+    failed 100 ms intervals), **`0` link losses**, **`0` skipped events**, **`0` PID mismatches**.
+  - `power slow idle`: `36,009` slow sleeps (`26,289` with voltage lowered), `latest wake-up 18 µs`, `mtime` vs radio
+    timer `3,148,938` / `3,149,242 ms` (`0.01 %`).
+- **A/B check at the couch with `radio gate off` + `power slow off` (20:56–20:59, 130 s unplugged, 1,763 events):**
+  - Delta: `+1,682` ok / `+81` failed (**4.59 %**: ch 16 `1.45 %`, ch 44 `6.77 %`, ch 68 `5.73 %`), `+1,223` reports,
+    delta mean latency `4.24 ms`, `0` link losses.
+  - **Confirmed [C]:** `radio gate on` and `power slow idle` do **not** degrade 2.4 GHz range.
+  - **Smoking gun in `radio log`:** ch 44 events were hitting `tries 19, 21, 15, 14, 21, 13, 10, 14` — bumping directly
+    into the 21-try (`6.6 ms`) cap. Because M3 0.45 pauses between-events sends while `failed != 0`, any fade slightly
+    longer than 6.6 ms triggered a 100 ms (or 200–334 ms) typing stall.
+- **Fix in M3 0.46 (`firmware/src/srf.rs`, commit `fdbfba3`):**
+  - Raise the per-event try cap from `21` (~6.6 ms) to **`EVENT_TRIES = 48`** (~15 ms) for keep-alives and
+    **`EVENT_TRIES_REPORT = 60`** (~18.8 ms) when a report is queued or in flight.
+  - Replace fixed `EVENT_TRIES_STEP = 3` per consecutive fail with time-based **`fail_shift_us`** tracking (`last_tx -
+    event_due` recorded on a failed event when the next channel differs; cleared on `ok`, `same_next`, `connect`, `stop`),
+    requiring the next event to keep trying at least `SHIFT_MARGIN_US = 1,500 µs` past `fail_shift_us` so a
+    downlink-loss-shifted dongle 1.05 hop is always caught even across lighting-frame/polling jitter.
+  - **Offline simulation:** 4–15 ms couch bursts: fail `0.12 %` → `0.00 %`, max latency `94.4 ms` → `11.9 ms`; extreme
+    stress (up to 80 % down loss, 30 % bursts, ±100 ppm, 1 ms jitter): **`0 / 400` link losses**, `max_shift <= 27.4 ms`.
+  - **`tools/build-firmware.sh m3` + loss-injected `emu-vendor.py` (`--srf-host-fw 105 --srf-loss-up 0.2 --srf-loss-down
+    0.4`):** all checks passed (`29` ok / `0` missed, `0` wrong channel, `0` link losses, `18` key reports accepted).
+- **Flashed M3 0.46 at 21:10** (user's approval; `work/fwbuild/m3-0.46/ctrl87-m3-abin.bin`, `0x3A000` bytes, SHA-256
+  `cc13b0d5…ff52`, write log `work/xloader/20261125-211015-write.txt`, verify OK). Booted cleanly (`M3 0.46`, 160 MHz,
+  USB high speed, `stack: 6436 of 19424 bytes never used`, connected at once: `133 ok / 0 failed`, mean latency `197 µs`,
+  vendor battery queries answered). Enabled `radio gate on` and `power slow idle` (RAM only).
+
 ## Open questions
 
 Highest priority first:
