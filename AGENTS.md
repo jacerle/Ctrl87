@@ -10,31 +10,12 @@ is in the **research phase**: we document the hardware and vendor firmware befor
   in Norwegian).
 - Write everything in the repo (docs, code, comments, commits) in **English**, so it can be upstreamed.
 
-## Agent tooling (oh-my-pi)
+## User approvals and `sudo`
 
-Sessions run in oh-my-pi (`omp`, 18.22.0 when this was mapped on 2026-11-17). Assume the tools below are available
-and use them; if one is missing in a later session, say so instead of working around it silently. Harness docs:
-`omp://` (e.g. `omp://tools/eval.md`).
-
-- **Files and search:** `read` (files, directories, URLs, PDFs, SQLite, archives, JSON with jq; line ranges and
-  `:raw`), `write`, `edit` (hash-anchored patches; re-read after each edit), `grep`, `glob`, `ast_edit` and the
-  `ast-grep`/`sg` builtins for structural code edits, `lsp` (definitions, references, diagnostics: use it for code
-  intelligence in `firmware/` and `kernel/`).
-- **Running things:** `bash` (persistent; long jobs go to the background and report back by themselves, so do not
-  poll them), `eval` (Python or Bun kernel; `sh()` inside), `debug` (DAP debugger), `web_search`.
-- **`eval` namespaces:** `commit` (selective commits of the agent's own lines: use it instead of `git add`/`git
-  commit`), `dsm` (binary-analysis databases, next to Ghidra), `agent`/`workpool` (background subagents), `browser`
-  (real browser tabs), `judge`/`completion` (model calls), `archive` (past sessions and prompts).
-- **The user:** `ask` shows an HTML form and waits for the answer. Use it for every approval of a device action
-  ("Hard safety rules") and for choices with real trade-offs. The agent cannot enter the `sudo` password: ask the
-  user to run `sudo` commands (`insmod`, `usbreset`, `systemctl`) and to report the output.
-- **Subagents:** `task` with `scout` (read-only exploration), `reviewer` and `security-reviewer` (code audits),
-  `task` (general), `sonic` (mechanical edits); `wait` blocks on own jobs; `todo` tracks multi-step work.
-- **Internal URLs:** `local://` (shared notes), `artifact://` (spilled output), `agent://`, `history://`, `proc://`
-  (jobs; `proc://<id>/kill`), `issue://`/`pr://` and the `github` tool (GitHub), `skill://`, `omp://`.
-- **Not available:** no skills (`omp skill list`), no MCP servers (`omp mcp list`), no plugins (`omp plugin list`).
-  Documented in `omp://tools/` but not enabled in the sessions so far: `ida`, `computer`, `tts`, `checkpoint`/
-  `rewind`, `generate_image`, `security_scan`, the memory tools.
+- Ask the user for explicit approval (using the harness's interactive prompt tool when available) before any device
+  action ("Hard safety rules") and for choices with real trade-offs.
+- The agent cannot enter the `sudo` password: ask the user to run `sudo` commands (`insmod`, `usbreset`, `systemctl`,
+  etc.) and report the output.
 
 ## Ending a session
 
