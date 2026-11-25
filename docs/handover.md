@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-25 19:37. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-25 19:40. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -14,9 +14,9 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   `sent/20261122-b4-rdmctmzt-61993add2ef2-v5`; the branch is now at v6 for any reroll. v5 fixes the v4 review
   (Sashiko, one "Medium"; analysis-log.md 2026-11-24 16:30): a lost `AA D0` before the first link byte counts as a
   lost poll. Tested on the hardware (normal paths) and installed for kernel `7.3.5-ogc2.1` in `/var` (`.ko`
-  `70d5649f…`, loaded at boot). v4: `<20261124-b4-rdmctmzt-v4-1-9cb23d1ad876@pm.me>`. **Next:** wait for review.
-  Also watch systemd PR #45006; then "Next steps" item 1.2 (`radio`,
-  `tools/radio-hop-offset.py --capture 120`):
+  `70d5649f…`, loaded at boot). v4: `<20261124-b4-rdmctmzt-v4-1-9cb23d1ad876@pm.me>`. **Next:** wait for review
+  (checked on lore 2026-11-25 19:40: 1 message in thread, no replies yet). **systemd PR #45006 merged 2026-11-24**
+  (`cf4755a6db57`, by `yuwata`). Then "Next steps" item 1.2 (`radio`, `tools/radio-hop-offset.py --capture 120`):
   1. **System update: done 2026-11-22.** Kernel `7.3.4-ogc8.1.fc45` (image 45.20261117), RPM uninstalled; driver
      rebuilt, signed and installed from `/var` (`hid-rdmctmzt-load.service` enabled); UPower shows
      `battery_rdmctmzt_2002_199712170414_battery`, 99 %, charging. After each kernel update: rebuild, sign, rerun
@@ -237,9 +237,8 @@ Everything on the keyboard needs the user's approval for that action and the cab
         median time to the answered try rises from about 130 to about 220 µs, the means are equal within the noise.
         The default stays at 1 (`radio leads` removed in 0.42). `LEAD_GAP_US` is 0 since 0.42. The remaining ~6 %
         unexplained.
-   4. **systemd hwdb: PR opened 2026-11-23** (https://github.com/systemd/systemd/pull/45006, as `jacerle`; branch
-      `hwdb-ctrl87` in `work/systemd`). Next: watch it for review and CI; for changes, amend there and
-      `git push --force fork hwdb-ctrl87`.
+   4. **systemd hwdb: PR #45006 merged 2026-11-24 00:22 UTC** (https://github.com/systemd/systemd/pull/45006, commit
+      `cf4755a6db57`, merged by `yuwata`; branch `hwdb-ctrl87` in `work/systemd`). Done!
    5. **Optional driver follow-up (v2 or later):** with dongle 1.05 (`bcdDevice >= 0x0105`) the link byte is reliable
       (`04` = connected), so the driver could trust it and skip queries to an absent keyboard; not needed for
       correctness.
