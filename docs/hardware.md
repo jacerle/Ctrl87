@@ -910,6 +910,59 @@ the soft reset re-enumerates within 1 s, and boot mode 3 starts the ROM USB load
   ID) made fw 1.13 reset into the ROM USB loader (`a700:0002`) within a second. Before the reset the handler sends a 1-byte
   input report `0x80` and waits 10 ms (disassembly at `0x130273F8`). Tool: `tools/vendor-loader.py`.
 
+### Idle power-down with SRAM kept (fw 1.13, static, 2026-11-25)
+
+fw 1.13 does not just `wfi` when idle. Whenever no wake lock is held and the next OS timer is more than 4 ticks away, it
+powers the core down, keeps SRAM, and wakes through the reset handler. Read from the decompiled code (`work/out/deepsleep*.txt`,
+Ghidra project `c87`); nothing here was tested on the hardware. The PMU bases are `*(gp-0x424)` = `0xB0710000` (AON,
+as `0x3000728E` uses it for `+0xB8`) and `*(gp-0x420)` = `0xB0700000` (as `0x30007178` uses it for `+0x20`), both set in
+`0x3000730C`.
+
+- **Framework** (a NationalChip PM layer, names ours): the idle hook `0x1301A704` is registered in the idle-hook table
+  (`0x1302F32C`, 4 slots at `0x2000E598`) by `0x1301AC24`, the last step of the reset path `0x3000269A`.
+  - *Wake locks:* a list at `0x2000E3C4` of `{next, count, name}`. Register `0x1301B26E`, lock `0x30007524` (count + 1),
+    unlock `0x30007546` (count − 1, not below 0), clear `0x1301B2A4`, remove `0x13029F6E`.
+  - *PM devices:* a list at `0x2000E3C8` of `{next, suspend, undo, resume, …}`, registered with `0x1301B18E`.
+  - *PM notifier:* `*0x2000E3D4` (set in `0x1302C7AE`), called with 2 (before suspend), 3 (suspend undone), 4 (power-down
+    now) and 1 (resumed).
+- **The idle hook `0x1301A704`**, interrupts off:
+  1. If any wake lock count is non-zero: plain `wfi`, return.
+  2. Notifier(2); each PM device's suspend. One returning < 0 undoes it (`0x1301A6E0`: the `undo` callbacks,
+     notifier(3)) and returns without sleeping.
+  3. The time to the next OS timer (`0x13030C08`, in OS ticks; now = `0x1302F196`). If it is 4 ticks or less
+     (`0x13045254` = 4.0): undo and plain `wfi`. Else the **AON sleep timer at `0xB0720000`** (clock ID `0x0E` on,
+     interrupt `0x3F` → `0x1300E4DC`) is set to wake after (ticks − 4) · 48000 · 8 / `rate` counts (`0x13045258` =
+     48000.0, `0x1304525C` = 8.0, `rate` = `*0x2000E3D0`, the OS tick rate as set by `0x13015D6A`; so the timer runs at
+     384 kHz if the tick rate is 1000 Hz, inference): `+0x0C` = 0, then bit 4 with `+0x20` = count (one mode) or bit 2,
+     `+0x08` = 0, `+0x04` = now + count, `+0x0C` bit 0 = 1 (enable). `0x2000BDA0` bit 2 records "timer wake".
+  4. `0xB0700010` bit 8 and `0xB0700028` bit 20 cleared; the OS tick (interrupt 7) stopped (`0x1302F296`); the wake set-up
+     in `0x2000BDA0`… written to AON `+0x14` and `+0x60`…`+0x7C` (`0x13026B08`); then a context save (`0x13030D48`,
+     `0x1302A46C`) that calls the power-down `0x1301A9B8`.
+  5. **Power-down `0x1301A9B8`:** notifier(4), AON `+0x2C` |= `0x80002180` (the image's reset handler, bit 31 set),
+     `th.dcache` flush, **AON `+0x00` = 2**, `wfi`, then spin. (Unless `0x2000BDA0` bit 5 is set, which only the BLE
+     sleep path `0x1300F728` sets: then the BLE core's deep sleep is armed instead, `0xB0710044` and `0xB4000030` |= 5.)
+  6. After the wake (below): the OS tick advanced by the time the AON timer counted (count · `rate` / 384000.0,
+     `0x13045260`), the AON timer stopped (`0x130286EE`), each PM device's resume, overdue OS timers run, notifier(1).
+- **Wake-up runs the reset handler** `0x10002180` → `0x3000269A`. The wake reason `0x300072CE` (from `0xB0710004`…`0C`,
+  latched into `0x2000DDCC`…`D4` by `0x3000730C`) is 5 after this power-down. With 5, `.data` and `.bss` are **not**
+  re-initialised (SRAM was kept), the clock and PMU set-up and the XIP set-up run again, and `0x1302F25E` →
+  `0x13030270` goes back to the saved context (inference: the restore at `0x1302A574` loads `mepc`, `mstatus`, `tp`).
+- **What the drivers do around it:**
+  - `kscan` (PM device `0x2000D658`): suspend `0x13031E7A` puts the 7 row pins into a wake mode (`0x13010AB4(pin, 1)`);
+    resume `0x13031F5C` re-initialises the block completely (clock `0x17` at 8 MHz, registers, DMA buffers, interrupt
+    45). Which pins wake the chip is set once by `0x1303212A` (rows and columns, AON wake masks `+0x18`, `+0x24`,
+    `+0x28` through `0x1301AA26`).
+  - SmartRF link layer (`0x13031118`): its wake lock (at `+0x1F0` of its state) is taken in link states 0, 3 and 7 and
+    released in states 1, 2, 4, 5 and 11 (`0x30009BEA`; the meaning of the states is not known, hypothesis: released
+    while connected and idle). The radio engine also locks `0x2000E540` around an exchange (`0x300095FE`/`0x300095F6`).
+    Its PM device `0x2000D57C`: suspend `0x1303180A` refuses while `*0x2000E63C` ≠ 0 (busy); resume `0x13031B6C` runs
+    the PHY init `0x13031A2E` again (the same as at start-up) and restores the address, pipe mask and pipe prefixes
+    (`0xA0200024`, `0xA020004C`, `0xA0200028`+).
+  - The settings store (PM device `0x2000BE38`) writes its 8 KiB cache at `0xEE000` back to flash on suspend if dirty.
+- **So with the radio connected,** fw 1.13 probably powers down for most of each 100 ms connection interval
+  (inference: the radio's deadline is the next OS timer, the link releases its lock in some states) and pays a PHY
+  re-init per wake. Our M3 stays at 160 MHz with every block clocked and only executes `wfi`.
+
 ### Watchdog (stage 2, static, 2026-11-16)
 
 From NationalChip's stage-2 loader (`work/nationalchip/v1139/sagitta_stage2.bin` at `0x10002800`, disassembly

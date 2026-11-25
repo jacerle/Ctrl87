@@ -3917,6 +3917,21 @@ once a minute). Logged by `work/link-watch.py` (reads copies of the dongle's int
 - About 32 mV in 24 h, most of it in the first 7 h (cell relaxation after the charge, as in runs A–C); the drain at
   rest is low enough that the gauge moves about 1 % per 6–8 h at this level (inference from the curve's 85–90 % band).
 
+## 2026-11-25 17:30 – battery life: fw 1.13's idle power-down (static)
+
+- **Plan (the user):** a USB-C power meter (1 mA resolution or better) for the current measurement, and meanwhile the
+  vendor's deeper idle path from open question 9, read-only.
+- **Found** ([hardware.md](hardware.md#idle-power-down-with-sram-kept-fw-113-static-2026-11-25)): `0x1301A750` is
+  inside fw 1.13's idle hook `0x1301A704`, a NationalChip-style PM layer with wake locks (`0x2000E3C4`), PM devices
+  (`0x2000E3C8`) and a notifier. Without a held lock it suspends the drivers, sets the AON sleep timer `0xB0720000` to
+  the next OS timer less 4 ticks, saves the context and writes 2 to AON `0xB0710000`; the wake runs the reset handler,
+  which skips the RAM initialisation for wake reason 5 and returns to the saved context. `0x1301A9B8` is that
+  power-down, not a separate "standby". The SmartRF link layer takes and releases a wake lock by link state; its
+  resume runs the PHY init again. Constants from the image: 4.0 ticks, 48000.0 · 8.0 and 384000.0 for the timer.
+- **Ours:** the radio clock is on from `Radio::start` to `Radio::stop` (`radio.rs`), so between events the PHY idles
+  clocked, and the core sits in `wfi` at 160 MHz.
+- Decompiled output in `work/out/deepsleep.txt`…`deepsleep6.txt` (not committed).
+
 ## Open questions
 
 Highest priority first:
@@ -3995,17 +4010,19 @@ Highest priority first:
    on a link loss, what its transport event 9 after a disconnect does, the vendor's long press on Fn+1–4 (pairing?),
    and whether pin 2 is USB power (a pulled cable already shows as a USB suspend, 2026-11-15; pin 2 would tell it from
    a suspended host).
-9. **Battery life** (deferred by the user on 2026-11-17, to follow later): run C (2026-11-16 18:42–2026-11-17 05:22)
-   showed that 99 % `wfi` instead of 65 % did not lower the idle drain (about 20–80 mA, a rough inference from −4 mV/h
-   on 8000 mAh). The `kscan` block and the flash controller on the PLL are probably a few % each at most (inference),
-   and fw 1.13 never clocks `kscan` from its ~65 kHz source. The probable large consumers, not yet examined:
-   - **The 160 MHz PLL runs all the time**, also during `wfi`. fw 1.13's idle hook takes a deeper path when its wake-lock
-     sum at `gp+484` is zero (`0x1301A750`, not followed): `0x1301A9B8` writes a resume address (`0x10002180` | bit 31)
-     to `0xB071002C` before its `wfi` at `0x1301AA08`, and the regulator-mode routine `0x100021E0` (our copy in
-     `clock.rs`) writes the mode and waits for the PMU. Such a sleep could cut the drain several times.
-   - **The radio block between events:** whether we gate its clock (`CLK_RADIO`, `CLK_RADIO_EN`) and the synthesizer
-     between events or leave them running; several mA if they run.
-   - **The matrix in sleep:** fw 1.13 makes the 7 rows wake-up pins and the 16 columns the other kind (`0x1303212A`
-     through `0x1301AA26`, AON wake masks; meaning a hypothesis) and stops scanning altogether (inference).
-   Needed first: a current measurement (a USB-C power meter with the cell full, or a multimeter in series with the
-   cell), so a variant takes minutes instead of a night.
+9. **Battery life** (picked up again 2026-11-25): run C (2026-11-16 18:42–2026-11-17 05:22) showed that 99 % `wfi`
+   instead of 65 % did not lower the idle drain (about 20–80 mA, a rough inference from −4 mV/h on 8000 mAh); on
+   2026-11-25, −1.0 mV/h at 4.01 V over 17 h (very roughly 8–15 mA, inference from a generic Li-ion curve). The
+   `kscan` block and the flash controller on the PLL are probably a few % each at most (inference). The candidates:
+   - **fw 1.13 powers the core down between radio events** (answered statically 2026-11-25,
+     [hardware.md](hardware.md#idle-power-down-with-sram-kept-fw-113-static-2026-11-25)): with no wake lock and the
+     next OS timer more than 4 ticks away, AON `+0x00` = 2 with SRAM kept, the AON sleep timer `0xB0720000` or a
+     matrix pin wakes it, and the reset handler resumes the saved context. We stay at 160 MHz with only `wfi`. Steps
+     of increasing effort: (a) on the crystal with the PLL off and core voltage level 6 during long sleeps; (b) the
+     vendor's power-down, which needs a resume path in our reset handler, the AON timer, and a radio PHY re-init per
+     wake (the vendor's resume `0x13031B6C` does it).
+   - **The radio block between events:** our radio clock (`CLK_RADIO`, `CLK_RADIO_EN`) stays on from the start to
+     `Radio::stop` (confirmed in `radio.rs`), the PHY idle; what that costs is not known.
+   - **The matrix in sleep:** fw 1.13's `kscan` suspend makes the 7 rows wake pins, its resume re-initialises the block.
+   Needed first: a current measurement. The user is getting a USB-C power meter (2026-11-25): with the cable in and the
+   cell full, `power test N` against `power off` and each variant gives the difference in minutes.

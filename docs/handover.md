@@ -246,19 +246,21 @@ Everything on the keyboard needs the user's approval for that action and the cab
    - channel 16's failed first tries on the radio; a distance test with the cable out;
    - the battery scale against a voltmeter (optional);
    - a direct check that a loader session has no watchdog limit (statically answered: none; [analysis-log.md](analysis-log.md)).
-5. **Battery life, deferred** (the user, 2026-11-17: not now, but to follow later; details in
-   [analysis-log.md](analysis-log.md#open-questions), item 9). The large consumers are probably not the `kscan` block
-   or the flash clock (a few % each at most, inference; 65 kHz for `kscan` dropped, fw 1.13 does not use it):
-   1. **The 160 MHz PLL runs all the time,** also while the core sleeps. fw 1.13's deeper idle path (`0x1301A750`,
-      not followed) writes the regulator mode to the PMU and sets a resume address; that kind of sleep could cut the
-      drain several times.
-   2. **The radio block between events:** check whether we gate its clock and synthesizer between events or leave
-      them on (several mA if on).
-   3. **The vendor's way with the matrix in sleep** (inference): the rows as wake-up pins (`0x1303212A`, AON wake
-      masks) and no scanning at all.
-   First a way to measure current (a USB-C power meter with the cell full, or a multimeter in series with the cell),
-   so each variant takes minutes instead of a night; also run C's 1.3 % failed radio events and 1085 ms latency peak
-   (B 0.4 %, 151 ms), and compare idle stretches, not the first hours after an unplug (the cell relaxes).
+5. **Battery life, active since 2026-11-25** (details in [analysis-log.md](analysis-log.md#open-questions), item 9).
+   **Waiting for the user's USB-C power meter** (1 mA resolution or better). The large consumers are probably not the
+   `kscan` block or the flash clock (a few % each at most, inference):
+   1. **fw 1.13 powers the core down between radio events** (static, 2026-11-25,
+      [hardware.md](hardware.md#idle-power-down-with-sram-kept-fw-113-static-2026-11-25)); we stay at 160 MHz in
+      `wfi`. Step (a): the crystal with the PLL off and voltage level 6 during long sleeps (`clock.rs` has the pieces,
+      measure the PLL relock time). Step (b): the vendor's power-down (AON `+0x00` = 2, AON timer `0xB0720000`, a
+      resume path for wake reason 5 in our reset handler, the radio PHY re-init per wake); a failed resume could leave
+      the keyboard dead until a reset (the power switch may not cut the cell; `JP1` `RST`), so only after (a) is measured.
+   2. **The radio block between events:** our radio clock stays on from start to stop (confirmed); try gating it.
+   3. **The matrix in sleep** (fw 1.13: the rows as wake pins, `kscan` re-initialised on resume).
+   **When the meter is here:** cable in through the meter, cell full (charger reports full), keyboard on the radio;
+   `tools/c87-console.py "power test 120"` and read the meter, then `power off` for comparison; then each variant.
+   Also compare run C's 1.3 % failed radio events and 1085 ms latency peak (B 0.4 %, 151 ms); on battery, compare idle
+   stretches, not the first hours after an unplug (the cell relaxes).
 6. **M4 (RMK)** whenever RMK is tried next:
    - flash M4 0.5 like M3 (`c87-console.py loader`, `xloader.py write 0x2000 <image> --yes --reboot`): the storage
      must be read without a reset (log `storage: 0 sectors erased, 0 writes`), the start faster than 0.4's 236 ms,
