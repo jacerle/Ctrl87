@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-25 19:55. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-25 20:06. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -293,6 +293,14 @@ Everything on the keyboard needs the user's approval for that action and the cab
      `xip` and `info` (0.4: 29 670 passes/s);
    - from Vial: the `Reboot` and `QK_CLEAR_EEPROM` keys, the tap dance on J, a macro and a combo;
    - whether the battery charges under our firmware;
+   - **Before porting M3's features into RMK: flip [firmware/link.x](../firmware/link.x) to XIP-by-default**
+     ([firmware-plan.md](firmware-plan.md#code-in-xip-stage-3-xip-by-default-before-merging-m3-into-rmk-planned-2026-11-25)).
+     Bank A flash has ~201 KiB free, but SRAM is already tight under the current SRAM-by-default layout (M3 0.45:
+     111.9 KiB SRAM copy + 20.8 KiB `.bss`, 3.1 KiB below the 16 KiB stack reserve; RMK: 106.4 KiB SRAM copy + 26.9 KiB
+     peak stack). Put `.text` and `.rodata` in XIP by default (like fw 1.13's 48.5 KiB SRAM / 277.9 KiB XIP split),
+     keep only the mandatory SRAM roots (flash commands, startup, trap/panic, clock/sleep) and hot paths
+     (radio/USB/kscan) in `.sram.*`, and extend `tools/check-xip.py` to reject XIP `.rodata` loads from SRAM-only roots
+     (not only XIP calls). Also consider lowering `XIP_IMAGE_OFFSET` (`0x28000`) once the SRAM copy shrinks.
    - M3's later work is not in RMK yet: the `kscan` block, the idle sleep, the watchdog and crash record, the radio,
      the LEDs and the display, the battery gauge, the backlight; the user wants the gauge's and the backlight's
      hotkeys configurable in Vial (custom keycodes, wishlist B2/L2; 2026-11-17);
