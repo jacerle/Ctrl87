@@ -4134,6 +4134,50 @@ to understand step (b) before considering any silicon experiment. Updated
     overall loss rises, automatically select the quietest 4–5 well-spaced channels for *any* environment, and drop the
     temporary `gaps`/`high`/`low` presets).
 
+## 2026-11-26 16:15 – M3 0.49 automatic AFH and `Radio::start` clock-gating fix
+
+- **Root cause of ~9 % first-try rate after `radio map` in M3 0.47/0.48 (`firmware/src/radio.rs`) [C]:**
+  - When `self.gate` was `true` (`radio gate on`), `radio_on()` called `start(2, 24, ...)` (which ended by setting
+    `self.gated = true`), then `start(4, 24, ...)`. `start(4, ...)` called `clock_on()` without clearing `self.gated`,
+    so `self.set_channel(24)` saw `gated == true` and re-gated the PHY clock *before* `self.synth_hold(true)` wrote
+    `0x7AA` to `B404+0x80/0x94/0x84`.
+  - Fixed by moving `self.gated.set(false)` immediately after `clock_on()` in `Radio::start`. Zero MMIO write changes
+    (`compare-radio.py` 92,040 writes identical).
+- **Soft channel-map switching (`firmware/src/srf.rs`) [C]:**
+  - Added `EventOutcome`, `Device::take_outcome`, `Device::switching`, and `Device::switch_channel_map` to politely
+    disconnect (`OP_DISCONNECT_REQUEST`) and reconnect (`OP_CONNECT_REQUEST`) onto a new map without stopping the PHY or
+    clearing stats or queued reports (`Device::close` clears any pending map switch). Removed the temporary `gaps`,
+    `high`, and `low` presets (`CHANNEL_MAP_GAPS`, `CHANNEL_MAP_HIGH`, `CHANNEL_MAP_LOW`).
+- **General automatic AFH (`firmware/src/afh.rs`, placed in XIP via `firmware/link/m3/xip-sections.x`) [C]:**
+  - Continuously monitors the 18 candidate 4 MHz slots (`RF ch 8..=76`, 200-event window). Triggers a 148-event `wide`
+    probe (~14.8 s) on per-channel degradation (e.g. `>= 10 %` fail or score `>= 120`, or early high fail), overall
+    window degradation, or `LinkLost`.
+  - Waits for typing idle (no keys held, queue empty, 2 s idle or a 300 ms pause after 15 s), scores each channel by
+    failures, extra retries, and adjacent-channel bleed (`+neighbor / 16`), greedily selects the quietest 4 channels
+    (`>= 8 MHz` min spacing, preferring `>= 12 MHz`), and applies the new map if it beats `prev_map` by at least
+    `IMPROVE_MARGIN = 25` (else keeps `prev_map` with 180 s backoff cooldown vs 60 s normal cooldown).
+  - Console commands in `firmware/src/bin/m3/main.rs`: `radio afh [on|off|probe]`, AFH summary in `radio`, and
+    `radio map [vendor|wide|CH...]` using soft switching (and disabling auto AFH).
+- **Build & emulator verification (`tools/build-firmware.sh`, `tools/emu-vendor.py`) [C]:**
+  - `tools/build-firmware.sh m3`, `rmk`, and `probe` all passed: `m3` is `0x3d000` bytes (`work/fwbuild/m3-0.49/`,
+    SHA-256 `9deba49c…102e`, `.xip 81988 .text 88172 .rodata 21696 .data 6784 .bss 21248`, `__bss_end = 0x20023b00`,
+    `1,024` bytes below `_stack_top - 0x4000`, `check-xip` 52 functions in SRAM, `compare-radio` 92,040 writes
+    identical).
+  - Added `--srf-bad-ch CH:P,...` to `tools/emu-vendor.py`. Running M3 0.49 against `--srf-host-fw 105 --srf-bad-ch
+    16:0.9,40:0.9,44:0.9,48:0.9,52:0.9,56:0.9,60:0.9,64:0.9,68:0.9`: automatically detected `ch 16 degraded (0/15
+    failed)`, softly switched to `wide`, completed the probe, selected `8 24 36 76` (`prev 263 -> new 0`), and ran 408
+    subsequent events with `0` link losses and `0` further retries.
+- **Silicon flash & desk check (16:11–16:14) [C]:**
+  - Flashed M3 0.49 to bank A (user approved, log `work/xloader/20261126-161138-write.txt`, verify OK). Booted cleanly:
+    `M3 0.49`, `160 MHz`, USB high speed, `stack: 3892 of 17408 bytes never used`, `16170 passes/s`, connected `63 ok / 0
+    failed`, latency mean `196 µs`, vendor battery requests answered.
+  - Enabled `radio gate on` and ran `radio afh probe`: softly switched to `wide` and back (`connects 3`, `0` link
+    losses), restoring first-try rate to **`55.9 %` (`663 / 1185`)** [C]. Desk probe scores: `ch 52: 85 (12/0)`, `ch 60:
+    33 (12/0)`, `ch 44: 21 (12/0)`, `ch 56: 20 (4/0)`, all other 14 channels `0`; kept `16 44 68` (`prev 7 -> new 0 <
+    IMPROVE_MARGIN`, 153 s cooldown). Enabled `power slow idle` for the user's couch test.
+- **Driver v5 lore check (16:13):** `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>` still has 1 message in thread (no
+  review replies yet).
+
 ## Open questions
 
 Highest priority first:

@@ -1,13 +1,13 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-25 21:48. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-26 16:16. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **State (2026-11-25 21:48): keyboard M3 0.48 (`radio map low`, `radio gate on`, `power slow idle`, RAM only, cable in), dongle 1.05 (item 5 below).**
+- **State (2026-11-26 16:16): keyboard M3 0.49 (`radio afh` auto, `radio gate on`, `power slow idle`), dongle 1.05 (item 5 below); user starting couch test.**
   **Driver v5 sent 2026-11-24 ~17:05** via the b4 web endpoint (the user sent the v4 review reply first):
   Message-ID `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`
   (https://lore.kernel.org/all/20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me/), tag
@@ -15,7 +15,7 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   (Sashiko, one "Medium"; analysis-log.md 2026-11-24 16:30): a lost `AA D0` before the first link byte counts as a
   lost poll. Tested on the hardware (normal paths) and installed for kernel `7.3.5-ogc2.1` in `/var` (`.ko`
   `70d5649f…`, loaded at boot). v4: `<20261124-b4-rdmctmzt-v4-1-9cb23d1ad876@pm.me>`. **Next:** wait for review
-  (checked on lore 2026-11-25 19:40: 1 message in thread, no replies yet). **systemd PR #45006 merged 2026-11-24**
+  (checked on lore 2026-11-26 16:13: no replies yet). **systemd PR #45006 merged 2026-11-24**
   (`cf4755a6db57`, by `yuwata`). Then "Next steps" item 1.2 (`radio`, `tools/radio-hop-offset.py --capture 120`):
   1. **System update: done 2026-11-22.** Kernel `7.3.4-ogc8.1.fc45` (image 45.20261117), RPM uninstalled; driver
      rebuilt, signed and installed from `/var` (`hid-rdmctmzt-load.service` enabled); UPower shows
@@ -49,42 +49,30 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      18:20** (the lead, below): first tries answered about 60 % instead of 0 %. **M3 0.41 flashed 19:18** (`radio
      leads N`): with 2 leads about 94 %, but no faster (analysis-log.md 19:10–19:27). **M3 0.42 flashed 20:24**, **M3
      0.43 flashed 20:54**.
-  5. **Where things are:** keyboard **M3 0.48** in bank A (flashed 2026-11-25 21:43, verify OK; `work/fwbuild/m3-0.48/`,
-     SHA-256 `c7568999…f5a8`; 0.45 plus `EVENT_TRIES = 48`/`60` + `fail_shift_us` in 0.46, and `radio map
-     [vendor|gaps|high|low|wide|CH...]` in 0.47/0.48), vendor 1.13 in bank B, cable in, on the radio through the dongle
-     with `radio map low` (`RF ch: 8, 24, 32, 72`), `radio gate on`, and `power slow idle` (all RAM only, reset after a
-     restart), `radio lead 0` (default); dongle 1.05 in the PC, paired; driver v5 (`70d5649f…`) installed in `/var` for
-     `7.3.5-ogc2.1`, loaded, and loaded at boot. Way back to 0.45: `work/fwbuild/m3-0.45/ctrl87-m3-abin.bin`
-     (`3b3919ed…d3a7`) or 0.46/0.47 the same way.
-  6. **M3 0.45–0.48 tested on silicon (2026-11-25 19:23–21:48, analysis-log.md):**
-     - `radio gate on` and `power slow idle`: both ruled out as RF lag causes by controlled A/B tests at desk and couch
-       (0 link losses, `latest wake-up 18 µs`, 36,009 slow sleeps).
-     - **18-channel couch RF scan on M3 0.47 (`radio map wide`):** dongle 1.05 accepts any ≥2-channel map in
-       `OP_CONNECT_REQUEST` (`396 ok / 0 failed` at desk). At 2.5 m on the couch, `2440–2468 MHz` (`ch 40–68`) had
-       **11–24 %** failed events (wideband Wi-Fi ch 7–11), whereas `ch 8` (`0.0 %`, 58/0) and `ch 32` (`0.0 %`, 28/0)
-       and `ch 24`/`72` (`3.4 %`) were clean.
-     - **AFH proof-of-concept on M3 0.48 (`radio map low` = `8, 24, 32, 72`, ~206 s unplugged on couch):** typing lag
-       dropped sharply (user: "a lot less now, working very well"), `0` link losses, `0` skipped, `0` replaced, `2,103`
-       slow sleeps (`991` voltage-lowered, `latest wake-up 18 µs`), `radio log` caught a 43-try burst on `ch 24` rescued
-       by 0.46's 48-try cap. Per-channel counts: `ch 24: 2.1 %` (740/16), `ch 32: 4.2 %` (433/19), `ch 8: 5.4 %`
-       (784/45), while **`ch 72` spiked from 3.4 % to 37.0 % (475/279 — 78 % of all failures!)** — proving static
-       channel maps cannot keep up with shifting 2.4 GHz interference.
-     - **Deeper sleep step (b) checked statically (19:50, analysis-log.md, hardware.md):** fw 1.13 does NOT power down
-       (`AON +0x00 = 2`) between connected 100 ms events — it only enters `AON +0x00 = 2` on long idle after
-       disconnecting 2.4 GHz (`User_24G_Mode_Disable`). M3 0.45–0.48's `radio gate on` + `power slow idle` already saves
-       more between connected intervals than fw 1.13; step (b) fits long-idle sleep after the USB-C power meter arrives.
-     - **Next (tomorrow):**
-       1. Implement **general automatic Adaptive Frequency Hopping (AFH)** in `firmware/src/srf.rs` + `main.rs` (M3
-          0.49): monitor per-channel failure/retry rates continuously; when an active channel degrades (e.g. >10 % fail)
-          or overall loss rises, wait for a brief typing idle pause, probe `wide` (all 18 4-MHz channels `8..76`) for
-          ~10–15 s, pick the quietest 4–5 well-spaced channels for *any* apartment, and switch via a ~2 ms polite
-          disconnect + reconnect (`close()` + `radio_on()`). Drop the temporary room-specific presets
-          (`CHANNEL_MAP_GAPS`, `CHANNEL_MAP_HIGH`, `CHANNEL_MAP_LOW`) while keeping `vendor`, `wide`, and `radio map
-          CH...` for diagnostics. Also check why `wide`/custom maps had ~9 % first-try rate vs ~55 % on `vendor`
-          (try 2 at +311 µs still works cleanly, worth understanding).
-       2. Check driver v5 review replies on lore (`<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`).
+  5. **Where things are:** keyboard **M3 0.49** in bank A (flashed 2026-11-26 16:11, verify OK; `work/fwbuild/m3-0.49/`,
+     SHA-256 `9deba49c…102e`; automatic AFH in `firmware/src/afh.rs`, soft channel-map switching in `srf.rs`,
+     `Radio::start` clock-gating fix in `radio.rs`, `radio afh [on|off|probe]`, temporary `gaps`/`high`/`low` presets
+     removed), vendor 1.13 in bank B, on the radio through the dongle with `radio afh` auto (`16 44 68`), `radio gate on`,
+     and `power slow idle` (gate and power RAM only, reset after a restart), `radio lead 0` (default); dongle 1.05 in
+     the PC, paired; driver v5 (`70d5649f…`) installed in `/var` for `7.3.5-ogc2.1`, loaded, and loaded at boot. Way
+     back to 0.48: `work/fwbuild/m3-0.48/ctrl87-m3-abin.bin` (`c7568999…f5a8`) or 0.45–0.47 the same way.
+  6. **M3 0.49 automatic AFH & clock-gating fix (2026-11-26, analysis-log.md):**
+     - **Fixed ~9 % first-try rate after `radio map`:** `Radio::start` now clears `self.gated` right after `clock_on()`
+       so `set_channel(24)` on the 4 Mbit/s pass does not re-gate the PHY clock before `synth_hold(true)`. Desk test
+       with `radio gate on` + `radio afh probe`: first-try rate restored to **`55.9 %` (`663/1185`)**, `connects 3`,
+       `0` link losses.
+     - **End-to-end interference emulation (`emu-vendor.py --srf-bad-ch`):** with 90 % loss on `16, 40..68`, M3 0.49
+       automatically detected `ch 16` degradation, probed `wide`, switched to `8 24 36 76` (`prev 263 -> new 0`), and
+       ran 408 events with `0` link losses and `0` retries.
+     - **Desk probe (`radio afh probe`):** softly switched to `wide` and back, scored `ch 52: 85`, `ch 60: 33`, `ch 44:
+       21`, `ch 56: 20`, rest `0`; kept `16 44 68` (`prev 7 -> new 0 < IMPROVE_MARGIN = 25`).
+     - **Next:**
+       1. When the user plugs the cable back in after the couch AFH test, inspect `tools/c87-console.py radio`,
+          `"radio afh"`, `"radio log"`, and `power` to verify automatic channel switching in real 2.4 GHz interference.
+       2. Watch driver v5 review replies on lore (`<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`).
        3. When the USB-C power meter arrives: measure `radio gate` and `power slow xtal|pll|volt|idle`, and consider
           making `radio gate on` / `power slow idle` default once proven over a longer run.
+       4. Deeper sleep step (b) (`AON +0x00 = 2`, long-idle disconnect/sleep) after the power meter measurements.
 - **Before 0.43: M3 0.42** (SHA-256 `f36e7bbe…63a4`, `0x3A000` bytes, flashed 2026-11-23 20:24, verify OK,
   console reports `M3 0.42`; `work/fwbuild/m3-0.42/`): 0.40 with the lead gap 0 (was 30 µs), the console help text in
   XIP (`xip_bytes!`), and 0.41's `radio leads` test removed. SRAM: 5.1 KiB below the 16 KiB stack reserve (0.41: 128
