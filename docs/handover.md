@@ -1,13 +1,13 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-26 19:25. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-26 19:30. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **State (2026-11-26 17:30): keyboard M3 0.50 (`radio afh` auto, `radio gate on`, `power slow idle`, cable in), dongle 1.05 (item 5 below).**
+- **State (2026-11-26 19:30): keyboard M3 0.51 (`radio afh` auto, `radio gate on`, `power slow idle`, cable in), dongle 1.05 (item 5 below).**
   **Driver v5 sent 2026-11-24 ~17:05** via the b4 web endpoint (the user sent the v4 review reply first):
   Message-ID `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`
   (https://lore.kernel.org/all/20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me/), tag
@@ -49,15 +49,12 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      18:20** (the lead, below): first tries answered about 60 % instead of 0 %. **M3 0.41 flashed 19:18** (`radio
      leads N`): with 2 leads about 94 %, but no faster (analysis-log.md 19:10–19:27). **M3 0.42 flashed 20:24**, **M3
      0.43 flashed 20:54**.
-  5. **Where things are:** keyboard **M3 0.50** in bank A (flashed 2026-11-26 17:26, verify OK; `work/fwbuild/m3-0.50/`,
-     SHA-256 `2c7be7b4…9b95`; 0.49 plus uniform 35-index `CHANNEL_MAP_WIDE`, exact 3-or-4-channel picker, and calmer 8 %
-     window trigger), vendor 1.13 in bank B, cable in, on the radio through the dongle with `radio afh` auto (`16 44
-     68`), `radio gate on`, and `power slow idle` (gate and power RAM only, reset after a restart), `radio lead 0`
-     (default); dongle 1.05 in the PC, paired; driver v5 (`70d5649f…`) installed in `/var` for `7.3.5-ogc2.1`, loaded,
-     and loaded at boot. Way back to 0.49: `work/fwbuild/m3-0.49/ctrl87-m3-abin.bin` (`9deba49c…102e`) or 0.48
-     (`c7568999…f5a8`). **Built, not flashed:** **M3 0.51** (`work/fwbuild/m3-0.51/ctrl87-m3-abin.bin`, SHA-256
-     `f7d02399…de04`, all emulator checks passed) rescales `battery::level` so settled post-charge voltage `4090 mV`
-     reads 100 % (`firmware/src/battery.rs`).
+  5. **Where things are:** keyboard **M3 0.51** in bank A (flashed 2026-11-26 19:28, verify OK; `work/fwbuild/m3-0.51/`,
+     SHA-256 `f7d02399…de04`; 0.50 plus settled-battery 100 % at `4090 mV` in `firmware/src/battery.rs`), vendor 1.13 in
+     bank B, cable in, on the radio through the dongle with `radio afh` auto (`16 44 68`), `radio gate on`, and `power
+     slow idle` (gate and power RAM only, reset after a restart), `radio lead 0` (default); dongle 1.05 in the PC,
+     paired; driver v5 (`70d5649f…`) installed in `/var` for `7.3.5-ogc2.1`, loaded, and loaded at boot. Way back to 0.50:
+     `work/fwbuild/m3-0.50/ctrl87-m3-abin.bin` (`2c7be7b4…9b95`) or 0.49 (`9deba49c…102e`).
   6. **M3 0.49–0.50 automatic AFH & clock-gating fix (2026-11-26, analysis-log.md):**
      - **M3 0.49 couch test (16:14–16:28, ~14 min unplugged):** `8,811 ok / 1,021 failed`, `0` link losses, `3,029`
        reports (`15.7 ms` mean latency), `44.0 %` first-try rate, `7,000` slow sleeps (`1,271` voltage-lowered, `latest
@@ -68,7 +65,7 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
        both 4-channel (`8 24 36 76`) and 3-channel (`16 68 76`) interference scenarios (`0` link losses, `0` retries
        after switch).
      - **Next:**
-       1. Daily / couch use on M3 0.50 (unplugged with `radio gate on` and `power slow idle` active).
+       1. Daily / couch use on M3 0.51 (unplugged with `radio gate on` and `power slow idle` active).
        2. Watch driver v5 review replies on lore (`<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`).
        3. When the USB-C power meter arrives: measure `radio gate` and `power slow xtal|pll|volt|idle`, and consider
           making `radio gate on` / `power slow idle` default once proven over a longer run.

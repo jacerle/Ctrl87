@@ -4222,7 +4222,7 @@ to understand step (b) before considering any silicon experiment. Updated
     8/0`, `ch 76: 4/0`), `1,378 ok / 0 failed`, `0` link losses, `59.7 %` first-try rate (`822/1378`), `205 µs` mean
     latency (`253` reports), kept `16 44 68` (`prev 0 -> new 0`). Re-enabled `radio gate on` and `power slow idle`.
 
-## 2026-11-26 19:25 – M3 0.51: settled battery percentage profile (4090 mV = 100 %, built, not flashed)
+## 2026-11-26 19:25 – M3 0.51: settled battery percentage profile (4090 mV = 100 %, flashed)
 
 - **Why:** After a full charge, Runs A–C (`work/console/run-{a,b,c}-*.txt`) start at `4120–4129 mV`, drop rapidly
   through `4095 mV` by ~4 h as the cell relaxes, and enter their steady-state drain slope around `4085–4090 mV` by 5–6 h.
@@ -4243,7 +4243,12 @@ to understand step (b) before considering any silicon experiment. Updated
   - All emulator checks passed (`check-xip` 52 functions in SRAM, `abin.py` select boots bank A, `battery` 3919 mV,
     `low battery` 6 %, `stored cell`, `display: battery gauge 85 %`, `radio link`, `radio comparison` 92,040 writes
     identical, `kscan`, `flash clock`, `full speed`, `LED`).
-  - Not flashed yet: keyboard remains on M3 0.50.
+- **Silicon flash & check (19:28–19:29) [C]:**
+  - Flashed M3 0.51 to bank A (user approved, log `work/xloader/20261126-192854-write.txt`, verify OK). Booted cleanly:
+    `M3 0.51`, `160 MHz`, USB high speed, `stack: 3828 of 17344 bytes never used`, `15920 passes/s`, connected `90 ok / 0
+    failed`, `stored: cell 4095 mV (47 of 256 slots used)`, `pins: 2 = 1, 25 = 1`.
+  - Restored `radio gate on` and `power slow idle`; sysfs `rdmctmzt-2002-199712170414-battery` reports `99` (`Charging`,
+    capped at 99 % while USB power is present and pin 25 is high).
 
 ## Open questions
 
