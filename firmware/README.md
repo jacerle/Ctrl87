@@ -542,7 +542,7 @@ replaces one of the same or a lower rank. The crash alert's pixel waits meanwhil
 ................
 ................
 ..###.###.#.#...    rows 7-11: the charge in %, or FULL, CHG, ERR
-..#.#...#...#...
+..#.#.#.....#...
 ..###.###..#....
 ..#.#...#.#.....
 ..###.###.#.#...
@@ -558,9 +558,12 @@ replaces one of the same or a lower rank. The crash alert's pixel waits meanwhil
   goes on and off. It costs the LED chain's power for as long as it shows (not measured). With USB power since
   start-up there is no estimate, so a keyboard started from an empty cell on the cable shows nothing of it.
 - **The charge:** `battery::level`, a typical Li-ion curve from 4.20 V = 100 % to 3.30 V = 0 %, stretched (0.22) so
-  that 4115 mV reads 100 %: this keyboard reads 4118–4129 mV just off the charger (on the plain curve 91 %, in 0.21).
+  that 4115 mV reads 100 % (this keyboard reads 4118–4129 mV just off the charger; on the plain curve 91 %, in 0.21),
+  and since M3 0.51 smoothly rescaled (in tenths of a percent via `level_tenths`) so `SETTLED_MV` = `4090 mV` reads
+  100 %. That covers the 4–6 h post-charge cell-relaxation drop observed in Runs A–C while keeping the 20 % and 10 %
+  low-battery thresholds within 2–3 mV of before (`3688 mV` and `3651 mV`).
   Not the vendor's table (100 % above 3934 mV, so it would read 100 % for days). Neither the curve nor the ADC's
-  scale is calibrated; 0 % at 3.30 V is untested. Examples: 4068 mV 94 %, 3990 mV 83 %, 3900 mV 72 %.
+  scale is calibrated; 0 % at 3.30 V is untested. Examples: 4090 mV 100 %, 4068 mV 97 %, 3990 mV 85 %, 3900 mV 74 %.
 - **The cell at rest (0.37):** on battery the cell voltage is the highest reading of the last 10 minutes (the
   history's on-battery entries and the reading now), because a load only pulls the cell down. Before 0.37 the gauge
   and the host's `AA 30` each used the latest single reading, and they swung between 88 and 94 % within minutes
@@ -581,7 +584,7 @@ replaces one of the same or a lower rank. The crash alert's pixel waits meanwhil
   with USB power, nothing more written.
 - **Colour:** green above 50 %, yellow 20–50 %, red below 20 %, each channel `0x10`.
 - **Emulator check** (`tools/build-firmware.sh m3`): `LED_SELFTEST` = 7 draws the gauge for 3990 mV on battery with
-  the radio: the frame must equal the picture above (83 %, 6 columns) in green, the rest of the chain dark. A run on
+  the radio: the frame must equal the picture above (85 %, 6 columns) in green, the rest of the chain dark. A run on
   battery (`emu-firmware.py --gpio-low 2`) with a cell code of 2050 (about 3600 mV) must switch the low gauge on and
   start a frame; the default run (USB power, about 3920 mV) must not.
 

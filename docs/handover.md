@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-26 17:30. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-26 19:25. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -55,7 +55,9 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      68`), `radio gate on`, and `power slow idle` (gate and power RAM only, reset after a restart), `radio lead 0`
      (default); dongle 1.05 in the PC, paired; driver v5 (`70d5649f…`) installed in `/var` for `7.3.5-ogc2.1`, loaded,
      and loaded at boot. Way back to 0.49: `work/fwbuild/m3-0.49/ctrl87-m3-abin.bin` (`9deba49c…102e`) or 0.48
-     (`c7568999…f5a8`).
+     (`c7568999…f5a8`). **Built, not flashed:** **M3 0.51** (`work/fwbuild/m3-0.51/ctrl87-m3-abin.bin`, SHA-256
+     `f7d02399…de04`, all emulator checks passed) rescales `battery::level` so settled post-charge voltage `4090 mV`
+     reads 100 % (`firmware/src/battery.rs`).
   6. **M3 0.49–0.50 automatic AFH & clock-gating fix (2026-11-26, analysis-log.md):**
      - **M3 0.49 couch test (16:14–16:28, ~14 min unplugged):** `8,811 ok / 1,021 failed`, `0` link losses, `3,029`
        reports (`15.7 ms` mean latency), `44.0 %` first-try rate, `7,000` slow sleeps (`1,271` voltage-lowered, `latest

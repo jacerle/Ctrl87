@@ -4222,6 +4222,29 @@ to understand step (b) before considering any silicon experiment. Updated
     8/0`, `ch 76: 4/0`), `1,378 ok / 0 failed`, `0` link losses, `59.7 %` first-try rate (`822/1378`), `205 µs` mean
     latency (`253` reports), kept `16 44 68` (`prev 0 -> new 0`). Re-enabled `radio gate on` and `power slow idle`.
 
+## 2026-11-26 19:25 – M3 0.51: settled battery percentage profile (4090 mV = 100 %, built, not flashed)
+
+- **Why:** After a full charge, Runs A–C (`work/console/run-{a,b,c}-*.txt`) start at `4120–4129 mV`, drop rapidly
+  through `4095 mV` by ~4 h as the cell relaxes, and enter their steady-state drain slope around `4085–4090 mV` by 5–6 h.
+  With `FULL_MV = 4115` reading 100 %, the percentage dropped rapidly to ~96–97 % during initial settling.
+- **Change (`firmware/src/battery.rs`, `firmware/src/bin/m3/main.rs`):**
+  - Kept `FULL_MV = 4115` for the voltage stretch, added `const SETTLED_MV: u32 = 4090;`, and split out `level_tenths`
+    (0–1000) so `battery::level(mv)` returns `100` for `mv >= 4090` and `(level_tenths(mv) * 100 /
+    level_tenths(4090)).min(100)` below it (`level_tenths(4090) = 972`).
+  - Verified monotonic with step `<= 1 %` across `3300..=4200 mV` (`4090 mV -> 100 %`, `4089 mV -> 99 %`, `4068 mV ->
+    97 %`, `3990 mV -> 85 %`, `3900 mV -> 74 %`, `50 % >= 3785 mV`, `20 % >= 3688 mV`, `10 % >= 3651 mV`, `3600 mV ->
+    6 %`). Low-battery thresholds shift by only 2–3 mV from before (`3690` / `3654 mV`).
+  - Updated `tools/build-firmware.sh` (`LED_SELFTEST = 7` gauge check at `3990 mV`: `85 %`, 6 columns, green) and
+    `firmware/README.md`; bumped `VERSION` to `M3 0.51`.
+- **Build & emulator verification (`tools/build-firmware.sh m3`, archived in `work/fwbuild/m3-0.51/`) [C]:**
+  - Image: `0x3d000` bytes, SHA-256 `f7d02399ad5d1883d6ae7fd806f17d44984e91ad098c11aefbec947c7d07de04` (`f7d02399…de04`).
+  - Sizes: `.xip 82352  .text 88248  .rodata 21696  .data 6784  .bss 21248`, `__bss_end = 0x20023b40` (`960` bytes below
+    `_stack_top - 0x4000`, emulated deepest SP `0x20024a20`: `3,808` bytes above `.bss`).
+  - All emulator checks passed (`check-xip` 52 functions in SRAM, `abin.py` select boots bank A, `battery` 3919 mV,
+    `low battery` 6 %, `stored cell`, `display: battery gauge 85 %`, `radio link`, `radio comparison` 92,040 writes
+    identical, `kscan`, `flash clock`, `full speed`, `LED`).
+  - Not flashed yet: keyboard remains on M3 0.50.
+
 ## Open questions
 
 Highest priority first:
