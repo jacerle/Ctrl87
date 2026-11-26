@@ -4178,6 +4178,50 @@ to understand step (b) before considering any silicon experiment. Updated
 - **Driver v5 lore check (16:13):** `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>` still has 1 message in thread (no
   review replies yet).
 
+## 2026-11-26 17:30 – M3 0.49 couch AFH results and M3 0.50 generic AFH refinements
+
+- **M3 0.49 couch test (16:14–16:28, ~14 min unplugged at 2.5 m, `radio gate on`, `power slow idle`) [C]:**
+  - Counters (`connects 17` after `probes 8, switches 6`): `8,811 ok / 1,021 failed`, **`0` link losses**, `0` skipped,
+    `0` replaced, `3,029` reports (`123` at events, `2,906` between), mean latency `15.7 ms` (max `439.6 ms`), `44.0 %`
+    first-try rate (`4,328 / 9,831`), `power slow idle`: `7,000` slow sleeps (`1,271` with core voltage lowered, `latest
+    wake-up 18 µs`, `445,119 ms` by `mtime` vs `445,174 ms` by radio timer). User: "really quite an improvement".
+  - **Two generic limitations exposed by the probe logs [C]:**
+    1. **Uneven `wide` sampling:** in BLE CSA #1 (`hop = 5`), M3 0.49's even-only `CHANNEL_MAP_WIDE` remapped odd indices
+       `1, 3, ..., 35` onto the 9 odd slots (`12` samples vs `4` on the 9 even slots). In probe 8, `ch 72` (`4/0`,
+       score `0`) beat `ch 68` (`12/0`, score `1`) and `ch 76` (`12/0`, score `0`), and greedy first-pick blocked `68`
+       and `76`, forcing `ch 44` (score `221`) into the 4th slot (`16 44 64 72`).
+    2. **Overall-window trigger sensitivity:** `14/193` (`7.3 %`) overall loss triggered probes frequently at 2.5 m,
+       causing most latency spikes during the `wide` probes when hopping through `40..60`.
+- **M3 0.50 generic AFH refinements (`firmware/src/srf.rs`, `firmware/src/afh.rs`, `firmware/src/bin/m3/main.rs`) [C]:**
+  - **Uniform 35-index `CHANNEL_MAP_WIDE` (`[0xFC, 0xFF, 0xFF, 0xFF, 0x1F]`):** sets all 35 non-connect indices `2..=36`
+    (since `rf_channel(2k, 4) == rf_channel(2k+1, 4)`), sampling 17 of 18 RF channels `8–16` times per 148-event probe;
+    updated `afh::map_to_slots` to accept either index and `write_map_channels` to deduplicate consecutive identical RF
+    channels.
+  - **Exact global 3-or-4-channel picker (`afh::select_channels`):** exhaustive search over all valid 3- and 4-channel
+    sets with `>= 8 MHz` spacing (`FOUR_CH_BONUS = 15`), preferring 4 channels when clean and cleanly falling back to 3
+    channels rather than adding a noisy 4th channel.
+  - **Calmer overall-window trigger:** raised `win_bad` from `5 %` / score `70` / `12` early fails to `8 %` / score
+    `100` / `16` early fails (keeping the `10 %` per-channel trigger). Also fixed an `Applying`-timeout edge case so a
+    timed-out apply resets `window` and sets `BACKOFF_COOLDOWN_MS`.
+- **Build & emulator verification (`tools/build-firmware.sh`, `tools/emu-vendor.py`) [C]:**
+  - `tools/build-firmware.sh m3`, `rmk`, and `probe` all passed: `m3` is `0x3d000` bytes (`work/fwbuild/m3-0.50/`,
+    SHA-256 `2c7be7b4…9b95`, `.xip 82352 .text 88172 .rodata 21696 .data 6784 .bss 21248`, `__bss_end = 0x20023b00`,
+    `1,024` bytes below `_stack_top - 0x4000`, `check-xip` 52 functions in SRAM, `compare-radio` 92,040 writes
+    identical).
+  - Full 148-event `emu-vendor.py --srf-host-fw 105 --srf-bad-ch` tests (`--time-scale 1 --srf-time-scale 0.05`):
+    - **4-channel scenario** (`16, 40..68` at 0.9 loss): full 148-event probe (`events 40 -> 188`), selected **`8 24 36
+      76`** (`prev 153 -> new 0`), `0` link losses and `0` retries over the remaining `302` events.
+    - **3-channel scenario** (`8, 12, 20..64, 72` at 0.9 loss, leaving only `16, 68, 76` clean): full 148-event probe
+      (`events 41 -> 188`), selected exact 3-channel map **`16 68 76`** (`prev 65 -> new 0`), `0` link losses and `0`
+      retries over the remaining `300` events.
+- **Silicon flash & desk probe (17:26–17:29) [C]:**
+  - Flashed M3 0.50 to bank A (user approved, log `work/xloader/20261126-172615-write.txt`, verify OK). Booted cleanly:
+    `M3 0.50`, `160 MHz`, USB high speed, `stack: 3892 of 17408 bytes never used`, `16170 passes/s`, connected `38 ok / 0
+    failed`.
+  - Desk `radio afh probe` confirmed uniform 35-index sampling on dongle 1.05 silicon (`ch 8: 16/0`, every `ch 12..72:
+    8/0`, `ch 76: 4/0`), `1,378 ok / 0 failed`, `0` link losses, `59.7 %` first-try rate (`822/1378`), `205 µs` mean
+    latency (`253` reports), kept `16 44 68` (`prev 0 -> new 0`). Re-enabled `radio gate on` and `power slow idle`.
+
 ## Open questions
 
 Highest priority first:
