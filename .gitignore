@@ -5,3 +5,6 @@
 *.rep/
 __pycache__/
 /firmware/target/
+
+# Agent tooling (e.g. the Antigravity plugin for Zed installs its skills here)
+/skills/
