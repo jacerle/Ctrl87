@@ -323,17 +323,31 @@ const CURVE: [(u32, u32); 21] = [
 /// to 2026-11-17), so 4115 reads 100 %. Whether the charger stops below 4.20 V or the ADC reads low is not known (the
 /// scale is not checked against a voltmeter); 0 % stays at 3.30 V, which no run has come near.
 const FULL_MV: u32 = 4115;
+/// Settled voltage (mV) treated as 100 % after a full charge: in Runs A–C (2026-11-15 to 2026-11-16) the cell reads
+/// 4120–4129 mV just off the charger, drops rapidly to 4095 mV by 4 h, and enters its steady-state slope around
+/// 4085–4090 mV by 5–6 h. Keeping `FULL_MV` for the voltage stretch and rescaling the percentage so `SETTLED_MV` is
+/// 100 % hides the initial post-charge settling drop while leaving the 20 % and 10 % low-battery thresholds within
+/// 2–3 mV of before.
+const SETTLED_MV: u32 = 4090;
 
-/// The charge (%) for a cell voltage (mV): `CURVE`, stretched linearly so that `FULL_MV` is its 4.20 V (the user's
-/// choice, 2026-11-17: a cell just off the charger read 91 % on the plain curve).
-pub fn level(mv: u32) -> u32 {
+/// `CURVE` stretched linearly so `FULL_MV` is 4.20 V, in tenths of a percent (0–1000).
+fn level_tenths(mv: u32) -> u32 {
     let (empty, top) = (CURVE[CURVE.len() - 1].0, CURVE[0].0);
     let mv = empty + mv.saturating_sub(empty) * (top - empty) / (FULL_MV - empty);
     if mv >= top {
-        return 100;
+        return 1000;
     }
     CURVE.windows(2).find(|w| mv >= w[1].0).map_or(0, |w| {
         let ((hi_mv, hi), (lo_mv, lo)) = (w[0], w[1]);
-        lo + (mv - lo_mv) * (hi - lo) / (hi_mv - lo_mv)
+        lo * 10 + (mv - lo_mv) * (hi - lo) * 10 / (hi_mv - lo_mv)
     })
+}
+
+/// The charge (%) for a cell voltage (mV): `CURVE` stretched to `FULL_MV` (the user's choice, 2026-11-17) and
+/// rescaled so `SETTLED_MV` reads 100 % (2026-11-26, so post-charge settling stays at 100 %).
+pub fn level(mv: u32) -> u32 {
+    if mv >= SETTLED_MV {
+        return 100;
+    }
+    (level_tenths(mv) * 100 / level_tenths(SETTLED_MV)).min(100)
 }

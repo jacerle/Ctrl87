@@ -583,8 +583,8 @@ print("LED: IODMA start as fw 1.13 (1686 words from the frame; delay 3, as silic
 PY
     # The display's pictures (src/display.rs): LED_SELFTEST = 3 draws the text `M3` / `0.20` in 0x10 0 0, 5 fw 1.13's
     # image 17 in 0 0x10 0, read from bank B of the emulated flash (flash-1.bin's 1.13), 7 the battery gauge (M3's
-    # gauge.rs) for a cell of 3990 mV on battery with the radio as the key output: 83 % by the Li-ion curve stretched
-    # to 4115 mV = 100 %, 6 of 7 columns filled, green. Each frame must hold the picture on LEDs 89-280 (pixel (r, c)
+    # gauge.rs) for a cell of 3990 mV on battery with the radio as the key output: 85 % by the Li-ion curve stretched
+    # to 4115 mV and rescaled to 4090 mV = 100 %, 6 of 7 columns filled, green. Each frame must hold the picture on LEDs 89-280 (pixel (r, c)
     # = 89 + 16 r + c, bit c of the row word) and nothing else lit. 9 and 11 (0.35, dotmatrix.rs): display mode 2's
     # frame (fw 1.13's B, G, R frames behind 0x13048EE4) and mode 4's custom picture (RGB565 at flash 0xFC000, the
     # heart in flash-1.bin), at level 4: each channel c · 80 >> 8.
@@ -622,7 +622,7 @@ art = """
 ................
 """.split()
 text_rows = [sum(1 << c for c, ch in enumerate(row) if ch == "#") for row in art]
-# The gauge drawn by hand: the antenna in columns 0-4, the battery in 6-15 with 6 columns filled, `83%` on rows 7-11.
+# The gauge drawn by hand: the antenna in columns 0-4, the battery in 6-15 with 6 columns filled, `85%` on rows 7-11.
 art = """
 #.#.#.#########.
 .###..#######.##
@@ -632,7 +632,7 @@ art = """
 ................
 ................
 ..###.###.#.#...
-..#.#...#...#...
+..#.#.#.....#...
 ..###.###..#....
 ..#.#...#.#.....
 ..###.###.#.#...
@@ -641,7 +641,7 @@ gauge_rows = [sum(1 << c for c, ch in enumerate(row) if ch == "#") for row in ar
 v = open(vendor, "rb").read()[0x4EBA8 + 17 * 24:0x4EBA8 + 18 * 24]
 image_rows = [v[2 * r] | v[2 * r + 1] << 8 for r in range(12)]
 for sel, rows, rgb, what in ((3, text_rows, (0x10, 0, 0), "text M3 / 0.20"), (5, image_rows, (0, 0x10, 0), "fw 1.13 image 17"),
-                             (7, gauge_rows, (0, 0x10, 0), "battery gauge 83 %")):
+                             (7, gauge_rows, (0, 0x10, 0), "battery gauge 85 %")):
     text = open(f"{out}/emu-{app}-display-{sel}.txt").read()
     m = re.search(r"^dump 0x[0-9a-f]+: (.*)$", text, re.M)
     data = bytes.fromhex(m.group(1).replace(" ", "")) if m else b""

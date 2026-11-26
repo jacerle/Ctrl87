@@ -1,13 +1,13 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-26 16:16. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-26 19:30. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **State (2026-11-26 16:16): keyboard M3 0.49 (`radio afh` auto, `radio gate on`, `power slow idle`), dongle 1.05 (item 5 below); user starting couch test.**
+- **State (2026-11-26 19:30): keyboard M3 0.51 (`radio afh` auto, `radio gate on`, `power slow idle`, cable in), dongle 1.05 (item 5 below).**
   **Driver v5 sent 2026-11-24 ~17:05** via the b4 web endpoint (the user sent the v4 review reply first):
   Message-ID `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`
   (https://lore.kernel.org/all/20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me/), tag
@@ -49,30 +49,28 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      18:20** (the lead, below): first tries answered about 60 % instead of 0 %. **M3 0.41 flashed 19:18** (`radio
      leads N`): with 2 leads about 94 %, but no faster (analysis-log.md 19:10–19:27). **M3 0.42 flashed 20:24**, **M3
      0.43 flashed 20:54**.
-  5. **Where things are:** keyboard **M3 0.49** in bank A (flashed 2026-11-26 16:11, verify OK; `work/fwbuild/m3-0.49/`,
-     SHA-256 `9deba49c…102e`; automatic AFH in `firmware/src/afh.rs`, soft channel-map switching in `srf.rs`,
-     `Radio::start` clock-gating fix in `radio.rs`, `radio afh [on|off|probe]`, temporary `gaps`/`high`/`low` presets
-     removed), vendor 1.13 in bank B, on the radio through the dongle with `radio afh` auto (`16 44 68`), `radio gate on`,
-     and `power slow idle` (gate and power RAM only, reset after a restart), `radio lead 0` (default); dongle 1.05 in
-     the PC, paired; driver v5 (`70d5649f…`) installed in `/var` for `7.3.5-ogc2.1`, loaded, and loaded at boot. Way
-     back to 0.48: `work/fwbuild/m3-0.48/ctrl87-m3-abin.bin` (`c7568999…f5a8`) or 0.45–0.47 the same way.
-  6. **M3 0.49 automatic AFH & clock-gating fix (2026-11-26, analysis-log.md):**
-     - **Fixed ~9 % first-try rate after `radio map`:** `Radio::start` now clears `self.gated` right after `clock_on()`
-       so `set_channel(24)` on the 4 Mbit/s pass does not re-gate the PHY clock before `synth_hold(true)`. Desk test
-       with `radio gate on` + `radio afh probe`: first-try rate restored to **`55.9 %` (`663/1185`)**, `connects 3`,
-       `0` link losses.
-     - **End-to-end interference emulation (`emu-vendor.py --srf-bad-ch`):** with 90 % loss on `16, 40..68`, M3 0.49
-       automatically detected `ch 16` degradation, probed `wide`, switched to `8 24 36 76` (`prev 263 -> new 0`), and
-       ran 408 events with `0` link losses and `0` retries.
-     - **Desk probe (`radio afh probe`):** softly switched to `wide` and back, scored `ch 52: 85`, `ch 60: 33`, `ch 44:
-       21`, `ch 56: 20`, rest `0`; kept `16 44 68` (`prev 7 -> new 0 < IMPROVE_MARGIN = 25`).
+  5. **Where things are:** keyboard **M3 0.51** in bank A (flashed 2026-11-26 19:28, verify OK; `work/fwbuild/m3-0.51/`,
+     SHA-256 `f7d02399…de04`; 0.50 plus settled-battery 100 % at `4090 mV` in `firmware/src/battery.rs`), vendor 1.13 in
+     bank B, cable in, on the radio through the dongle with `radio afh` auto (`16 44 68`), `radio gate on`, and `power
+     slow idle` (gate and power RAM only, reset after a restart), `radio lead 0` (default); dongle 1.05 in the PC,
+     paired; driver v5 (`70d5649f…`) installed in `/var` for `7.3.5-ogc2.1`, loaded, and loaded at boot. Way back to 0.50:
+     `work/fwbuild/m3-0.50/ctrl87-m3-abin.bin` (`2c7be7b4…9b95`) or 0.49 (`9deba49c…102e`).
+  6. **M3 0.49–0.50 automatic AFH & clock-gating fix (2026-11-26, analysis-log.md):**
+     - **M3 0.49 couch test (16:14–16:28, ~14 min unplugged):** `8,811 ok / 1,021 failed`, `0` link losses, `3,029`
+       reports (`15.7 ms` mean latency), `44.0 %` first-try rate, `7,000` slow sleeps (`1,271` voltage-lowered, `latest
+       wake-up 18 µs`), `probes 8, switches 6` (user: "really quite an improvement").
+     - **M3 0.50 refinements & checks:** 35-index `CHANNEL_MAP_WIDE` (`[0xFC, 0xFF, 0xFF, 0xFF, 0x1F]`) confirmed uniform
+       on dongle 1.05 silicon (`ch 8: 16/0`, every `ch 12..72: 8/0`, `ch 76: 4/0`, `59.7 %` first-try rate, `205 µs`
+       mean latency, `0` link losses); exact 3-or-4-channel picker + 8 % window trigger verified in `emu-vendor.py` for
+       both 4-channel (`8 24 36 76`) and 3-channel (`16 68 76`) interference scenarios (`0` link losses, `0` retries
+       after switch).
      - **Next:**
-       1. When the user plugs the cable back in after the couch AFH test, inspect `tools/c87-console.py radio`,
-          `"radio afh"`, `"radio log"`, and `power` to verify automatic channel switching in real 2.4 GHz interference.
+       1. Daily / couch use on M3 0.51 (unplugged with `radio gate on` and `power slow idle` active).
        2. Watch driver v5 review replies on lore (`<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`).
        3. When the USB-C power meter arrives: measure `radio gate` and `power slow xtal|pll|volt|idle`, and consider
           making `radio gate on` / `power slow idle` default once proven over a longer run.
-       4. Deeper sleep step (b) (`AON +0x00 = 2`, long-idle disconnect/sleep) after the power meter measurements.
+       4. Deeper sleep step (b) (`AON +0x00 = 2`, long-idle disconnect/sleep) after the power meter measurements, then
+          flip `firmware/link.x` to XIP-by-default before merging M3 features into RMK.
 - **Before 0.43: M3 0.42** (SHA-256 `f36e7bbe…63a4`, `0x3A000` bytes, flashed 2026-11-23 20:24, verify OK,
   console reports `M3 0.42`; `work/fwbuild/m3-0.42/`): 0.40 with the lead gap 0 (was 30 µs), the console help text in
   XIP (`xip_bytes!`), and 0.41's `radio leads` test removed. SRAM: 5.1 KiB below the 16 KiB stack reserve (0.41: 128

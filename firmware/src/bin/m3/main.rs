@@ -64,7 +64,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.49";
+const VERSION: &str = "M3 0.51";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -369,9 +369,14 @@ fn log_radio_event(e: srf::Event, s: &srf::Stats) {
 
 #[inline(never)]
 fn write_map_channels(l: &mut Line, map: [u8; 5]) {
+    let mut last = 0u8;
     for i in 0..37u8 {
         if map[i as usize / 8] >> (i % 8) & 1 != 0 {
-            let _ = write!(l, " {}", radio::rf_channel(i, 4));
+            let rf = radio::rf_channel(i, 4);
+            if rf != last {
+                let _ = write!(l, " {rf}");
+                last = rf;
+            }
         }
     }
 }
