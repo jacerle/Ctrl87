@@ -105,12 +105,6 @@ const LINK_LOST_EVENTS: u8 = 16;
 /// The hop increment and default channel map of the request (fw 1.13: indices 6, 20 and 32 -> RF 16, 44, 68).
 const HOP_INCREMENT: u8 = 5;
 pub const CHANNEL_MAP_VENDOR: [u8; 5] = [0x40, 0x00, 0x10, 0x00, 0x01];
-/// Wi-Fi 1/6/11 guard gaps and above ch 11: indices 10, 12, 24, 34, 36 -> RF 24, 28, 52, 72, 76.
-pub const CHANNEL_MAP_GAPS: [u8; 5] = [0x00, 0x14, 0x00, 0x01, 0x14];
-/// Above Wi-Fi ch 6, mostly above ch 11: indices 24, 34, 36 -> RF 52, 72, 76.
-pub const CHANNEL_MAP_HIGH: [u8; 5] = [0x00, 0x00, 0x00, 0x01, 0x14];
-/// Lower band + high edge (avoids 2440–2468 MHz): indices 2, 10, 14, 34 -> RF 8, 24, 32, 72.
-pub const CHANNEL_MAP_LOW: [u8; 5] = [0x04, 0x44, 0x00, 0x00, 0x04];
 /// All 18 non-connect 4 MHz channels: even indices 2..=36 -> RF 8..=76.
 pub const CHANNEL_MAP_WIDE: [u8; 5] = [0x54, 0x55, 0x55, 0x55, 0x15];
 const CHANNEL_MAP: [u8; 5] = CHANNEL_MAP_VENDOR;
@@ -553,6 +547,14 @@ pub struct ChannelCount {
     pub failed: u32,
 }
 
+/// Outcome of the most recently finished connection event, for AFH.
+#[derive(Clone, Copy, Debug)]
+pub struct EventOutcome {
+    pub channel: u8,
+    pub ok: bool,
+    pub tries: u8,
+}
+
 #[derive(Clone, Copy)]
 struct Queued {
     report: Report,
@@ -647,6 +649,10 @@ pub struct Device {
     vendor_request: Option<[u8; VENDOR_LEN]>,
     /// The host's keyboard LED state from the last answer that carried it (`HOST_LEDS`).
     host_leds: Option<u8>,
+    /// Most recent finished connection event (consumed by `take_outcome`).
+    last_outcome: Option<EventOutcome>,
+    /// Next channel map to apply via a polite disconnect and reconnect without stopping the PHY or clearing stats/queue.
+    pending_map: Option<[u8; 5]>,
 }
 
 impl Device {
@@ -694,6 +700,8 @@ impl Device {
             channels: [ChannelCount { ok: 0, failed: 0 }; CHANNEL_INDICES],
             vendor_request: None,
             host_leds: None,
+            last_outcome: None,
+            pending_map: None,
         }
     }
 
@@ -775,6 +783,37 @@ impl Device {
         true
     }
 
+    /// Take the most recent finished connection event outcome, if any.
+    pub fn take_outcome(&mut self) -> Option<EventOutcome> {
+        self.last_outcome.take()
+    }
+
+    /// Whether a soft channel-map switch (`switch_channel_map`) is in progress.
+    pub fn switching(&self) -> bool {
+        self.pending_map.is_some()
+    }
+
+    /// Switch to `map` (at least 2 bits in `0..37`). When connected, politely disconnects and reconnects without
+    /// stopping the PHY or clearing stats or queued reports.
+    pub fn switch_channel_map(&mut self, _r: &Radio, map: [u8; 5]) -> bool {
+        let used = (0..37).filter(|&i| map[i / 8] >> (i % 8) & 1 != 0).count();
+        if used < 2 {
+            return false;
+        }
+        if self.state == State::Connected {
+            self.pending_map = Some(map);
+            if self.closing.is_none() {
+                self.closing = Some(radio::timer().wrapping_add(CLOSE_LIMIT_US));
+            }
+            true
+        } else {
+            self.hop.map = map;
+            self.hop.index = 0;
+            self.pending_map = None;
+            true
+        }
+    }
+
     /// The event log: the entries written since `start` and the ring (entry n at n % `LOG_ENTRIES`).
     pub fn log(&self) -> (u32, &[LogEntry; LOG_ENTRIES]) {
         (self.logged, &self.log)
@@ -811,6 +850,8 @@ impl Device {
         self.logged = 0;
         self.channels = [ChannelCount { ok: 0, failed: 0 }; CHANNEL_INDICES];
         self.len = 0;
+        self.last_outcome = None;
+        self.pending_map = None;
         self.connect(r);
     }
 
@@ -822,12 +863,15 @@ impl Device {
         self.fail_shift_us = 0;
         self.closing = None;
         self.closed = false;
+        self.last_outcome = None;
+        self.pending_map = None;
     }
 
     /// Leave the link politely (the keyboard switches to USB): no more reports are queued; the queued ones (the caller
     /// queues the releases first) and then the disconnect request go out, and `poll` reports `Event::Closed` when it is
     /// answered, at once if the link is not up, or after `CLOSE_LIMIT_US`. Then the device is off.
     pub fn close(&mut self) {
+        self.pending_map = None;
         if self.state != State::Off && self.closing.is_none() {
             self.closing = Some(radio::timer().wrapping_add(CLOSE_LIMIT_US));
         }
@@ -875,10 +919,10 @@ impl Device {
         }
     }
 
-    /// Queue a report. Dropped while off or closing. When the queue is full, the newest entry of the same kind is
-    /// replaced (never the head, which may be in flight), else the newest entry.
+    /// Queue a report. Dropped while off or closing (unless only softly switching channel maps). When the queue is full,
+    /// the newest entry of the same kind is replaced (never the head, which may be in flight), else the newest entry.
     pub fn queue(&mut self, report: Report) {
-        if self.state == State::Off || self.closing.is_some() {
+        if self.state == State::Off || (self.closing.is_some() && self.pending_map.is_none()) {
             return;
         }
         let entry = Queued { report, at: radio::timer() };
@@ -900,6 +944,17 @@ impl Device {
     pub fn poll(&mut self, r: &Radio) -> Option<Event> {
         if let Some(deadline) = self.closing {
             if self.closed || self.state != State::Connected || until(deadline) <= 0 {
+                if let Some(map) = self.pending_map.take() {
+                    self.closing = None;
+                    self.closed = false;
+                    self.inflight = None;
+                    self.fail_shift_us = 0;
+                    self.in_event = false;
+                    self.hop.map = map;
+                    self.hop.index = 0;
+                    self.connect(r);
+                    return None;
+                }
                 let answered = self.closed;
                 self.stop();
                 return Some(Event::Closed { answered });
@@ -1116,6 +1171,9 @@ impl Device {
         };
         self.log_exchange(if ok { b'E' } else { b'F' }, self.event_due, self.event_first);
         self.count(self.channel_index, ok);
+        if !self.closed {
+            self.last_outcome = Some(EventOutcome { channel: self.channel, ok, tries: self.tries });
+        }
         if ok {
             self.failed = 0;
             self.stats.events_ok += 1;

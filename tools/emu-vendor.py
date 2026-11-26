@@ -421,6 +421,8 @@ def main():
     ap.add_argument("--srf-loss-down", type=float, default=0.0, metavar="P",
                     help="--srf-host: fraction of the host's answers that the device does not receive (default 0); the "
                          "host has already accepted the packet, so the device's retry repeats its PID")
+    ap.add_argument("--srf-bad-ch", default="", metavar="CH:P,...",
+                    help="--srf-host: per-RF-channel uplink loss probability CH:P,... (e.g. 16:0.9,44:0.9)")
     ap.add_argument("--srf-seed", type=int, default=1,
                     help="--srf-host: seed of the loss draws (default 1), so a run is repeatable")
     ap.add_argument("--srf-host-data", action="append", default=[], metavar="US:HEX",
@@ -512,6 +514,10 @@ def main():
         injected.append({"n": int(parts[0]), "period": int(parts[1]), "next": int(parts[1]), "regs": regs})
     st = {"insns": 0, "idle": 0, "last_pc": 0, "unhandled": None}
     srf = None
+    bad_ch = (
+        {int(c): float(p) for item in args.srf_bad_ch.split(",") if item for c, p in [item.split(":")]}
+        if args.srf_bad_ch else {}
+    )
     fw105 = args.srf_host_fw == "105"
     if args.srf_host:
         host_addr, gen = (int(x, 16) for x in args.srf_host.split(":"))
@@ -728,9 +734,10 @@ def main():
         host_log(f"dropped by the aborted flag (the first packet after the host's event) {what}")
         return True
 
-    def lost_up(what):
-        """--srf-loss-up: the host would hear this packet, but it is lost on the way (deterministic, --srf-seed)."""
-        if args.srf_loss_up and srf["rng"].random() < args.srf_loss_up:
+    def lost_up(what, ch=None):
+        """--srf-loss-up / --srf-bad-ch: the host would hear this packet, but it is lost on the way (deterministic, --srf-seed)."""
+        p = max(args.srf_loss_up, bad_ch.get(ch, 0.0) if ch is not None else 0.0)
+        if p and srf["rng"].random() < p:
             srf["stats"]["lost up"] += 1
             host_log(f"lost (--srf-loss-up) {what}")
             return True
@@ -796,7 +803,7 @@ def main():
             return None
         if fw105 and dropped_aborted(what, t):
             return None
-        if lost_up(what):
+        if lost_up(what, ch):
             return None
         answer = srf_host_answer(pkt, pipe, pid, *srf["host"])
         note = ""

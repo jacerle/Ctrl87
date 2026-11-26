@@ -392,6 +392,7 @@ impl Radio {
     pub fn start(&mut self, rate: u32, channel: u8, rx: bool, board: Board) {
         self.rate = rate;
         clock_on();
+        self.gated.set(false);
         self.rf_init(rate);
         self.saved_clock = read(CLK_RADIO);
         write(SRF_DMA + 0x14, 0);
@@ -440,7 +441,6 @@ impl Radio {
         modify(SRF + 0x1C, |v| v & !0x3E | 2);
         modify(SRF + 0x14, |v| v | 0x7F_FFFF);
         write(SRF_DMA + 0x04, 0);
-        self.gated.set(false);
         self.clock_gate();
     }
 

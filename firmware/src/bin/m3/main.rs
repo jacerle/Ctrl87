@@ -49,7 +49,7 @@ use core::task::Poll;
 use critical_section::Mutex;
 use ctrl87_fw::console::{self, App, Line, Request};
 use ctrl87_fw::radio::{self, Board};
-use ctrl87_fw::{USB_ENDPOINTS, clock, crash, kscan, matrix, outln, rt, soc, srf, usb, wdt, xip};
+use ctrl87_fw::{USB_ENDPOINTS, afh, clock, crash, kscan, matrix, outln, rt, soc, srf, usb, wdt, xip};
 use embassy_futures::block_on;
 use embassy_futures::join::{join, join5};
 use embassy_futures::select::{Either, select};
@@ -64,7 +64,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.48";
+const VERSION: &str = "M3 0.49";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -92,6 +92,8 @@ static WAKE_REQUEST: AtomicBool = AtomicBool::new(false);
 static RADIO_ON: AtomicBool = AtomicBool::new(false);
 /// The key output is the radio: key reports go there, the USB HID reports stay empty.
 static RADIO_OUTPUT: AtomicBool = AtomicBool::new(false);
+/// At least one key or consumer button is currently held in radio mode (prevents AFH switching mid-hold).
+static RADIO_KEYS_HELD: AtomicBool = AtomicBool::new(false);
 /// Why the key output is what it is (`Why`).
 static OUTPUT_WHY: AtomicU8 = AtomicU8::new(Why::Startup as u8);
 /// The host's keyboard LED state from the boot keyboard's output report on USB (bit 1 = Caps Lock).
@@ -124,6 +126,7 @@ const WHY: [&str; 5] = ["start-up", "Fn+4", "Fn+5", "console", "self-test"];
 struct Link {
     radio: radio::Radio,
     device: srf::Device,
+    afh: afh::Controller,
     /// The vendor's early step (`radio::early_setup`) has run: once, before the first start.
     early_done: bool,
     /// The host's vendor session (`vendor_reply`), the requests answered since start-up and the last reply.
@@ -135,6 +138,7 @@ struct Link {
 static LINK: Mutex<RefCell<Link>> = Mutex::new(RefCell::new(Link {
     radio: radio::Radio::new(),
     device: srf::Device::new(),
+    afh: afh::Controller::new(srf::CHANNEL_MAP_VENDOR),
     early_done: false,
     vendor_session: false,
     vendor_requests: 0,
@@ -249,6 +253,8 @@ fn radio_off() {
     RADIO_ON.store(false, Ordering::Relaxed);
     with_link(|l| {
         l.device.stop();
+        let restore = l.afh.on_stop();
+        l.device.set_channel_map(restore);
         l.radio.stop();
     });
 }
@@ -361,6 +367,100 @@ fn log_radio_event(e: srf::Event, s: &srf::Stats) {
     console::log_line(&l);
 }
 
+#[inline(never)]
+fn write_map_channels(l: &mut Line, map: [u8; 5]) {
+    for i in 0..37u8 {
+        if map[i as usize / 8] >> (i % 8) & 1 != 0 {
+            let _ = write!(l, " {}", radio::rf_channel(i, 4));
+        }
+    }
+}
+
+#[inline(never)]
+fn log_afh_action(a: &afh::Action) {
+    let mut l = Line::new();
+    if a.entering_probe {
+        let _ = match a.reason {
+            afh::Reason::ChannelDegraded { rf, failed, events } => {
+                write!(l, "afh: ch {rf} degraded ({failed}/{events} failed), probing wide")
+            }
+            afh::Reason::WindowDegraded { failed, events } => {
+                write!(l, "afh: window degraded ({failed}/{events} failed), probing wide")
+            }
+            afh::Reason::LinkLost => write!(l, "afh: link lost, probing wide"),
+            afh::Reason::ManualProbe => write!(l, "afh: manual probe, switching to wide"),
+        };
+    } else {
+        let _ = write!(
+            l,
+            "afh: probe done (prev {} -> new {}), switching to:",
+            a.prev_mean,
+            a.new_mean
+        );
+        write_map_channels(&mut l, a.map);
+    }
+    console::log_line(&l);
+}
+
+#[inline(never)]
+fn log_afh_event(e: afh::LogEvent) {
+    let mut l = Line::new();
+    match e {
+        afh::LogEvent::ProbeStarted => {
+            let _ = write!(l, "afh: probe started on wide (18 channels)");
+        }
+        afh::LogEvent::Applied { map, changed, prev_mean, new_mean } => {
+            let _ = write!(
+                l,
+                "afh: {} (prev {prev_mean} -> new {new_mean}), map:",
+                if changed { "applied" } else { "kept" }
+            );
+            write_map_channels(&mut l, map);
+        }
+    }
+    console::log_line(&l);
+}
+
+#[inline(never)]
+fn afh_step(event: Option<srf::Event>) {
+    let now_ms = rt::mtime() / ((rt::mtime_hz() / 1000).max(1) as u64);
+    let idle_ms = power::since_last_key_ms();
+    let no_keys_held = !RADIO_KEYS_HELD.load(Ordering::Relaxed);
+    let (afh_conn, afh_act) = with_link(|l| {
+        if let Some(ev) = l.device.take_outcome() {
+            l.afh.on_event(ev, now_ms);
+        }
+        let conn = match event {
+            Some(srf::Event::Connected) => l.afh.on_connected(l.device.channel_map(), now_ms),
+            Some(srf::Event::LinkLost) => {
+                l.afh.on_link_lost(now_ms);
+                None
+            }
+            _ => None,
+        };
+        let ctx = afh::PollCtx {
+            now_ms,
+            connected: l.device.state() == srf::State::Connected,
+            switching: l.device.switching(),
+            queued: l.device.queued(),
+            no_keys_held,
+            idle_ms,
+            current_map: l.device.channel_map(),
+        };
+        let act = l.afh.poll(ctx);
+        if let Some(a) = act {
+            l.device.switch_channel_map(&l.radio, a.map);
+        }
+        (conn, act)
+    });
+    if let Some(e) = afh_conn {
+        log_afh_event(e);
+    }
+    if let Some(a) = afh_act {
+        log_afh_action(&a);
+    }
+}
+
 /// The radio's state and counters on the console (`radio`, `info`).
 async fn radio_status() {
     let output = if RADIO_OUTPUT.load(Ordering::Relaxed) { "radio" } else { "USB" };
@@ -368,10 +468,11 @@ async fn radio_status() {
     if !RADIO_ON.load(Ordering::Relaxed) {
         return outln!("radio off");
     }
-    let (state, pair, channel, queued, stats, counts, tries, rate, vendor) = with_link(|l| {
+    let (state, pair, channel, queued, stats, counts, tries, rate, vendor, afh_info) = with_link(|l| {
         let d = &l.device;
         let vendor = (l.vendor_requests, l.vendor_last);
-        (d.state(), d.pair(), d.channel(), d.queued(), d.stats, *d.channel_counts(), *d.try_stats(), l.radio.rate, vendor)
+        let afh_info = (l.afh.enabled(), l.afh.phase(), l.afh.active_map(), l.afh.probes(), l.afh.switches());
+        (d.state(), d.pair(), d.channel(), d.queued(), d.stats, *d.channel_counts(), *d.try_stats(), l.radio.rate, vendor, afh_info)
     });
     outln!(
         "radio on: {state:?}, channel {channel}, {queued} reports queued; pairing record: device {:08x}, host {:08x}, \
@@ -381,6 +482,17 @@ async fn radio_status() {
         pair.generator,
         pair.prefix()
     );
+    let mut l = Line::new();
+    let _ = write!(
+        l,
+        "  afh: {} ({}), probes {}, switches {}, map:",
+        if afh_info.0 { "auto" } else { "off" },
+        afh_info.1.name(),
+        afh_info.3,
+        afh_info.4
+    );
+    write_map_channels(&mut l, afh_info.2);
+    console::out_line(&l).await;
     let mut l = Line::new();
     let _ = write!(l, "  ");
     write_stats(&mut l, &stats);
@@ -569,24 +681,21 @@ async fn radio_lead(arg: Option<&str>) {
     }
 }
 
-/// `radio map [vendor|gaps|high|low|wide|CH CH...]`: show or change the SmartRF 5-byte channel map (RAM only; vendor
-/// after a reset). Channels are multiples of 4 in 8..=76 (2408–2476 MHz), at least two. Changing it while connected
-/// disconnects politely and reconnects so dongle 1.05 picks up the new map.
+/// `radio map [vendor|wide|CH CH...]`: show or change the SmartRF 5-byte channel map (RAM only; vendor after a reset).
+/// Channels are multiples of 4 in 8..=76 (2408–2476 MHz), at least two. Changing it disables automatic AFH and softly
+/// disconnects and reconnects so dongle 1.05 picks up the new map.
 async fn radio_map(rest: &str) {
     let mut words = rest.split_ascii_whitespace();
     let parsed = match words.next() {
         None => None,
         Some("vendor") if words.next().is_none() => Some(srf::CHANNEL_MAP_VENDOR),
-        Some("gaps") if words.next().is_none() => Some(srf::CHANNEL_MAP_GAPS),
-        Some("high") if words.next().is_none() => Some(srf::CHANNEL_MAP_HIGH),
-        Some("low") if words.next().is_none() => Some(srf::CHANNEL_MAP_LOW),
         Some("wide") if words.next().is_none() => Some(srf::CHANNEL_MAP_WIDE),
         Some(first) => {
             let mut map = [0u8; 5];
             let mut count = 0usize;
             for w in core::iter::once(first).chain(words) {
                 let Some(ch) = w.parse::<u8>().ok().filter(|&c| (8..=76).contains(&c) && c % 4 == 0) else {
-                    return outln!("usage: radio map [vendor|gaps|high|low|wide|CH CH...] (CH = 8, 12, ..., 76; min 2)");
+                    return outln!("usage: radio map [vendor|wide|CH CH...] (CH = 8, 12, ..., 76; min 2)");
                 };
                 let idx = (ch / 4 - 1) * 2;
                 let bit = 1u8 << (idx % 8);
@@ -596,32 +705,20 @@ async fn radio_map(rest: &str) {
                 }
             }
             if count < 2 {
-                return outln!("usage: radio map [vendor|gaps|high|low|wide|CH CH...] (CH = 8, 12, ..., 76; min 2)");
+                return outln!("usage: radio map [vendor|wide|CH CH...] (CH = 8, 12, ..., 76; min 2)");
             }
             Some(map)
         }
     };
     if let Some(map) = parsed {
-        let was_on = RADIO_ON.load(Ordering::Relaxed);
-        if was_on {
-            with_link(|l| l.device.close());
-            while RADIO_ON.load(Ordering::Relaxed) {
-                yield_now().await;
-            }
-        }
-        with_link(|l| l.device.set_channel_map(map));
-        if was_on {
-            if let Err(e) = radio_on() {
-                outln!("radio map: reconnect failed: {}", kv_error(e));
-            }
-        }
+        with_link(|l| {
+            l.device.switch_channel_map(&l.radio, map);
+            l.afh.on_manual_map(map);
+        });
     }
     let map = with_link(|l| l.device.channel_map());
     let name = match map {
         srf::CHANNEL_MAP_VENDOR => "vendor",
-        srf::CHANNEL_MAP_GAPS => "gaps",
-        srf::CHANNEL_MAP_HIGH => "high",
-        srf::CHANNEL_MAP_LOW => "low",
         srf::CHANNEL_MAP_WIDE => "wide",
         _ => "custom",
     };
@@ -631,12 +728,88 @@ async fn radio_map(rest: &str) {
         "radio map: {name} ({:02x} {:02x} {:02x} {:02x} {:02x}), RF ch:",
         map[0], map[1], map[2], map[3], map[4]
     );
-    for i in 0..37u8 {
-        if map[i as usize / 8] >> (i % 8) & 1 != 0 {
-            let _ = write!(l, " {}", radio::rf_channel(i, 4));
+    write_map_channels(&mut l, map);
+    console::out_line(&l).await;
+}
+
+/// `radio afh [on|off|probe]`: automatic Adaptive Frequency Hopping status and control.
+async fn radio_afh(arg: Option<&str>) {
+    let now_ms = rt::mtime() / ((rt::mtime_hz() / 1000).max(1) as u64);
+    match arg {
+        None => {}
+        Some("on") => with_link(|l| {
+            let m = l.device.channel_map();
+            l.afh.set_enabled(true, m);
+        }),
+        Some("off") => with_link(|l| {
+            let m = l.device.channel_map();
+            if let Some(restore) = l.afh.set_enabled(false, m) {
+                l.device.switch_channel_map(&l.radio, restore);
+            }
+        }),
+        Some("probe") => with_link(|l| {
+            let m = l.device.channel_map();
+            l.afh.force_probe(now_ms, m);
+        }),
+        Some(_) => return outln!("usage: radio afh [on|off|probe]"),
+    }
+    let (enabled, phase, active_map, probes, switches, cooldown_ms, window, last_probe) = with_link(|l| {
+        (
+            l.afh.enabled(),
+            l.afh.phase(),
+            l.afh.active_map(),
+            l.afh.probes(),
+            l.afh.switches(),
+            l.afh.cooldown_remaining_ms(now_ms),
+            *l.afh.window(),
+            l.afh.last_probe().copied(),
+        )
+    });
+    let mut l = Line::new();
+    let _ = write!(
+        l,
+        "radio afh: {}, phase {}, probes {probes}, switches {switches}, cooldown {} s, active map:",
+        if enabled { "auto" } else { "off" },
+        phase.name(),
+        cooldown_ms.div_ceil(1000)
+    );
+    write_map_channels(&mut l, active_map);
+    console::out_line(&l).await;
+
+    let mut l = Line::new();
+    let _ = write!(l, "  window (ok/fail +extra):");
+    let mut n = 0usize;
+    for (s, st) in window.iter().enumerate().filter(|(_, st)| st.events > 0) {
+        if n > 0 && n % 4 == 0 {
+            console::out_line(&l).await;
+            l = Line::new();
+            let _ = write!(l, "   ");
         }
+        let ok = st.events - st.failed;
+        let _ = write!(l, " ch {} {}/{} +{}", afh::slot_to_rf(s), ok, st.failed, st.extra_tries);
+        n += 1;
+    }
+    if n == 0 {
+        let _ = write!(l, " (empty)");
     }
     console::out_line(&l).await;
+
+    if let Some(probe) = last_probe {
+        let mut l = Line::new();
+        let _ = write!(l, "  last probe (score ok/fail):");
+        let mut n = 0usize;
+        for (s, st) in probe.iter().enumerate().filter(|(_, st)| st.events > 0) {
+            if n > 0 && n % 4 == 0 {
+                console::out_line(&l).await;
+                l = Line::new();
+                let _ = write!(l, "   ");
+            }
+            let ok = st.events - st.failed;
+            let _ = write!(l, " ch {} {} ({}/{})", afh::slot_to_rf(s), st.base_score(), ok, st.failed);
+            n += 1;
+        }
+        console::out_line(&l).await;
+    }
 }
 
 async fn radio_command(args: &str) {
@@ -659,8 +832,9 @@ async fn radio_command(args: &str) {
         (Some("tune"), w, None) => return xip::cold(radio_tune(w)).await,
         (Some("lead"), w, None) => return xip::cold(radio_lead(w)).await,
         (Some("gate"), w, None) => return xip::cold(radio_gate(w)).await,
+        (Some("afh"), w, None) => return xip::cold(radio_afh(w)).await,
         (None, None, _) => {}
-        _ => return outln!("usage: radio [on|off|log|timer|delay [US]|tune [on|off]|lead [off|US]|gate [on|off]|map [vendor|gaps|high|low|wide|CH...]]"),
+        _ => return outln!("usage: radio [on|off|log|timer|delay [US]|tune [on|off]|lead [off|US]|gate [on|off]|map [vendor|wide|CH...]|afh [on|off|probe]]"),
     }
     xip::cold(radio_status()).await;
 }
@@ -931,7 +1105,8 @@ impl App for M3 {
   radio tune [on|off] tune to the next event's channel ahead of the event (default on; not stored)\r\n\
   radio lead [off|US] an event's packet once more, US before its first try (default 0, 0 to 200; not stored)\r\n\
   radio gate [on|off] the radio's PHY clock off between transfers, as fw 1.13 (default off; not stored)\r\n\
-  radio map [vendor|gaps|high|low|wide|CH...]  channel map (vendor 16/44/68, low 8/24/32/72, wide 8..76, or RF chs)\r\n\
+  radio map [vendor|wide|CH...]  channel map (vendor 16/44/68, wide 8..76, or RF chs; disables AFH)\r\n\
+  radio afh [on|off|probe]  automatic Adaptive Frequency Hopping (default on; probe now)\r\n\
   power [auto|off] idle sleep in wfi between the polling loop's passes: auto (default) = when the radio is the key\r\n\
                    output and no USB host is active, off = never (not stored); without an argument: counters\r\n\
   power test N     sleep for N seconds even with USB active (the console gets slower), then back to the mode\r\n\
@@ -1169,6 +1344,7 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
             // key press restarts connecting after the connect window ended. The self-test sends its own reports.
             let (report, consumer) = if radio_output { (kb.boot_report(), kb.consumer()) } else { ([0; 8], 0) };
             drop(kb);
+            RADIO_KEYS_HELD.store(report != [0; 8] || consumer != 0, Ordering::Relaxed);
             let changed = report != radio_report || consumer != radio_consumer;
             if radio_output && SRF_SELFTEST.load(Ordering::Relaxed) == 0 && (pressed || changed) {
                 with_link(|l| {
@@ -1234,6 +1410,9 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
                         radio_off();
                     }
                     log_radio_event(e, &stats);
+                }
+                if RADIO_ON.load(Ordering::Relaxed) && SRF_SELFTEST.load(Ordering::Relaxed) == 0 {
+                    afh_step(event);
                 }
                 // The host's vendor request, if one came with the last answer: the reply goes out like a report.
                 if let Some(request) = with_link(|l| l.device.take_vendor_request()) {

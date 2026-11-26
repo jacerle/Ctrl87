@@ -457,6 +457,14 @@ pub fn key_event() {
     with_power(|p| p.last_key = now);
 }
 
+/// Milliseconds since the last key event (or since boot if no key was pressed yet).
+pub fn since_last_key_ms() -> u64 {
+    let now = rt::mtime();
+    let last = with_power(|p| p.last_key);
+    let ticks_per_ms = ticks_per_us() * 1000;
+    now.wrapping_sub(last) / ticks_per_ms.max(1)
+}
+
 /// Calls per piece in `power cost`.
 const COST_RUNS: u32 = 1000;
 

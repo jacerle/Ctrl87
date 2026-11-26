@@ -1,0 +1,558 @@
+//! Automatic Adaptive Frequency Hopping (AFH) for the 2.4 GHz SmartRF link (M3 0.49).
+//!
+//! Dongle 1.05 accepts any 5-byte BLE channel map with >= 2 bits set in `OP_CONNECT_REQUEST` (`0x30009F5C`), with no
+//! mid-connection map-update opcode. This controller continuously monitors per-channel event failure and retry rates;
+//! when an active channel degrades (e.g. >10 % fail) or overall loss rises, it waits for a brief typing pause, switches
+//! to the 18-channel `wide` map (`RF ch 8..=76`) for ~15 s (`PROBE_EVENTS`), scores every channel by failure rate,
+//! retries, and adjacent-channel bleed, selects the quietest 4 well-spaced channels (>= 8 MHz apart), and applies the
+//! new map if it beats the current one by at least `IMPROVE_MARGIN`.
+
+use crate::srf::{self, EventOutcome};
+
+/// Candidate 4 MHz slots (even channel indices 2..=36 -> RF channels 8..=76).
+pub const SLOTS: usize = 18;
+/// Number of channels in the selected active map.
+const TARGET_CHANNELS: usize = 4;
+/// Events per monitoring window before resetting stale stats (~20 s).
+const WINDOW_EVENTS: u16 = 200;
+/// Events per wide-band probe (~14.8 s, 4 full 37-event hop cycles).
+const PROBE_EVENTS: u16 = 148;
+/// Safety bound in case a probe loses link or stalls (ms).
+const PROBE_TIMEOUT_MS: u64 = 30_000;
+/// Minimum cooldown after a successful switch (ms).
+const COOLDOWN_MS: u64 = 60_000;
+/// Longer cooldown when a probe did not find a sufficiently better map (ms).
+const BACKOFF_COOLDOWN_MS: u64 = 180_000;
+/// Preferred typing-idle pause before disconnecting to switch maps (ms).
+const IDLE_SWITCH_MS: u64 = 2_000;
+/// Maximum wait for a full 2 s pause before accepting a brief pause during continuous typing (ms).
+const MAX_WAIT_IDLE_MS: u64 = 15_000;
+const URGENT_IDLE_MS: u64 = 300;
+/// Required improvement in milli-penalty per event (~2.5 % fail rate) to justify switching away from `prev_map`.
+const IMPROVE_MARGIN: u32 = 25;
+
+/// RF channel (8..=76, step 4) for slot `0..SLOTS`.
+pub const fn slot_to_rf(s: usize) -> u8 {
+    (s as u8 + 2) * 4
+}
+
+/// BLE channel index (2..=36, step 2) for slot `0..SLOTS`.
+pub const fn slot_to_index(s: usize) -> u8 {
+    (s as u8 + 1) * 2
+}
+
+/// Slot `0..SLOTS` for a 4 MHz RF channel, if in `8..=76`.
+pub const fn rf_to_slot(rf: u8) -> Option<usize> {
+    if rf >= 8 && rf <= 76 && rf % 4 == 0 {
+        Some((rf / 4 - 2) as usize)
+    } else {
+        None
+    }
+}
+
+/// Build a 5-byte SmartRF channel map from a bitmask over slots `0..SLOTS`.
+pub fn slots_to_map(mask: u32) -> [u8; 5] {
+    let mut map = [0u8; 5];
+    for s in 0..SLOTS {
+        if mask >> s & 1 != 0 {
+            let idx = slot_to_index(s) as usize;
+            map[idx / 8] |= 1 << (idx % 8);
+        }
+    }
+    map
+}
+
+/// Bitmask over slots `0..SLOTS` present in a 5-byte SmartRF channel map.
+pub fn map_to_slots(map: [u8; 5]) -> u32 {
+    let mut mask = 0u32;
+    for s in 0..SLOTS {
+        let idx = slot_to_index(s) as usize;
+        if map[idx / 8] >> (idx % 8) & 1 != 0 {
+            mask |= 1 << s;
+        }
+    }
+    mask
+}
+
+/// Per-slot event and retry counts (6 bytes).
+#[derive(Clone, Copy, Debug)]
+pub struct SlotStats {
+    pub events: u16,
+    pub failed: u16,
+    /// Extra tries beyond the normal 2 tries per answered event (lead + 1–2 tries).
+    pub extra_tries: u16,
+}
+
+impl SlotStats {
+    pub const ZERO: Self = Self { events: 0, failed: 0, extra_tries: 0 };
+
+    fn record(&mut self, ok: bool, tries: u8) {
+        self.events = self.events.saturating_add(1);
+        if ok {
+            self.extra_tries = self.extra_tries.saturating_add(tries.saturating_sub(2).min(48) as u16);
+        } else {
+            self.failed = self.failed.saturating_add(1);
+        }
+    }
+
+    /// Milli-penalty per event: 10 % fail ≈ 100, 1 extra try per event ≈ 20.
+    pub fn base_score(&self) -> u32 {
+        (self.failed as u32 * 1000 + self.extra_tries as u32 * 20) / self.events.max(1) as u32
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Phase {
+    Monitoring,
+    WantProbe,
+    EnteringProbe,
+    Probing,
+    WantApply,
+    Applying,
+}
+
+impl Phase {
+    pub fn name(self) -> &'static str {
+        match self {
+            Phase::Monitoring => "monitoring",
+            Phase::WantProbe => "want-probe",
+            Phase::EnteringProbe => "entering-probe",
+            Phase::Probing => "probing",
+            Phase::WantApply => "want-apply",
+            Phase::Applying => "applying",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Reason {
+    ChannelDegraded { rf: u8, failed: u16, events: u16 },
+    WindowDegraded { failed: u16, events: u16 },
+    LinkLost,
+    ManualProbe,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PollCtx {
+    pub now_ms: u64,
+    pub connected: bool,
+    pub switching: bool,
+    pub queued: usize,
+    pub no_keys_held: bool,
+    pub idle_ms: u64,
+    pub current_map: [u8; 5],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Action {
+    pub map: [u8; 5],
+    pub entering_probe: bool,
+    pub reason: Reason,
+    pub prev_mean: u32,
+    pub new_mean: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum LogEvent {
+    ProbeStarted,
+    Applied { map: [u8; 5], changed: bool, prev_mean: u32, new_mean: u32 },
+}
+
+pub struct Controller {
+    enabled: bool,
+    phase: Phase,
+    active_map: [u8; 5],
+    prev_map: [u8; 5],
+    target_map: [u8; 5],
+    reason: Reason,
+    forced: bool,
+    improved: bool,
+    prev_mean: u32,
+    new_mean: u32,
+    wait_since_ms: u64,
+    probe_started_ms: u64,
+    cooldown_until_ms: u64,
+    window: [SlotStats; SLOTS],
+    window_events: u16,
+    probe: [SlotStats; SLOTS],
+    probe_events: u16,
+    last_probe: [SlotStats; SLOTS],
+    has_probe: bool,
+    probes: u32,
+    switches: u32,
+}
+
+impl Controller {
+    pub const fn new(initial_map: [u8; 5]) -> Self {
+        Self {
+            enabled: true,
+            phase: Phase::Monitoring,
+            active_map: initial_map,
+            prev_map: initial_map,
+            target_map: initial_map,
+            reason: Reason::ManualProbe,
+            forced: false,
+            improved: true,
+            prev_mean: 0,
+            new_mean: 0,
+            wait_since_ms: 0,
+            probe_started_ms: 0,
+            cooldown_until_ms: 0,
+            window: [SlotStats::ZERO; SLOTS],
+            window_events: 0,
+            probe: [SlotStats::ZERO; SLOTS],
+            probe_events: 0,
+            last_probe: [SlotStats::ZERO; SLOTS],
+            has_probe: false,
+            probes: 0,
+            switches: 0,
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    pub fn active_map(&self) -> [u8; 5] {
+        self.active_map
+    }
+
+    pub fn probes(&self) -> u32 {
+        self.probes
+    }
+
+    pub fn switches(&self) -> u32 {
+        self.switches
+    }
+
+    pub fn window(&self) -> &[SlotStats; SLOTS] {
+        &self.window
+    }
+
+    pub fn last_probe(&self) -> Option<&[SlotStats; SLOTS]> {
+        self.has_probe.then_some(&self.last_probe)
+    }
+
+    pub fn cooldown_remaining_ms(&self, now_ms: u64) -> u64 {
+        self.cooldown_until_ms.saturating_sub(now_ms)
+    }
+
+    /// Enable or disable automatic AFH. If disabled mid-probe, returns `Some(prev_map)` so the caller can restore it.
+    pub fn set_enabled(&mut self, on: bool, current_map: [u8; 5]) -> Option<[u8; 5]> {
+        self.enabled = on;
+        if on {
+            self.active_map = current_map;
+            return None;
+        }
+        self.forced = false;
+        let restore = match self.phase {
+            Phase::EnteringProbe | Phase::Probing | Phase::WantApply => Some(self.prev_map),
+            _ => None,
+        };
+        if self.phase != Phase::Applying {
+            self.phase = Phase::Monitoring;
+            self.window = [SlotStats::ZERO; SLOTS];
+            self.window_events = 0;
+        }
+        restore
+    }
+
+    /// Called when the user selects a channel map manually (`radio map ...`): disables automatic AFH.
+    pub fn on_manual_map(&mut self, map: [u8; 5]) {
+        self.enabled = false;
+        self.forced = false;
+        self.phase = Phase::Monitoring;
+        self.active_map = map;
+        self.prev_map = map;
+        self.target_map = map;
+        self.window = [SlotStats::ZERO; SLOTS];
+        self.window_events = 0;
+    }
+
+    /// Called when the radio stops (`radio_off` / USB switch): returns `active_map` to restore and resets any in-flight probe.
+    #[inline(always)]
+    pub fn on_stop(&mut self) -> [u8; 5] {
+        self.forced = false;
+        self.phase = Phase::Monitoring;
+        self.window = [SlotStats::ZERO; SLOTS];
+        self.window_events = 0;
+        self.active_map
+    }
+
+    /// Trigger an immediate wide-band probe (`radio afh probe`), bypassing cooldown and idle wait.
+    pub fn force_probe(&mut self, now_ms: u64, current_map: [u8; 5]) {
+        self.forced = true;
+        match self.phase {
+            Phase::Monitoring => {
+                self.prev_map = current_map;
+                self.reason = Reason::ManualProbe;
+                self.wait_since_ms = now_ms;
+                self.phase = Phase::WantProbe;
+            }
+            Phase::WantProbe | Phase::EnteringProbe | Phase::Probing | Phase::WantApply | Phase::Applying => {}
+        }
+    }
+
+    pub fn on_link_lost(&mut self, now_ms: u64) {
+        if self.enabled && self.phase == Phase::Monitoring && now_ms >= self.cooldown_until_ms {
+            self.prev_map = self.active_map;
+            self.reason = Reason::LinkLost;
+            self.wait_since_ms = now_ms;
+            self.phase = Phase::WantProbe;
+        }
+    }
+
+    pub fn on_event(&mut self, ev: EventOutcome, now_ms: u64) {
+        let Some(slot) = rf_to_slot(ev.channel) else { return };
+        match self.phase {
+            Phase::Monitoring => {
+                self.window[slot].record(ev.ok, ev.tries);
+                self.window_events = self.window_events.saturating_add(1);
+                if !self.enabled {
+                    if self.window_events >= WINDOW_EVENTS {
+                        self.window = [SlotStats::ZERO; SLOTS];
+                        self.window_events = 0;
+                    }
+                    return;
+                }
+                let s = self.window[slot];
+                let ch_bad = (s.events >= 15 && (s.failed as u32 * 10 >= s.events as u32 || s.base_score() >= 120))
+                    || (s.events >= 10 && s.failed >= 4)
+                    || s.failed >= 8;
+
+                let (mut tot_ev, mut tot_fail, mut tot_extra) = (0u32, 0u32, 0u32);
+                for st in &self.window {
+                    tot_ev += st.events as u32;
+                    tot_fail += st.failed as u32;
+                    tot_extra += st.extra_tries as u32;
+                }
+                let overall_score = (tot_fail * 1000 + tot_extra * 20) / tot_ev.max(1);
+                let win_bad = (tot_ev >= 100 && (tot_fail * 20 >= tot_ev || overall_score >= 70)) || tot_fail >= 12;
+
+                if ch_bad || win_bad {
+                    if now_ms >= self.cooldown_until_ms {
+                        self.prev_map = self.active_map;
+                        self.reason = if ch_bad {
+                            Reason::ChannelDegraded { rf: ev.channel, failed: s.failed, events: s.events }
+                        } else {
+                            Reason::WindowDegraded { failed: tot_fail as u16, events: tot_ev as u16 }
+                        };
+                        self.wait_since_ms = now_ms;
+                        self.phase = Phase::WantProbe;
+                        return;
+                    }
+                }
+                if self.window_events >= WINDOW_EVENTS {
+                    self.window = [SlotStats::ZERO; SLOTS];
+                    self.window_events = 0;
+                }
+            }
+            Phase::Probing => {
+                self.probe[slot].record(ev.ok, ev.tries);
+                self.probe_events = self.probe_events.saturating_add(1);
+                if self.probe_events >= PROBE_EVENTS {
+                    self.finish_probe(now_ms);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn on_connected(&mut self, current_map: [u8; 5], now_ms: u64) -> Option<LogEvent> {
+        match self.phase {
+            Phase::EnteringProbe if current_map == srf::CHANNEL_MAP_WIDE => {
+                self.probe = [SlotStats::ZERO; SLOTS];
+                self.probe_events = 0;
+                self.probe_started_ms = now_ms;
+                self.phase = Phase::Probing;
+                Some(LogEvent::ProbeStarted)
+            }
+            Phase::Applying => {
+                let changed = current_map != self.prev_map;
+                self.active_map = current_map;
+                self.cooldown_until_ms = now_ms + if self.improved { COOLDOWN_MS } else { BACKOFF_COOLDOWN_MS };
+                self.window = [SlotStats::ZERO; SLOTS];
+                self.window_events = 0;
+                self.forced = false;
+                self.probes = self.probes.saturating_add(1);
+                if changed {
+                    self.switches = self.switches.saturating_add(1);
+                }
+                self.phase = Phase::Monitoring;
+                Some(LogEvent::Applied { map: current_map, changed, prev_mean: self.prev_mean, new_mean: self.new_mean })
+            }
+            _ => {
+                if self.phase == Phase::Monitoring {
+                    self.active_map = current_map;
+                }
+                None
+            }
+        }
+    }
+
+    pub fn poll(&mut self, ctx: PollCtx) -> Option<Action> {
+        let ready_to_switch = ctx.connected
+            && !ctx.switching
+            && ctx.queued == 0
+            && ctx.no_keys_held
+            && (self.forced
+                || ctx.idle_ms >= IDLE_SWITCH_MS
+                || (ctx.now_ms.saturating_sub(self.wait_since_ms) >= MAX_WAIT_IDLE_MS
+                    && ctx.idle_ms >= URGENT_IDLE_MS));
+
+        match self.phase {
+            Phase::WantProbe if ready_to_switch => {
+                self.prev_map = ctx.current_map;
+                self.probe = [SlotStats::ZERO; SLOTS];
+                self.probe_events = 0;
+                self.probe_started_ms = ctx.now_ms;
+                self.phase = Phase::EnteringProbe;
+                Some(Action {
+                    map: srf::CHANNEL_MAP_WIDE,
+                    entering_probe: true,
+                    reason: self.reason,
+                    prev_mean: 0,
+                    new_mean: 0,
+                })
+            }
+            Phase::EnteringProbe if ctx.now_ms.saturating_sub(self.probe_started_ms) >= PROBE_TIMEOUT_MS => {
+                self.target_map = self.prev_map;
+                self.improved = false;
+                self.wait_since_ms = ctx.now_ms;
+                self.phase = Phase::WantApply;
+                None
+            }
+            Phase::Probing if ctx.now_ms.saturating_sub(self.probe_started_ms) >= PROBE_TIMEOUT_MS => {
+                if self.probe_events >= SLOTS as u16 {
+                    self.finish_probe(ctx.now_ms);
+                } else {
+                    self.target_map = self.prev_map;
+                    self.improved = false;
+                    self.wait_since_ms = ctx.now_ms;
+                    self.phase = Phase::WantApply;
+                }
+                None
+            }
+            Phase::WantApply if ready_to_switch => {
+                self.phase = Phase::Applying;
+                Some(Action {
+                    map: self.target_map,
+                    entering_probe: false,
+                    reason: self.reason,
+                    prev_mean: self.prev_mean,
+                    new_mean: self.new_mean,
+                })
+            }
+            Phase::Applying if ctx.now_ms.saturating_sub(self.wait_since_ms) >= PROBE_TIMEOUT_MS => {
+                self.active_map = ctx.current_map;
+                self.forced = false;
+                self.phase = Phase::Monitoring;
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn finish_probe(&mut self, now_ms: u64) {
+        self.last_probe = self.probe;
+        self.has_probe = true;
+        let (target, improved, prev_mean, new_mean) = select_channels(&self.probe, self.prev_map);
+        self.target_map = target;
+        self.improved = improved;
+        self.prev_mean = prev_mean;
+        self.new_mean = new_mean;
+        self.wait_since_ms = now_ms;
+        self.phase = Phase::WantApply;
+    }
+}
+
+/// Select the quietest `TARGET_CHANNELS` well-spaced channels from probe statistics.
+/// Returns `(chosen_map, improved_over_prev, prev_mean_score, candidate_mean_score)`.
+fn select_channels(probe: &[SlotStats; SLOTS], prev_map: [u8; 5]) -> ([u8; 5], bool, u32, u32) {
+    let mut base = [u32::MAX / 2; SLOTS];
+    for s in 0..SLOTS {
+        if probe[s].events > 0 {
+            base[s] = probe[s].base_score();
+        }
+    }
+
+    let mut eff = [u32::MAX / 2; SLOTS];
+    for s in 0..SLOTS {
+        if probe[s].events == 0 {
+            continue;
+        }
+        let mut bleed = 0u32;
+        if s > 0 && probe[s - 1].events > 0 {
+            bleed += base[s - 1].min(1000);
+        }
+        if s + 1 < SLOTS && probe[s + 1].events > 0 {
+            bleed += base[s + 1].min(1000);
+        }
+        eff[s] = base[s] + bleed / 16;
+    }
+
+    let mut chosen = [0usize; TARGET_CHANNELS];
+    let mut chosen_len = 0usize;
+    let mut chosen_mask = 0u32;
+
+    for min_gap in [2usize, 1usize] {
+        while chosen_len < TARGET_CHANNELS {
+            let mut best_slot = None;
+            let mut best_score = u32::MAX;
+            for s in 0..SLOTS {
+                if probe[s].events == 0 || (chosen_mask >> s & 1 != 0) {
+                    continue;
+                }
+                let mut min_dist = usize::MAX;
+                for &c in &chosen[..chosen_len] {
+                    min_dist = min_dist.min(s.abs_diff(c));
+                }
+                if min_dist < min_gap {
+                    continue;
+                }
+                let spacing_penalty = if min_dist == 2 { 15 } else { 0 };
+                let score = eff[s].saturating_add(spacing_penalty);
+                if score < best_score {
+                    best_score = score;
+                    best_slot = Some(s);
+                }
+            }
+            let Some(s) = best_slot else { break };
+            chosen[chosen_len] = s;
+            chosen_len += 1;
+            chosen_mask |= 1 << s;
+        }
+        if chosen_len == TARGET_CHANNELS {
+            break;
+        }
+    }
+
+    if chosen_len < 2 {
+        return (prev_map, false, 0, 0);
+    }
+
+    let mut cand_sum = 0u32;
+    for &s in &chosen[..chosen_len] {
+        cand_sum += base[s];
+    }
+    let cand_mean = cand_sum / chosen_len as u32;
+
+    let prev_mask = map_to_slots(prev_map);
+    let (mut prev_sum, mut prev_n) = (0u32, 0u32);
+    for s in 0..SLOTS {
+        if (prev_mask >> s & 1 != 0) && probe[s].events > 0 {
+            prev_sum += base[s];
+            prev_n += 1;
+        }
+    }
+    let prev_mean = if prev_n > 0 { prev_sum / prev_n } else { u32::MAX / 2 };
+
+    let cand_map = slots_to_map(chosen_mask);
+    let improved = prev_map == srf::CHANNEL_MAP_WIDE || cand_mean.saturating_add(IMPROVE_MARGIN) <= prev_mean;
+    let target = if improved { cand_map } else { prev_map };
+    (target, improved, prev_mean, cand_mean)
+}

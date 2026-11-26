@@ -56,3 +56,8 @@
 /* The console's line output (`outln!`, 0.43): only console commands await it, and they run from XIP already; when the
  * keyboard-only commands moved into `App::keyboard_command` it stopped being inlined there and landed in SRAM. */
 *(.text.*7console8out_line*)
+
+/* Automatic AFH (0.49): channel-map monitoring, probing, selection, and logging; not SRAM-only roots. */
+*(.text.*9ctrl87_fw3afh*)
+*(.text.*9ctrl87_m3*afh*)
+*(.text.*9ctrl87_m318write_map_channels*)
