@@ -26,13 +26,13 @@ SECTIONS
   .text 0x30002980 : AT(0x10002980)
   {
     KEEP(*(.text.entry))
-    *(.text .text.* .sram.text.* .xip .xip.*)
+    *(.text .text.* .sram.text.* .xip .xip.text .xip.text.*)
   } :text
 
   .rodata ALIGN(ADDR(.text) + SIZEOF(.text) - ALIAS_DATA_TO_LOAD, 16) : AT(ADDR(.rodata) - ALIAS_DATA_TO_LOAD)
   {
     *(.srodata .srodata.*)
-    *(.rodata .rodata.*)
+    *(.rodata .rodata.* .xip.rodata .xip.rodata.*)
   } :rodata
 
   .data ALIGN(16) : AT(ADDR(.data) - ALIAS_DATA_TO_LOAD)

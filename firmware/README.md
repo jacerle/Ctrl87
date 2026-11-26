@@ -51,7 +51,7 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 | `link.x` | The SRAM part (code linked for the `0x3000` view, data for the `0x2000` view, loaded through the `0x1000` view; `.data` on a 32-byte cache line for DMA buffers; `.lowram` in the bootloader's 8 KiB below the image) and the XIP part at image offset `0x28000` (runs at `0x1302A000`) |
 | `link/<app>/xip-sections.x` | Per binary: which input sections (functions) go into the XIP part |
 | `link-ram.x` | The RAM probe: everything in SRAM from `0x20002980` (entered at `0x10002980`, where the loader's stage 1 jumps), at most up to `0x20011DB0`; no XIP part |
-| `src/xip.rs` | The start-up that must not depend on XIP (`early_start`: safe pins, matrix, Esc check, check that the XIP window shows our image), `Cold` and `Hot` (futures polled from a function of their own in XIP or in SRAM, so a state machine is not inlined into its caller), the cache-miss benchmark |
+| `src/xip.rs` | The start-up that must not depend on XIP (`early_start`: safe pins, matrix, Esc check, check that the XIP window shows our image), `Cold` and `Hot` (futures polled from a function of their own in XIP or in SRAM, so a state machine is not inlined into its caller), `xip_bytes!` (read-only bytes in XIP: the console help, about 5 KiB, since M3 0.42), the cache-miss benchmark |
 | `src/rt.rs` | Entry stub, `.bss`, stack watermark (`_start` fills the free stack with a pattern), trap handler (recovers from faults in `probe_read` only), critical section, clock bookkeeping, `embassy-time` driver on `mtime`, panic handler |
 | `src/soc.rs` | Clock gates, pinmux, pads, GPIO, eFuse read, the safe pin states, the USB prelude, soft reset |
 | `src/clock.rs` | Core voltage (PMU, eFuse trims, the regulator change in `wfi`), PLL and clock selectors for 160 MHz |
@@ -205,7 +205,13 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
   new channel; the dongle re-anchors on our event packets, so the two sides follow each other. Since 0.39, after a
   failed event the next one is due at the failed one's due time plus 100 000 µs (fw 1.13 and M3 up to 0.38 took its
   last try, about 6 ms later; the dongle heard nothing and kept its own timing, so each failed event put us behind it,
-  and dongle 1.05 was found 3 hops ahead, analysis-log.md 2026-11-23). Reports between events stop 1 ms before the
+  and dongle 1.05 was found 3 hops ahead, analysis-log.md 2026-11-23). Since 0.45, nothing is sent between events after
+  a failed event (`failed != 0`) so a late between-events packet whose answer is lost on the downlink cannot push the
+  dongle's hop ~98 ms late into a hop desync (and an empty keep-alive does not burn 92 ms of active retries on an
+  interfered channel); when the next event uses the same RF channel (`44 → 44`), a failed event anchors on its last try
+  plus 100 000 + `event_delay` so the dongle has hopped even if it heard the last try; and each consecutive failed event
+  adds 3 tries to the next event (21, 24, 27, …) so it reaches past a downlink-loss-shifted hop plus dongle 1.05's
+  aborted flag. Reports between events (only after an answered event) stop 1 ms before the
   dongle's expected hop (the next event less the event delay). A packet stays in flight, unchanged and under the same
   PID, until it is answered; only then does
   the PID advance and the next packet carry new content (the dongle drops new content under an old PID). After each
@@ -272,6 +278,25 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
     run): the awake part of a 1 ms pass went from 6215 to 3493 instructions (74.7 % → 85.8 % of the pass in `wfi`),
     49.2 M instead of 43.3 M of the run's 100 M instructions slept. Expected on the keyboard with the cable out:
     about 85–88 % in `wfi` instead of 65 % (inference: 225 µs of the 350 µs awake per ms are gone).
+  - **Slow sleeps (0.44, 2026-11-25), `power slow off|xtal|pll|volt|idle`** (RAM only, `off` after a reset): a sleep of
+    2 ms or more with no active USB host runs on the 24 MHz crystal (`clock::slow_sleep`): `xtal` the CPU only, `pll`
+    also the PLL off (bit 27, relocked after the `wfi`), `volt` also core voltage level 6 (`+0x20` and regulator mode
+    `0x2052`, back to level 8 and `0x3043` before the PLL), `idle` (0.45) lowers the voltage only after 30 s without a
+    key event (and `pll` before that). In 0.45, `volt` wakes 400 µs (`clock::VOLT_MARGIN_US`) early so the voltage
+    change and PLL relock finish before the deadline, then sleeps the rest at 160 MHz. The flash clock (ID 6) and ID 7 stay on the PLL, so nothing
+    may read XIP meanwhile (`slow_sleep` is a `check-xip.py` root). The CLINT's `mtime` counts the CPU clock, so the
+    wake-up time is scaled by 24/160 and `rt::mtime` adds the ticks it missed afterwards (`rt::mtime_adjust`).
+    `power` shows `slow:` with the sleeps, CLINT ticks against `mcycle`, the time by `mtime` and by the radio timer,
+    and the longest PLL relock and voltage change. **On the keyboard** (cable out about 2 min each, typing, then idle):
+    CLINT ticks = `mcycle` (831 306 156 / 831 289 188 in `xtal`: `mtime` counts the CPU clock, confirmed); `mtime`
+    and the radio timer agreed within 0.03 % in every mode (`pll`: 52 237 / 52 247 ms); PLL relock at most 166 cycles
+    at 24 MHz (6.9 µs); voltage changes up to 8413 cycles (350 µs), and with `volt` the latest wake-up came 159 µs
+    late (10–17 µs otherwise) and 3.1 % of events failed (`xtal` 2.4 %, `pll` 1.6 %); no link losses, typing normal
+    in all three. What each mode saves is not measured yet (a USB power meter is coming). With a USB host active
+    nothing is slowed, so a measurement needs the meter on a USB charger, not on the PC.
+  - **PHY clock gating (0.45), `radio gate [on|off]`** (RAM only, `off` after a reset): gates the radio PHY clock
+    between transfers (`0xB0600104` = 0, `0xB06000C0` = saved & `0x521FFFFF`, as fw 1.13 `0x3000B8B4`), ungating before
+    each TX, RX, and channel change. The SmartRF engine and its timer keep running.
 - **Console:** `radio` and `info` show the state, the channel, the queue, the pairing record's addresses and counters
   (connect requests, connects, events answered/failed/skipped, reports at events and between events, retries, link
   losses, latency from queueing to the answer, the last host data), the events answered/failed per channel, and the
@@ -299,14 +324,33 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
 - **`radio delay [US]`** shows or sets the event delay, 0–20 000 µs (default 850; not stored, so a reset restores the
   default). It applies from the next anchor on. The between-events window closes 1 ms before the dongle's expected hop
   (the next event less the delay), so a larger delay only shortens it.
+- **The lead (0.40) and `radio lead [off|US]`:** dongle 1.05 drops the first packet it hears after each of its events
+  without an answer (its aborted-reception flag, [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-device-dongle-0x0102-host-2026-11-14),
+  "Dongle 1.05's host, connected"), so up to 0.39 an event's first try was never answered and the retry, about
+  311 µs later after the 200 µs receive window, carried every event (fw 1.13 loses its first packet the same way and
+  retries after about 258 µs). Since 0.40 an event's packet goes out once with no receive window (the lead), and the
+  first try follows `US` µs after that transmission's end (default 0 since 0.42, 30 before; 0–200; `off` = no lead;
+  not stored). The lead
+  is the packet in flight itself, same content and PID, so a dongle that does take it (`0x0102`, or 1.05 if
+  something else took its flag) has the packet and answers the try as a duplicate, or the try is retried; nothing
+  is lost or doubled. The disconnect request gets no lead. `radio lead` shows the setting and the leads sent, `radio`
+  counts them (`leads`). With the lead on, `late` in `radio log` includes the lead (its transmission and the gap).
+  **On the keyboard (2026-11-23, dongle 1.05):** first tries answered 0 % without the lead, about 60 % with it at
+  any gap from 0 to 200 µs; from an event's due time to its answered try 532 µs without, 237 µs with 30 µs, 210 µs
+  with 0 µs. In the other ~40 % of events the try after the lead is lost as well and the retry is answered
+  (docs/analysis-log.md 2026-11-23 17:50–18:35).
+  A second lead (0.41, `radio leads`, removed in 0.42) got the try answered in about 94 % of events, but added about
+  100 µs to each, so the time to the answered try stayed the same (docs/analysis-log.md 2026-11-23 19:10–19:27).
 - **`radio timer`** (radio on) measures the engine's µs timer and `mtime` against the USB (micro)frame counter over
   about 1 s and prints both errors in ppm, plus the engine against `mtime`.
 - **Emulator test** (every `tools/build-firmware.sh m3` with the keyboard's flash dump and the venv): M3 in bank A of a
-  copy of the dump runs in `tools/emu-vendor.py --srf-host`. It starts the radio at start-up (the dump has the
-  pairing record), and `SRF_SELFTEST` poked to 1 adds test reports (every third one a consumer press or release). It
-  must connect, have at least 8 events and 4 test reports answered between events, lose the link while the modelled
-  dongle is deaf and connect again, get at least 2 consumer reports (`0E`) accepted, and, poked to 3, switch back to
-  USB with the disconnect request answered. Its two SmartRF starts must equal the vendor's write for write
+  copy of the dump runs in `tools/emu-vendor.py --srf-host --srf-host-fw 105` (dongle 1.05's link layer, since 0.40).
+  It starts the radio at start-up (the dump has the pairing record), and `SRF_SELFTEST` poked to 1 adds test reports
+  (every third one a consumer press or release). It must connect, have at least 8 events and 4 test reports answered
+  between events, lose the link while the modelled dongle is deaf and connect again, get at least 2 consumer reports
+  (`0E`) accepted, and, poked to 3, switch back to USB with the disconnect request answered; the lead must take the
+  packet the modelled dongle drops after its events (the next answered packet on average less than 150 µs after it).
+  Its two SmartRF starts must equal the vendor's write for write
   (`tools/compare-radio.py keyboard`). USB is never configured there, so the idle sleep is on from the self-test's start
   (it skips the start-up wait); `emu-vendor.py` models M3's `wfi` (interrupts off, only the machine timer enabled) by
   letting time jump to `mtimecmp`, so the radio's deadlines are tested with real sleeps (the `wfi` count and the
@@ -708,7 +752,7 @@ starts and stops it as fw 1.13 does, `src/bin/m3/tilt.rs` decides when.
 | `crash clear` | dismiss the alert (as Fn+Backspace held 2 s) | the record's alert (SRAM) |
 | `crash test trap\|panic\|hang` | crash on purpose: an illegal instruction, a panic, or interrupts off for ever (`hang` only while the watchdog runs); recorded, then the chip restarts | **yes** (restart) |
 | `hid on/off`, `nkro on/off` | M3 only: HID reports, NKRO bitmap vs. the 6-key boot report | no |
-| `power [auto\|off]`, `power test N`, `power cost` | M3 only (0.9, 2026-11-15): the idle sleep in `wfi` ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); `off` busy-polls as before, `test N` sleeps for N s even with USB active; without an argument the mode and counters. `cost` (0.13): cycles per call (mean of 1000, from the console task, so the loop stands still for a few ms) of an `mtime` read, a critical section, an atomic load, a 32-bit division, `battery::poll` and the idle sleep's decision without the sleep | the sleep mode (RAM only) |
+| `power [auto\|off]`, `power test N`, `power cost`, `power slow off\|xtal\|pll\|volt` | M3 only (0.9, 2026-11-15): the idle sleep in `wfi` ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); `off` busy-polls as before, `test N` sleeps for N s even with USB active; without an argument the mode and counters. `cost` (0.13): cycles per call (mean of 1000, from the console task, so the loop stands still for a few ms) of an `mtime` read, a critical section, an atomic load, a 32-bit division, `battery::poll` and the idle sleep's decision without the sleep. `slow` (0.44): long sleeps without a USB host on the 24 MHz crystal, with the PLL off (`pll`) and the core voltage lowered (`volt`) | the sleep mode (RAM only) |
 | `battery` | M3 only (0.10): one battery reading through the SAR ADC with the vendor's percentage, the ADC's reference, trim and calibration, charger pins 2/25, the history's state ([above](#battery-voltage-and-its-history-m3-010)) | no (the ADC and pins 2/25 are set up at start-up by the history's first entry, as fw 1.13 does: clock ID `0x19`, `0xB5000038`–`0x44`, calibration in `0xB030000C`, pins 2/25 GPIO inputs) |
 | `battery history [clear]` | M3 only (0.10): the history, one entry a minute since start-up, oldest first; `clear` empties it | `clear`: the history (RAM) |
 | `led I[-J]\|all\|group\|keys\|display R G B`, `led pixel ROW COL R G B`, `led off`, `led delay N`, `led` | M3 only (since 0.15; on silicon 2026-11-16, default delay 3 since 0.16): the LED chain through IODMA (`src/led.rs`; [docs/hardware.md](../docs/hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15)): LEDs 0–4 five lights under one diffuser next to Esc, 5–88 the keys, 89–280 the display (`pixel`: row 0–11 from the top, column 0–15); each channel 0 to `0x50`; the first `led` sets the block up and drives pins 4 and 17 high; `off` sends a dark frame and drives them low again; `delay` = IODMA clocks per sample − 1 (24 MHz, default 3 = 167 ns; 2 lit only some LEDs on silicon); without an argument the state, frames sent and frames whose done bit (`+0x1010` bit 0) was not seen | pins 3, 4, 17, clock ID `0x16`, the IODMA block (RAM only; off after a reset) |
@@ -722,7 +766,8 @@ starts and stops it as fw 1.13 does, `src/bin/m3/tilt.rs` decides when.
 | `reboot` | soft reset through CSR `0x7E1`; boot-mode register untouched | **yes** |
 | `loader` | `0xB0700008` = 3, then the soft reset: the ROM USB loader starts (confirmed 2026-11-13) | **yes** |
 
-The RAM probe answers `flash`, `xip`, `scan` and `log` with "not available" (`App::KEYBOARD_IMAGE`), and its
+The RAM probe answers `flash`, `xip`, `scan`, `log` and `crash` with "not available" (it overrides
+`App::keyboard_command`, so that their code is not linked into it), and its
 `info` adds the USB-related registers as the ROM left them. Since 0.2 it has `efuse` (read only) and, since 0.3:
 
 | Command | What it does | Changes state? |
@@ -761,6 +806,11 @@ probe and the vendor firmware in `tools/emu-vendor.py` and requires the same rad
 92 040 for the whole SmartRF start at 2 Mbit/s. The paired start at 4 Mbit/s (receive direction) was compared the same
 way by hand (it needs an eFuse model) and is identical too.
 A power loss ends it; on the bus-powered dongle, unplug and replug it, and its own firmware boots from flash.
+
+**Size:** stage 1 loads at most up to `0x20011DB0`, 62 512 bytes. Probe 0.7 (2026-11-14) used 62 160; the crash
+record and watchdog commands (2026-11-16) and later console code pushed it about 7.8 KB over, so it did not link
+from then until 2026-11-23. Since then the keyboard-only console commands are left out of it, and it ends at
+`0x20010450`, 6.5 KB below the limit.
 
 ```sh
 tools/build-firmware.sh probe                       # -> work/fwbuild/ctrl87-probe.bin, emulator check

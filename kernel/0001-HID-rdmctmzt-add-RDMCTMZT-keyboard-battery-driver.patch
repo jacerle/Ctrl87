@@ -1,4 +1,4 @@
-From 130f12f91d7679dba27e5b336fc2e9238bab8f10 Mon Sep 17 00:00:00 2001
+From 181a1dc7099b44e0491c424b8e7f5e9c262fe044 Mon Sep 17 00:00:00 2001
 From: Erlend Jacobsen <erlendjacobsen@pm.me>
 Date: Sun, 22 Nov 2026 20:28:42 +0100
 Subject: [PATCH] HID: rdmctmzt: add RDMCTMZT keyboard battery driver
@@ -40,19 +40,12 @@ replug and system suspend/resume.
 
 Signed-off-by: Erlend Jacobsen <erlendjacobsen@pm.me>
 ---
-
-Notes:
-    Known dongle issue, not handled by the driver: a USB reset while the dongle
-    (bcdDevice 0x0102 and 0x0105) holds an unread report on its vendor
-    interface stops that interface until the dongle is replugged; keys still
-    work.
-
  MAINTAINERS                |   6 +
  drivers/hid/Kconfig        |  12 +
  drivers/hid/Makefile       |   1 +
  drivers/hid/hid-ids.h      |   4 +
- drivers/hid/hid-rdmctmzt.c | 660 +++++++++++++++++++++++++++++++++++++
- 5 files changed, 683 insertions(+)
+ drivers/hid/hid-rdmctmzt.c | 669 +++++++++++++++++++++++++++++++++++++
+ 5 files changed, 692 insertions(+)
  create mode 100644 drivers/hid/hid-rdmctmzt.c
 
 diff --git a/MAINTAINERS b/MAINTAINERS
@@ -124,10 +117,10 @@ index c40d818417a2..59549ff57583 100644
  
 diff --git a/drivers/hid/hid-rdmctmzt.c b/drivers/hid/hid-rdmctmzt.c
 new file mode 100644
-index 000000000000..fc740c7a4e48
+index 000000000000..278380565f48
 --- /dev/null
 +++ b/drivers/hid/hid-rdmctmzt.c
-@@ -0,0 +1,660 @@
+@@ -0,0 +1,669 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * HID driver for RDMCTMZT keyboards and their 2.4 GHz dongles (USB vendor
@@ -204,6 +197,7 @@ index 000000000000..fc740c7a4e48
 +#define RDM_MAX_CAPACITY		100
 +
 +#define RDM_LINK_NONE			0x02
++/* No link byte received yet: probe, or a reset during suspend */
 +#define RDM_LINK_UNKNOWN		0xff
 +
 +enum rdm_charge_state {
@@ -241,7 +235,7 @@ index 000000000000..fc740c7a4e48
 +	size_t len;
 +	u8 expect;
 +	u8 answer[RDM_ANSWER_LEN];
-+	/* Byte 13 of the dongle's last 0xd0 */
++	/* Byte 13 of the dongle's last 0xd0, or RDM_LINK_UNKNOWN */
 +	u8 link;
 +	bool present;
 +	int status;
@@ -299,10 +293,14 @@ index 000000000000..fc740c7a4e48
 +	}
 +}
 +
-+/* Only 0x02 rules out a link; the keyboard's answers decide the rest */
++/*
++ * Only 0x02 rules out a link; the keyboard's answers decide the rest. That
++ * includes RDM_LINK_UNKNOWN, so a lost link status is a lost poll, not a
++ * report of no link.
++ */
 +static bool rdm_link_may_be_up(u8 link)
 +{
-+	return link != RDM_LINK_NONE && link != RDM_LINK_UNKNOWN;
++	return link != RDM_LINK_NONE;
 +}
 +
 +static int rdm_decode_status(struct rdm_device *rdm, u8 charge)
@@ -427,17 +425,16 @@ index 000000000000..fc740c7a4e48
 +	u8 reply[RDM_ANSWER_LEN];
 +	int ret;
 +
++	/* rdm_raw_event() stores the link byte of the reply too */
 +	ret = rdm_command(rdm, RDM_DONGLE_STATUS, reply);
 +	if (ret == -ESHUTDOWN)
 +		return ret;
-+
-+	scoped_guard(spinlock_irqsave, &rdm->lock) {
-+		if (!ret)
-+			rdm->link = reply[RDM_LINK_BYTE];
-+		*linked = rdm_link_may_be_up(rdm->link);
-+	}
 +	if (ret)
 +		hid_dbg(rdm->hdev, "no link status: %d\n", ret);
++
++	scoped_guard(spinlock_irqsave, &rdm->lock) {
++		*linked = rdm_link_may_be_up(rdm->link);
++	}
 +	return 0;
 +}
 +
@@ -568,19 +565,24 @@ index 000000000000..fc740c7a4e48
 +			 u8 *data, int size)
 +{
 +	struct rdm_device *rdm = hid_get_drvdata(hdev);
++	bool changed = false;
 +
 +	if (!rdm || size < RDM_ANSWER_LEN || data[RDM_PREFIX_BYTE] != RDM_PREFIX)
 +		return 0;
 +
 +	guard(spinlock_irqsave)(&rdm->lock);
++	/* Every link byte, asked for or not, so the newest one is kept */
++	if (data[RDM_CMD_BYTE] == RDM_DONGLE_STATUS && rdm->dongle) {
++		changed = data[RDM_LINK_BYTE] != rdm->link;
++		rdm->link = data[RDM_LINK_BYTE];
++	}
++
 +	if (rdm->expect && data[RDM_CMD_BYTE] == rdm->expect) {
 +		memcpy(rdm->answer, data, RDM_ANSWER_LEN);
 +		rdm->expect = 0;
 +		complete(&rdm->done);
-+	} else if (data[RDM_CMD_BYTE] == RDM_DONGLE_STATUS && rdm->dongle &&
-+		   data[RDM_LINK_BYTE] != rdm->link) {
++	} else if (changed) {
 +		/* The link to the keyboard came or went: ask now */
-+		rdm->link = data[RDM_LINK_BYTE];
 +		if (rdm->expect && !rdm_link_may_be_up(rdm->link)) {
 +			rdm->expect = 0;
 +			complete(&rdm->done);

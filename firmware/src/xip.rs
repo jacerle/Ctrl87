@@ -77,6 +77,31 @@ impl<F: Future> Future for Cold<F> {
     }
 }
 
+/// Read-only bytes in the XIP part instead of SRAM (section `.xip.rodata.bytes`): `xip_bytes!(b"...")` is a
+/// `&'static [u8]`. For text that only the console prints (the help); never for anything the flash commands, the
+/// start-up before `early_start` or the trap and panic paths read. The RAM probe (link-ram.x) keeps them in its
+/// `.rodata`.
+#[macro_export]
+macro_rules! xip_bytes {
+    ($bytes:expr) => {{
+        const BYTES: &[u8] = $bytes;
+        #[unsafe(link_section = ".xip.rodata.bytes")]
+        static XIP_BYTES: [u8; BYTES.len()] = $crate::xip::array(BYTES);
+        &XIP_BYTES as &'static [u8]
+    }};
+}
+
+/// `bytes` as an array of its own length (for `xip_bytes!`, evaluated at compile time).
+pub const fn array<const N: usize>(bytes: &[u8]) -> [u8; N] {
+    let mut a = [0; N];
+    let mut i = 0;
+    while i < N {
+        a[i] = bytes[i];
+        i += 1;
+    }
+    a
+}
+
 /// The inverse of `Cold`: a future whose `poll` is a function of its own in SRAM (`.sram.text.hot`, which no XIP pattern
 /// matches), so that a hot state machine (the USB session, polled on every pass) is inlined there and not into a
 /// caller in XIP.

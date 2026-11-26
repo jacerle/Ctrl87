@@ -1,13 +1,22 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-23. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-26 16:16. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **State at the end of the session (2026-11-22 20:40); next work in "Next steps" item 1:**
+- **State (2026-11-26 16:16): keyboard M3 0.49 (`radio afh` auto, `radio gate on`, `power slow idle`), dongle 1.05 (item 5 below); user starting couch test.**
+  **Driver v5 sent 2026-11-24 ~17:05** via the b4 web endpoint (the user sent the v4 review reply first):
+  Message-ID `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`
+  (https://lore.kernel.org/all/20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me/), tag
+  `sent/20261122-b4-rdmctmzt-61993add2ef2-v5`; the branch is now at v6 for any reroll. v5 fixes the v4 review
+  (Sashiko, one "Medium"; analysis-log.md 2026-11-24 16:30): a lost `AA D0` before the first link byte counts as a
+  lost poll. Tested on the hardware (normal paths) and installed for kernel `7.3.5-ogc2.1` in `/var` (`.ko`
+  `70d5649f…`, loaded at boot). v4: `<20261124-b4-rdmctmzt-v4-1-9cb23d1ad876@pm.me>`. **Next:** wait for review
+  (checked on lore 2026-11-26 16:13: no replies yet). **systemd PR #45006 merged 2026-11-24**
+  (`cf4755a6db57`, by `yuwata`). Then "Next steps" item 1.2 (`radio`, `tools/radio-hop-offset.py --capture 120`):
   1. **System update: done 2026-11-22.** Kernel `7.3.4-ogc8.1.fc45` (image 45.20261117), RPM uninstalled; driver
      rebuilt, signed and installed from `/var` (`hid-rdmctmzt-load.service` enabled); UPower shows
      `battery_rdmctmzt_2002_199712170414_battery`, 99 %, charging. After each kernel update: rebuild, sign, rerun
@@ -28,18 +37,58 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
      `/usr/src/kernels/$(uname -r)/scripts/sign-file sha256 ~/.local/share/ctrl87-mok/MOK.{priv,der}
      kernel/hid-rdmctmzt.ko`). After a module reload the dongle may need a replug (its interface-1 hang).
      **v2 review (Sashiko, one "Low") fixed for v3** (analysis-log.md 2026-11-23): amended in `work/linux-hid`,
-     "Changes in v3" filled, signed `.ko` `cf785b75…` (not installed), reply draft `work/review-reply-v2.txt`. Not
-     sent. Next: reply in Proton, then `b4 send -o /tmp/b4out` and `printf '\n\n\n' | work/b4venv/bin/b4 send`.
+    "Changes in v3" filled, signed `.ko` `cf785b75…` (not installed). **v3 sent 2026-11-23** via the b4 web endpoint:
+    Message-ID `<20261123-b4-rdmctmzt-v3-1-5ce2359df0aa@pm.me>` (checked on lore 2026-11-24 with `b4 mbox`)
+    (https://lore.kernel.org/all/20261123-b4-rdmctmzt-v3-1-5ce2359df0aa@pm.me/), tag
+    `sent/20261122-b4-rdmctmzt-61993add2ef2-v3`; the branch is now at v4 for any reroll. Next: wait for review.
   4. **Dongle now on vendor 1.05** (2026-11-22 20:12; way back `work/xloader/dongle-flash-1.bin` via
      `sudo tools/vendor-loader.py --dongle` + `xloader.py restore … --flash-size 0x40000`). Re-paired with 1.13. With M3
      0.38 (2026-11-23, analysis-log.md 16:50–17:40) every event's first try was lost and the dongle's hop index had
      drifted 3 ahead of ours (43 % failed events). **M3 0.39 flashed 17:22** (keeps the event grid after a failed
-     event): 0 hops ahead after 2 and 23 min, 0.74 % failed events after 23 min. Next: Next steps 1.2.
-  5. **Where things are:** keyboard M3 0.39 in bank A, vendor 1.13 in bank B, on the radio through the dongle, cable in
-     (console only); dongle 1.05 in the PC, paired; driver v2 build `4a8156ab…` installed in `/var`, loaded at boot.
-- **Keyboard: M3 0.39 in bank A** (SHA-256 `dd80519d…bb2`, `0x38000` bytes, flashed 2026-11-23 17:22, verify OK,
-  console reports `M3 0.39`; `work/fwbuild/m3-0.39/`): 0.38 plus the kept event grid after a failed event (dongle
-  1.05 hop drift; analysis-log.md 2026-11-23 16:50–17:40).
+     event): 0 hops ahead after 2 and 23 min, 0.74 % failed events after 23 min, 1.2 % after 58 min. **M3 0.40 flashed
+     18:20** (the lead, below): first tries answered about 60 % instead of 0 %. **M3 0.41 flashed 19:18** (`radio
+     leads N`): with 2 leads about 94 %, but no faster (analysis-log.md 19:10–19:27). **M3 0.42 flashed 20:24**, **M3
+     0.43 flashed 20:54**.
+  5. **Where things are:** keyboard **M3 0.49** in bank A (flashed 2026-11-26 16:11, verify OK; `work/fwbuild/m3-0.49/`,
+     SHA-256 `9deba49c…102e`; automatic AFH in `firmware/src/afh.rs`, soft channel-map switching in `srf.rs`,
+     `Radio::start` clock-gating fix in `radio.rs`, `radio afh [on|off|probe]`, temporary `gaps`/`high`/`low` presets
+     removed), vendor 1.13 in bank B, on the radio through the dongle with `radio afh` auto (`16 44 68`), `radio gate on`,
+     and `power slow idle` (gate and power RAM only, reset after a restart), `radio lead 0` (default); dongle 1.05 in
+     the PC, paired; driver v5 (`70d5649f…`) installed in `/var` for `7.3.5-ogc2.1`, loaded, and loaded at boot. Way
+     back to 0.48: `work/fwbuild/m3-0.48/ctrl87-m3-abin.bin` (`c7568999…f5a8`) or 0.45–0.47 the same way.
+  6. **M3 0.49 automatic AFH & clock-gating fix (2026-11-26, analysis-log.md):**
+     - **Fixed ~9 % first-try rate after `radio map`:** `Radio::start` now clears `self.gated` right after `clock_on()`
+       so `set_channel(24)` on the 4 Mbit/s pass does not re-gate the PHY clock before `synth_hold(true)`. Desk test
+       with `radio gate on` + `radio afh probe`: first-try rate restored to **`55.9 %` (`663/1185`)**, `connects 3`,
+       `0` link losses.
+     - **End-to-end interference emulation (`emu-vendor.py --srf-bad-ch`):** with 90 % loss on `16, 40..68`, M3 0.49
+       automatically detected `ch 16` degradation, probed `wide`, switched to `8 24 36 76` (`prev 263 -> new 0`), and
+       ran 408 events with `0` link losses and `0` retries.
+     - **Desk probe (`radio afh probe`):** softly switched to `wide` and back, scored `ch 52: 85`, `ch 60: 33`, `ch 44:
+       21`, `ch 56: 20`, rest `0`; kept `16 44 68` (`prev 7 -> new 0 < IMPROVE_MARGIN = 25`).
+     - **Next:**
+       1. When the user plugs the cable back in after the couch AFH test, inspect `tools/c87-console.py radio`,
+          `"radio afh"`, `"radio log"`, and `power` to verify automatic channel switching in real 2.4 GHz interference.
+       2. Watch driver v5 review replies on lore (`<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`).
+       3. When the USB-C power meter arrives: measure `radio gate` and `power slow xtal|pll|volt|idle`, and consider
+          making `radio gate on` / `power slow idle` default once proven over a longer run.
+       4. Deeper sleep step (b) (`AON +0x00 = 2`, long-idle disconnect/sleep) after the power meter measurements.
+- **Before 0.43: M3 0.42** (SHA-256 `f36e7bbe…63a4`, `0x3A000` bytes, flashed 2026-11-23 20:24, verify OK,
+  console reports `M3 0.42`; `work/fwbuild/m3-0.42/`): 0.40 with the lead gap 0 (was 30 µs), the console help text in
+  XIP (`xip_bytes!`), and 0.41's `radio leads` test removed. SRAM: 5.1 KiB below the 16 KiB stack reserve (0.41: 128
+  bytes). Further room if needed: the battery history (12 KiB, 1024 entries; the user keeps it for now; 256 entries
+  would free 9 KiB) (analysis-log.md 2026-11-23 20:10–20:26).
+- **Keyboard: M3 0.43 in bank A** (flashed 2026-11-23 20:54, verify OK, console `M3 0.43`, connected at once;
+  `flash` and `crash` answer as before; `work/fwbuild/m3-0.43/`, SHA-256 `00c4071c…302c`): 0.42 with the keyboard-only
+  console commands moved behind `App::keyboard_command` (so the RAM probe links again); 5.5 KiB of SRAM headroom; same
+  behaviour.
+- **Before 0.42: M3 0.41** (SHA-256 `4ff0f468…db7f`, flashed 19:18; `work/fwbuild/m3-0.41/`): 0.40 plus `radio leads`.
+- **Before 0.41: M3 0.40** (SHA-256 `24400105…46f1`, `0x38000` bytes, flashed 2026-11-23 18:20;
+  `work/fwbuild/m3-0.40/`): 0.39 plus **the lead**: an event's packet goes once with no
+  receive window, then the first try after a gap (`radio lead [off|US]`, default 30 µs, RAM only), because dongle
+  1.05 drops the first packet after its event (analysis-log.md 2026-11-23 17:50–18:35).
+- **Before 0.40: M3 0.39** (SHA-256 `dd80519d…bb2`, flashed 2026-11-23 17:22; `work/fwbuild/m3-0.39/`): 0.38 plus the
+  kept event grid after a failed event (dongle 1.05 hop drift; analysis-log.md 2026-11-23 16:50–17:40).
 - **Before 0.39: M3 0.38** (SHA-256 `04192794…1c84`, flashed 2026-11-22 19:19; `work/fwbuild/m3-0.38/`): 0.37 plus the
   fix for the held Shift released after a bounce (Ctrl+Shift+V arriving as Ctrl+V; analysis-log.md 2026-11-22
   17:10–17:45).
@@ -169,31 +218,33 @@ Everything on the keyboard needs the user's approval for that action and the cab
    2. **M3's radio through dongle 1.05** (analysis-log.md 2026-11-23 16:50–17:40): two problems. (a) The dongle's hop
       index drifts ahead of ours during a connection (3 ahead after ~15 min: every event on another channel fails);
       inferred cause: after a failed event we anchored on the last try and fell behind the dongle. **M3 0.39 keeps the
-      grid, flashed 2026-11-23 17:22**: 0 hops ahead after 2 and 23 min, 0.74 % failed (was 43 %). Next: after hours of
-      use, `radio` (failed events about 1 %) and `tools/radio-hop-offset.py --capture 120` (still 0). If the offset grows
-      again, the cause is elsewhere. (b) see item 3.
-   3. **The never-answered first try of each event (open; to investigate):** with dongle 1.05, M3's first transmission
-      of every event is unanswered (0 of 14 410 on 0.39, 0 of 10 638 on 0.38), at any `radio delay` from 0 to 3000 µs;
-      the retry 311 µs later is answered (mostly try 2, some try 3). With dongle `0x0102` about 60 % of first tries were
-      answered (2026-11-15), so it is new with 1.05. Cost now: one retry per event, about 0.3 ms of latency and radio
-      time; no failed events. Hypothesis [H, static only]: at its event the dongle stops its running reception and
-      sets an "aborted" flag (`0x3000ACD4`, `gp+0x18D`); the RX interrupt (`0x3000ADB8`) then treats the *next*
-      reception as invalid, which is always our first try (docs/hardware.md, "Dongle 1.05's host, connected").
-      Ideas, cheapest first:
-      - **Static:** compare 1.05's `0x3000ACD4`/`0x3000ADB8` with `0x0102`'s (`0x3000A9A4` and its stop routine) for
-        the abort flag; check whether the engine raises an interrupt for a stopped reception (if it does, the flag is
-        consumed there and the hypothesis fails).
-      - **With the original firmware (fw 1.13 in bank B):** does 1.13 lose its first try too? It has no counters we can
-        read, so: (1) static, what 1.13 sends first at an event and how fast it retries (`0x30009E6A`, the 21 tries);
-        (2) in `tools/emu-vendor.py --srf-host`, give the host model 1.05's rule (drop the first packet after each
-        event) and see whether 1.13 copes the same way (retry) or differently; (3) on the hardware, compare typing
-        latency or battery life with 1.13 and M3 only if (1)–(2) suggest a difference. If 1.13 loses its first try too,
-        it is a dongle quirk and we leave it.
-      - **M3 experiment** (needs a build and approval to flash): skip the 200 µs receive window on an event's first try
-        (send it, then the retry at once) and see whether the second try is still answered; that would halve the cost.
-        Or send a 1-byte throwaway first.
-   4. **systemd hwdb:** a pull request with `tools/udev/70-ctrl87-input.hwdb`'s match (the dongle's "System Control"
-      input is not a joystick), so UPower types the battery `keyboard` for everyone.
+      grid, flashed 2026-11-23 17:22**: 0 hops ahead after 2 and 23 min, 0.74 % failed (was 43 %), 1.2 % after 58 min.
+      Next: after hours of use, `radio` (failed events about 1 %) and `tools/radio-hop-offset.py --capture 120` (still
+      0). If the offset grows again, the cause is elsewhere. **Checked 19:03–19:08 on 0.40 (42 min):** 0.29 % failed,
+      all on RF channel 44, 0 hops ahead; [H] the channel-44 failures are a neighbour's Wi-Fi on channel 9
+      (analysis-log.md 2026-11-23 19:03). Check once more after a day. **Deferred by the user to 2026-11-25** (M3
+      restarted 2026-11-24 ~16:46 by the power switch with the cable out, so its counters start then): plug the cable
+      in, then `tools/c87-console.py radio`, `tools/radio-hop-offset.py --capture 120`, `radio` again, and
+      `nmcli dev wifi` (the channel-44 hypothesis). Read-only, but ask the user to approve it first. (b) see
+      item 3.
+   3. **The lost first try of each event (cause known; M3 0.40 halves the cost):** dongle 1.05's radio stop at its
+      event (`0x3000ACD4`) sets an "aborted" flag (`gp+0x18D`) and its radio interrupt (`0x3000ADB8`) drops the next
+      reception, so the first packet after the dongle's event is never answered (0 of 33 952 on 0.39). **fw 1.13 loses
+      it too** (2026-11-23, analysis-log.md 17:50–18:35): statically it sends the event's packet first and retries
+      after its 200 µs window (about 258 µs), and against the new 1.05 model (`tools/emu-vendor.py --srf-host-fw
+      105`) its first packet was dropped in 22 of 22 events, the retry answered. A dongle quirk, not ours. **M3 0.40's
+      lead** (an event's packet once with no receive window, then the first try; `radio lead [off|US]`): first tries
+      answered about 60 % at any gap from 0 to 200 µs; from an event's due time to its answered try 532 µs without the
+      lead, 237 µs with 30 µs, 210 µs with 0 µs. **The other ~40 %, tested with M3 0.41** (analysis-log.md
+      19:10–19:27): with `radio leads 2` the try was answered in 93.9 % of events (one lead: 57 %, three: 90 %, a 120 µs
+      wait after the second lead: 85 %), so the hypothesis (dongle 1.05 often does not hear the first packet after its
+      event at all) holds for most of them. Open, optional:
+      - **2 leads as the default: measured 2026-11-23 20:06, no gain** (analysis-log.md 19:10–19:27, "Cost"): the
+        median time to the answered try rises from about 130 to about 220 µs, the means are equal within the noise.
+        The default stays at 1 (`radio leads` removed in 0.42). `LEAD_GAP_US` is 0 since 0.42. The remaining ~6 %
+        unexplained.
+   4. **systemd hwdb: PR #45006 merged 2026-11-24 00:22 UTC** (https://github.com/systemd/systemd/pull/45006, commit
+      `cf4755a6db57`, merged by `yuwata`; branch `hwdb-ctrl87` in `work/systemd`). Done!
    5. **Optional driver follow-up (v2 or later):** with dongle 1.05 (`bcdDevice >= 0x0105`) the link byte is reliable
       (`04` = connected), so the driver could trust it and skip queries to an absent keyboard; not needed for
       correctness.
@@ -202,9 +253,10 @@ Everything on the keyboard needs the user's approval for that action and the cab
    7. **The keyboard on USB full speed** since the PC restart of 2026-11-22: a replug brings back high speed; if it
       keeps happening at boot, look at why the host chose full speed.
 
-2. **Watch the battery display in daily use:** the gauge's percentage over the next days against `battery history`,
+2. **Watch the battery display in daily use:** checked 2026-11-25 16:50 after 24 h on the radio: UPower, Fn+B and
+   `battery history` agree (86 %, 4010 mV, −1.0 mV/h over the last 17 h; analysis-log.md 2026-11-25). Still to see:
    the one-off gauge below 20 %, and the red gauge that stays on at 10 % or less (with the bolt while charging). Then
-   next for the display, the user's choice.
+   next for the display, the user's choice. The keyboard is on the cable again since 2026-11-25 16:50.
 3. **The `kscan` key latency against the contact:** needs a logic analyser on a row and a column line (the GPIO
    input registers read all matrix pins 0 while the block scans).
 4. **Open, not urgent:**
@@ -214,25 +266,38 @@ Everything on the keyboard needs the user's approval for that action and the cab
    - channel 16's failed first tries on the radio; a distance test with the cable out;
    - the battery scale against a voltmeter (optional);
    - a direct check that a loader session has no watchdog limit (statically answered: none; [analysis-log.md](analysis-log.md)).
-5. **Battery life, deferred** (the user, 2026-11-17: not now, but to follow later; details in
-   [analysis-log.md](analysis-log.md#open-questions), item 9). The large consumers are probably not the `kscan` block
-   or the flash clock (a few % each at most, inference; 65 kHz for `kscan` dropped, fw 1.13 does not use it):
-   1. **The 160 MHz PLL runs all the time,** also while the core sleeps. fw 1.13's deeper idle path (`0x1301A750`,
-      not followed) writes the regulator mode to the PMU and sets a resume address; that kind of sleep could cut the
-      drain several times.
-   2. **The radio block between events:** check whether we gate its clock and synthesizer between events or leave
-      them on (several mA if on).
-   3. **The vendor's way with the matrix in sleep** (inference): the rows as wake-up pins (`0x1303212A`, AON wake
-      masks) and no scanning at all.
-   First a way to measure current (a USB-C power meter with the cell full, or a multimeter in series with the cell),
-   so each variant takes minutes instead of a night; also run C's 1.3 % failed radio events and 1085 ms latency peak
-   (B 0.4 %, 151 ms), and compare idle stretches, not the first hours after an unplug (the cell relaxes).
+5. **Battery life, active since 2026-11-25** (details in [analysis-log.md](analysis-log.md#open-questions), item 9).
+   **Waiting for the user's USB-C power meter** (1 mA resolution or better). The large consumers are probably not the
+   `kscan` block or the flash clock (a few % each at most, inference):
+   1. **fw 1.13 powers the core down between radio events** (static, 2026-11-25,
+      [hardware.md](hardware.md#idle-power-down-with-sram-kept-fw-113-static-2026-11-25)); we stay at 160 MHz in
+      `wfi`. **Step (a) is in M3 0.44** (`power slow xtal|pll|volt`; works on the keyboard, analysis-log.md
+      2026-11-25 18:00; `volt` adds up to 350 µs to a wake-up and more failed events). Step (b): the vendor's
+      power-down (AON `+0x00` = 2, AON timer `0xB0720000`, a resume path for wake reason 5 in our reset handler, the
+      radio PHY re-init per wake); a failed resume could leave the keyboard dead until a reset (the power switch may
+      not cut the cell; `JP1` `RST`), so only after (a) is measured.
+   2. **The radio block between events:** our radio clock stays on from start to stop (confirmed); try gating it.
+   3. **The matrix in sleep** (fw 1.13: the rows as wake pins, `kscan` re-initialised on resume).
+   **When the meter is here:** meter between the keyboard and a **USB charger** (not the PC: with a USB host active
+   nothing is slowed), cell full (charger reports full), keyboard on the radio, all lights dark (idle 2 min). Set the
+   mode with the cable on the PC first (`c87-console.py "power slow off"`, then `xtal`, `pll`, `volt`), move the
+   cable to the meter and charger, read the current after a minute, back to the PC for the next mode.
+   Also compare run C's 1.3 % failed radio events and 1085 ms latency peak (B 0.4 %, 151 ms); on battery, compare idle
+   stretches, not the first hours after an unplug (the cell relaxes).
 6. **M4 (RMK)** whenever RMK is tried next:
    - flash M4 0.5 like M3 (`c87-console.py loader`, `xloader.py write 0x2000 <image> --yes --reboot`): the storage
      must be read without a reset (log `storage: 0 sectors erased, 0 writes`), the start faster than 0.4's 236 ms,
      `xip` and `info` (0.4: 29 670 passes/s);
    - from Vial: the `Reboot` and `QK_CLEAR_EEPROM` keys, the tap dance on J, a macro and a combo;
    - whether the battery charges under our firmware;
+   - **Before porting M3's features into RMK: flip [firmware/link.x](../firmware/link.x) to XIP-by-default**
+     ([firmware-plan.md](firmware-plan.md#code-in-xip-stage-3-xip-by-default-before-merging-m3-into-rmk-planned-2026-11-25)).
+     Bank A flash has ~201 KiB free, but SRAM is already tight under the current SRAM-by-default layout (M3 0.45:
+     111.9 KiB SRAM copy + 20.8 KiB `.bss`, 3.1 KiB below the 16 KiB stack reserve; RMK: 106.4 KiB SRAM copy + 26.9 KiB
+     peak stack). Put `.text` and `.rodata` in XIP by default (like fw 1.13's 48.5 KiB SRAM / 277.9 KiB XIP split),
+     keep only the mandatory SRAM roots (flash commands, startup, trap/panic, clock/sleep) and hot paths
+     (radio/USB/kscan) in `.sram.*`, and extend `tools/check-xip.py` to reject XIP `.rodata` loads from SRAM-only roots
+     (not only XIP calls). Also consider lowering `XIP_IMAGE_OFFSET` (`0x28000`) once the SRAM copy shrinks.
    - M3's later work is not in RMK yet: the `kscan` block, the idle sleep, the watchdog and crash record, the radio,
      the LEDs and the display, the battery gauge, the backlight; the user wants the gauge's and the backlight's
      hotkeys configurable in Vial (custom keycodes, wishlist B2/L2; 2026-11-17);
@@ -242,7 +307,8 @@ Everything on the keyboard needs the user's approval for that action and the cab
    RMK is built with `firmware/patches/rmk-0.9.0.patch`: its storage `BUILD_HASH` is fixed at `0x308d1ad9`, so a new
    image keeps the storage; changing `RMK_BUILD_HASH` in `firmware/.cargo/config.toml` resets it on purpose, `keymap
    reset` erases it ([firmware/README.md](../firmware/README.md#settings-storage-m4-04)).
-7. **Radio and dongle, optional:** listen on channels 16/44/68 with the RAM probe on the dongle; the BLE block's clock
+7. **Radio and dongle, optional:** listen on channels 16/44/68 with the RAM probe on the dongle (it links again since
+   2026-11-23 21:00, 6.5 KB below stage 1's limit; analysis-log.md 20:30–21:05); the BLE block's clock
    ID and version registers; the vendor's long press on Fn+1–4 (pairing?). **Our own firmware on the dongle is not
    safe** (no known `BOOT` pad, so an image that hangs before its loader entry bricks it; [safety.md](safety.md)).
 8. Ideas: decode the vendor functions in layer 1; a released `embassy-usb-synopsys-otg` would let us drop the two

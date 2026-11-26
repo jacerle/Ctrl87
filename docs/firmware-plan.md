@@ -95,6 +95,23 @@ loop's hot code stays in SRAM.
   cached reads), no pause noticed while editing in Vial, 24196 bytes of stack never used after a Vial session, 29670
   passes/s.
 
+## Code in XIP (stage 3: XIP-by-default before merging M3 into RMK, planned 2026-11-25)
+
+- **Why:** Bank A flash has plenty of room (~201 KiB free of 432 KiB in M3 0.45, ~209 KiB free in RMK), but SRAM
+  (160 KiB) is tight because `firmware/link.x` places `.text` and `.rodata` in SRAM by default and only moves
+  allowlisted symbols to XIP. As of 2026-11-25, M3 0.45 copies 111.9 KiB into SRAM (85.5 KiB `.text`, 20.2 KiB
+  `.rodata`, 6.2 KiB `.data`) plus 20.8 KiB `.bss` (3.1 KiB below the 16 KiB stack reserve, 6.4 KiB above emulated
+  peak stack), while RMK copies 106.4 KiB into SRAM and uses 26.9 KiB of stack. Combining M3's features and RMK will
+  not fit without flipping the default; by comparison, fw 1.13 keeps only 48.5 KiB in SRAM and 277.9 KiB in XIP.
+- **Plan (do before porting M3's features into M4/RMK; leave M3 0.45 untouched during stability/power testing):**
+  1. Put `.text` and `.rodata` in `.xip` by default in `firmware/link.x`.
+  2. Explicitly place only mandatory SRAM code (the `tools/check-xip.py` roots: early startup, trap/crash/panic, flash
+     commands, clock/sleep transitions) and hot-loop/timing-critical paths (radio, USB, kscan) into `.sram.*`.
+  3. Extend `tools/check-xip.py` to check that SRAM-only roots cannot load `.rodata` addresses from XIP (not just call
+     XIP code), since XIP data reads also fail while flash is erasing or programming.
+  4. Optionally reduce `XIP_IMAGE_OFFSET` (currently fixed at `0x28000`, leaving ~48 KiB of zero padding in flash) once
+     the SRAM copy shrinks.
+
 ## Hardware bring-up sequence (from the vendor code)
 
 1. **CPU**: set `mstatus.FS` (the vendor enables the FPU), set the T-Head CSR `0x7E1` bit 2 like the vendor, set `mtvec`

@@ -17,8 +17,8 @@ use crate::{kscan, matrix, rt, soc};
 /// What a firmware application adds to the console.
 #[allow(async_fn_in_trait)]
 pub trait App {
-    /// False for the RAM probe, which runs from the ROM loader on any Sagitta board (the 2.4 GHz dongle too): the
-    /// console then leaves out the commands that touch the SPI flash controller or the key matrix.
+    /// False for the RAM probe, which runs from the ROM loader on any Sagitta board (the 2.4 GHz dongle too): `help`
+    /// then leaves out the commands that touch the SPI flash controller or the key matrix (`keyboard_command`).
     const KEYBOARD_IMAGE: bool = true;
 
     /// Shown by `info` and at start-up.
@@ -30,6 +30,13 @@ pub trait App {
     /// Handle an application command; returns false if `cmd` is not one.
     async fn command(&self, _cmd: &str, _arg: Option<&str>) -> bool {
         false
+    }
+
+    /// The commands that need a keyboard image (`flash`, `xip`, `scan`, `log`, `crash`); returns false if `cmd` is
+    /// not one. The RAM probe overrides it with `false`: an `if A::KEYBOARD_IMAGE` around them would still link them,
+    /// because the async state machine keeps a resume path for every await point.
+    async fn keyboard_command(&self, cmd: &str, args: [Option<&str>; 3]) -> bool {
+        keyboard_command(cmd, args).await
     }
 
     /// The same with all the words after the command; by default `command` with the first of them.
@@ -440,38 +447,43 @@ async fn cmd_scan(args: [Option<&str>; 3]) {
     out_line(&l).await;
 }
 
+/// The help text is in XIP (`xip_bytes!`): about 5 KiB that would otherwise sit in SRAM.
 async fn cmd_help<A: App>(app: &A) {
-    out(b"commands:\r\n\
+    out(crate::xip_bytes!(b"commands:\r\n\
   info             clocks, PMU, boot-mode and USB registers, stack watermark, loop rate; measures mtime\r\n\
-  efuse            the 32 eFuse bytes (read only)\r\n")
-        .await;
+  efuse            the 32 eFuse bytes (read only)\r\n"))
+    .await;
     if A::KEYBOARD_IMAGE {
-        out(b"\
+        out(crate::xip_bytes!(b"\
   flash            SPI flash ID, status registers, controller set-up, storage partition\r\n\
-  xip              code in the flash XIP window; cache-miss cost of code and data in XIP and SRAM\r\n")
-            .await;
+  xip              code in the flash XIP window; cache-miss cost of code and data in XIP and SRAM\r\n"))
+        .await;
     }
-    out(b"\
+    out(crate::xip_bytes!(b"\
   peek ADDR [LEN]  hex dump of memory below 0x40000000 (faults show as --------)\r\n\
   reg ADDR         read one 32-bit register at any address\r\n\
-  rom              peek 0 10000 (the mask ROM)\r\n")
-        .await;
+  rom              peek 0 10000 (the mask ROM)\r\n"))
+    .await;
     if A::KEYBOARD_IMAGE {
-        out(b"\
+        out(crate::xip_bytes!(b"\
   scan [gpio|hw [vendor|up|none] [S]] the scan mode, RAM only: hw = the kscan block (pad pulls as the vendor's or all\r\n\
                    up/none; starts once no key is down; with S, back to gpio after S seconds), gpio = back at once;\r\n\
                    after a reset M3 asks for hw, RMK scans by gpio; matrix statistics and keys down\r\n\
-  log on|off       key event log (default off)\r\n")
-            .await;
+  log on|off       key event log (default off)\r\n"))
+        .await;
     }
     out(app.help()).await;
-    out(b"\
+    if A::KEYBOARD_IMAGE {
+        out(crate::xip_bytes!(b"\
   crash [clear]    the crash record: how the previous run ended, the latest automatic restart (trap, panic, or no\r\n\
                    recorded end: the watchdog), the alert (clear: dismiss it), the watchdog's state\r\n\
-  crash test trap|panic|hang  crash on purpose (hang: interrupts off for ever; only with the watchdog running)\r\n\
-  reboot           soft reset (CSR 0x7e1), boot-mode register unchanged\r\n\
-  loader           boot-mode register = 3, then soft reset: the ROM USB loader\r\n")
+  crash test trap|panic|hang  crash on purpose (hang: interrupts off for ever; only with the watchdog running)\r\n"))
         .await;
+    }
+    out(crate::xip_bytes!(b"\
+  reboot           soft reset (CSR 0x7e1), boot-mode register unchanged\r\n\
+  loader           boot-mode register = 3, then soft reset: the ROM USB loader\r\n"))
+    .await;
 }
 
 /// `crash [clear | test trap|panic|hang]`: the crash record (`crash.rs`) and the watchdog (`wdt.rs`).
@@ -527,22 +539,40 @@ async fn cmd_crash(a1: Option<&str>, a2: Option<&str>) {
     }
 }
 
+/// The default `App::keyboard_command`.
+pub async fn keyboard_command(cmd: &str, [a1, a2, a3]: [Option<&str>; 3]) -> bool {
+    match cmd {
+        "flash" => crate::flash::report().await,
+        "xip" => cmd_xip().await,
+        "scan" => crate::xip::cold(cmd_scan([a1, a2, a3])).await,
+        "log" => {
+            match a1 {
+                Some("on") => LOG_KEYS.store(true, Ordering::SeqCst),
+                Some("off") => LOG_KEYS.store(false, Ordering::SeqCst),
+                _ => {}
+            }
+            outln!("log {}", if LOG_KEYS.load(Ordering::SeqCst) { "on" } else { "off" });
+        }
+        "crash" => crate::xip::cold(cmd_crash(a1, a2)).await,
+        _ => return false,
+    }
+    true
+}
+
 pub async fn run_command<A: App>(line: &str, app: &A) {
     let mut words = line.split_ascii_whitespace();
     let Some(cmd) = words.next() else { return };
     let a1 = words.next();
     let a2 = words.next();
-    if !A::KEYBOARD_IMAGE && matches!(cmd, "flash" | "xip" | "scan" | "log") {
-        outln!("{cmd}: not available in the RAM probe");
-        return;
-    }
     match cmd {
         "help" | "?" => cmd_help(app).await,
         "info" => cmd_info(app).await,
         "efuse" => cmd_efuse().await,
-        "flash" => crate::flash::report().await,
-        "xip" => cmd_xip().await,
-        "scan" => crate::xip::cold(cmd_scan([a1, a2, words.next()])).await,
+        "flash" | "xip" | "scan" | "log" | "crash" => {
+            if !crate::xip::cold(app.keyboard_command(cmd, [a1, a2, words.next()])).await {
+                outln!("{cmd}: not available in the RAM probe");
+            }
+        }
         "rom" => hexdump(0, 0x10000).await,
         "peek" => match (a1.and_then(parse_num), a2.map(parse_num).unwrap_or(Some(0x40))) {
             (Some(a), Some(n)) if a < 0x4000_0000 && n <= 0x10_0000 => hexdump(a, n).await,
@@ -555,14 +585,6 @@ pub async fn run_command<A: App>(line: &str, app: &A) {
             },
             _ => outln!("usage: reg ADDR (hex, word aligned)"),
         },
-        "log" => {
-            match a1 {
-                Some("on") => LOG_KEYS.store(true, Ordering::SeqCst),
-                Some("off") => LOG_KEYS.store(false, Ordering::SeqCst),
-                _ => {}
-            }
-            outln!("log {}", if LOG_KEYS.load(Ordering::SeqCst) { "on" } else { "off" });
-        }
         "reboot" => {
             outln!("rebooting");
             finish_and_request(Request::Reboot).await;
@@ -571,7 +593,6 @@ pub async fn run_command<A: App>(line: &str, app: &A) {
             outln!("boot mode 3, rebooting");
             finish_and_request(Request::Loader).await;
         }
-        "crash" => crate::xip::cold(cmd_crash(a1, a2)).await,
         _ => {
             let args = line.trim_start()[cmd.len()..].trim();
             if !app.command_args(cmd, args).await {

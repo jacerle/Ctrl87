@@ -24,7 +24,8 @@ removes the battery while `disconnected` and adds it back on `connected`.
 
 **Polling & PM:** once a minute (`system_dfl_wq`) after a battery status; 5 s after a poll without one; the battery is
 marked not present only after 3 such polls in a row (one lost answer does not hide it), or at once when the dongle
-reports no link. While the dongle's link byte is not `02` but the keyboard does
+reports no link. A link status that never arrived (no `AA D0` answer yet, at probe or after `reset_resume`) counts as
+a lost answer, not as no link. While the dongle's link byte is not `02` but the keyboard does
 not answer, every 10 s, since the dongle sends no `AA D0` when the keyboard then connects. While it reports no link,
 once a minute (its own `AA D0` wakes the driver). Each command waits interruptibly for at most 1 s; `get_property` only
 reads cached values. System suspend cancels the poll and wakes any in-flight wait; resume (`reset_resume` included)

@@ -910,6 +910,94 @@ the soft reset re-enumerates within 1 s, and boot mode 3 starts the ROM USB load
   ID) made fw 1.13 reset into the ROM USB loader (`a700:0002`) within a second. Before the reset the handler sends a 1-byte
   input report `0x80` and waits 10 ms (disassembly at `0x130273F8`). Tool: `tools/vendor-loader.py`.
 
+### Idle power-down with SRAM kept (fw 1.13, static, 2026-11-25)
+
+fw 1.13 does not just `wfi` when idle. Whenever no wake lock is held and the next OS timer is more than 4 ticks away, it
+powers the core down, keeps SRAM, and wakes through the reset handler. Read from the decompiled code (`work/out/deepsleep*.txt`,
+Ghidra project `c87`); nothing here was tested on the hardware. The PMU bases are `*(gp-0x424)` = `0xB0710000` (AON,
+as `0x3000728E` uses it for `+0xB8`) and `*(gp-0x420)` = `0xB0700000` (as `0x30007178` uses it for `+0x20`), both set in
+`0x3000730C`.
+
+- **Framework** (a NationalChip PM layer, names ours): the idle hook `0x1301A704` is registered in the idle-hook table
+  (`0x1302F32C`, 4 slots at `0x2000E598`) by `0x1301AC24`, the last step of the reset path `0x3000269A`.
+  - *Wake locks:* a list at `0x2000E3C4` of `{next, count, name}`. Register `0x1301B26E`, lock `0x30007524` (count + 1),
+    unlock `0x30007546` (count − 1, not below 0), clear `0x1301B2A4`, remove `0x13029F6E`.
+  - *PM devices:* a list at `0x2000E3C8` of `{next, suspend, undo, resume, …}`, registered with `0x1301B18E`.
+  - *PM notifier:* `*0x2000E3D4` (set in `0x1302C7AE`), called with 2 (before suspend), 3 (suspend undone), 4 (power-down
+    now) and 1 (resumed).
+- **The idle hook `0x1301A704`**, interrupts off:
+  1. If any wake lock count is non-zero: plain `wfi`, return.
+  2. Notifier(2); each PM device's suspend. One returning < 0 undoes it (`0x1301A6E0`: the `undo` callbacks,
+     notifier(3)) and returns without sleeping.
+  3. The time to the next OS timer (`0x13030C08`, in OS ticks = ms; now = `0x1302F196`). If it is 4 ms or less
+     (`0x13045254` = 4.0): undo and plain `wfi`. Else the **AON sleep timer at `0xB0720000`** (clock ID `0x0E` on,
+     interrupt `0x3F` → `0x1300E4DC`) is set to wake after `(ms − 4) · 48000 · 8 / rc_period` counts (`0x13045258` =
+     48000.0, `0x1304525C` = 8.0, `rc_period` = `*0x2000E3D0`, the AON RC oscillator period measured by the hardware
+     frequency meter at `0xB0600300`: `0x1301A97C` starts it with `0xB0600304 = 0xB4000007`, and IRQ 55 `0x13015D22`
+     latches `(0xB060030C & 0xFFFF) + 1` into `0x2000E3D0` at `0x13015D6A` — for a ~32 kHz RC oscillator, `rc_period`
+     ≈ 12,000, giving ~32 ticks/ms, confirmed statically): `+0x0C` = 0, then bit 4 with `+0x20` = `0x8000` (if
+     `0x2000BBE8 == 1`) or bit 2, `+0x08` = 0, two sync waits on `*0xB0720000` changing while setting `+0x0C |= 4`,
+     `+0x04` = now + count, `+0x0C` bit 0 = 1 (enable). `0x2000BDA0` bit 2 records "timer wake".
+  4. `0xB0700010` bit 8 and `0xB0700028` bit 20 (RF PA rail) cleared; the OS tick (interrupt 7) stopped (`0x1302F296`);
+     the wake set-up in `0x2000BDA0`… written to AON `+0x14` and `+0x60`…`+0x7C` (`0x13026B08`); then a context save
+     (`0x13030D48`, `0x1302A46C`) that calls the power-down `0x1301A9B8`.
+  5. **Power-down `0x1301A9B8`:** notifier(4), **AON `+0x2C` |= `(0x10002180 & 0x3FFFF) | 0x80000000`** (bit 31 =
+     warm-wake enable, bits 17:0 = SRAM offset of reset handler `0x10002180`), `th.dcache.call` flush (`0x13010820`),
+     **AON `+0x00` = 2**, `wfi`, then spin. (Unless `0x2000BDA0` bit 5 is set, which only the BLE sleep path
+     `0x1300F728` sets: then the BLE core's deep sleep is armed instead, `0xB0710044` and `0xB4000030` |= 5.)
+     Compare software reboot `0x1301AC4C`, which also writes `AON +0x00 = 2` (with `AON +0x14 = 1`, `+0x60..+0x7C = 0`,
+     and `AON +0x2C` bit 31 clear) to cold-boot through mask ROM and bootloader.
+  6. After the wake (below): the OS tick advanced by the time the AON timer counted (`count · rc_period / 384000.0`,
+     `0x13045260`), the AON timer stopped (`0x130286EE`), each PM device's resume, overdue OS timers run, notifier(1).
+- **Wake-up bypasses mask ROM and bootloader completely (confirmed, 2026-11-25):** mask ROM (`work/out/rom.asm`,
+  `0x140`→`0x47F6`) never reads `0xB071002C` (and would overwrite `0x20022000`–`0x20023D7C` if executed). With
+  `0xB071002C` bit 31 set, hardware jumps directly to `0x1000_0000 | (0xB071002C & 0x3FFFF)` = `0x10002180` →
+  `0x3000269A`:
+  - **What survives:** SRAM (`0x20000000`–`0x20028000`, so `.data`, `.bss`, stack, and PMU eFuse trims stay intact), AON
+    block (`0xB0710000`, including `+0x2C` and wake status), and the AON sleep timer (`0xB0720000`).
+  - **What is reset and re-initialized in `0x3000269A` on wake reason 5:** FPU enable (`mstatus |= 0x2000`), CSR
+    `0x7E1 |= 4`, CLIC (`0xE0800000`..), PMU init `0x3000730C` (its **very first write clears `0xB071002C` bit 31**;
+    then latches/clears AON `+0x88`/`+0x8C`, `+0x78`/`+0x80`, `+0x04`/`+0x10`, `+0x08`/`+0x0C`/`+0x1C`/`+0x20`; skips
+    eFuse trim reads on wake reason 5), early clock init `0x30002604` (gates all peripheral clocks off, re-runs
+    `0x3000494C(8, 8)`, restores the saved CPU clock from 24 MHz via `0x300024C2`), **skips `.bss` zeroing**, re-inits
+    XIP/SPI flash from SRAM (`0x30003CCE(40, 1)`, `0x300027E4`, `0x30003430`), re-enables I/D caches (`0x130108A0`,
+    `0x1301085E`), re-inits `ht` (`0x13015738`), resets pad/pinmux (`0x13010A2C`: clears pad bit 3 across pins 0–44 and
+    sets pins other than 10, 11, 24 to mode 8), restarts the RC frequency meter (`0x1301A97C`), and jumps via
+    `0x1302F25E` → `0x13030270` back to the saved context in `0x1301A704`. The main-domain watchdog (`0xB0000000`, clock
+    `0x0B`) is likewise reset/off across power-down.
+- **What the drivers do around it (updated 2026-11-25):**
+  - `kscan` (PM device `0x2000D658`, wake lock `kscan` at `0x2000E664`): suspend `0x13031E7A` sets pad bit 15 on the
+    row pins (`0x13010AB4(pin, 1)` → `0xB0730100 + 4·pin |= 0x8000`); resume `0x13031F5C` re-initialises the block
+    completely (clock `0x17` at 8 MHz, registers, DMA buffers, interrupt 45). Pin wake is configured by `0x1301AA26` →
+    `0x13026CD0` (rejects pins 22, 23, 35; maps pins 0–21 to `AON +0x6C`/`+0x24` bit `pin`, pins 24–38 and 40–44 to
+    `AON +0x70`/`+0x28` bit `pin − 24`, polarity bit 1 = active-low; also writes `1` to `0xB0730000 + 4·pin`).
+  - **SmartRF link layer (`0x13031118`) and `app_kb` (`0x13020668` → `0x1301DA4E`) — confirmed statically (2026-11-25)
+    that fw 1.13 does NOT power down between 100 ms connected SmartRF events:**
+    - Decoding the app event callback `0x30008E46` (strings `0x130516B0`–`0x1305174C`) identifies the `SRF_EVENT_*`
+      values: `0` = `PAIR_START`, `1` = paired, `2` = `PAIR_FAILED`, `3` = `CONNECTE_START`, `4` = `CONNECTE_CANCEL`,
+      `5` = `CONNECTE_FAILED`, **`7` = `CONNECTED`**, **`11` = `DISCONNECTED`**, `15` = RX data.
+    - In `0x30009BEA`, mask `0x89` (bits **0, 3, 7**) **locks** the `srf` wake lock (`0x30007524`), and mask `0x836`
+      (bits **1, 2, 4, 5, 11**) **unlocks** it (`0x30007546`); no other caller unlocks `srf`. So the `srf` wake lock is
+      held for the entire time SmartRF is pairing, connecting, or **connected**.
+    - In `0x13020668` → `0x1301DA4E` (`"enter sleep!\n"` at `0x1301DB02` / `"enter deepsleep!\n"` at `0x1301DC30`): when
+      the keyboard's idle timeout fires in 2.4 GHz mode (`844(gp) == 1`), `app_kb` clears its own wake lock (`gp+344`),
+      turns off LEDs/IODMA and `kscan`, and calls **`User_24G_Mode_Disable` (`0x1301B4DE` → `0x13031532`)**, which
+      sends a disconnect packet and triggers event 11 (`DISCONNECTED`) to release the `srf` lock. Only then does
+      `0x1301A704` enter `AON +0x00 = 2`. On keypress wake (`"exit sleep!\n"` at `0x1301DB86`), it re-enables LEDs and
+      `kscan` and calls **`User_24G_Mode_Enable` (`0x1301B3CC`)** to reconnect.
+    - Consistently, the SmartRF PM device `0x2000D57C` resume (`0x13031B6C` → `0x13031A2E` → `0x130326A8` →
+      `0x30004AA4(0, rate, 1)`) runs the **full synthesizer + I/Q calibration** on every wake and resets the SmartRF
+      engine timer (`0x13031988`: `0xA02000A8 = 0xFFFFFFFF`), confirming it is designed for idle-disconnect wake rather
+      than 100 ms connected intervals. (By contrast, BLE mode `844(gp) == 2` can enter `AON +0x00 = 2` between BLE
+      connection intervals via `0x1301B2C6` / `0x1300F728`.)
+  - The settings store (PM device `0x2000BE38`) writes its 8 KiB cache at `0xEE000` back to flash on suspend if dirty.
+- **Implication for M3:** while connected on 2.4 GHz, fw 1.13 stays out of `AON +0x00 = 2` (it gates the PHY clock
+  between transfers and uses `wfi`, and enters `AON +0x00 = 2` only after an idle timeout disconnects the 2.4 GHz link,
+  waking on a keypress to reconnect). Step (a) in M3 0.45 (`radio gate on` + `power slow idle`) already goes *further*
+  than fw 1.13 during connected 2.4 GHz intervals (dropping to 24 MHz, PLL off, and voltage level 6 between 100 ms
+  events), while step (b) (`AON +0x00 = 2`) is the right mechanism for **long-idle sleep** (after minutes of inactivity,
+  disconnecting the 2.4 GHz link and waking on keypress).
+
 ### Watchdog (stage 2, static, 2026-11-16)
 
 From NationalChip's stage-2 loader (`work/nationalchip/v1139/sagitta_stage2.bin` at `0x10002800`, disassembly
@@ -1457,10 +1545,51 @@ Control and pairing packets carry a 32-bit little-endian opcode in bytes 1–4.
     `0xA0200068` bits 31:24 + 5). So the dongle hops about when the device's next transmission *starts*, not ~80 µs
     after it like `0x0102` (which anchored on its own answer).
   - *Its event* [C: `0x3000A5FE`]: stop the engine (`0x3000ACD4`), hop (`0x3000AABC`), receive again (`0x3000AC82`);
-    the timer then runs on by one interval (`0x3000B188` event 12). `0x3000ACD4` sets an "aborted" flag (`gp+0x18D`)
-    when it stops a running reception, and the RX interrupt treats the next reception after that flag as invalid
-    (`0x3000ADB8`). [H: this is why with 1.05 the first packet of every event goes unanswered (2026-11-23: 0 of
-    10 638 first tries, at any event delay from 0 to 3000 µs) while the retransmission 311 µs later is answered.]
+    the timer then runs on by one interval (`0x3000B188` event 12). The stop is called only here (and once in the PHY
+    start, `0x130128E6`), and the dongle is always receiving between events, so it stops a running reception at
+    every event.
+  - *The aborted flag, new in 1.05* [C, compared with `0x0102` on 2026-11-23]: 1.05's stop sets a flag (`gp+0x18D`)
+    when the radio was busy, then calls the PHY's engine stop `0x130125D0` (abort command `0xC` to `0xA0200008`, then
+    **all status bits acknowledged**, `0xA0200014` |= `0x7FFFFF`) and writes 3 to `0xA0200128`. The radio interrupt
+    (`0x3000ADB8`) reads and clears the flag on its next run: in a reception it zeroes the status, so the packet counts
+    as invalid and gets no answer (the state handler just receives again); in a transmission or while idle it only
+    counts it (link-layer statistics `+0x20`, `+0x24`). `0x0102` has the same engine stop (`0x13011FDA`, same writes)
+    but no flag: its stop `0x3000A8D8` and interrupt `0x3000A9A4` never invalidate a reception. Because the stop
+    acknowledges every status bit right after the abort, the aborted reception very probably raises no interrupt of
+    its own, so the flag stays set until the next real reception: the first packet after every dongle event. [H for
+    the "no interrupt" step, which needs the hardware; it matches what we see: 0 of 24 000+ first tries answered with
+    1.05 at any event delay from 0 to 3000 µs, about 60 % with `0x0102`.] Any keyboard firmware loses that packet,
+    fw 1.13 too (next item); the keyboard's retry recovers it.
+  - *When 1.05's event comes* [C: `0x130128BE`–`0x130128DA`, transport `0x3000B188`]: `txen_sync_offset_us` (`gp+0x1A0`)
+    = the preamble and address bits at the rate, rounded up (((1 << `0xA0200020` bits 3:2) + 4) · 8 = 64 bits, 16 µs
+    at 4 Mbit/s) + (`0xA0200068` >> 24) + 1 (6) + 4 = **26 µs**. Event 13 sets the compare to `0xA02000A4` − 26 +
+    interval, event 12 to the old compare (`0xA02000A8`) + interval. So the dongle's event comes at about the device's
+    transmit enable of the anchoring packet plus the interval [I: that the latch comes 26 µs after the sender's
+    transmit enable is what the name says, not measured].
+  - *fw 1.13 against 1.05* (static 2026-11-23, `work/out/kbd113_sram.asm` [C]; emulated, below): at its event (state 8
+    event 8, `0x3000A412`–`0x3000A448`: engine stop `0x3000A87C`, hop, tries = 0, state 9, `0x30009DB2(…, 2)`) it sends
+    the event's packet at once and nothing before it: the packet in flight unchanged, else the queue's head or the
+    keep-alive `52`. The transmit-done interrupt starts the reception (`0x3000A03E` → `0x3000A82A`); when the 200 µs
+    window ends without an accepted answer, the receive interrupt sends again at once (`0x30009F3E`–`0x30009F7E`, up
+    to the 21st transmission). So its retry period is the transmission, 200 µs and the interrupts: about 258 µs on air
+    (probe 0.6/0.7, above). Its packet leaves 55–64 µs after its compare (on air), which is timed from the same packet
+    start as the dongle's event, so it comes about 60 µs after the dongle's stop, and between events it sends nothing
+    in the last 171 µs before its compare (`0x3000AE6E`): its event packet is the first reception after the flag is
+    set and is dropped [I: assumes the dongle listens again within the ~85 µs to the packet's sync word; if not, the
+    first packet goes unheard and the resend is dropped instead]. fw 1.13's own stop `0x3000A87C` sets a similar flag
+    (`gp+0x44D`), but nothing in its SRAM code reads it.
+  - *Emulated* (2026-11-23, `tools/emu-vendor.py --srf-host-fw 105`, the model of the items above; `--time-scale 20
+    --srf-time-scale 0.05`, 50 M instructions): fw 1.13 connected and kept the link for 22 events; in every one its
+    first `52` was dropped, it sent the packet again 234–235 µs later (the model's transmission lasts 10 µs instead of
+    about 44) and that was answered; no event failed. **So fw 1.13 loses its first packet at every event with dongle
+    1.05 too, and pays one retry per event** (about 258 µs; M3 0.39: 311 µs). Against the `0x0102` model it also sent
+    two packets per event, for another reason: the answer to a new packet carries the previous PID, which its strict
+    check rejects, so it resent at once after that answer (about 46 µs later in the model; "The PID rule" above).
+  - *On silicon with M3 0.40's lead* (2026-11-23, analysis-log.md 17:50–18:35): sending the event's packet once with
+    no receive window before the first try raised the first tries answered from 0 to about 60 %, at any gap from 0 to
+    200 µs. In the other ~40 % the try after the lead was lost too and the next answered, which matches the ~40 %
+    unanswered first tries with `0x0102` (no flag): [H] in those events the first packet after the dongle's event is
+    not received at all, so the flag survives to the second.
 
 **Emulated (2026-11-14):** with `--srf-host` the keyboard's fw 1.13 sent the connect request, took the modelled answer,
 reported `SRF_EVENT_CONNECTED`, and kept the connection: 4924 connection events in 25 million instructions, each an
