@@ -1,18 +1,18 @@
-//! Automatic Adaptive Frequency Hopping (AFH) for the 2.4 GHz SmartRF link (M3 0.49).
+//! Automatic Adaptive Frequency Hopping (AFH) for the 2.4 GHz SmartRF link (M3 0.50).
 //!
 //! Dongle 1.05 accepts any 5-byte BLE channel map with >= 2 bits set in `OP_CONNECT_REQUEST` (`0x30009F5C`), with no
 //! mid-connection map-update opcode. This controller continuously monitors per-channel event failure and retry rates;
-//! when an active channel degrades (e.g. >10 % fail) or overall loss rises, it waits for a brief typing pause, switches
-//! to the 18-channel `wide` map (`RF ch 8..=76`) for ~15 s (`PROBE_EVENTS`), scores every channel by failure rate,
-//! retries, and adjacent-channel bleed, selects the quietest 4 well-spaced channels (>= 8 MHz apart), and applies the
-//! new map if it beats the current one by at least `IMPROVE_MARGIN`.
+//! when an active channel degrades (e.g. >= 10 % fail) or overall loss rises (>= 8 %), it waits for a brief typing
+//! pause, switches to the 18-channel `wide` map (`RF ch 8..=76`) for ~15 s (`PROBE_EVENTS`), scores every channel by
+//! failure rate, retries, and adjacent-channel bleed, picks the optimal 3- or 4-channel set (>= 8 MHz spacing), and
+//! applies the new map if it beats the current one by at least `IMPROVE_MARGIN`.
 
 use crate::srf::{self, EventOutcome};
 
-/// Candidate 4 MHz slots (even channel indices 2..=36 -> RF channels 8..=76).
+/// Candidate 4 MHz slots (indices 2..=36 -> RF channels 8..=76).
 pub const SLOTS: usize = 18;
-/// Number of channels in the selected active map.
-const TARGET_CHANNELS: usize = 4;
+/// Bonus (milli-penalty added to 3-channel sets) so 4 channels win unless the 4th channel is noisy.
+const FOUR_CH_BONUS: u32 = 15;
 /// Events per monitoring window before resetting stale stats (~20 s).
 const WINDOW_EVENTS: u16 = 200;
 /// Events per wide-band probe (~14.8 s, 4 full 37-event hop cycles).
@@ -62,12 +62,14 @@ pub fn slots_to_map(mask: u32) -> [u8; 5] {
     map
 }
 
-/// Bitmask over slots `0..SLOTS` present in a 5-byte SmartRF channel map.
+/// Bitmask over slots `0..SLOTS` present in a 5-byte SmartRF channel map (accepting either index `2k` or `2k+1`).
 pub fn map_to_slots(map: [u8; 5]) -> u32 {
     let mut mask = 0u32;
     for s in 0..SLOTS {
         let idx = slot_to_index(s) as usize;
-        if map[idx / 8] >> (idx % 8) & 1 != 0 {
+        let even = map[idx / 8] >> (idx % 8) & 1 != 0;
+        let odd = idx + 1 < 37 && (map[(idx + 1) / 8] >> ((idx + 1) % 8) & 1 != 0);
+        if even || odd {
             mask |= 1 << s;
         }
     }
@@ -331,7 +333,7 @@ impl Controller {
                     tot_extra += st.extra_tries as u32;
                 }
                 let overall_score = (tot_fail * 1000 + tot_extra * 20) / tot_ev.max(1);
-                let win_bad = (tot_ev >= 100 && (tot_fail * 20 >= tot_ev || overall_score >= 70)) || tot_fail >= 12;
+                let win_bad = (tot_ev >= 100 && (tot_fail * 25 >= tot_ev * 2 || overall_score >= 100)) || tot_fail >= 16;
 
                 if ch_bad || win_bad {
                     if now_ms >= self.cooldown_until_ms {
@@ -449,6 +451,9 @@ impl Controller {
             }
             Phase::Applying if ctx.now_ms.saturating_sub(self.wait_since_ms) >= PROBE_TIMEOUT_MS => {
                 self.active_map = ctx.current_map;
+                self.cooldown_until_ms = ctx.now_ms.saturating_add(BACKOFF_COOLDOWN_MS);
+                self.window = [SlotStats::ZERO; SLOTS];
+                self.window_events = 0;
                 self.forced = false;
                 self.phase = Phase::Monitoring;
                 None
@@ -470,7 +475,7 @@ impl Controller {
     }
 }
 
-/// Select the quietest `TARGET_CHANNELS` well-spaced channels from probe statistics.
+/// Select the optimal 3- or 4-channel well-spaced set (`>= 8 MHz` apart) from probe statistics.
 /// Returns `(chosen_map, improved_over_prev, prev_mean_score, candidate_mean_score)`.
 fn select_channels(probe: &[SlotStats; SLOTS], prev_map: [u8; 5]) -> ([u8; 5], bool, u32, u32) {
     let mut base = [u32::MAX / 2; SLOTS];
@@ -495,51 +500,76 @@ fn select_channels(probe: &[SlotStats; SLOTS], prev_map: [u8; 5]) -> ([u8; 5], b
         eff[s] = base[s] + bleed / 16;
     }
 
-    let mut chosen = [0usize; TARGET_CHANNELS];
-    let mut chosen_len = 0usize;
-    let mut chosen_mask = 0u32;
+    let mut best_obj = u32::MAX;
+    let mut best_mask = 0u32;
+    let mut best_len = 0u32;
 
-    for min_gap in [2usize, 1usize] {
-        while chosen_len < TARGET_CHANNELS {
-            let mut best_slot = None;
-            let mut best_score = u32::MAX;
-            for s in 0..SLOTS {
-                if probe[s].events == 0 || (chosen_mask >> s & 1 != 0) {
+    for a in 0..SLOTS {
+        if probe[a].events == 0 {
+            continue;
+        }
+        for b in (a + 2)..SLOTS {
+            if probe[b].events == 0 {
+                continue;
+            }
+            let pen_ab = ((b - a == 2) as u32) * 15;
+            for c in (b + 2)..SLOTS {
+                if probe[c].events == 0 {
                     continue;
                 }
-                let mut min_dist = usize::MAX;
-                for &c in &chosen[..chosen_len] {
-                    min_dist = min_dist.min(s.abs_diff(c));
+                let pen_bc = ((c - b == 2) as u32) * 15;
+                let sum3 = eff[a] + eff[b] + eff[c] + pen_ab + pen_bc;
+                let obj3 = (sum3 / 3).saturating_add(FOUR_CH_BONUS);
+                if obj3 < best_obj {
+                    best_obj = obj3;
+                    best_mask = (1 << a) | (1 << b) | (1 << c);
+                    best_len = 3;
                 }
-                if min_dist < min_gap {
-                    continue;
-                }
-                let spacing_penalty = if min_dist == 2 { 15 } else { 0 };
-                let score = eff[s].saturating_add(spacing_penalty);
-                if score < best_score {
-                    best_score = score;
-                    best_slot = Some(s);
+                for d in (c + 2)..SLOTS {
+                    if probe[d].events == 0 {
+                        continue;
+                    }
+                    let pen_cd = ((d - c == 2) as u32) * 15;
+                    let obj4 = (eff[a] + eff[b] + eff[c] + eff[d] + pen_ab + pen_bc + pen_cd) / 4;
+                    if obj4 < best_obj || (obj4 == best_obj && best_len != 4) {
+                        best_obj = obj4;
+                        best_mask = (1 << a) | (1 << b) | (1 << c) | (1 << d);
+                        best_len = 4;
+                    }
                 }
             }
-            let Some(s) = best_slot else { break };
-            chosen[chosen_len] = s;
-            chosen_len += 1;
-            chosen_mask |= 1 << s;
-        }
-        if chosen_len == TARGET_CHANNELS {
-            break;
         }
     }
 
-    if chosen_len < 2 {
-        return (prev_map, false, 0, 0);
+    if best_len == 0 {
+        let mut s1 = None;
+        let mut s2 = None;
+        for s in 0..SLOTS {
+            if probe[s].events == 0 {
+                continue;
+            }
+            if s1.is_none_or(|x| eff[s] < eff[x]) {
+                s2 = s1;
+                s1 = Some(s);
+            } else if s2.is_none_or(|x| eff[s] < eff[x]) {
+                s2 = Some(s);
+            }
+        }
+        if let (Some(a), Some(b)) = (s1, s2) {
+            best_mask = (1 << a) | (1 << b);
+            best_len = 2;
+        } else {
+            return (prev_map, false, 0, 0);
+        }
     }
 
     let mut cand_sum = 0u32;
-    for &s in &chosen[..chosen_len] {
-        cand_sum += base[s];
+    for s in 0..SLOTS {
+        if best_mask >> s & 1 != 0 {
+            cand_sum += base[s];
+        }
     }
-    let cand_mean = cand_sum / chosen_len as u32;
+    let cand_mean = cand_sum / best_len;
 
     let prev_mask = map_to_slots(prev_map);
     let (mut prev_sum, mut prev_n) = (0u32, 0u32);
@@ -551,8 +581,9 @@ fn select_channels(probe: &[SlotStats; SLOTS], prev_map: [u8; 5]) -> ([u8; 5], b
     }
     let prev_mean = if prev_n > 0 { prev_sum / prev_n } else { u32::MAX / 2 };
 
-    let cand_map = slots_to_map(chosen_mask);
-    let improved = prev_map == srf::CHANNEL_MAP_WIDE || cand_mean.saturating_add(IMPROVE_MARGIN) <= prev_mean;
+    let cand_map = slots_to_map(best_mask);
+    let improved = prev_map == srf::CHANNEL_MAP_WIDE
+        || (cand_map != prev_map && cand_mean.saturating_add(IMPROVE_MARGIN) <= prev_mean);
     let target = if improved { cand_map } else { prev_map };
     (target, improved, prev_mean, cand_mean)
 }

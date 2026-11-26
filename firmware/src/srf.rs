@@ -105,8 +105,9 @@ const LINK_LOST_EVENTS: u8 = 16;
 /// The hop increment and default channel map of the request (fw 1.13: indices 6, 20 and 32 -> RF 16, 44, 68).
 const HOP_INCREMENT: u8 = 5;
 pub const CHANNEL_MAP_VENDOR: [u8; 5] = [0x40, 0x00, 0x10, 0x00, 0x01];
-/// All 18 non-connect 4 MHz channels: even indices 2..=36 -> RF 8..=76.
-pub const CHANNEL_MAP_WIDE: [u8; 5] = [0x54, 0x55, 0x55, 0x55, 0x15];
+/// All 35 non-connect channel indices `2..=36` -> all 18 4 MHz channels `8..=76` (each pair `2k, 2k+1` maps to one RF
+/// channel, giving uniform sampling in BLE CSA #1 across 17 of the 18 channels).
+pub const CHANNEL_MAP_WIDE: [u8; 5] = [0xFC, 0xFF, 0xFF, 0xFF, 0x1F];
 const CHANNEL_MAP: [u8; 5] = CHANNEL_MAP_VENDOR;
 /// Gap after an unanswered connect request, and the connect window (20 000 OS ticks of 1 ms, hypothesis).
 const REQUEST_GAP_US: u32 = 1_000;
