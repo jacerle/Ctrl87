@@ -4455,10 +4455,36 @@ emulator, RMK's unit tests); nothing was sent to the keyboard.
     .data 7296 .bss 21312 .xip 124176 .xip.rodata 26672`, copy `0xd6c0` B, `65,024 B` headroom; all M3 emulator checks
     passed.
 
+## 2026-11-27 22:47 – M4 0.10 flashed; the console's `flash` command faults on return into XIP
+
+**Flashed 22:47 with approval, cable secured:** `c87-console.py loader`, `xloader.py write 0x2000
+work/fwbuild/rmk-0.10/ctrl87-rmk-abin.bin --yes --reboot`: read-back verify OK (`ed0856ef…29dc`, CRC-32 `0xD4F7BAA8`,
+`work/xloader/20261127-224737-write.txt`). Before it, M4 0.9 had run 7097 s: `keymap crc a48d9d1a`, 2700 passes/s.
+
+- **Start-up (confirmed):** `M4 0.10 (RMK 0.9)`, 160 MHz, `storage: 0 sectors erased, 0 writes, 22495 reads, 0 errors
+  in 152 ms; keymap crc a48d9d1a` (0.9: 21935 reads in 119 ms; the extra ~560 reads and ~33 ms are the new read of
+  every item, inference), no `UNREADABLE`; backlight, display, tilt and stored cell read back; radio connected; USB
+  high speed, `Configured`. After the restart below: 2840 passes/s, stack 43,824 of 75,508 B never used.
+- **`flash` (console) crashed the keyboard (confirmed, 8.6 s after start):** trap `mcause 0x30000001` (instruction
+  access fault), `mepc = mtval = 0x130163e0`, `ra 0x130163d8`, in `xip::Cold<M4::keyboard_command>::poll` (XIP), the
+  instruction right after the return from `flash::command_read` (the status-register loop of `flash::report`). The
+  crash record restarted the firmware (alert 1, red pixel); storage, keymap and settings were untouched (read-only
+  command). `0x130163e0` starts a 32-byte line: the first XIP fetch after the controller left manual mode missed the
+  cache and faulted. Not seen before because `flash` was last run on M3 0.43, and the code it returns into depends on
+  the layout. **Hypotheses, not tested:** (a) the controller does not yet serve XIP fetches right after `SSIENR` is
+  set again; (b) an instruction prefetch of that line was in flight when `with_controller` disabled the controller,
+  and the failed fill is reported when the line is executed. Callers in XIP that return from `erase_sector`/`program`
+  (RMK's storage, backlight, battery) have worked on silicon; there the SRAM read-back reads the XIP window before
+  returning. The H1 change (bytes by value) is unrelated: `command_read` did not change.
+
 ## Open questions
 
 Highest priority first:
 
+0. **The `flash` command's fault on return into XIP (2026-11-27 22:47):** find which hypothesis holds, then make
+   every flash command return into XIP safely (e.g. wait until idle, read the window once from SRAM, invalidate the
+   I-cache), and check that `erase_sector`/`program` callers in XIP are not safe only by luck of layout. Until then,
+   do not run `flash` on the console.
 1. **M3 works as a daily keyboard over USB** (2026-11-13), including F5–F9, the Fn layer and remote wake-up (0.4). **M4
    (RMK 0.9 with Vial) runs on the keyboard** (2026-11-14), with remote wake-up, the Esc loader entry and Vial editing
    tested, and it works in the PC's BIOS/UEFI set-up. Still to test: the full-speed fallback (needs a USB 1.1 hub), and whether the battery charges under our
