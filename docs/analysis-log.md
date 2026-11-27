@@ -4499,6 +4499,27 @@ a48d9d1a`, 139 ms; 3280 passes/s, 43,696 of 75,380 B stack never used).
   decoded with the DWC_ssi field layout (not confirmed for this part): quad, 24-bit address, 8-bit instruction, mode
   bits, 4 wait cycles, `INST_EN`, `CONT_XFER_EN` (bit 23) and bit 29 (prefetch enable in newer DWC_ssi versions).
 
+## 2026-11-27 23:18–23:27 – M4 0.11 on silicon: remote wake-up keeps the wake key (H2), except across a host reset
+
+Output USB (Fn+5), root hub wake-up enabled by the user (`usb3/power/wakeup`, was `disabled`; the keyboard's own was
+`enabled`). Host key events captured from `event30` with wall-clock times (throwaway reader in `/tmp`), next to the
+keyboard's USB log and the kernel log.
+
+- **System suspend (S3 `deep`), confirmed:** `PM: suspend entry` 23:19:33, keyboard `usb: suspend`; W tapped about
+  17 s later: `usb: remote wake-up`, the PC woke. 2.6 s later the keyboard saw a suspend and a bus reset (`usb: reset:
+  stopped the transfer queued on IN 1`), the kernel logged `usb 3-3: reset high-speed USB device` (every device on
+  the controller was reset) and `PM: suspend exit` 23:19:53. **No W reached the host**: the kept report was written
+  at the first resume, before the host polled the endpoint, and the reset dropped it (inference from the log order).
+  No key stuck afterwards. This
+  host resets USB devices when it leaves S3, so a wake key cannot arrive there; the firmware keeps it as designed
+  (dropped on a reset: the host starts from all keys up). The user saw the W only on the keyboard's display (labels).
+- **USB autosuspend (no reset), confirmed:** with `3-3/power/control` = `auto` the keyboard stayed `active`
+  (runtime suspended time 0): usbhid does not autosuspend a keyboard with an LED lit, and GNOME had NumLock on. With
+  the NumLock LED turned off through `event30` (an `EV_LED` write: an ordinary LED output report) it was suspended
+  2 s later (`usb: suspend` at 762 s). W tapped at 23:26:54: `usb: remote wake-up` (805 s), and the host got **W
+  down at 23:26:54.981 and W up 0.7 ms later**, no reset in the kernel log, and a `w` in the focused terminal. So
+  `send_after_resume` delivers the wake key and then the current state (all up). NumLock LED restored afterwards.
+
 ## Open questions
 
 Highest priority first:
