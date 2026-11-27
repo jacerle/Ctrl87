@@ -1,11 +1,14 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-27 20:51. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-27 20:56. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
+
+- **Firmware branch:** [`m4-firmware`](https://github.com/jacerle/Ctrl87/tree/m4-firmware) (local and GitHub,
+  tracking `origin/m4-firmware`). Renamed from `m3-firmware` without changing commit history.
 
 - **State (2026-11-27 20:50): keyboard M4 0.9 (RMK 0.9) `2d9417f4…bdcb` in bank A (`keymap crc a48d9d1a`, `radio gate on`, `power slow idle`, `radio afh` auto, all M4 0.8 + `code-review.md` H1–H6/M1–M6 fixes; verified on silicon), dongle 1.05.**
   **M3 0.54 built offline** (`work/fwbuild/m3-0.54/`, `4ababe6f…907e`). Next: optional Fn+F6 (`MediaSelect` / `0x183`) check after setting it in Vial, and daily-use monitoring (battery/sleep in static display modes, Vial bulk/macro writes).
