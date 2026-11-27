@@ -26,30 +26,34 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="$root/work/fwbuild"
 mkdir -p "$out"
 
-# RMK 0.9.0 with firmware/patches/rmk-0.9.0.patch (firmware/Cargo.toml [patch.crates-io]): the published crate, checked
-# against Cargo.lock's checksum, unpacked into work/rmk-0.9.0 with the patch applied; redone when the patch changes.
-# Every app needs it, because cargo resolves the patch even when RMK is not built. `tar -m` gives the files the current
-# time, so cargo rebuilds RMK after a new patch.
-rmk_crate_sha=b6e673c9d3f508dfed96a3eba93de67b7b5ad3de8b48068fdeb73334b4de06ec
-rmk_dir="$root/work/rmk-0.9.0"
-rmk_patch="$root/firmware/patches/rmk-0.9.0.patch"
-rmk_stamp="$(sha256sum "$rmk_patch" | cut -d' ' -f1)"
-if [[ "$(cat "$rmk_dir/.ctrl87-patch" 2>/dev/null)" != "$rmk_stamp" ]]; then
+# RMK 0.9.0 and rmk-types 0.4.0 with firmware/patches/<crate>-<version>.patch (firmware/Cargo.toml [patch.crates-io]):
+# the published crate, checked against the checksum it had in Cargo.lock, unpacked into work/<crate>-<version> with the
+# patch applied; redone when the patch changes. Every app needs them, because cargo resolves the patches even when RMK
+# is not built. `tar -m` gives the files the current time, so cargo rebuilds the crate after a new patch.
+unpack_patched() {
+  local name="$1" sha="$2"
+  local dir="$root/work/$name" patch="$root/firmware/patches/$name.patch"
+  local stamp crate tmp
+  stamp="$(sha256sum "$patch" | cut -d' ' -f1)"
+  [[ "$(cat "$dir/.ctrl87-patch" 2>/dev/null)" != "$stamp" ]] || return 0
   tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
-  crate="$(ls "$root"/work/cargo/cache/*/rmk-0.9.0.crate 2>/dev/null | head -1 || true)"
+  crate="$(ls "$root"/work/cargo/cache/*/"$name.crate" 2>/dev/null | head -1 || true)"
   if [[ -z "$crate" ]]; then
-    crate="$tmp/rmk-0.9.0.crate"
-    curl -sSfL -o "$crate" https://static.crates.io/crates/rmk/rmk-0.9.0.crate
+    crate="$tmp/$name.crate"
+    curl -sSfL -o "$crate" "https://static.crates.io/crates/${name%-*}/$name.crate"
   fi
-  echo "$rmk_crate_sha  $crate" | sha256sum -c --quiet
+  echo "$sha  $crate" | sha256sum -c --quiet
   tar -m -xzf "$crate" -C "$tmp"
-  (cd "$tmp/rmk-0.9.0" && git apply "$rmk_patch")
-  rm -rf "$rmk_dir"
-  mv "$tmp/rmk-0.9.0" "$rmk_dir"
-  echo "$rmk_stamp" > "$rmk_dir/.ctrl87-patch"
-  echo "work/rmk-0.9.0: RMK 0.9.0 with firmware/patches/rmk-0.9.0.patch"
-fi
+  (cd "$tmp/$name" && git apply "$patch")
+  rm -rf "$dir"
+  mv "$tmp/$name" "$dir"
+  rm -rf "$tmp"
+  echo "$stamp" > "$dir/.ctrl87-patch"
+  echo "work/$name: $name with firmware/patches/$name.patch"
+}
+unpack_patched rmk-0.9.0 b6e673c9d3f508dfed96a3eba93de67b7b5ad3de8b48068fdeb73334b4de06ec
+unpack_patched rmk-types-0.4.0 e99d79529fd045848d7692504eb733fb4dd7407f2ba1cf11397508cc68125140
+
 bin="ctrl87-$app"
 name="$bin"
 elf=target/riscv32imafc-unknown-none-elf/$profile/$bin
@@ -520,19 +524,20 @@ if state != want or not log or "flash clock 160 MHz, rx delay 0x2" not in log.gr
              f"{ {hex(a): hex(v) for a, v in want.items()} }; {log.group(0) if log else 'no 160 MHz log line'}")
 print("flash clock: clock ID 6 on the PLL (0x90c0c001) with the controller disabled, RX_SAMPLE_DLY 2, BAUDR 2, as fw 1.13")
 PY
-    if [[ "$app" == m3 ]]; then
     # The full-speed fallback (main.rs, `Request::FullSpeed`): with 160 MHz reached as above, the host resets the bus
-    # at full speed (GINTSTS USBRST|ENUMDNE every 3001st read, DSTS enumeration speed 3). M3 must rebuild the session
-    # for full speed once and keep running it through the later resets. M3 0.23 instead built the full-speed session a
-    # second time on a used driver state and panicked in `endpoint_in` (2026-11-17, at a PC restart).
-    "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
-      --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
+    # at full speed (GINTSTS USBRST|ENUMDNE every 3001st read, DSTS enumeration speed 3).
+    fullspeed() { "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" \
+      --jedec 856014 --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
       --set 0xB0600080=0xA0000000 --set 0xA1000008=1 --set 0xA1000014=2 --set 0xA10000F0=1 \
       --read-seq b0600008:0:0x7 --read-seq b0600014:0:0x80113014 \
       --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
       --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF \
-      --read-seq b2000014:3000:0x3000 --set 0xB2000808=0x6 \
-      --kscan "" --log --max-insns 40000000 > "$out/emu-$app-fullspeed.txt"
+      --read-seq b2000014:3000:0x3000 --set 0xB2000808=0x6 --kscan "" --log "$@"; }
+    if [[ "$app" == m3 ]]; then
+    # M3 must rebuild the session for full speed once and keep running it through the later resets. M3 0.23 instead
+    # built the full-speed session a second time on a used driver state and panicked in `endpoint_in` (2026-11-17, at
+    # a PC restart).
+    fullspeed --max-insns 40000000 > "$out/emu-$app-fullspeed.txt"
     python3 - "$out/emu-$app-fullspeed.txt" "$out/$name.nm" <<'PY' || { echo "full-speed check FAILED (see $out/emu-$app-fullspeed.txt)" >&2; exit 1; }
 import re
 import sys
@@ -551,6 +556,43 @@ if switch is None or not resets or in_reset:
              f"{len(resets)}, ended in system_reset {in_reset}")
 print(f"full speed: one switch to full-speed descriptors, then {len(resets)} more full-speed bus resets handled, no "
       "restart")
+PY
+    else
+    # M4 (RMK's USB stack is built once): run 1 must log the restart and end in `soc::system_reset`; run 2, with the
+    # request that run 1 leaves in `.noinit` (`usb::NEXT_START`: magic "FSLK" and its complement) preset, must offer
+    # full speed only and keep running through the full-speed resets.
+    fullspeed --idle-blocks 20000000 --max-insns 90000000 > "$out/emu-$app-fullspeed.txt"
+    slot=$(awk '$4 == "ctrl87_fw::usb::NEXT_START" { print $1 }' "$out/$name.nm")
+    fullspeed --idle-blocks 20000000 --max-insns 65000000 --set "0x$slot=0x46534C4B" \
+      --set "$(printf '0x%x' $((0x$slot + 4)))=0xB9ACB3B4" > "$out/emu-$app-fullspeed-2.txt"
+    python3 - "$out/emu-$app-fullspeed.txt" "$out/emu-$app-fullspeed-2.txt" "$out/$name.nm" <<'PY' || { echo "full-speed check FAILED (see $out/emu-$app-fullspeed*.txt)" >&2; exit 1; }
+import re
+import sys
+
+reset_fn = next((int(a, 16), int(n, 16)) for a, n, t, s in (l.split() for l in open(sys.argv[3]) if l.count(" ") == 3)
+                if s == "ctrl87_fw::soc::system_reset")
+
+
+def run(path):
+    text = open(path).read()
+    log = [l.strip()[5:] for l in text.splitlines() if l.startswith("  log: ")]
+    m = re.search(r"^stopped: .*last block (0x[0-9a-f]+)", text, re.M)
+    last = int(m.group(1), 16) if m else 0
+    resets = sum("usb: bus reset, full speed" in l for l in log)
+    return log, resets, reset_fn[0] <= last < reset_fn[0] + reset_fn[1]
+
+
+log1, resets1, in_reset1 = run(sys.argv[1])
+log2, resets2, in_reset2 = run(sys.argv[2])
+restart = any(l.startswith("full-speed link: restarting") for l in log1)
+taken = any(l.startswith("160 MHz:") and l.endswith("USB full speed (the previous run found a full-speed link)")
+            for l in log2)
+if not (resets1 and restart and in_reset1 and taken and resets2 >= 2 and not in_reset2):
+    sys.exit("\n".join(log1 + ["--"] + log2) + f"\nfull speed: run 1 resets {resets1}, restart logged {restart}, ended "
+             f"in system_reset {in_reset1}; run 2 request taken {taken}, resets {resets2}, ended in system_reset "
+             f"{in_reset2}")
+print(f"full speed: a restart after the first full-speed bus reset, then full speed only with the request kept in "
+      f".noinit: {resets2} full-speed bus resets handled, no restart")
 PY
     fi
     # The LED chain (src/led.rs, docs/hardware.md "LED chain and IODMA"): LED_SELFTEST = 1 sets LED 5 to 0x10 0x20

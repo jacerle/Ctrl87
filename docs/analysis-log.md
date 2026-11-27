@@ -4317,6 +4317,36 @@ Flashed `work/fwbuild/rmk-0.7/ctrl87-rmk-abin.bin` (`26620f46…75b7`, CRC-32 `0
 - **RMK storage & Vial:** existing M4 0.4–0.6 storage loaded with `0` erases / `0` writes / `22,024` reads in `119 ms` (`keymap crc 0f2fba5a`); `vial-probe.py` confirmed VIA `0x0009` / Vial `6` / `956`-byte compressed definition matching `firmware/src/bin/rmk/vial.json` (older stored layer 1 keeps `0x0000` in the hotkey/row-3 slots until `keymap reset` or Vial reassignment).
 - **Wireless, power & peripherals:** `radio` connected at start-up (`gate on`, AFH `auto`), `power: auto` with `slow: idle` (`volt` after `30 s`), `scan: hw (kscan)`, `watchdog: on (5592 ms)`, `0` automatic restarts, `battery` `4254 mV` (stored cell `4080 mV`), `backlight` record `2 of 8` at `0x6f000`, `display`, and `tilt` position preserved. User confirmed normal operation.
 
+## 2026-11-27 – M4 0.8: fixes for an external firmware review (offline)
+
+A review of M4 0.7 reported one High and two Medium findings (no Critical). All three confirmed in the code and fixed:
+
+- **High, VIA `DynamicKeymapSetBuffer` (RMK 0.9.0 `src/host/via/mod.rs`):** `size` (bytes) was used as a keycode
+  count and `offset` (bytes) as a flat key index, and keycodes were read little-endian while the getter writes
+  big-endian (QMK's EEPROM layout and VIA's wire format are big-endian). A valid `size` 28 read `output_data[4..60]`
+  of a 32-byte report: a panic, so a restart through the crash record. The getter also panicked for `size` > 28.
+  Fixed in `firmware/patches/rmk-0.9.0.patch` (`keymap_buffer_keys`): even offset and size, size ≤ 28, else `0xFF`;
+  start key = offset / 2, count = size / 2 clipped to the keymap; big-endian both ways. `tools/vial-probe.py` already
+  reads with these semantics. Not yet exercised from a host.
+- **Medium, full-speed fallback (`src/bin/rmk/main.rs`):** on a full-speed link 0.7 only logged that it kept the
+  high-speed descriptors (512-byte CDC bulk packets, invalid at full speed). 0.8 ends the session with
+  `Request::FullSpeed` (`console::wait_request`, as M3), disconnects, writes a request into `.noinit`
+  (`usb::NEXT_START`, `0x20027f68` in this build: `FSLK` and its complement) and restarts; the next start takes and
+  clears it (cleaning the cache line) and offers full speed only. One extra restart per boot on such a link; no loop,
+  because a forced full-speed session never raises `FULL_SPEED_LINK`. New emulator check in `build-firmware.sh rmk`:
+  run 1 restarts after the first full-speed bus reset; run 2 with the request preset logs it and handles 5 full-speed
+  bus resets without a restart.
+- **Medium, Fn+F6 (`0x183`) did nothing:** rmk-types 0.4.0 had no `ConsumerKey` for it, and `HidKeyCode::MediaSelect`
+  (VIA `0xAF`) mapped to `Record` (`0xB2`) where QMK sends `AL_CC_CONFIG` (`0x183`). New
+  `firmware/patches/rmk-types-0.4.0.patch` (unpacked to `work/rmk-types-0.4.0` by `build-firmware.sh`, which now
+  handles both patched crates) adds `ConsumerKey::AlConsumerControlConfig` as the last variant (postcard indices of
+  stored keys unchanged) and maps `MediaSelect` to it both ways. The default keymap now has it on Fn+F6; a stored
+  keymap keeps its `KC_NO` there.
+- **Builds (0 compiler warnings, not flashed):** **M4 0.8** (`work/fwbuild/rmk-0.8/ctrl87-rmk-abin.bin`,
+  `bc9570c6…8879`): `.text 45914 .rodata 176 .data 6240 .bss 25548 .xip 229584 .xip.rodata 34172`, copy `0xccc0` B,
+  `45,556 B` stack headroom; all RMK emulator checks passed, plus the new full-speed check. **M3** rebuilt
+  bit-identical to 0.53 (`975282e8…ca1a`), all its checks passed with the refactored full-speed check.
+
 ## Open questions
 
 Highest priority first:

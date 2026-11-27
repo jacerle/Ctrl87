@@ -1,8 +1,9 @@
 //! Open firmware for the Focus Lab CTRL87 (docs/firmware-plan.md), milestone M4: RMK on the NationalChip Sagitta
 //! with M3's board support (`ctrl87_fw::app`):
-//! - Start-up as in M3: safe pin states, matrix set-up, then 160 MHz and USB high speed (full speed is logged; RMK's
-//!   USB stack is built once), 2.4 GHz SmartRF wireless (radio + AFH + host battery protocol) when paired, watchdog,
-//!   hardware `kscan`, stored battery/backlight/display settings, tilt motor, and idle sleep (`power slow idle`).
+//! - Start-up as in M3: safe pin states, matrix set-up, then 160 MHz and USB high speed (on a full-speed link the
+//!   firmware restarts once with full-speed descriptors, as RMK's USB stack is built once), 2.4 GHz SmartRF wireless
+//!   (radio + AFH + host battery protocol) when paired, watchdog, hardware `kscan`, stored battery/backlight/display
+//!   settings, tilt motor, and idle sleep (`power slow idle`).
 //! - The matrix scan and debounce feed RMK's keyboard as key events; the default keymap is the vendor's layers 0
 //!   and 1 (Fn), with the display/lighting/wireless/tilt/battery keys exposed as Vial `customKeycodes` (`USER00`–
 //!   `USER26`). RMK's own storage keeps Vial changes (keymap, macros, combos and the other settings) in flash (`store`);
@@ -19,9 +20,7 @@ mod store;
 
 use core::cell::Cell;
 use core::fmt::Write;
-use core::future::poll_fn;
 use core::sync::atomic::{AtomicU8, Ordering};
-use core::task::Poll;
 
 use ctrl87_fw::app::link::{self, SelfTest, Why};
 use ctrl87_fw::app::{
@@ -51,7 +50,7 @@ use rmk::usb::UsbTransport;
 use rmk::{KeymapData, initialize_keymap_and_storage, run_all};
 use static_cell::StaticCell;
 
-const VERSION: &str = "M4 0.7 (RMK 0.9)";
+const VERSION: &str = "M4 0.8 (RMK 0.9)";
 
 /// Row 6 of the matrix has no keys (docs/layout.md).
 const ROW: usize = 6;
@@ -205,9 +204,9 @@ async fn keymap_reset() {
     }
 }
 
-/// The vendor's action as an RMK key action. RMK has no consumer usage 0x183 (AL Consumer Control Configuration, the
-/// vendor's Fn+F6), so that key does nothing. The battery gauge and all M3 lighting/display/wireless/tilt keys map to
-/// RMK `User(id)` actions configurable via Vial `customKeycodes`.
+/// The vendor's action as an RMK key action. The battery gauge and all M3 lighting/display/wireless/tilt keys map to
+/// RMK `User(id)` actions configurable via Vial `customKeycodes`. The vendor's Fn+F6, consumer usage 0x183 (AL Consumer
+/// Control Configuration), needs `ConsumerKey::AlConsumerControlConfig` from firmware/patches/rmk-types-0.4.0.patch.
 fn key_action(a: VendorAction) -> KeyAction {
     match a {
         VendorAction::None => KeyAction::No,
@@ -298,25 +297,6 @@ impl Runnable for Scanner<'_> {
             yield_now().await;
         }
     }
-}
-
-/// Wait for a reboot request from the console. RMK's USB stack cannot be rebuilt for a full-speed link (M3 can), so
-/// that case is only logged.
-async fn wait_reboot_request() -> Request {
-    let mut logged = false;
-    poll_fn(|cx| match console::request() {
-        Request::Reboot => Poll::Ready(Request::Reboot),
-        Request::Loader => Poll::Ready(Request::Loader),
-        _ => {
-            if !logged && usb::FULL_SPEED_LINK.load(Ordering::Relaxed) {
-                logged = true;
-                console::log(b"full-speed link: the RMK build keeps its high-speed descriptors\r\n");
-            }
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        }
-    })
-    .await
 }
 
 async fn run(high_speed: bool) -> Request {
@@ -461,7 +441,7 @@ async fn run(high_speed: bool) -> Request {
     let rmk = run_all!(scanner, usb_transport, keyboard, storage);
     let session = join5(rmk, radio_link, console::serve(cdc, &M4), usb::poll_interrupts(&OTG_STATE), idle);
     // The session is polled on every pass: its state machine goes into xip::Hot's poll in SRAM, not into `run`'s in XIP.
-    match xip::hot(select(session, wait_reboot_request())).await {
+    match xip::hot(select(session, console::wait_request())).await {
         Either::First(_) => unreachable!(),
         Either::Second(r) => r,
     }
@@ -496,9 +476,15 @@ fn main_xip() -> ! {
     soc::usb_clock_reset();
     let mut l = Line::new();
     let _ = write!(l, "160 MHz:");
-    let high_speed = clock::switch_to_160mhz(&mut l).is_ok();
-    if !high_speed {
+    let clock_ok = clock::switch_to_160mhz(&mut l).is_ok();
+    // The previous run found a full-speed link and restarted (`Request::FullSpeed` below); M3 instead rebuilds its
+    // session without a restart.
+    let full_speed_link = usb::take_full_speed_request();
+    let high_speed = clock_ok && !full_speed_link;
+    if !clock_ok {
         let _ = write!(l, "; staying at 24 MHz, USB full speed");
+    } else if full_speed_link {
+        let _ = write!(l, "; USB full speed (the previous run found a full-speed link)");
     }
     console::log_line(&l);
 
@@ -516,6 +502,11 @@ fn main_xip() -> ! {
     soc::usb_disconnect();
     match request {
         Request::Loader => soc::system_reset(Some(3)),
+        Request::FullSpeed => {
+            console::log(b"full-speed link: restarting with full-speed descriptors\r\n");
+            usb::full_speed_at_next_start();
+            soc::system_reset(None)
+        }
         _ => soc::system_reset(None),
     }
 }

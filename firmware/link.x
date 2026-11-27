@@ -96,7 +96,7 @@ SECTIONS
   /* The crash record (src/crash.rs): the 256 bytes above the initial stack pointer, which neither the mask ROM nor the
    * bootloader touches (they held random contents after a power-on, docs/hardware.md "Memory map"). Not loaded and
    * not zeroed, so the record survives a reset that keeps SRAM powered. The crash record (`.noinit`) first, so that it
-   * keeps its address; then the others (`.noinit.*`: M3's tilt estimate). */
+   * keeps its address; then the others (`.noinit.*`: M3's tilt estimate, RMK's full-speed request in src/usb.rs). */
   .noinit _stack_top (NOLOAD) :
   {
     *(.noinit)

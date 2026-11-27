@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-27 08:15. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-27 19:02. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -8,6 +8,7 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 ## Where things are now
 
 - **State (2026-11-27 12:45): keyboard M4 0.7 (RMK 0.9) `97465f5e…2ea0` in bank A (`keymap crc a48d9d1a`, `radio gate on`, `power slow idle`, `radio afh` auto, updated `vial.json` button layout), dongle 1.05.**
+  **M4 0.8 built offline** (`work/fwbuild/rmk-0.8/`, `bc9570c6…8879`): the review fixes (VIA bulk keymap commands, Fn+F6 `0x183`, full-speed restart; analysis-log.md 2026-11-27). Next: flash it (with approval), check `vial-probe.py`, Fn+F6 after setting Media Select in Vial, and the console start-up line.
   **Driver v5 sent 2026-11-24 ~17:05** via the b4 web endpoint (the user sent the v4 review reply first):
   Message-ID `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`
   (https://lore.kernel.org/all/20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me/), tag
@@ -291,9 +292,11 @@ Everything on the keyboard needs the user's approval for that action and the cab
      `.text` and `.rodata` default to XIP right after `_image_end_load` (no `0x28000` padding gap), and shared hardware/wireless modules live in `firmware/src/app/`.
      **M3 0.53** (`work/fwbuild/m3-0.53/`, `975282e8…ca1a`): `0xd060` B SRAM copy, `66,688 B` emulated stack headroom.
      **M4 0.7 (RMK 0.9)** (`work/fwbuild/rmk-0.7/`, `97465f5e…2ea0`; `.xip.rodata 34112`): `0xcd00` B SRAM copy, `45,492 B` emulated stack headroom; now includes `kscan`, watchdog + crash record + alert, 2.4 GHz SmartRF link + AFH + host battery + host LEDs, `power slow idle` (`wfi` + `embassy-time` wake), battery ADC + history + stored cell, LED chain + backlight effects + display modes + custom pictures, tilt motor, all M3 console commands, and 27 Vial `customKeycodes` (`USER00..=USER26`, plus `(3,15)` Tilt Up in row 2 above `(3,14)` Tilt Dn in row 3 and `(3,12)` Disp Mode in row 4 above `Left` in `vial.json`). Remaining gaps vs M3 in RMK 0.9:
-   - NKRO and consumer usage `0x183` are missing in RMK 0.9 (its `MediaSelect` sends `0xB2`): candidates upstream;
-   - the full-speed fallback (RMK's USB stack is built once; it would need a flag that survives the soft reset);
-     untested behind a USB 1.1 hub (this PC has none).
+   - NKRO is missing in RMK 0.9: a candidate upstream. **M4 0.8 (offline, 2026-11-27)** closes the other gaps after a
+     review: Fn+F6 sends `0x183` (`firmware/patches/rmk-types-0.4.0.patch`), VIA's bulk keymap commands read bytes
+     and big-endian keycodes, and a full-speed link restarts the firmware once with full-speed descriptors (a
+     `.noinit` request); emulator-checked, untested behind a USB 1.1 hub (this PC has none). On the keyboard's
+     stored keymap, Fn+F6 stays empty until it is set to Media Select in Vial or `keymap reset` runs.
    RMK is built with `firmware/patches/rmk-0.9.0.patch`: its storage `BUILD_HASH` is fixed at `0x308d1ad9`, so a new
    image keeps the storage; changing `RMK_BUILD_HASH` in `firmware/.cargo/config.toml` resets it on purpose, `keymap
    reset` erases it ([firmware/README.md](../firmware/README.md#settings-storage-m4-04)).

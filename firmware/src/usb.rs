@@ -12,7 +12,9 @@ use embassy_usb_synopsys_otg::{
 
 use crate::{USB_ENDPOINTS, soc};
 
+use core::cell::UnsafeCell;
 use core::future::{Future, poll_fn};
+use core::mem::MaybeUninit;
 use core::pin::pin;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use core::task::Poll;
@@ -27,6 +29,37 @@ pub static SUSPENDED: AtomicBool = AtomicBool::new(false);
 /// descriptors were built for high speed (512-byte bulk packets are invalid at full speed), so the session has to be
 /// rebuilt for full speed.
 pub static FULL_SPEED_LINK: AtomicBool = AtomicBool::new(false);
+
+/// A request to the next start to offer full speed only (`full_speed_at_next_start`), kept across a reset in SRAM
+/// that nothing clears (`.noinit`, link.x): a magic word and its complement, so that leftovers do not count.
+struct NextStart(UnsafeCell<MaybeUninit<[u32; 2]>>);
+
+// SAFETY: one hart; only start-up and the end of a run touch it.
+unsafe impl Sync for NextStart {}
+
+#[unsafe(link_section = ".noinit.usb")]
+static NEXT_START: NextStart = NextStart(UnsafeCell::new(MaybeUninit::uninit()));
+
+const FULL_SPEED_MAGIC: u32 = 0x4653_4C4B; // "FSLK"
+
+/// For an application whose USB stack is built once (RMK), so that it cannot rebuild its session for a full-speed link
+/// as M3 does: ask the next start, after `soc::system_reset`, to offer full speed only. A power-off loses the request.
+pub fn full_speed_at_next_start() {
+    // SAFETY: the slot is ours; volatile so that the write is not dropped before the reset, which cleans the data cache.
+    unsafe { NEXT_START.0.get().cast::<[u32; 2]>().write_volatile([FULL_SPEED_MAGIC, !FULL_SPEED_MAGIC]) };
+}
+
+/// At start-up: whether the previous run asked for full speed (`full_speed_at_next_start`). Clears the request (also
+/// in SRAM, for a later watchdog reset), so the start after this one offers high speed again.
+pub fn take_full_speed_request() -> bool {
+    let slot = NEXT_START.0.get().cast::<[u32; 2]>();
+    // SAFETY: the slot is ours, and any bit pattern is a valid `[u32; 2]`.
+    let words = unsafe { slot.read_volatile() };
+    // SAFETY: as above.
+    unsafe { slot.write_volatile([0, 0]) };
+    soc::dcache_clean(slot as usize, size_of::<[u32; 2]>());
+    words == [FULL_SPEED_MAGIC, !FULL_SPEED_MAGIC]
+}
 
 pub struct Driver<'d> {
     inner: OtgDriver<'d>,
