@@ -4385,10 +4385,14 @@ Addressed all 12 findings (0 Critical, 6 High H1–H6, 6 Medium M1–M6) from th
   afterward, and computes the 50 ms fallback timeout from the active clock rate using `mtime_hw`/`set_mtimecmp_hw`.
 - **M6 (`firmware/src/app/backlight.rs`):** `backlight::paint_key()` tracks a `paint_suppressed` bitmask so matching
   releases of consumed presses (such as `(3, 12)` Display Mode, Fn-layer toggles, and Esc) are suppressed too.
-- **Builds (0 compiler warnings across all 3 binaries, not flashed):**
+- **Builds (0 compiler warnings across all 3 binaries):**
   - **M4 0.9 (RMK 0.9)** (`work/fwbuild/rmk-0.9/ctrl87-rmk-abin.bin`, `2d9417f4…bdcb`): `.text 38592 .rodata 176 .data 6752 .bss 25548 .xip 242032 .xip.rodata 34236`, copy `0xb220` B, ABIN `0x4f000` B, `52,212 B` stack headroom; `check-xip` passed (49 SRAM functions from 13 roots); all RMK emulator checks passed.
   - **M3 0.54** (`work/fwbuild/m3-0.54/ctrl87-m3-abin.bin`, `4ababe6f…907e`): `.text 47084 .rodata 176 .data 7296 .bss 21312 .xip 124176 .xip.rodata 26756`, copy `0xd560` B, ABIN `0x33000` B, `65,376 B` stack headroom; `check-xip` passed; all M3 emulator checks passed.
   - **probe** (`f4839042…9c3b`): all emulator checks (USB, radio selftest, dongle comparison, host role) passed.
+- **Flashed M4 0.9 to keyboard & verified on silicon (2026-11-27 20:49):**
+  - Wrote `work/fwbuild/rmk-0.9/ctrl87-rmk-abin.bin` (`2d9417f4…bdcb`, CRC-32 `0xD711D4CA`) to `0x2000..0x51000` (`work/xloader/20261127-204913-write.txt`, read-back verified OK, rebooted cleanly).
+  - **Boot, clock & H2 live confirmation:** `160 MHz` (`b8 0x2052` 2283 cycles, `b8 0x3043` 671 cycles — M5 verified on silicon), high-speed USB (`Configured`), `xip` window check `true` (`276,268 B`; `1 KiB` code cold/warm `6161/267` cycles), `2,720` passes/s, `53,496` of `84,244 B` stack never used. Console `info` measured `159999900 Hz` vs `boot 160001599 Hz` — directly crossing the 160 MHz boundary that H2 fixed without mutating `MTIME_HZ` or jumping `Instant::now()`.
+  - **RMK storage, Vial & peripherals:** storage loaded with `0` erases / `0` writes / `21,935` reads in `119 ms` (`keymap crc a48d9d1a`); `vial-probe.py` confirmed VIA `0x0009` / Vial `6` / `952`-byte definition matching `firmware/src/bin/rmk/vial.json`; `radio` connected (`216` ok / `0` failed, AFH `auto`), `power: auto` / `slow: idle`, `scan: hw (kscan)`, `watchdog: on (5592 ms)`, `0` automatic restarts, `battery` `4338 mV` (stored cell `4082 mV`, 61/256), `backlight` record `4 of 8`, `display` mode 0, `tilt` stopped.
 
 ## Open questions
 

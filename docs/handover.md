@@ -1,14 +1,14 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-27 19:55. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-27 20:51. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **State (2026-11-27 12:45): keyboard M4 0.7 (RMK 0.9) `97465f5e…2ea0` in bank A (`keymap crc a48d9d1a`, `radio gate on`, `power slow idle`, `radio afh` auto, updated `vial.json` button layout), dongle 1.05.**
-  **M4 0.9 (RMK 0.9) and M3 0.54 built offline** (`work/fwbuild/rmk-0.9/`, `2d9417f4…bdcb`; `work/fwbuild/m3-0.54/`, `4ababe6f…907e`): includes M4 0.8's fixes plus all 12 findings (H1–H6, M1–M6) from the full firmware review (analysis-log.md 2026-11-27). Next: flash M4 0.9 (with approval), check `vial-probe.py`, Fn+F6 after setting Media Select in Vial, console `info`, and normal operation.
+- **State (2026-11-27 20:50): keyboard M4 0.9 (RMK 0.9) `2d9417f4…bdcb` in bank A (`keymap crc a48d9d1a`, `radio gate on`, `power slow idle`, `radio afh` auto, all M4 0.8 + `code-review.md` H1–H6/M1–M6 fixes; verified on silicon), dongle 1.05.**
+  **M3 0.54 built offline** (`work/fwbuild/m3-0.54/`, `4ababe6f…907e`). Next: optional Fn+F6 (`MediaSelect` / `0x183`) check after setting it in Vial, and daily-use monitoring (battery/sleep in static display modes, Vial bulk/macro writes).
   **Driver v5 sent 2026-11-24 ~17:05** via the b4 web endpoint (the user sent the v4 review reply first):
   Message-ID `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`
   (https://lore.kernel.org/all/20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me/), tag
