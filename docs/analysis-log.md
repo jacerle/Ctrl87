@@ -4520,6 +4520,20 @@ keyboard's USB log and the kernel log.
   down at 23:26:54.981 and W up 0.7 ms later**, no reset in the kernel log, and a `w` in the focused terminal. So
   `send_after_resume` delivers the wake key and then the current state (all up). NumLock LED restored afterwards.
 
+## 2026-11-27 23:31–23:38 – M4 0.11 on silicon: a Vial macro no longer holds up typing (M5)
+
+The user set Vial macro M0 = text `abc`, delay 2000 ms, text `def`, on Fn+1 (layer 1), output USB, and typed `xyz`
+during the pause. Host key events were captured only for a–f, x, y, z, in a time-limited window, with the kernel's
+event times (an earlier capture printed the read time and showed releases late by up to 5 s, with no repeats on the
+host: Python buffered the reads behind `select`, inference; not the keyboard). USB autosuspend was off.
+
+- **Confirmed, 3 runs:** `a b c` (each about 20 ms down, 20 ms apart), then the user's `x y z` (or `z y x`) with
+  normal press lengths (85–115 ms) during the pause, then `d e f` 2.02–2.05 s after `c`'s release. No repeats on
+  the host (the user). RMK 0.9 would have reported the physical keys only after `def`.
+- **Storage:** the Vial edits wrote 6 items (`keymap`: 0 erases, 6 writes, no flash error).
+- **The first full key capture also recorded unrelated typing** (the lock-screen password at 23:19:56–23:20:03 and
+  chat messages); it is not kept in the repo, and later captures were limited to the test's keys and time window.
+
 ## Open questions
 
 Highest priority first:
