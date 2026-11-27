@@ -7,8 +7,8 @@
 # must stay in SRAM do not reach the XIP part) and tools/abin.py on the host. If the flash
 # backup work/xloader/flash-1.bin exists, it also checks that the bootloader would boot the image from bank A, and with
 # a venv that has unicorn (work/venv), it runs tools/emu-firmware.py as a smoke test (trace in work/fwbuild/emu-<app>.txt);
-# for rmk it also checks RMK's storage in the emulated flash: set-up, reading back, and the migration of a keymap
-# record of M4 0.2/0.3; for m3 it checks the battery reading against the emulator's SAR ADC model, runs the 2.4 GHz
+# for rmk it also checks RMK's storage in the emulated flash: set-up, reading back, an undecodable item that must be
+# kept, and a removed valid marker that must be set up again; for m3 it checks the battery reading against the emulator's SAR ADC model, runs the 2.4 GHz
 # link (src/srf.rs) in tools/emu-vendor.py against the modelled dongle, and compares M3's two SmartRF starts with the
 # keyboard's vendor firmware if work/emu-vendor/kbd-113-bankA.bin exists.
 set -euo pipefail
@@ -134,32 +134,58 @@ if [[ -x "$root/work/venv/bin/python" ]] && "$root/work/venv/bin/python" -c 'imp
     "${emu[@]}" --flash "$out/emu-flash.bin" > "$out/emu-$app-load.txt" &&
       grep -q "log: storage: 0 sectors erased, 0 writes, [0-9]* reads, 0 errors.*keymap crc $defaults" "$out/emu-$app-load.txt" ||
       fail "$out/emu-$app-load.txt"
-    # Migration: a keymap record of M4 0.2/0.3 (a test keymap, sequence 7), followed by a half-programmed header
-    # (magic intact, length too large), which must be skipped. RMK's new storage must hold the record's keymap.
-    legacy=$(python3 - "$out/emu-flash-legacy.bin" <<'PY'
-import struct, sys, zlib
-b = bytearray(b"\xff" * 0x100000)
-payload = bytearray()
-for layer in range(4):
-    for key in range(6 * 16):
-        payload += bytes([2, 1, 0, 0x04 + key % 0x60]) if layer == 0 else b"\x01"  # Single(Key(Hid)), Transparent
-h = struct.pack("<4sI4BHH", b"C87K", 7, 4, 6, 16, 1, len(payload), 0)
-rec = h + struct.pack("<I", zlib.crc32(h + payload)) + payload
-b[0x70000:0x70000 + len(rec)] = rec
-struct.pack_into("<4sI4BHH", b, 0x70000 + (len(rec) + 3) // 4 * 4, b"C87K", 8, 4, 6, 16, 1, 0xFE0, 0)
-open(sys.argv[1], "wb").write(b)
-print("%08x" % zlib.crc32(payload))
+    # Two damaged copies of that storage (sequential-storage's item format: a word-sized page marker, then items of an
+    # 8-byte header (data CRC-32C with initial value 0xEEEEEEEE, length, length CRC-16) and the postcard key and value
+    # padded to 4 bytes). "unreadable": the first item (LayoutConfig, written first) gets an unknown value variant
+    # and a matching CRC, so it no longer decodes. RMK must keep the storage untouched and run with the defaults.
+    # "nomarker": the valid marker (StorageConfig, written last) is removed (its CRC zeroed, as by an interrupted
+    # set-up): RMK must set the storage up again.
+    python3 - "$out/emu-flash.bin" "$out/emu-flash-unreadable.bin" "$out/emu-flash-nomarker.bin" <<'PY' || fail "$out/emu-$app-load.txt"
+import struct, sys
+
+def crc32c(data):
+    crc = 0xEEEEEEEE
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = crc >> 1 ^ (0x82F63B78 if crc & 1 else 0)
+    crc = ~crc & 0xFFFFFFFF
+    if crc == 0:
+        return 1
+    return crc ^ 1 if crc & 0xFF in (0, 0xFF) else crc
+
+def items(b):
+    for page in range(0x70000, 0x78000, 0x1000):
+        at = page + 4
+        while at + 8 <= page + 0x1000 - 4 and b[at:at + 8] != b"\xff" * 8:
+            length = struct.unpack_from("<H", b, at + 4)[0]
+            yield at, length
+            at += 8 + (length + 3) // 4 * 4
+
+b = bytearray(open(sys.argv[1], "rb").read())
+found = {b[at + 8]: (at, length) for at, length in reversed(list(items(b)))}
+unreadable = bytearray(b)
+at, length = found[1]
+assert unreadable[at + 8:at + 10] == b"\x01\x01", "first item is not LayoutConfig"
+unreadable[at + 9] = 0x7F
+struct.pack_into("<I", unreadable, at, crc32c(unreadable[at + 8:at + 8 + length]))
+open(sys.argv[2], "wb").write(unreadable)
+nomarker = bytearray(b)
+at, _ = found[0]
+struct.pack_into("<I", nomarker, at, 0)
+open(sys.argv[3], "wb").write(nomarker)
 PY
-)
-    "${emu[@]}" --flash "$out/emu-flash-legacy.bin" --flash-out "$out/emu-flash-migrated.bin" > "$out/emu-$app-migrate.txt" &&
-      grep -q "log: keymap: migrating record 7 " "$out/emu-$app-migrate.txt" &&
-      grep -q "log: storage: 8 sectors erased, [0-9]* writes, [0-9]* reads, 0 errors.*keymap crc $legacy" "$out/emu-$app-migrate.txt" &&
-      [[ "$legacy" != "$defaults" ]] || fail "$out/emu-$app-migrate.txt"
-    "${emu[@]}" --flash "$out/emu-flash-migrated.bin" > "$out/emu-$app-migrated.txt" &&
-      ! grep -q "migrating" "$out/emu-$app-migrated.txt" &&
-      grep -q "log: storage: 0 sectors erased, 0 writes, [0-9]* reads, 0 errors.*keymap crc $legacy" "$out/emu-$app-migrated.txt" ||
-      fail "$out/emu-$app-migrated.txt"
-    echo "emulated storage: set up and read back (keymap crc $defaults); migrated a legacy record (crc $legacy), skipped a bad header"
+    "${emu[@]}" --flash "$out/emu-flash-unreadable.bin" --flash-out "$out/emu-flash-unreadable-out.bin" \
+      > "$out/emu-$app-unreadable.txt" &&
+      grep -q "log: storage: 0 sectors erased, 0 writes, [0-9]* reads, 0 errors.*keymap crc $defaults; UNREADABLE" \
+        "$out/emu-$app-unreadable.txt" &&
+      cmp -s <(dd if="$out/emu-flash-unreadable.bin" bs=4096 skip=112 count=8 2>/dev/null) \
+        <(dd if="$out/emu-flash-unreadable-out.bin" bs=4096 skip=112 count=8 2>/dev/null) ||
+      fail "$out/emu-$app-unreadable.txt"
+    "${emu[@]}" --flash "$out/emu-flash-nomarker.bin" > "$out/emu-$app-nomarker.txt" &&
+      grep -q "log: storage: 8 sectors erased, [0-9]* writes, [0-9]* reads, 0 errors.*keymap crc $defaults" \
+        "$out/emu-$app-nomarker.txt" || fail "$out/emu-$app-nomarker.txt"
+    echo "emulated storage: set up and read back (keymap crc $defaults); an undecodable item kept untouched; no marker set up again"
   fi
   base_flash=()
   if [[ "$app" == rmk ]]; then
@@ -360,7 +386,10 @@ PY
     if [[ "$app" == rmk ]]; then
       srf_off="2500000-4500000"; srf_d1=4800000; srf_d2=5000000; srf_d3=5150000; srf_d4=5300000
       srf_poke3=115000000; srf_max=120000000
-      kscan_p1=13000000; kscan_p3=25500000; kscan_p5=26500000; kscan_max=30000000; bounce_max=28000000
+      # The pokes count instructions (20 per us of the block's model), the key changes run from the block's enable
+      # (14.3 M instructions in M4 0.10): the log poke after the enable, `scan gpio` after key 0x1F's release
+      # (400 ms), `scan hw` before key 0x23 (560 ms).
+      kscan_p1=15000000; kscan_p3=23500000; kscan_p5=24500000; kscan_max=30000000; bounce_max=28000000
       led_poke=17500000; led_max=20000000
     else
       srf_off="1500000-3500000"; srf_d1=3800000; srf_d2=4000000; srf_d3=4150000; srf_d4=4300000

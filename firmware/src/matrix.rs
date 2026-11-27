@@ -23,8 +23,11 @@
 //! **`kscan` bounces (0.38):** as fw 1.13 (`0x3000B4FA`, docs/hardware.md "How fw 1.13 rides out a bounce"), an event
 //! within `LOCKOUT_US` of the key's last accepted one is dropped, so a bounce's later edges never flip the key; the row
 //! words asked for after every batch give the levels. On top of fw 1.13, a release that falls due is only reported once
-//! row words read after that time still show the key open (they are asked for then), so a lost edge or row words read
-//! during a bounce cannot release a held key (M3 0.37 dropped a held Shift that way; analysis-log.md 2026-11-22).
+//! row words raised after that time still show the key open (they are asked for then), so a lost edge or row words read
+//! during a bounce cannot release a held key (M3 0.37 dropped a held Shift that way; analysis-log.md 2026-11-22). When
+//! the block raised row words is only known to lie between two passes, so they count from the earlier one
+//! (`polled_at`), not from the pass that reads them; and row words that come in the same pass as events are not
+//! applied (`kscan::poll`), as they may predate those events.
 
 use core::cell::RefCell;
 use core::fmt::Write;
@@ -93,8 +96,12 @@ pub struct Matrix {
     /// Hardware mode: keys with an accepted event since the block started (fw 1.13's bit 29). In hardware mode
     /// `closed_at` is the time of the key's last change (event or row words), which the lock-out counts from.
     toggled: [u16; ROWS],
-    /// Hardware mode: µs of the latest row words.
+    /// Hardware mode: the latest row words were raised after this time (µs, `now_us`): the `polled_at` of the pass
+    /// before the one that read them, not that pass's own time.
     rows_at: Option<u64>,
+    /// Hardware mode: `now` of the latest `kscan::poll` (0 before the first). It acknowledges the status it reads, so
+    /// the row words the next poll reports were raised after this one read the status, after this time.
+    polled_at: u64,
     /// Hardware mode: events dropped by the lock-out.
     pub lockout_drops: u32,
 }
@@ -113,6 +120,7 @@ pub static MATRIX: Mutex<RefCell<Matrix>> = Mutex::new(RefCell::new(Matrix {
     resync_fixes: 0,
     toggled: [0; ROWS],
     rows_at: None,
+    polled_at: 0,
     lockout_drops: 0,
 }));
 
@@ -221,8 +229,8 @@ impl Matrix {
     }
 
     /// Release the keys that are down, open, and were last seen closed `RELEASE_US` or longer ago; with `confirm`
-    /// (hardware mode) only once row words read since then show them open. Returns the keys down and whether a
-    /// release waits for row words.
+    /// (hardware mode) only once row words raised since then show them open (`rows_since`). Returns the keys down and
+    /// whether a release waits for row words.
     fn expire(&mut self, now: u64, confirm: bool, on_event: &mut impl FnMut(Event)) -> (u32, bool) {
         let mut down = 0;
         let mut waiting = false;
@@ -247,7 +255,7 @@ impl Matrix {
         (down, waiting)
     }
 
-    /// Row words have been read at or after `t`.
+    /// The latest row words were raised after `t`: the pass before the one that read them ran at or after `t`.
     fn rows_since(&self, t: u64) -> bool {
         self.rows_at.is_some_and(|at| at >= t)
     }
@@ -300,7 +308,8 @@ impl Matrix {
                         self.observe(r, c, level >> c & 1 != 0, now, on_event);
                     }
                 }
-                self.rows_at = Some(now);
+                // Raised after the previous pass read the status, but maybe before this pass's `now`.
+                self.rows_at = Some(self.polled_at);
             }
         }
     }
@@ -407,6 +416,7 @@ pub fn scan(mut on_event: impl FnMut(Event)) -> u32 {
                 m.raw = [0; ROWS];
                 m.toggled = [0; ROWS];
                 m.rows_at = None;
+                m.polled_at = 0;
             });
             switch(r);
             matches!(r, Request::Hw(..))
@@ -418,6 +428,7 @@ pub fn scan(mut on_event: impl FnMut(Event)) -> u32 {
         return critical_section::with(|cs| {
             let mut m = MATRIX.borrow_ref_mut(cs);
             kscan::poll(|report| m.hw_report(report, now, &mut on_event));
+            m.polled_at = now;
             if m.hw_until.is_some_and(|t| now >= t) && m.request.is_none() {
                 m.hw_until = None;
                 m.request = Some(Request::Gpio);

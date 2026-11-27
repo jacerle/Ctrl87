@@ -214,10 +214,13 @@ fn command_read(op: u8, rx: &mut [u8]) -> Result<(), Error> {
     })
 }
 
-/// Send the concatenation of `parts`, transmit only, with the chip select held low for the whole command.
+/// Send `op`, then the 24-bit `addr` if given, then `data`, transmit only, with the chip select held low for the
+/// whole command. The opcode and address come by value and `data` must be in SRAM (`program` stages it on its stack):
+/// once the controller has left XIP mode, nothing here may load from the XIP window, and a caller in XIP would pass
+/// constant bytes or slice descriptors from `.rodata` there.
 #[inline(never)]
 #[unsafe(link_section = ".sram.text.flash")]
-fn command_write(parts: &[&[u8]]) -> Result<(), Error> {
+fn command_write(op: u8, addr: Option<u32>, data: &[u8]) -> Result<(), Error> {
     with_controller(|| {
         write(CS_CTRL, CS_LOW);
         write(DMACR, 0);
@@ -227,15 +230,19 @@ fn command_write(parts: &[&[u8]]) -> Result<(), Error> {
         write(TXFTLR, 0);
         write(SPI_CTRLR0, 0);
         write(SSIENR, 1);
-        let mut ok = true;
-        'send: for part in parts {
-            for &b in *part {
-                if !wait_until(STEP_TIMEOUT_US, || read(SR) & SR_TFNF != 0) {
-                    ok = false;
-                    break 'send;
-                }
+        let send = |b: u8| {
+            let ready = wait_until(STEP_TIMEOUT_US, || read(SR) & SR_TFNF != 0);
+            if ready {
                 write(DR, b as u32);
             }
+            ready
+        };
+        let mut ok = send(op);
+        if let Some(a) = addr {
+            ok = ok && send((a >> 16) as u8) && send((a >> 8) as u8) && send(a as u8);
+        }
+        for &b in data {
+            ok = ok && send(b);
         }
         // Empty FIFO first, then not busy: the last frame has left the shift register.
         ok = ok
@@ -258,13 +265,10 @@ pub fn jedec_id() -> Result<[u8; 3], Error> {
     Ok(id)
 }
 
-#[unsafe(link_section = ".sram.rodata.flash")]
-static OP_WREN: [u8; 1] = [OP_WRITE_ENABLE];
-
 /// Write enable, checked through the status register. Status-register writes (`0x01`, non-volatile protection and QE
 /// bits) are never sent by this module.
 fn write_enable() -> Result<(), Error> {
-    command_write(&[&OP_WREN])?;
+    command_write(OP_WRITE_ENABLE, None, &[])?;
     if read_status(OP_READ_STATUS_1)? & STATUS_WEL == 0 {
         return Err(Error::WriteEnable);
     }
@@ -360,10 +364,6 @@ fn check_in_partition(offset: u32, len: u32) -> Result<(), Error> {
     }
 }
 
-fn address(op: u8, offset: u32) -> [u8; 4] {
-    [op, (offset >> 16) as u8, (offset >> 8) as u8, offset as u8]
-}
-
 /// Erase one 4 KiB sector inside the partition (absolute flash offset) and check that it reads back as `0xFF`.
 /// Blocks until the flash is ready (typically tens of milliseconds). On success the read-back has left every cache line
 /// of the sector fresh; on an error the whole sector is invalidated (`read_cached` relies on both).
@@ -377,7 +377,7 @@ pub fn erase_sector(offset: u32) -> Result<(), Error> {
     let erase = || {
         wait_ready(ERASE_TIMEOUT_US)?;
         write_enable()?;
-        command_write(&[&address(OP_SECTOR_ERASE, offset)])?;
+        command_write(OP_SECTOR_ERASE, Some(offset), &[])?;
         wait_ready(ERASE_TIMEOUT_US)
     };
     erase()
@@ -396,11 +396,15 @@ pub fn program(offset: u32, data: &[u8]) -> Result<(), Error> {
     let pages = || {
         wait_ready(ERASE_TIMEOUT_US)?;
         let mut done = 0usize;
+        // One page at a time on the stack (SRAM): `data` may be anywhere, the XIP window included, and the window
+        // can be read here (the flash is idle) but not inside `command_write`.
+        let mut page = [0u8; PAGE as usize];
         while done < data.len() {
             let at = offset + done as u32;
             let n = ((PAGE - at % PAGE) as usize).min(data.len() - done);
+            page[..n].copy_from_slice(&data[done..done + n]);
             write_enable()?;
-            command_write(&[&address(OP_PAGE_PROGRAM, at), &data[done..done + n]])?;
+            command_write(OP_PAGE_PROGRAM, Some(at), &page[..n])?;
             wait_ready(PROGRAM_TIMEOUT_US)?;
             done += n;
         }
@@ -460,8 +464,8 @@ pub async fn report() {
         let _ = write!(l, " {name} {:#x}", read(reg));
     }
     crate::console::out_line(&l).await;
-    let wel = command_write(&[&[OP_WRITE_ENABLE]]).and_then(|_| read_status(OP_READ_STATUS_1));
-    let cleared = command_write(&[&[OP_WRITE_DISABLE]]).and_then(|_| read_status(OP_READ_STATUS_1));
+    let wel = command_write(OP_WRITE_ENABLE, None, &[]).and_then(|_| read_status(OP_READ_STATUS_1));
+    let cleared = command_write(OP_WRITE_DISABLE, None, &[]).and_then(|_| read_status(OP_READ_STATUS_1));
     match (wel, cleared) {
         (Ok(a), Ok(b)) => outln!(
             "write enable test: SR1 {a:02x} after 06, {b:02x} after 04 ({})",

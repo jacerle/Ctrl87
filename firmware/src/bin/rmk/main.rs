@@ -7,7 +7,7 @@
 //! - The matrix scan and debounce feed RMK's keyboard as key events; the default keymap is the vendor's layers 0
 //!   and 1 (Fn), with the display/lighting/wireless/tilt/battery keys exposed as Vial `customKeycodes` (`USER00`–
 //!   `USER26`). RMK's own storage keeps Vial changes (keymap, macros, combos and the other settings) in flash (`store`);
-//!   a keymap saved by M4 0.2/0.3 is migrated into it once.
+//!   an unreadable storage is kept, not erased: the defaults run until `keymap reset`.
 //! - USB: RMK's interfaces (boot keyboard, media/system, Vial) and our CDC-ACM console, which keeps the `loader`
 //!   command, so the next image can be flashed without `JP1`.
 //!
@@ -50,7 +50,7 @@ use rmk::usb::UsbTransport;
 use rmk::{KeymapData, initialize_keymap_and_storage, run_all};
 use static_cell::StaticCell;
 
-const VERSION: &str = "M4 0.9 (RMK 0.9)";
+const VERSION: &str = "M4 0.10 (RMK 0.9)";
 
 /// Row 6 of the matrix has no keys (docs/layout.md).
 const ROW: usize = 6;
@@ -169,8 +169,8 @@ async fn keymap_status() {
         Some((start, end)) => outln!("storage partition {start:#x}..{end:#x} (RMK storage)"),
         None => outln!("storage partition: none (unknown boot bank), changes are not saved"),
     }
-    if let Some(seq) = s.migrated {
-        outln!("migrated the M4 0.2/0.3 keymap record {seq} at start-up");
+    if s.unreadable {
+        outln!("storage UNREADABLE at start-up: kept as it is, defaults in use, changes not saved (`keymap reset`)");
     }
     outln!(
         "start-up: {} sectors erased, {} writes, {} reads in {} ms",
@@ -192,15 +192,15 @@ async fn keymap_status() {
     outln!("keymap crc {:08x} at start-up", s.keymap_crc);
 }
 
-/// Erase the storage partition from here (the flash commands block, so the storage task cannot write in between),
-/// then reboot.
+/// Erase the storage partition from here, then reboot. `store::erase_all` first stops the storage task's own flash
+/// writes (it may be in the middle of an operation), so nothing is written into the erased partition before the reboot.
 async fn keymap_reset() {
     match store::erase_all() {
         Ok(()) => {
             outln!("storage erased, rebooting");
             console::finish_and_request(Request::Reboot).await;
         }
-        Err(e) => outln!("erase failed: {e}"),
+        Err(e) => outln!("erase failed: {e}; storage writes stay off until a restart"),
     }
 }
 
@@ -347,14 +347,9 @@ async fn run(high_speed: bool) -> Request {
         storage_config: StorageConfig { start_addr: 0, num_sectors: 8, clear_storage: false, clear_layout: false },
     });
 
-    // The defaults for a new storage: the vendor keymap, or the keymap that M4 0.2/0.3 saved.
+    // The defaults for a new storage: the vendor keymap.
     let mut layers = [[[KeyAction::No; COL]; ROW]; NUM_LAYER];
     default_keymap(&mut layers);
-    if let Some(seq) = store::load_legacy(&mut layers) {
-        let mut l = Line::new();
-        let _ = write!(l, "keymap: migrating record {seq} of M4 0.2/0.3");
-        console::log_line(&l);
-    }
 
     let mut keymap_data = KeymapData::new(layers);
     let mut behavior_config = BehaviorConfig::default();
@@ -368,13 +363,23 @@ async fn run(high_speed: bool) -> Request {
         &positional_config,
     )
     .await;
-    store::startup_done(&keymap, (rt::mtime().wrapping_sub(start) / (rt::mtime_hz() / 1000) as u64) as u32);
+    store::startup_done(
+        &keymap,
+        storage.unreadable(),
+        (rt::mtime().wrapping_sub(start) / (rt::mtime_hz() / 1000) as u64) as u32,
+    );
     let s = store::status();
     let mut l = Line::new();
     let _ = write!(
         l,
-        "storage: {} sectors erased, {} writes, {} reads, {} errors in {} ms; keymap crc {:08x}",
-        s.startup_erases, s.startup_writes, s.startup_reads, s.errors, s.startup_ms, s.keymap_crc
+        "storage: {} sectors erased, {} writes, {} reads, {} errors in {} ms; keymap crc {:08x}{}",
+        s.startup_erases,
+        s.startup_writes,
+        s.startup_reads,
+        s.errors,
+        s.startup_ms,
+        s.keymap_crc,
+        if s.unreadable { "; UNREADABLE, kept: defaults in use, changes not saved" } else { "" }
     );
     console::log_line(&l);
 
@@ -437,6 +442,8 @@ async fn run(high_speed: bool) -> Request {
                 if !cur_output || SRF_SELFTEST.load(Ordering::Relaxed) != 0 {
                     continue;
                 }
+                // Only changes are queued: the link keeps the newest keyboard and consumer state queued until the
+                // dongle answers it, even when full (`srf::Device::queue`), so a state skipped here is never lost.
                 match report {
                     Report::KeyboardReport(r) => {
                         let mut buf = [r.modifier, 0, 0, 0, 0, 0, 0, 0];
@@ -471,7 +478,9 @@ async fn run(high_speed: bool) -> Request {
         }
     };
 
-    let rmk = run_all!(scanner, usb_transport, keyboard, storage);
+    // RMK's tasks (keyboard, USB, Vial, storage) run from XIP, as their join's poll did up to 0.9 by the compiler's
+    // choice: inlined into the session's poll, they put about 20 KB more code into SRAM, at the stack's expense.
+    let rmk = xip::cold(run_all!(scanner, usb_transport, keyboard, storage));
     let session = join5(rmk, radio_link, console::serve(cdc, &M4), usb::poll_interrupts(&OTG_STATE), idle);
     // The session is polled on every pass: its state machine goes into xip::Hot's poll in SRAM, not into `run`'s in XIP.
     match xip::hot(select(session, console::wait_request())).await {
@@ -488,8 +497,8 @@ extern "C" fn main() -> ! {
     main_xip()
 }
 
-/// RMK's `reboot_keyboard` on RISC-V (firmware/patches/rmk-0.9.0.patch): after VIA's EEPROM reset and a failed storage
-/// read (RMK has erased the storage by then), and for the `Reboot` and `Bootloader` keys. As at the end of `main_xip`.
+/// RMK's `reboot_keyboard` on RISC-V (firmware/patches/rmk-0.9.0.patch): after VIA's EEPROM reset (RMK has erased the
+/// storage by then), and for the `Reboot` and `Bootloader` keys. As at the end of `main_xip`.
 #[unsafe(no_mangle)]
 fn ctrl87_rmk_reboot() -> ! {
     soc::usb_disconnect();

@@ -80,7 +80,7 @@ impl Write for Line {
     }
 }
 
-/// Ring buffer size: about half of `.lowram` (8 KiB); the RMK build keeps its keymap record buffer in the rest.
+/// Ring buffer size: about half of `.lowram` (8 KiB).
 const RING_BYTES: usize = 0xF00;
 
 struct Ring {

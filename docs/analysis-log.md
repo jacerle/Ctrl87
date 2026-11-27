@@ -4394,6 +4394,67 @@ Addressed all 12 findings (0 Critical, 6 High H1–H6, 6 Medium M1–M6) from th
   - **Boot, clock & H2 live confirmation:** `160 MHz` (`b8 0x2052` 2283 cycles, `b8 0x3043` 671 cycles — M5 verified on silicon), high-speed USB (`Configured`), `xip` window check `true` (`276,268 B`; `1 KiB` code cold/warm `6161/267` cycles), `2,720` passes/s, `53,496` of `84,244 B` stack never used. Console `info` measured `159999900 Hz` vs `boot 160001599 Hz` — directly crossing the 160 MHz boundary that H2 fixed without mutating `MTIME_HZ` or jumping `Instant::now()`.
   - **RMK storage, Vial & peripherals:** storage loaded with `0` erases / `0` writes / `21,935` reads in `119 ms` (`keymap crc a48d9d1a`); `vial-probe.py` confirmed VIA `0x0009` / Vial `6` / `952`-byte definition matching `firmware/src/bin/rmk/vial.json`; `radio` connected (`216` ok / `0` failed, AFH `auto`), `power: auto` / `slow: idle`, `scan: hw (kscan)`, `watchdog: on (5592 ms)`, `0` automatic restarts, `battery` `4338 mV` (stored cell `4082 mV`, 61/256), `backlight` record `4 of 8`, `display` mode 0, `tilt` stopped.
 
+## 2026-11-27 – M4 0.10 / M3 0.55: fixes for the second firmware review (offline)
+
+A second audit of M4 0.9 (`code-review.md`: 0 Critical, 3 High, 6 Medium). Everything below is offline (builds,
+emulator, RMK's unit tests); nothing was sent to the keyboard.
+
+- **H1 (`firmware/src/flash.rs`):** `command_write` took `&[&[u8]]`; the console's `flash` command (in XIP) passed
+  constant slices whose descriptors sat in `.xip.rodata`, read after the controller had left XIP mode (confirmed in
+  the 0.9 disassembly by the reviewer). It now takes the opcode and the optional 24-bit address by value plus a data
+  slice that must be in SRAM; `program` copies each page to a 256-byte stack buffer first (while the window is
+  readable). `check-xip.py` cannot see data pointers passed in from XIP callers, so this rests on the signature.
+- **H2 (RMK patch, `src/usb/mod.rs`, `src/channel.rs`):** a report arriving while the bus was suspended signalled
+  remote wake-up and was dropped. `send_after_resume` keeps the first report and the newest of each kind and sends
+  them once the host resumes (dropped if the bus is reset or disconnected instead), polling the USB state every 10 ms
+  and draining the channel meanwhile, so producers never block on a host without remote wake-up. It requests wake-up
+  only while USB is the key output, and clears a pending request after the resume (it would wake the host right after
+  its next suspend). `set_ext_output` now also queues the all-up reports for a suspended host.
+- **H3 (RMK patch, `src/storage/mod.rs`, `src/keymap.rs`; `src/bin/rmk/store.rs`, `main.rs`):** an error reading the
+  marker, or any later read error, erased the whole storage (and `new_from_storage` rebooted). Now `check_enable`
+  tells "no valid marker" (set up again) from "cannot read" (`Err`); with a valid marker every item is read and
+  decoded once (`read_all_items`) before any is applied; an unreadable storage is kept (`Storage::unreadable`), the
+  defaults run and the storage task writes nothing but an explicit reset. `initialize_storage_with_config` writes the
+  valid marker last. Emulator checks replace the migration check in `build-firmware.sh`: an item with an undecodable
+  value (CRC fixed up) is kept byte for byte with `UNREADABLE` logged; a removed marker (CRC zeroed) is set up again.
+  On the way: a partition holding the old `C87K` records reads as having no marker (sequential-storage skips what it
+  cannot parse), so it is set up anew, as before. **The M4 0.2/0.3 migration is removed** (the user's choice: the
+  keyboard migrated at 0.4, no other device has such a record).
+- **M1 compaction (`store.rs`, RMK `src/storage/mod.rs`):** `Partition` yields after each erase and program and every
+  64 reads, once the session runs (`startup_done`; during start-up nothing else runs and several hundred yields only
+  cost time), and waits while the tilt motor runs. `keymap reset` locks the adapter before it erases (the storage
+  task may be mid-operation). RMK's map now caches page states and page pointers (8 pages). **A key-pointer cache for
+  every item (512 × 8 bytes) was tried and dropped:** the emulated stack headroom fell by 23.6 KB (31.8 KB with it at
+  1 entry vs. 8.2 KB at 512), because the async start-up holds several copies of `Storage`.
+- **M2 `kscan` (`kscan.rs`, `matrix.rs`):** row words that arrive in the same pass as event bytes are dropped (the
+  request stays on); applied rows are stamped with the previous pass's time, so a release is only confirmed by rows
+  raised after its deadline. Assumes the words are no older than their status bit ([hardware.md](hardware.md)).
+- **M3 Vial remap (RMK `src/keymap.rs`):** an edit of a held key's binding pins the old action (up to 8) until the
+  key's release, which then uses it; new unit test `release_uses_press_action_after_live_remap`.
+- **M4 radio queue (`srf.rs`):** a full queue no longer evicts a keyboard or consumer state for other traffic: the
+  newest of the same kind is replaced, a vendor reply is dropped, else the oldest vendor reply (or the entry behind
+  the head) goes.
+- **M5 macros (RMK `src/keyboard.rs`):** macros play as a state machine advanced by deadline in the keyboard loop,
+  so key events are processed during a macro's delays. Event times are still taken at processing. Two scenario tests
+  were written but are not kept: the published crate's `tests/integration` needs an unpublished `rmk_macro::run_tests`.
+- **M6 idle sleep (`app/power.rs`):** `auto` sleeps whenever no USB host is active, whichever output is selected (the
+  `USB is the key output` reason is gone). A plug-in is seen at the next pass (≤ `MAX_SLEEP_US`).
+- **SRAM:** the 0.10 changes made the compiler inline RMK's task join into the session's poll, which matches the
+  SRAM section patterns: `.text` grew from 38,592 to 58,630 B and the emulated stack headroom fell from 52,212 to
+  31,828 B. `main.rs` now wraps `run_all!` in `xip::cold`, as the 0.9 build had it by the compiler's choice: `.text`
+  47,368 B, headroom 42,788 B. The USB transport's join stays out of line in SRAM (`*3rmk3usb*`, +8.4 KB; hot path).
+- **Checks:** RMK's 233 lib unit tests pass (`cargo test --lib` in the build container, one test per process with
+  `NEXTEST=1`, features `std,vial,storage,host_lock`). The RMK `kscan` emulator check first failed on timing only:
+  the block's first enable moved from before 13 M to 14.3 M instructions (inference: the extra read of every item at
+  start-up), so the scripted key 0x23 fell into the `scan gpio` window; the pokes were moved (`kscan_p1/p3/p5`).
+- **Builds (0 compiler warnings; not flashed):**
+  - **M4 0.10 (RMK 0.9)** (`work/fwbuild/rmk-0.10/ctrl87-rmk-abin.bin`, `ed0856ef…29dc`, `0x50000` B): `.text 47368
+    .rodata 176 .data 6720 .bss 25548 .xip 235968 .xip.rodata 34300`, copy `0xd440` B, `42,788 B` emulated stack
+    headroom; `check-xip` passed; all RMK emulator checks passed.
+  - **M3 0.55** (`work/fwbuild/m3-0.55/ctrl87-m3-abin.bin`, `91eeffe5…b36c`, `0x33000` B): `.text 47440 .rodata 176
+    .data 7296 .bss 21312 .xip 124176 .xip.rodata 26672`, copy `0xd6c0` B, `65,024 B` headroom; all M3 emulator checks
+    passed.
+
 ## Open questions
 
 Highest priority first:

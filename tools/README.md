@@ -180,9 +180,10 @@ bank's offset goes into header word `0x38` (`--bank`, default `0x2000`). `--poke
 firmware has settled and waits until the firmware answers by changing it (`--pokes N` repeats that); `--log` prints the
 console log ring. For the RMK build (M4 0.4 on), `build-firmware.sh` checks RMK's storage with four runs (about 3 minutes
 in total): the smoke test on an erased flash must set up the storage (8 sectors erased, no error); a second start on that
-flash must only read (no erase, no write) and log the same keymap CRC; a flash with a keymap record of M4 0.2/0.3 (a test
-keymap, followed by a half-programmed header) must be migrated, the new storage holding the record's keymap (its CRC);
-and a start on the migrated flash must read it back without writing. The logs are `work/fwbuild/emu-rmk*.txt`.
+flash must only read (no erase, no write) and log the same keymap CRC; a copy of that flash whose first item no longer
+decodes (an unknown value variant with its CRC fixed up) must be kept byte for byte, logged as `UNREADABLE`, with the
+default keymap; and a copy whose valid marker is removed (its CRC zeroed) must be set up again (since M4 0.10; up to
+0.9 the last two runs checked the migration of an M4 0.2/0.3 keymap record). The logs are `work/fwbuild/emu-rmk*.txt`.
 
 The SAR ADC (`0xB0300000`) and its result FIFO (`0xA8000000`) are modelled too, as far as `firmware/src/battery.rs` uses
 them: a start queues the conversions at once, the battery input (8) reads `--sar-battery CODE` (default 2230) except
