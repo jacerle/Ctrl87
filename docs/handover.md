@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-28 00:13. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-28 00:15 (session wrapped up). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -10,20 +10,22 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 - **Firmware branch:** [`m4-firmware`](https://github.com/jacerle/Ctrl87/tree/m4-firmware) (local and GitHub,
   tracking `origin/m4-firmware`). Renamed from `m3-firmware` without changing commit history.
 
-- **State (2026-11-28 00:06): keyboard M4 0.12 (RMK 0.9) `b323fc46…eecf` in bank A** (flashed with approval, verify
-  OK; `keymap crc a48d9d1a`; 0.10's second-review fixes, 0.11's XIP resync after every flash command, and 0.12's
-  USB suspend flag cleared after a remote wake-up), dongle 1.05. M3 0.57 built offline (`work/fwbuild/m3-0.57/`,
-  `1e412790…a8f0`). **The `flash` fault of 0.10** (22:47) did not
-  come back on 0.11 in 20 runs, with the resync on or off (`flash resync N`, default 3): not understood, the resync
-  is a mitigation (analysis-log.md 2026-11-27 23:13, open question 0). **Remote wake-up checked 23:18–23:27** (the
-  wake key arrives after a USB autosuspend; after S3 this PC resets USB, so it is dropped there by design) and **the
-  non-blocking Vial macro 23:37–23:38** (analysis-log.md). The user's Vial macro M0 (`abc`, 2 s, `def`) is on Fn+1
-  (layer 1): put back whatever belongs there. **Held-key Vial edit checked 23:44.** **M4 0.11 has a stale USB
-  suspend flag after a remote wake-up** (slow sleeps under an active link; analysis-log.md 23:44): M4 0.12 fixes it.
-  **All second-review checks done on silicon** (00:07–00:12: the suspend flag after a remote wake-up, idle sleep
-  with USB output and the cable out). **Next, optional:** whether 0.10
-  (`work/fwbuild/rmk-0.10/`) faults on `flash` again. Way back: `work/fwbuild/rmk-0.9/` (`2d9417f4…bdcb`). Root hub
-  wake-up stays enabled until a reboot; autosuspend for the keyboard is off again (`control` = `on`).
+- **State (2026-11-28 00:15, session end): keyboard M4 0.12 (RMK 0.9) `b323fc46…eecf` in bank A, vendor 1.13 in
+  bank B; cable in, key output USB (Fn+5 during the tests; Fn+4 = radio), power switch on. Dongle 1.05 in the PC,
+  paired.** `keymap crc a48d9d1a` (the user's Vial settings; Fn+1 was set back by the user, the test macro M0 may
+  still be in Vial's macro list). M4 0.12 = 0.10's fixes for the second review (`code-review.md`), 0.11's XIP resync after every
+  flash command, and 0.12's USB suspend flag cleared after a remote wake-up. M3 0.57 built offline
+  (`work/fwbuild/m3-0.57/`, `1e412790…a8f0`), not flashed. **Checked on silicon 2026-11-27/28** (analysis-log.md
+  22:47–00:12): storage kept, remote wake-up (the wake key arrives after a USB autosuspend; after S3 this PC resets
+  USB and drops it, by design), a Vial macro with a delay no longer holds up typing, a Vial edit of a held key leaves
+  no key stuck, the suspend flag after a remote wake-up, idle sleep with USB output and the cable out (93 % in
+  `wfi`). **Open:** the console `flash` faulted once on 0.10 (22:47) and not since (0.11/0.12, resync on or off):
+  cause unknown, the resync is a mitigation (open question 0). **Next, when the user wants:** daily use of M4 0.12;
+  optionally reflash 0.10 (`work/fwbuild/rmk-0.10/`) and run `flash` a few times to see whether its fault repeats
+  (approval needed; `c87-console.py loader`, then `xloader.py write 0x2000 work/fwbuild/rmk-0.10/ctrl87-rmk-abin.bin
+  --yes --reboot`, `c87-console.py flash`, `c87-console.py crash`). Way back: `work/fwbuild/rmk-0.11/` or
+  `rmk-0.9/` (`2d9417f4…bdcb`). Until the PC's next reboot the USB root hub `usb3` keeps wake-up enabled (set by the
+  user for the tests); autosuspend for the keyboard is off (`3-3/power/control` = `on`).
   Earlier: M3 0.54 built offline (`work/fwbuild/m3-0.54/`, `4ababe6f…907e`); optional Fn+F6 (`MediaSelect` / `0x183`) check after setting it in Vial, and daily-use monitoring (battery/sleep in static display modes, Vial bulk/macro writes).
   **Driver v5 sent 2026-11-24 ~17:05** via the b4 web endpoint (the user sent the v4 review reply first):
   Message-ID `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`
