@@ -17,8 +17,10 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   is a mitigation (analysis-log.md 2026-11-27 23:13, open question 0). **Remote wake-up checked 23:18–23:27** (the
   wake key arrives after a USB autosuspend; after S3 this PC resets USB, so it is dropped there by design) and **the
   non-blocking Vial macro 23:37–23:38** (analysis-log.md). The user's Vial macro M0 (`abc`, 2 s, `def`) is on Fn+1
-  (layer 1): put back whatever belongs there. **Next (each keyboard step needs the user's approval):** a Vial edit
-  of a held key, and idle sleep with USB output and the cable out (`power`); optionally whether 0.10
+  (layer 1): put back whatever belongs there. **Held-key Vial edit checked 23:44.** **M4 0.11 has a stale USB
+  suspend flag after a remote wake-up** (slow sleeps under an active link; analysis-log.md 23:44): M4 0.12 fixes it.
+  **Next (each keyboard step needs the user's approval):** flash M4 0.12, then idle sleep with USB output and the
+  cable out (`power`); optionally whether 0.10
   (`work/fwbuild/rmk-0.10/`) faults on `flash` again. Way back: `work/fwbuild/rmk-0.9/` (`2d9417f4…bdcb`). Root hub
   wake-up stays enabled until a reboot; autosuspend for the keyboard is off again (`control` = `on`).
   Earlier: M3 0.54 built offline (`work/fwbuild/m3-0.54/`, `4ababe6f…907e`); optional Fn+F6 (`MediaSelect` / `0x183`) check after setting it in Vial, and daily-use monitoring (battery/sleep in static display modes, Vial bulk/macro writes).

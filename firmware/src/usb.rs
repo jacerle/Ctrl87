@@ -292,7 +292,14 @@ impl embassy_usb_driver::Bus for Bus<'_> {
 
     async fn remote_wakeup(&mut self) -> Result<(), Unsupported> {
         log_usb(format_args!("remote wake-up"));
-        self.inner.remote_wakeup().await
+        let result = self.inner.remote_wakeup().await;
+        // The core raises no resume interrupt for its own resume signalling (on the keyboard, 2026-11-27: no `usb:
+        // resume` after `usb: remote wake-up`), so `poll` never sees a `Resume` here, and `SUSPENDED` would stay set
+        // with the host active again: the idle sleep (`app::power`) would then slow the clocks under a high-speed link.
+        if result.is_ok() {
+            SUSPENDED.store(false, Ordering::Relaxed);
+        }
+        result
     }
 }
 

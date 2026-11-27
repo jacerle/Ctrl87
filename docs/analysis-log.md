@@ -4534,6 +4534,24 @@ host: Python buffered the reads behind `select`, inference; not the keyboard). U
 - **The first full key capture also recorded unrelated typing** (the lock-screen password at 23:19:56–23:20:03 and
   chat messages); it is not kept in the repo, and later captures were limited to the test's keys and time window.
 
+## 2026-11-27 23:44 – M4 0.11: a Vial edit of a held key (M3); the USB suspend flag stays set after a remote wake-up
+
+- **Held-key edit, confirmed:** the user held Left Shift (host: down 23:44:02.028), set that key to `KC_NO` in Vial,
+  released it (host: up 23:44:12.275), typed `a` (lowercase on the host), and set the key back. A second hold and
+  release followed (23:44:34–38) with a lowercase `a` after it. Capture limited to Left Shift and `a`. RMK 0.9 would
+  have looked up `KC_NO` at the release and left Shift down on the host. Storage: 18 writes since start-up, no error.
+- **Found on the way (`power`, 23:45):** `usb: configured, suspended` and `the last pass slept`, while RMK reported
+  `usb state: Configured` and keys reached the host: the idle sleep ran under the active high-speed link (since
+  start-up 49,448 slow sleeps, 16,663 with the voltage lowered; how many of them with the host active is not known).
+  `ctrl87_fw::usb::SUSPENDED` is only cleared by a `Resume` or reset event, and
+  the core raises none for its own resume signalling: after `usb: remote wake-up` (805 s) no `usb: resume` was logged
+  (confirmed in the 23:26 log). M4 0.10's M6 change (sleep whenever no USB host is active, whichever the output)
+  exposed it: before, USB as the key output kept the loop awake anyway. Keys still worked; the risk is the
+  high-speed link under a 24 MHz AHB (inference; not seen to fail). **Fix in M4 0.12 / M3 0.57:** `Bus::remote_wakeup`
+  clears `SUSPENDED` once the resume signalling succeeded. Built (0 warnings, all emulator checks pass, not flashed
+  yet): **M4 0.12** `work/fwbuild/rmk-0.12/ctrl87-rmk-abin.bin` (`b323fc46…eecf`), **M3 0.57**
+  `work/fwbuild/m3-0.57/ctrl87-m3-abin.bin` (`1e412790…a8f0`).
+
 ## Open questions
 
 Highest priority first:

@@ -40,7 +40,7 @@ use embassy_usb_synopsys_otg::StateStorage;
 use keyboard::Keyboard;
 use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 
-const VERSION: &str = "M3 0.56";
+const VERSION: &str = "M3 0.57";
 
 /// One driver state per USB session: the first one, and a full-speed one if the host turns out to be full speed only.
 static OTG_STATES: [StateStorage<USB_ENDPOINTS>; 2] = [StateStorage::new(), StateStorage::new()];
