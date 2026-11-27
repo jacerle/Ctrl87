@@ -166,7 +166,7 @@ fn with_power<R>(f: impl FnOnce(&mut Power) -> R) -> R {
 }
 
 fn ticks_per_us() -> u64 {
-    (rt::mtime_hz() / 1_000_000).max(1) as u64
+    rt::ticks_per_us()
 }
 
 /// A USB host is active: it has reset the bus (enumerating or configured) and the bus is not suspended.

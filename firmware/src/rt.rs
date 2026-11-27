@@ -260,7 +260,7 @@ pub fn set_mtimecmp(at: u64) {
 
 /// Set the CLINT's `mtimecmp` itself: the high word to all ones first, so the compare never passes through a value
 /// below both.
-fn set_mtimecmp_hw(at: u64) {
+pub fn set_mtimecmp_hw(at: u64) {
     // SAFETY: CLINT registers.
     unsafe {
         MTIMECMP_HI.write_volatile(u32::MAX);
@@ -341,15 +341,30 @@ pub fn delay_ms(ms: u32) {
     }
 }
 
-/// Measure `mtime` against the cycle counter over about 10 ms and store the result. Returns (mtime ticks, cycles).
-pub fn calibrate_mtime() -> (u32, u32) {
+/// `mtime` ticks per microsecond, rounded to the nearest MHz so 1-cycle calibration jitter at 160 MHz cannot shift the
+/// divisor between 159 and 160.
+pub fn ticks_per_us() -> u64 {
+    ((mtime_hz() as u64 + 500_000) / 1_000_000).max(1)
+}
+
+/// Measure `mtime` against the cycle counter over about 10 ms without changing `MTIME_HZ`. Returns
+/// `(mtime ticks, cycles, measured Hz)`.
+pub fn measure_mtime() -> (u32, u32, u32) {
     let cycles = sysclk_hz() / 100;
     let (t0, c0) = (mtime(), mcycle());
     delay_cycles(cycles);
     let (t1, c1) = (mtime(), mcycle());
     let (dt, dc) = ((t1 - t0) as u32, c1.wrapping_sub(c0));
+    let hz = if dt != 0 && dc != 0 { (sysclk_hz() as u64 * dt as u64 / dc as u64) as u32 } else { mtime_hz() };
+    (dt, dc, hz)
+}
+
+/// Measure `mtime` against the cycle counter over about 10 ms and store the result (boot-time only, so
+/// `embassy_time::Instant::now()` stays monotonic). Returns `(mtime ticks, cycles)`.
+pub fn calibrate_mtime() -> (u32, u32) {
+    let (dt, dc, hz) = measure_mtime();
     if dt != 0 && dc != 0 {
-        MTIME_HZ.store((sysclk_hz() as u64 * dt as u64 / dc as u64) as u32, Ordering::Relaxed);
+        MTIME_HZ.store(hz, Ordering::Relaxed);
     }
     (dt, dc)
 }
@@ -364,7 +379,7 @@ pub fn take_embassy_wake() -> u64 {
     if at == u64::MAX {
         u64::MAX
     } else {
-        at.saturating_mul((mtime_hz() / 1_000_000).max(1) as u64)
+        at.saturating_mul(ticks_per_us())
     }
 }
 
@@ -374,7 +389,7 @@ struct BusyTimeDriver;
 
 impl embassy_time_driver::Driver for BusyTimeDriver {
     fn now(&self) -> u64 {
-        mtime() / (mtime_hz() / 1_000_000).max(1) as u64
+        mtime() / ticks_per_us()
     }
 
     fn schedule_wake(&self, at: u64, waker: &Waker) {

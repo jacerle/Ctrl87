@@ -199,13 +199,23 @@ impl State {
                 self.frame = (self.frame + 1) % DINO_FRAMES;
                 self.dirty = true;
             }
-            5 if self.ticks >= 30 => {
+            5 if self.gif_frames > 1 && self.ticks >= 30 => {
                 self.ticks = 0;
                 self.frame = if self.frame + 1 >= self.gif_frames { 0 } else { self.frame + 1 };
                 self.dirty = true;
             }
             _ => {}
         }
+    }
+
+    fn animated(&self) -> bool {
+        self.set.on
+            && self.set.level > 0
+            && match self.set.mode {
+                1 | 2 | 3 => true,
+                5 => self.gif_frames > 1,
+                _ => false,
+            }
     }
 }
 
@@ -390,15 +400,30 @@ pub fn vendor_key(func: u8, down: bool) {
 /// When the polling loop must run again for the next frame (`u64::MAX`: nothing to do).
 #[inline(never)]
 pub fn wake_at() -> u64 {
-    with_state(|s| {
-        if s.dirty && s.set.on {
-            0
-        } else if s.lit {
-            s.last_frame + ticks(FRAME_MS)
-        } else {
-            u64::MAX
+    let Some((dirty, last_frame, label_until, animating, lit, shown_level)) = with_state(|s| {
+        if !s.set.on && !s.lit {
+            return None;
         }
-    })
+        Some((s.dirty, s.last_frame, s.label.map(|(_, u)| u), s.lit && s.animated(), s.lit, s.shown_level))
+    }) else {
+        return u64::MAX;
+    };
+    if screen::active() {
+        return u64::MAX;
+    }
+    let mut wake = u64::MAX;
+    if dirty {
+        wake = wake.min((last_frame + ticks(FRAME_MS)).max(led::ready_at()));
+    }
+    if let Some(until) = label_until {
+        wake = wake.min(until);
+    }
+    if animating {
+        wake = wake.min((last_frame + ticks(FRAME_MS)).max(led::ready_at()));
+    } else if lit {
+        wake = wake.min(backlight::idle_wake_at(shown_level, last_frame, FRAME_MS));
+    }
+    wake
 }
 
 /// From the polling loop, on every pass: nothing while the display is off and dark; else `step`.

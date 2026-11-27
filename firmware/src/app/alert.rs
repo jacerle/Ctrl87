@@ -65,7 +65,7 @@ pub fn poll() {
         return;
     }
     let want = crash::alert() != 0 && battery::charge_pins().0;
-    if want == shown() {
+    if want == shown() || !led::ready() {
         return;
     }
     let _ = led::set(PIXEL, PIXEL, if want { RED } else { [0; 3] });

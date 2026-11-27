@@ -40,7 +40,7 @@ use embassy_usb_synopsys_otg::StateStorage;
 use keyboard::Keyboard;
 use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 
-const VERSION: &str = "M3 0.53";
+const VERSION: &str = "M3 0.54";
 
 /// One driver state per USB session: the first one, and a full-speed one if the host turns out to be full speed only.
 static OTG_STATES: [StateStorage<USB_ENDPOINTS>; 2] = [StateStorage::new(), StateStorage::new()];
@@ -239,7 +239,7 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
     let next_scan = Cell::new(0u64);
 
     let scan = async {
-        let period = (rt::mtime_hz() / 1_000_000 * matrix::SCAN_PERIOD_US) as u64;
+        let period = rt::ticks_per_us() * matrix::SCAN_PERIOD_US as u64;
         let mut last_tick = rt::mtime();
         next_scan.set(last_tick + period);
         let mut radio_report = [0u8; 8];
@@ -291,8 +291,8 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
             if matrix::hw() {
                 next_scan.set(match matrix::next_release() {
                     Some(due) => {
-                        let us = (due.wrapping_sub(matrix::now_us()) as i32).max(0) as u64;
-                        rt::mtime() + us * (rt::mtime_hz() / 1_000_000).max(1) as u64
+                        let us = due.saturating_sub(matrix::now_us());
+                        rt::mtime() + us * rt::ticks_per_us()
                     }
                     None if matrix::mode_pending() => last_tick + period,
                     None => u64::MAX,

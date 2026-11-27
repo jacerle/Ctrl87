@@ -262,9 +262,9 @@ pub async fn hexdump(addr: usize, len: usize) {
 
 async fn cmd_info(app: &impl App) {
     use soc::{AON_BASE, CLOCK_BASE, SYS_BASE, USB_OTG, read};
-    let (dt, dc) = rt::calibrate_mtime();
+    let (dt, dc, measured_hz) = rt::measure_mtime();
     outln!(
-        "{}; sysclk {} Hz; mtime {dt} per {dc} cycles -> {} Hz; {} OUT packets",
+        "{}; sysclk {} Hz; mtime {dt} per {dc} cycles -> {measured_hz} Hz (boot {} Hz); {} OUT packets",
         app.version(),
         rt::sysclk_hz(),
         rt::mtime_hz(),
@@ -407,7 +407,7 @@ async fn cmd_scan(args: [Option<&str>; 3]) {
         if hw { pads } else { "" }
     );
     if let Some(t) = until {
-        outln!("a test: back to gpio in {} s", (t.wrapping_sub(matrix::now_us()) as i32).max(0) / 1_000_000);
+        outln!("a test: back to gpio in {} s", t.saturating_sub(matrix::now_us()) / 1_000_000);
     }
     if matrix::mode_pending() {
         outln!("a mode change is waiting until no key is down");

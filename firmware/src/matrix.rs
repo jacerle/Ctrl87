@@ -78,11 +78,11 @@ pub struct Matrix {
     /// The latest raw level, one bit per column, per row (bit set = closed).
     raw: [u16; ROWS],
     /// Per key: µs of the last time it was seen closed (`now_us`).
-    closed_at: [[u32; COLS]; ROWS],
+    closed_at: [[u64; COLS]; ROWS],
     /// The `kscan` block scans (hardware mode).
     pub hw: bool,
     /// Hardware mode as a test: back to GPIO at this `now_us`.
-    pub hw_until: Option<u32>,
+    pub hw_until: Option<u64>,
     request: Option<Request>,
     pub scans: u32,
     /// Scans that found no key closed with all columns driven and skipped the per-column pass (`rows_closed`).
@@ -94,7 +94,7 @@ pub struct Matrix {
     /// `closed_at` is the time of the key's last change (event or row words), which the lock-out counts from.
     toggled: [u16; ROWS],
     /// Hardware mode: µs of the latest row words.
-    rows_at: Option<u32>,
+    rows_at: Option<u64>,
     /// Hardware mode: events dropped by the lock-out.
     pub lockout_drops: u32,
 }
@@ -120,9 +120,9 @@ fn row_mask(inputs: u64) -> u8 {
     ROW_PINS_SRAM.iter().enumerate().fold(0, |m, (i, &p)| m | (((inputs >> p as usize) & 1) as u8) << i)
 }
 
-/// Microseconds from `mtime` (wraps after about 71 minutes; only differences are used).
-pub fn now_us() -> u32 {
-    (rt::mtime() / (rt::mtime_hz() / 1_000_000).max(1) as u64) as u32
+/// Microseconds from `mtime` (64-bit; never wraps in practice).
+pub fn now_us() -> u64 {
+    rt::mtime() / rt::ticks_per_us()
 }
 
 /// Make every matrix line a pulled-up GPIO input, preset the columns' output level to low, and record the rows' idle
@@ -205,7 +205,7 @@ impl Event {
 
 impl Matrix {
     /// A key seen closed or open at `now`: a press is reported at once; an open key keeps its `closed_at`.
-    fn observe(&mut self, r: usize, c: usize, closed: bool, now: u32, on_event: &mut impl FnMut(Event)) {
+    fn observe(&mut self, r: usize, c: usize, closed: bool, now: u64, on_event: &mut impl FnMut(Event)) {
         let bit = 1u16 << c;
         if !closed {
             self.raw[r] &= !bit;
@@ -223,7 +223,7 @@ impl Matrix {
     /// Release the keys that are down, open, and were last seen closed `RELEASE_US` or longer ago; with `confirm`
     /// (hardware mode) only once row words read since then show them open. Returns the keys down and whether a
     /// release waits for row words.
-    fn expire(&mut self, now: u32, confirm: bool, on_event: &mut impl FnMut(Event)) -> (u32, bool) {
+    fn expire(&mut self, now: u64, confirm: bool, on_event: &mut impl FnMut(Event)) -> (u32, bool) {
         let mut down = 0;
         let mut waiting = false;
         for r in 0..ROWS {
@@ -231,8 +231,8 @@ impl Matrix {
             while open != 0 {
                 let c = open.trailing_zeros() as usize;
                 open &= open - 1;
-                let due = self.closed_at[r][c].wrapping_add(RELEASE_US);
-                if (now.wrapping_sub(due) as i32) < 0 {
+                let due = self.closed_at[r][c] + RELEASE_US as u64;
+                if now < due {
                     continue;
                 }
                 if confirm && !self.rows_since(due) {
@@ -248,24 +248,24 @@ impl Matrix {
     }
 
     /// Row words have been read at or after `t`.
-    fn rows_since(&self, t: u32) -> bool {
-        self.rows_at.is_some_and(|at| at.wrapping_sub(t) as i32 >= 0)
+    fn rows_since(&self, t: u64) -> bool {
+        self.rows_at.is_some_and(|at| at >= t)
     }
 
     /// When (µs, `now_us`) the next release falls due, if a key is waiting for one. In hardware mode a release that
     /// is due and waits for row words is left out: they come with interrupt 45.
-    fn next_release(&self, now: u32) -> Option<u32> {
-        let mut next: Option<u32> = None;
+    fn next_release(&self, now: u64) -> Option<u64> {
+        let mut next: Option<u64> = None;
         for r in 0..ROWS {
             let mut open = self.state[r] & !self.raw[r];
             while open != 0 {
                 let c = open.trailing_zeros() as usize;
                 open &= open - 1;
-                let due = self.closed_at[r][c].wrapping_add(RELEASE_US);
-                if self.hw && (now.wrapping_sub(due) as i32) >= 0 && !self.rows_since(due) {
+                let due = self.closed_at[r][c] + RELEASE_US as u64;
+                if self.hw && now >= due && !self.rows_since(due) {
                     continue;
                 }
-                if next.is_none_or(|n| (due.wrapping_sub(now) as i32) < (n.wrapping_sub(now) as i32)) {
+                if next.is_none_or(|n| due < n) {
                     next = Some(due);
                 }
             }
@@ -274,12 +274,12 @@ impl Matrix {
     }
 
     /// One `kscan` report at `now`.
-    fn hw_report(&mut self, report: Report, now: u32, on_event: &mut impl FnMut(Event)) {
+    fn hw_report(&mut self, report: Report, now: u64, on_event: &mut impl FnMut(Event)) {
         match report {
             Report::Toggle { row, col } => {
                 let (r, c) = (row as usize, col as usize);
                 let bit = 1u16 << c;
-                if self.toggled[r] & bit != 0 && now.wrapping_sub(self.closed_at[r][c]) < LOCKOUT_US {
+                if self.toggled[r] & bit != 0 && now.saturating_sub(self.closed_at[r][c]) < LOCKOUT_US as u64 {
                     self.lockout_drops = self.lockout_drops.wrapping_add(1);
                     return;
                 }
@@ -310,7 +310,7 @@ fn switch(request: Request) {
     match request {
         Request::Hw(pads, seconds) => {
             kscan::start(pads);
-            let until = seconds.map(|s| now_us().wrapping_add(s * 1_000_000));
+            let until = seconds.map(|s| now_us() + s as u64 * 1_000_000);
             critical_section::with(|cs| {
                 let mut m = MATRIX.borrow_ref_mut(cs);
                 m.hw = true;
@@ -343,8 +343,13 @@ pub fn mode_pending() -> bool {
     critical_section::with(|cs| MATRIX.borrow_ref(cs).request.is_some())
 }
 
+/// Current debounced matrix state (one bit per column, per row).
+pub fn state() -> [u16; ROWS] {
+    critical_section::with(|cs| MATRIX.borrow_ref(cs).state)
+}
+
 /// Hardware mode: when (µs, `now_us`) `scan` must run next for a release that falls due, if any.
-pub fn next_release() -> Option<u32> {
+pub fn next_release() -> Option<u64> {
     let now = now_us();
     critical_section::with(|cs| MATRIX.borrow_ref(cs).next_release(now))
 }
@@ -413,7 +418,7 @@ pub fn scan(mut on_event: impl FnMut(Event)) -> u32 {
         return critical_section::with(|cs| {
             let mut m = MATRIX.borrow_ref_mut(cs);
             kscan::poll(|report| m.hw_report(report, now, &mut on_event));
-            if m.hw_until.is_some_and(|t| now.wrapping_sub(t) as i32 >= 0) && m.request.is_none() {
+            if m.hw_until.is_some_and(|t| now >= t) && m.request.is_none() {
                 m.hw_until = None;
                 m.request = Some(Request::Gpio);
             }

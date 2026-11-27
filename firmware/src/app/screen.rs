@@ -91,6 +91,8 @@ struct State {
     low_drawn: Option<(u32, bool, bool)>,
     /// The lighting mode to name: the logo's (true) or the keys', and the mode.
     mode: (bool, u8),
+    /// A draw or clear deferred until `led::ready()` so it does not stall or race IODMA.
+    waiting_led: bool,
 }
 
 static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
@@ -102,6 +104,7 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     low: false,
     low_drawn: None,
     mode: (false, 0),
+    waiting_led: false,
 }));
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -133,6 +136,12 @@ pub fn mode(logo: bool, mode: u8) {
 /// Something is on the display or waits to be shown.
 pub fn active() -> bool {
     with_state(|s| s.pending != 0 || s.showing.is_some() || s.low_drawn.is_some())
+}
+
+/// When the polling loop must run again for a screen picture (`u64::MAX`: nothing soon).
+pub fn wake_at() -> u64 {
+    let (waiting_led, until) = with_state(|s| (s.waiting_led, s.showing.map(|(_, u)| u)));
+    if waiting_led { led::ready_at() } else { until.unwrap_or(u64::MAX) }
 }
 
 /// From the polling loop, on every pass: notice what asks for a picture, show the highest-ranked one when it may,
@@ -182,26 +191,37 @@ pub fn poll() {
         }
     }
     let now = rt::mtime();
-    let (pending, showing, low, low_drawn, power) = with_state(|s| (s.pending, s.showing, s.low, s.low_drawn, s.power));
+    let (pending, showing, low, low_drawn, power, prev_waiting) =
+        with_state(|s| (s.pending, s.showing, s.low, s.low_drawn, s.power, s.waiting_led));
     let due = showing.is_some_and(|(_, until)| now >= until);
     let next = Picture::BY_RANK.into_iter().find(|p| pending & p.bit() != 0);
+    let mut waiting_led = false;
     match next {
         Some(p) if due || showing.is_none_or(|(current, _)| p >= current) => {
-            let Some((image, rgb)) = picture(p) else { return };
-            let _ = led::set_display(&image, rgb);
-            led::show();
-            let until = rt::mtime() + p.show_ms() * rt::mtime_hz() as u64 / 1000;
-            with_state(|s| {
-                s.pending &= !p.bit();
-                s.showing = Some((p, until));
-                s.low_drawn = None;
-            });
+            if let Some((image, rgb)) = picture(p) {
+                if !led::ready() {
+                    waiting_led = true;
+                } else {
+                    let _ = led::set_display(&image, rgb);
+                    led::show();
+                    let until = rt::mtime() + p.show_ms() * rt::mtime_hz() as u64 / 1000;
+                    with_state(|s| {
+                        s.pending &= !p.bit();
+                        s.showing = Some((p, until));
+                        s.low_drawn = None;
+                    });
+                }
+            }
         }
         _ if due => {
-            with_state(|s| s.showing = None);
-            // While low, the low gauge replaces the picture on the next pass, without the chain going off.
-            if !low {
-                clear();
+            if !low && !led::ready() {
+                waiting_led = true;
+            } else {
+                with_state(|s| s.showing = None);
+                // While low, the low gauge replaces the picture on the next pass, without the chain going off.
+                if !low {
+                    clear();
+                }
             }
         }
         None if showing.is_none() => match (low, cell) {
@@ -209,20 +229,31 @@ pub fn poll() {
                 let power = power.unwrap_or(false);
                 let radio = RADIO_OUTPUT.load(Ordering::Relaxed);
                 if low_drawn != Some((mv, power, radio)) {
-                    let sample = battery::Sample { power, full: false, cell_mv: Some(mv) };
-                    let (image, rgb) = gauge_picture(&sample, radio);
-                    let _ = led::set_display(&image, rgb);
-                    led::show();
-                    with_state(|s| s.low_drawn = Some((mv, power, radio)));
+                    if !led::ready() {
+                        waiting_led = true;
+                    } else {
+                        let sample = battery::Sample { power, full: false, cell_mv: Some(mv) };
+                        let (image, rgb) = gauge_picture(&sample, radio);
+                        let _ = led::set_display(&image, rgb);
+                        led::show();
+                        with_state(|s| s.low_drawn = Some((mv, power, radio)));
+                    }
                 }
             }
             (false, _) if low_drawn.is_some() => {
-                with_state(|s| s.low_drawn = None);
-                clear();
+                if !led::ready() {
+                    waiting_led = true;
+                } else {
+                    with_state(|s| s.low_drawn = None);
+                    clear();
+                }
             }
             _ => {}
         },
         _ => {}
+    }
+    if waiting_led != prev_waiting {
+        with_state(|s| s.waiting_led = waiting_led);
     }
 }
 

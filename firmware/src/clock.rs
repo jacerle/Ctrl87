@@ -235,31 +235,42 @@ fn regulator_mode(value: u32) -> Option<(u8, u8, u32)> {
             clic_ie(irq).write_volatile(*s & !1);
         }
     }
-    let use_timer = rt::mtime_hz() >= 1_000 && {
-        let t = rt::mtime();
+    let active_hz = if read(CLOCK_BASE + ID_CPU.offset as usize) & 1 != 0 {
+        rt::mtime_hz()
+    } else {
+        rt::mtime_hz().min(24_000_000)
+    };
+    let use_timer = active_hz >= 1_000 && {
+        let t = rt::mtime_hw();
         rt::delay_cycles(1000);
-        rt::mtime() != t
+        rt::mtime_hw() != t
     };
     if use_timer {
-        rt::set_mtimecmp(rt::mtime() + rt::mtime_hz() as u64 / 20);
+        rt::set_mtimecmp_hw(rt::mtime_hw() + (active_hz / 20) as u64);
     }
     let ip_before = clic_ip(IRQ_PMU);
     let t0 = rt::mcycle();
-    // SAFETY: CLIC enable bytes; the routine is position-independent and also mapped at the 0x1000 view.
+    // SAFETY: CLIC enable bytes, `mie.MTIE` (with `mstatus.MIE` = 0 nothing traps), and the position-independent
+    // routine mapped at the 0x1000 view.
     unsafe {
         clic_ie(IRQ_PMU).write_volatile(clic_ie(IRQ_PMU).read_volatile() | 1);
         if use_timer {
             clic_ie(IRQ_MTIMER).write_volatile(clic_ie(IRQ_MTIMER).read_volatile() | 1);
+            core::arch::asm!("csrs mie, {}", in(reg) 1usize << 7);
         }
         let f: extern "C" fn(usize, u32) = core::mem::transmute(c87_pmu_wfi as *const () as usize - 0x2000_0000);
         f(reg, value | 0x1_0000);
+        if use_timer {
+            core::arch::asm!("csrc mie, {}", in(reg) 1usize << 7);
+        }
         clic_ie(IRQ_PMU).write_volatile(clic_ie(IRQ_PMU).read_volatile() & !1);
         clic_ie(IRQ_MTIMER).write_volatile(clic_ie(IRQ_MTIMER).read_volatile() & !1);
     }
     let slept = rt::mcycle().wrapping_sub(t0);
     let ip_after = clic_ip(IRQ_PMU);
     if use_timer {
-        rt::set_mtimecmp(u64::MAX);
+        rt::set_mtimecmp_hw(u64::MAX);
+        rt::clic_clear_pending(IRQ_MTIMER);
     }
     for (irq, s) in saved.iter().enumerate() {
         // SAFETY: as above.

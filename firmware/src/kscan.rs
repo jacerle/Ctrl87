@@ -82,6 +82,8 @@ struct State {
     saved: [u32; ROWS + COLS],
     /// Per buffer: the next byte to read (the vendor keeps the same right after each buffer, buffer + `0x20`).
     next: [u8; BUFFERS],
+    /// Oldest unread DMA buffer index (ring order `0..BUFFERS`).
+    cur: u8,
     stats: Stats,
 }
 
@@ -90,6 +92,7 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     pads: Pads::Vendor,
     saved: [0; ROWS + COLS],
     next: [0; BUFFERS],
+    cur: 0,
     stats: Stats {
         events: 0,
         bad: 0,
@@ -157,6 +160,7 @@ pub fn start(pads: Pads) {
         s.on = true;
         s.pads = pads;
         s.next = [0; BUFFERS];
+        s.cur = 0;
     });
     for pin in matrix_pins() {
         soc::pad_config(pin, match pads {
@@ -237,9 +241,8 @@ fn configure() {
 }
 
 /// Read what the block has reported since the last call and hand it to `f`, in fw 1.13's order (`0x3000B798`): the
-/// DMA status first (full buffers 0–3 from their read position to the end, then a partly filled one up to the
-/// position in `+0x1014`), then the block status. Buffers that filled up in one call are read in index order, not in
-/// the order they filled (only matters with more than 32 events between two calls).
+/// DMA status first (full buffers in ring FIFO order starting from `cur`, then a partly filled one up to the position
+/// in `+0x1014`), then the block status.
 pub fn poll(mut f: impl FnMut(Report)) {
     critical_section::with(|cs| {
         let mut s = STATE.borrow_ref_mut(cs);
@@ -250,10 +253,13 @@ pub fn poll(mut f: impl FnMut(Report)) {
         let mut events = 0;
         if dma != 0 {
             write(BASE + 0x1010, dma);
-            for i in 0..BUFFERS {
+            let start = s.cur as usize;
+            for step in 0..BUFFERS {
+                let i = (start + step) % BUFFERS;
                 if dma & 1 << i != 0 {
                     events += drain(&mut s, i, BUF_LEN, &mut f);
                     s.stats.full = s.stats.full.wrapping_add(1);
+                    s.cur = ((i + 1) % BUFFERS) as u8;
                 }
             }
             if dma & 0x10 != 0 {
@@ -261,6 +267,7 @@ pub fn poll(mut f: impl FnMut(Report)) {
                 let (i, end) = ((pos & 3) as usize, ((pos >> 16) as usize).min(BUF_LEN));
                 events += drain(&mut s, i, end, &mut f);
                 s.stats.partial = s.stats.partial.wrapping_add(1);
+                s.cur = i as u8;
             }
             if events != 0 {
                 // `0x3000B65E`: ask for the row words after the events.

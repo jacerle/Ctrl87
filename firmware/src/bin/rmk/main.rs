@@ -50,7 +50,7 @@ use rmk::usb::UsbTransport;
 use rmk::{KeymapData, initialize_keymap_and_storage, run_all};
 use static_cell::StaticCell;
 
-const VERSION: &str = "M4 0.8 (RMK 0.9)";
+const VERSION: &str = "M4 0.9 (RMK 0.9)";
 
 /// Row 6 of the matrix has no keys (docs/layout.md).
 const ROW: usize = 6;
@@ -246,8 +246,9 @@ struct Scanner<'a> {
 
 impl Runnable for Scanner<'_> {
     async fn run(&mut self) -> ! {
-        let mut events: Vec<KeyboardEvent, { matrix::KEYS }> = Vec::new();
-        let period = (rt::mtime_hz() / 1_000_000 * matrix::SCAN_PERIOD_US) as u64;
+        let mut events: Vec<KeyboardEvent, 128> = Vec::new();
+        let mut sent_state = [0u16; ROW];
+        let period = rt::ticks_per_us() * matrix::SCAN_PERIOD_US as u64;
         let mut last_tick = rt::mtime();
         self.next_scan.set(last_tick + period);
         loop {
@@ -262,6 +263,7 @@ impl Runnable for Scanner<'_> {
             last_tick = rt::mtime();
             self.next_scan.set(last_tick + period);
             let radio_output = link::radio_output();
+            let mut overflowed = false;
             matrix::scan(|e| {
                 backlight::key_event(&e);
                 power::key_event();
@@ -278,14 +280,23 @@ impl Runnable for Scanner<'_> {
                     console::log_line(&l);
                 }
                 if (e.row as usize) < ROW {
-                    let _ = events.push(KeyboardEvent::key(e.row, e.col, e.down));
+                    if events.push(KeyboardEvent::key(e.row, e.col, e.down)).is_ok() {
+                        let bit = 1u16 << e.col;
+                        if e.down {
+                            sent_state[e.row as usize] |= bit;
+                        } else {
+                            sent_state[e.row as usize] &= !bit;
+                        }
+                    } else {
+                        overflowed = true;
+                    }
                 }
             });
             if matrix::hw() {
                 self.next_scan.set(match matrix::next_release() {
                     Some(due) => {
-                        let us = (due.wrapping_sub(matrix::now_us()) as i32).max(0) as u64;
-                        rt::mtime() + us * (rt::mtime_hz() / 1_000_000).max(1) as u64
+                        let us = due.saturating_sub(matrix::now_us());
+                        rt::mtime() + us * rt::ticks_per_us()
                     }
                     None if matrix::mode_pending() => last_tick + period,
                     None => u64::MAX,
@@ -293,6 +304,28 @@ impl Runnable for Scanner<'_> {
             }
             for e in events.drain(..) {
                 publish_event_async(e).await;
+            }
+            if overflowed {
+                let actual = matrix::state();
+                let painting = backlight::painting();
+                for r in 0..ROW {
+                    let mut diff = sent_state[r] ^ actual[r];
+                    while diff != 0 {
+                        let c = diff.trailing_zeros() as usize;
+                        let bit = 1u16 << c;
+                        diff &= diff - 1;
+                        let down = actual[r] & bit != 0;
+                        if down && painting {
+                            continue;
+                        }
+                        if down {
+                            sent_state[r] |= bit;
+                        } else {
+                            sent_state[r] &= !bit;
+                        }
+                        publish_event_async(KeyboardEvent::key(r as u8, c as u8, down)).await;
+                    }
+                }
             }
             yield_now().await;
         }

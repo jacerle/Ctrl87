@@ -216,6 +216,7 @@ pub fn startup_done(keymap: &KeyMap<'_>, ms: u32) {
 pub fn erase_all() -> Result<(), flash::Error> {
     let range = flash::partition_range().ok_or(flash::Error::OutOfBounds)?;
     for sector in range.step_by(SECTOR as usize) {
+        wdt::feed();
         flash::erase_sector(sector)?;
     }
     Ok(())

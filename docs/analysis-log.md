@@ -4347,6 +4347,49 @@ A review of M4 0.7 reported one High and two Medium findings (no Critical). All 
   `45,556 B` stack headroom; all RMK emulator checks passed, plus the new full-speed check. **M3** rebuilt
   bit-identical to 0.53 (`975282e8…ca1a`), all its checks passed with the refactored full-speed check.
 
+## 2026-11-27 – M4 0.9 / M3 0.54: fixes for the full firmware code review (offline)
+
+Addressed all 12 findings (0 Critical, 6 High H1–H6, 6 Medium M1–M6) from the full firmware audit (`code-review.md`):
+
+- **H1 (`firmware/patches/rmk-0.9.0.patch`):** `DynamicKeymapSetBuffer` now awaits `KeyboardContext::set_action_flat`
+  (`FLASH_CHANNEL.send().await`) instead of dropping keys 5–14 when `FLASH_CHANNEL` (capacity 4) fills on a 28-byte
+  Vial bulk keymap write.
+- **H2 (`firmware/src/rt.rs`, `console.rs`):** split read-only `rt::measure_mtime()` from boot-only
+  `rt::calibrate_mtime()` so console `info` never mutates `MTIME_HZ` at runtime; added rounded `rt::ticks_per_us()`
+  (`(mtime_hz + 500_000) / 1_000_000`) used across `BusyTimeDriver`, `take_embassy_wake`, `matrix`, `power`, and `led`,
+  keeping `embassy_time::Instant::now()` strictly monotonic.
+- **H3 (`firmware/src/led.rs`, `app/screen.rs`, `app/alert.rs`):** `led::wait_idle()` runs outside `critical_section`
+  before every `LED_FRAME` write (`set`, `set_display`, `set_display_rgb`, `off`), and `led::show()`/`off()` no longer
+  hold `critical_section` across 10–50 ms busy-waits; `led::ready()`/`ready_at()` recover after `DONE_TIMEOUT_US`;
+  `screen::poll()` and `alert::poll()` defer on `!led::ready()`.
+- **H4 (`firmware/src/app/dotmatrix.rs`, `app/backlight.rs`, `app/screen.rs`, `app/mod.rs`):** `dotmatrix::wake_at()`
+  returns `u64::MAX` while `screen::active()` or off, sleeps between frames/labels in static modes (Mode 0, Mode 4,
+  Mode 5 with `gif_frames <= 1`, with `step_ms()` also guarded on `gif_frames > 1`) via `backlight::idle_wake_at()`,
+  and both `dotmatrix::wake_at()` and `backlight::wake_at()` use `led::ready_at()` instead of `0` while DMA is busy;
+  added `screen::wake_at()` to `app::poll_idle`.
+- **H5 (`firmware/src/app/tilt.rs`):** `tilt::save()` now calls `soc::dcache_clean()` on `.noinit.tilt` so a watchdog
+  reset cannot discard the conservative position bound.
+- **H6 (`firmware/src/matrix.rs`, `console.rs`, `bin/rmk/main.rs`, `bin/m3/main.rs`):** widened `matrix::now_us()`,
+  `closed_at`, `rows_at`, `hw_until`, and `next_release()` to 64-bit `u64` microseconds, removing the 35.8-minute
+  half-range wrap in `rows_since()` and `scan hw ... >2147`.
+- **M1 (`firmware/src/bin/rmk/store.rs`):** added `wdt::feed()` inside the 8-sector erase loop in `store::erase_all()`.
+- **M2 (`firmware/src/kscan.rs`, `bin/rmk/main.rs`):** `kscan::State::cur` drains full DMA buffers in FIFO ring order;
+  RMK's `Scanner::run()` raises `events` capacity to `128` and reconciles `sent_state` against `matrix::state()` on any
+  overflow so key-ups can never be dropped.
+- **M3 (`firmware/patches/rmk-0.9.0.patch`):** `KeyboardContext::set_action()` rejects out-of-range `(layer, row, col)`
+  before enqueuing flash writes; `DynamicKeymapMacroSetBuffer` updates RAM and debounces `FLASH_CHANNEL` flushes to
+  once on the final chunk (`size < 28` or end of buffer), next non-macro command, disconnect, or 200 ms idle.
+- **M4 (`firmware/patches/rmk-0.9.0.patch`):** `UsbRequestHandler` tracks `is_keyboard` and updates `USB_LED_STATES`
+  (plus `LOCK_LED_STATES` / `LedIndicatorEvent` when USB is active) on EP0 `SET_REPORT` `ReportId::Out(_)`.
+- **M5 (`firmware/src/clock.rs`):** `clock::regulator_mode()` sets/clears `mie.MTIE`, clears `IRQ_MTIMER` pending
+  afterward, and computes the 50 ms fallback timeout from the active clock rate using `mtime_hw`/`set_mtimecmp_hw`.
+- **M6 (`firmware/src/app/backlight.rs`):** `backlight::paint_key()` tracks a `paint_suppressed` bitmask so matching
+  releases of consumed presses (such as `(3, 12)` Display Mode, Fn-layer toggles, and Esc) are suppressed too.
+- **Builds (0 compiler warnings across all 3 binaries, not flashed):**
+  - **M4 0.9 (RMK 0.9)** (`work/fwbuild/rmk-0.9/ctrl87-rmk-abin.bin`, `2d9417f4…bdcb`): `.text 38592 .rodata 176 .data 6752 .bss 25548 .xip 242032 .xip.rodata 34236`, copy `0xb220` B, ABIN `0x4f000` B, `52,212 B` stack headroom; `check-xip` passed (49 SRAM functions from 13 roots); all RMK emulator checks passed.
+  - **M3 0.54** (`work/fwbuild/m3-0.54/ctrl87-m3-abin.bin`, `4ababe6f…907e`): `.text 47084 .rodata 176 .data 7296 .bss 21312 .xip 124176 .xip.rodata 26756`, copy `0xd560` B, ABIN `0x33000` B, `65,376 B` stack headroom; `check-xip` passed; all M3 emulator checks passed.
+  - **probe** (`f4839042…9c3b`): all emulator checks (USB, radio selftest, dongle comparison, host role) passed.
+
 ## Open questions
 
 Highest priority first:

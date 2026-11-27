@@ -154,8 +154,9 @@ static SAVED: Slot = Slot(UnsafeCell::new(MaybeUninit::uninit()));
 
 fn save(lo: u32, hi: u32) {
     let s = Saved { magic: MAGIC, lo, hi, check: Saved::check(MAGIC, lo, hi) };
-    // SAFETY: the slot is ours; a volatile write so that it is in SRAM before a reset.
+    // SAFETY: the slot is ours; a volatile write followed by a D-cache clean so it is in SRAM before a WDT reset.
     unsafe { SAVED.0.get().cast::<Saved>().write_volatile(s) };
+    crate::soc::dcache_clean(SAVED.0.get() as usize, core::mem::size_of::<Saved>());
 }
 
 /// At start-up: the interval kept across the restart, if valid (else the whole travel). Logged.

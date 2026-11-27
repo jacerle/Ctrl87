@@ -218,6 +218,7 @@ pub fn poll_idle(next_scan: u64, extra_wake: u64, next_beat: &mut u64, tilt_test
     }
     let wake = backlight::wake_at()
         .min(dotmatrix::wake_at())
+        .min(screen::wake_at())
         .min(tilt::wake_at())
         .min(extra_wake);
     power::idle(next_scan.min(wake));

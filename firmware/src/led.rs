@@ -23,7 +23,7 @@ use core::cell::{RefCell, UnsafeCell};
 use critical_section::Mutex;
 
 use crate::clock;
-use crate::soc::{self, read, wait_until, write};
+use crate::soc::{self, read, write};
 
 const BASE: usize = 0xB0D0_0000;
 /// The chain's data pin and its pin function (IODMA output; `0x1301091C(3, 0x2E)`).
@@ -85,8 +85,8 @@ const LATCH_US: u32 = 1000;
 #[repr(align(32))]
 struct Frame(UnsafeCell<[u8; LEDS * BYTES_PER_LED]>);
 
-// SAFETY: written only by the functions below, inside a critical section, and read by the block while no CPU write
-// can happen (`show` waits for the previous transfer first).
+// SAFETY: written only by the functions below, inside a critical section after `wait_idle` ensures no IODMA transfer
+// is in flight.
 unsafe impl Sync for Frame {}
 
 /// The frame the block streams (symbol for `tools/build-firmware.sh`'s emulator check).
@@ -109,6 +109,8 @@ struct State {
     filled: bool,
     /// A transfer was started and its done bit not yet seen.
     running: bool,
+    /// `mtime` at which the current/last transfer was started.
+    started_at: u64,
     /// `mtime` at which the last transfer was seen done (`LATCH_US` runs from there).
     done_at: u64,
 }
@@ -117,6 +119,7 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     status: Status { on: false, delay: DEFAULT_DELAY, frames: 0, timeouts: 0 },
     filled: false,
     running: false,
+    started_at: 0,
     done_at: 0,
 }));
 
@@ -160,6 +163,7 @@ pub fn set(first: usize, last: usize, rgb: [u8; 3]) -> Result<(), Error> {
     if rgb.iter().any(|&c| c > MAX_LEVEL) {
         return Err(Error::Level);
     }
+    wait_idle();
     critical_section::with(|cs| {
         let mut s = STATE.borrow_ref_mut(cs);
         fill_dark(&mut s);
@@ -176,6 +180,7 @@ pub fn set_display(rows: &[u16; DISPLAY_ROWS], rgb: [u8; 3]) -> Result<(), Error
     if rgb.iter().any(|&c| c > MAX_LEVEL) {
         return Err(Error::Level);
     }
+    wait_idle();
     critical_section::with(|cs| {
         let mut s = STATE.borrow_ref_mut(cs);
         fill_dark(&mut s);
@@ -192,6 +197,7 @@ pub fn set_display(rows: &[u16; DISPLAY_ROWS], rgb: [u8; 3]) -> Result<(), Error
 /// channel capped at `MAX_LEVEL`; `skip` leaves one pixel as it is (the crash alert's). The rest of the chain keeps its
 /// colours. Shown by the next `show`.
 pub fn set_display_rgb(pixels: &[[u8; 3]; DISPLAY_ROWS * DISPLAY_COLS], skip: Option<usize>) {
+    wait_idle();
     critical_section::with(|cs| {
         let mut s = STATE.borrow_ref_mut(cs);
         fill_dark(&mut s);
@@ -237,36 +243,85 @@ fn reset_block() {
     }
 }
 
-/// Wait until the running transfer's done bit is set (then clear it). False after `DONE_TIMEOUT_US`.
-fn wait_done() -> bool {
-    let done = wait_until(DONE_TIMEOUT_US, || read(BASE + 0x1010) & 1 != 0);
-    write(BASE + 0x1010, 1);
-    done
+fn latch_ticks() -> u64 {
+    LATCH_US as u64 * crate::rt::ticks_per_us()
 }
 
-fn latch_ticks() -> u64 {
-    LATCH_US as u64 * crate::rt::mtime_hz() as u64 / 1_000_000
+fn done_timeout_ticks() -> u64 {
+    DONE_TIMEOUT_US as u64 * crate::rt::ticks_per_us()
+}
+
+/// Estimated frame transmission time in µs at the 24 MHz IODMA clock (24 bytes × 8 bits = 192 samples/LED).
+fn frame_us(delay: u32) -> u64 {
+    (LEDS as u64 * 8 * (delay as u64 + 1)).min(DONE_TIMEOUT_US as u64)
+}
+
+/// Wait until no IODMA transfer is in flight (without holding the critical section while waiting), so `LED_FRAME`
+/// is never modified under DMA.
+fn wait_idle() {
+    loop {
+        let running = critical_section::with(|cs| {
+            let mut s = STATE.borrow_ref_mut(cs);
+            if !s.running {
+                return false;
+            }
+            let now = crate::rt::mtime();
+            if read(BASE + 0x1010) & 1 != 0 {
+                write(BASE + 0x1010, 1);
+                s.running = false;
+                s.done_at = now;
+                return false;
+            }
+            if now.wrapping_sub(s.started_at) >= done_timeout_ticks() {
+                write(BASE + 0x1010, 1);
+                s.running = false;
+                s.done_at = now;
+                s.status.timeouts = s.status.timeouts.wrapping_add(1);
+                return false;
+            }
+            true
+        });
+        if !running {
+            return;
+        }
+    }
+}
+
+/// `mtime` at which the chain will be ready for the next frame (`0` if ready now: no transfer in flight and the latch
+/// pause has elapsed, or the chain is off).
+pub fn ready_at() -> u64 {
+    critical_section::with(|cs| {
+        let mut s = STATE.borrow_ref_mut(cs);
+        if !s.status.on {
+            return 0;
+        }
+        let now = crate::rt::mtime();
+        if s.running {
+            if read(BASE + 0x1010) & 1 != 0 {
+                write(BASE + 0x1010, 1);
+                s.running = false;
+                s.done_at = now;
+            } else if now.wrapping_sub(s.started_at) >= done_timeout_ticks() {
+                write(BASE + 0x1010, 1);
+                s.running = false;
+                s.done_at = now;
+                s.status.timeouts = s.status.timeouts.wrapping_add(1);
+            } else {
+                let tpu = crate::rt::ticks_per_us();
+                let est = s.started_at + (frame_us(s.status.delay) + LATCH_US as u64) * tpu;
+                return est.max(now + 500 * tpu);
+            }
+        }
+        let latch_end = s.done_at + latch_ticks();
+        if now < latch_end { latch_end } else { 0 }
+    })
 }
 
 /// Without waiting: no frame is in flight and the line has been low for `LATCH_US` (or the chain is off), so the frame
 /// may be changed and `show` starts the next one at once. For animations, which must not block the polling loop for
 /// the 9 ms of a frame.
 pub fn ready() -> bool {
-    critical_section::with(|cs| {
-        let mut s = STATE.borrow_ref_mut(cs);
-        if !s.status.on {
-            return true;
-        }
-        if s.running {
-            if read(BASE + 0x1010) & 1 == 0 {
-                return false;
-            }
-            write(BASE + 0x1010, 1);
-            s.running = false;
-            s.done_at = crate::rt::mtime();
-        }
-        crate::rt::mtime().wrapping_sub(s.done_at) >= latch_ticks()
-    })
+    ready_at() == 0
 }
 
 /// Send the frame: on first use the clock, the block reset, the data pin and both enables (as `0x13028C02`), then the
@@ -276,40 +331,41 @@ pub fn ready() -> bool {
 /// sent again seconds later showed red, but not when sent again right after the first). So on first use the chain gets
 /// 10 ms to power up, the frame goes out, and after `LATCH_US` it goes out again.
 pub fn show() {
-    critical_section::with(|cs| {
+    let first_on = critical_section::with(|cs| {
         let mut s = STATE.borrow_ref_mut(cs);
         fill_dark(&mut s);
-        if !s.status.on {
-            clock::iodma_clock_on();
-            reset_block();
-            soc::pinmux(DATA_PIN, DATA_FUNC);
-            for pin in [SUPPLY_PIN, ENABLE_PIN] {
-                soc::gpio_set_level(pin, true);
-                soc::gpio_make_output(pin);
-                soc::pinmux(pin, 3);
-            }
-            s.status.on = true;
-            crate::rt::delay_us(10_000);
-            start(s.status.delay);
+        if s.status.on {
+            return None;
+        }
+        clock::iodma_clock_on();
+        reset_block();
+        soc::pinmux(DATA_PIN, DATA_FUNC);
+        for pin in [SUPPLY_PIN, ENABLE_PIN] {
+            soc::gpio_set_level(pin, true);
+            soc::gpio_make_output(pin);
+            soc::pinmux(pin, 3);
+        }
+        s.status.on = true;
+        Some(s.status.delay)
+    });
+    if let Some(delay) = first_on {
+        crate::rt::delay_us(10_000);
+        critical_section::with(|cs| {
+            let mut s = STATE.borrow_ref_mut(cs);
+            start(delay);
             s.running = true;
+            s.started_at = crate::rt::mtime();
             s.status.frames = s.status.frames.wrapping_add(1);
-            if !wait_done() {
-                s.status.timeouts = s.status.timeouts.wrapping_add(1);
-            }
-            s.running = false;
-            s.done_at = crate::rt::mtime();
-        }
-        if s.running {
-            if !wait_done() {
-                s.status.timeouts = s.status.timeouts.wrapping_add(1);
-            }
-            s.running = false;
-            s.done_at = crate::rt::mtime();
-        }
-        let latch = latch_ticks();
-        while crate::rt::mtime().wrapping_sub(s.done_at) < latch {}
+        });
+    }
+    wait_idle();
+    let (done_at, latch) = critical_section::with(|cs| (STATE.borrow_ref(cs).done_at, latch_ticks()));
+    while crate::rt::mtime().wrapping_sub(done_at) < latch {}
+    critical_section::with(|cs| {
+        let mut s = STATE.borrow_ref_mut(cs);
         start(s.status.delay);
         s.running = true;
+        s.started_at = crate::rt::mtime();
         s.status.frames = s.status.frames.wrapping_add(1);
     });
 }
@@ -341,18 +397,16 @@ pub fn off() {
     if !status().on {
         return;
     }
+    wait_idle();
     critical_section::with(|_| {
         for i in 0..LEDS {
             encode(i, [0; 3]);
         }
     });
     show();
+    wait_idle();
     critical_section::with(|cs| {
         let mut s = STATE.borrow_ref_mut(cs);
-        if !wait_done() {
-            s.status.timeouts = s.status.timeouts.wrapping_add(1);
-        }
-        s.running = false;
         write(BASE + 0x1004, 0);
         write(BASE + 0x04, 0);
         for pin in [ENABLE_PIN, SUPPLY_PIN] {
