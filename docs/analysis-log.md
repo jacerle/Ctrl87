@@ -4561,6 +4561,19 @@ erased, 0 writes, 22577 reads, 0 errors in 151 ms; keymap crc a48d9d1a`; radio c
 `Configured`; `power`: `usb: configured, not suspended`, no sleep with the host active; `flash` write-enable test
 ok; 2720 passes/s, 43,944 of 75,380 B stack never used.
 
+## 2026-11-28 00:07–00:12 – M4 0.12 on silicon: the suspend flag after a remote wake-up, idle sleep with USB output (M6)
+
+- **Suspend flag (0.12 fix), confirmed:** output USB (Fn+5), USB autosuspend on, NumLock LED off: keyboard
+  `suspended` at 00:07:49 (`usb: suspend` 98.5 s). W tapped: `usb: remote wake-up` (106.6 s), the host got the W; a
+  second autosuspend and remote wake-up followed (109.2 s, 116.8 s). With autosuspend off again: `power` shows `usb:
+  configured, not suspended` and `the last pass did not sleep: USB host active` (0.11: `suspended`, sleeping). No
+  reset of 3-3 in the kernel log. NumLock LED restored.
+- **Idle sleep with USB as the output and the cable out (M6), confirmed:** the user pulled the cable for about a
+  minute (power switch on, no keys). `battery history` entry 4 (180–240 s): `wfi 93.1 %`, entry 3 (cable pulled near
+  its end): `usb suspended  out usb`; sleeps 1,464 → 6,962, slow sleeps 3,502 (2,765 with the voltage lowered). After
+  the replug: `usb state: Configured`, `usb: configured, not suspended`, no sleep with the host active, no new
+  restart (crash record still shows only run 14's fault). Before 0.10 the loop stayed awake (`USB is the key output`).
+
 ## Open questions
 
 Highest priority first:

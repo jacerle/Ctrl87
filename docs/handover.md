@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-27 23:25. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-28 00:13. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -20,8 +20,8 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   non-blocking Vial macro 23:37–23:38** (analysis-log.md). The user's Vial macro M0 (`abc`, 2 s, `def`) is on Fn+1
   (layer 1): put back whatever belongs there. **Held-key Vial edit checked 23:44.** **M4 0.11 has a stale USB
   suspend flag after a remote wake-up** (slow sleeps under an active link; analysis-log.md 23:44): M4 0.12 fixes it.
-  **Next (each keyboard step needs the user's approval):** check 0.12's suspend flag after a remote wake-up, then
-  idle sleep with USB output and the cable out (`power`); optionally whether 0.10
+  **All second-review checks done on silicon** (00:07–00:12: the suspend flag after a remote wake-up, idle sleep
+  with USB output and the cable out). **Next, optional:** whether 0.10
   (`work/fwbuild/rmk-0.10/`) faults on `flash` again. Way back: `work/fwbuild/rmk-0.9/` (`2d9417f4…bdcb`). Root hub
   wake-up stays enabled until a reboot; autosuspend for the keyboard is off again (`control` = `on`).
   Earlier: M3 0.54 built offline (`work/fwbuild/m3-0.54/`, `4ababe6f…907e`); optional Fn+F6 (`MediaSelect` / `0x183`) check after setting it in Vial, and daily-use monitoring (battery/sleep in static display modes, Vial bulk/macro writes).
