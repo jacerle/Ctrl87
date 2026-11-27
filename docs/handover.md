@@ -7,7 +7,7 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 ## Where things are now
 
-- **State (2026-11-27 11:26): keyboard M4 0.7 (RMK 0.9) `26620f46…75b7` in bank A (`keymap reset` done -> `crc a48d9d1a`, `radio gate on`, `power slow idle`, `radio afh` auto), dongle 1.05; rebuilt `rmk-0.7` (`2ca385e3…6e82`) with updated `vial.json` button layout verified offline (not yet flashed).**
+- **State (2026-11-27 12:45): keyboard M4 0.7 (RMK 0.9) `97465f5e…2ea0` in bank A (`keymap crc a48d9d1a`, `radio gate on`, `power slow idle`, `radio afh` auto, updated `vial.json` button layout), dongle 1.05.**
   **Driver v5 sent 2026-11-24 ~17:05** via the b4 web endpoint (the user sent the v4 review reply first):
   Message-ID `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`
   (https://lore.kernel.org/all/20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me/), tag
@@ -65,7 +65,7 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
        both 4-channel (`8 24 36 76`) and 3-channel (`16 68 76`) interference scenarios (`0` link losses, `0` retries
        after switch).
      - **Next:**
-       1. Daily use on **M4 0.7 (RMK 0.9)**; optionally flash rebuilt `work/fwbuild/rmk-0.7/` (`2ca385e3…6e82`, moves Vial `(3,15)` Tilt Up into row 2 under `Page Down` above `(3,14)` Tilt Down; preserves `keymap reset` storage `crc a48d9d1a`) after approval.
+       1. Daily use on **M4 0.7 (RMK 0.9)** (`97465f5e…2ea0` in bank A, `keymap crc a48d9d1a` with updated `vial.json` button layout).
        2. Watch driver v5 review replies on lore (`<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`).
        3. When the USB-C power meter arrives: measure `radio gate` and `power slow xtal|pll|volt|idle`, then evaluate deeper sleep step (b) (`AON +0x00 = 2`, long-idle disconnect/sleep).
 - **Before 0.43: M3 0.42** (SHA-256 `f36e7bbe…63a4`, `0x3A000` bytes, flashed 2026-11-23 20:24, verify OK,
@@ -290,7 +290,7 @@ Everything on the keyboard needs the user's approval for that action and the cab
      [analysis-log.md](analysis-log.md#2026-11-27--default-radio-gate-on--power-slow-idle-and-full-m3-feature-port-into-rmk-m3-053-m4-07)):
      `.text` and `.rodata` default to XIP right after `_image_end_load` (no `0x28000` padding gap), and shared hardware/wireless modules live in `firmware/src/app/`.
      **M3 0.53** (`work/fwbuild/m3-0.53/`, `975282e8…ca1a`): `0xd060` B SRAM copy, `66,688 B` emulated stack headroom.
-     **M4 0.7 (RMK 0.9)** (`work/fwbuild/rmk-0.7/`, `2ca385e3…6e82`; `.xip.rodata 34120`): `0xcd00` B SRAM copy, `45,492 B` emulated stack headroom; now includes `kscan`, watchdog + crash record + alert, 2.4 GHz SmartRF link + AFH + host battery + host LEDs, `power slow idle` (`wfi` + `embassy-time` wake), battery ADC + history + stored cell, LED chain + backlight effects + display modes + custom pictures, tilt motor, all M3 console commands, and 27 Vial `customKeycodes` (`USER00..=USER26`, plus row-3 hardware buttons `(3,12)`, `(3,14)` aligned below `(3,15)` in row 2 in `vial.json`). Remaining gaps vs M3 in RMK 0.9:
+     **M4 0.7 (RMK 0.9)** (`work/fwbuild/rmk-0.7/`, `97465f5e…2ea0`; `.xip.rodata 34112`): `0xcd00` B SRAM copy, `45,492 B` emulated stack headroom; now includes `kscan`, watchdog + crash record + alert, 2.4 GHz SmartRF link + AFH + host battery + host LEDs, `power slow idle` (`wfi` + `embassy-time` wake), battery ADC + history + stored cell, LED chain + backlight effects + display modes + custom pictures, tilt motor, all M3 console commands, and 27 Vial `customKeycodes` (`USER00..=USER26`, plus `(3,15)` Tilt Up in row 2 above `(3,14)` Tilt Dn in row 3 and `(3,12)` Disp Mode in row 4 above `Left` in `vial.json`). Remaining gaps vs M3 in RMK 0.9:
    - NKRO and consumer usage `0x183` are missing in RMK 0.9 (its `MediaSelect` sends `0xB2`): candidates upstream;
    - the full-speed fallback (RMK's USB stack is built once; it would need a flag that survives the soft reset);
      untested behind a USB 1.1 hub (this PC has none).
