@@ -721,7 +721,7 @@ starts and stops it as fw 1.13 does, `src/bin/m3/tilt.rs` decides when.
 | Command | What it does | Changes state? |
 |---|---|---|
 | `info` | clock, PMU, boot-mode, HID and USB registers, stack watermark, polling loop rate; measures `mtime` against the cycle counter | no |
-| `flash` | SPI flash JEDEC ID, status registers 1–3, controller registers, the storage partition; tests write enable (`06`) and disable (`04`), which change no flash content | no |
+| `flash`, `flash resync N` | SPI flash JEDEC ID, status registers 1–3, controller registers, the storage partition; tests write enable (`06`) and disable (`04`), which change no flash content; each command starts with the I-cache invalidated (M4 0.11 / M3 0.56). `flash resync N` (RAM only, default 3): what every flash command does before it returns, bit 0 a fresh XIP read, bit 1 an I-cache invalidate ([docs/analysis-log.md](../docs/analysis-log.md), 2026-11-27 22:47 and 23:13) | no |
 | `efuse` | the 32 eFuse bytes (read sequence of the vendor) | no |
 | `xip` | XIP code range, the window check, cache-miss cost of code and data (cycles cold/warm, XIP and SRAM), the remap unit's enable mask | no |
 | `peek ADDR [LEN]`, `rom` | hex dump below `0x40000000`, faults shown as `--------`; `rom` = `peek 0 10000` | no |

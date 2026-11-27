@@ -12,7 +12,8 @@ as calls to the 0x3000 view), tracks XIP `.rodata` loads and pointer materializa
 - reaches a function in XIP,
 - reaches an unresolved indirect call,
 - loads from or materializes a pointer into our XIP code/rodata (except `xip::early_start` reading `__xip_start` /
-  `__xip_end`, and `flash::read_raw` / `xip::image_in_window` reading the XIP window below `__xip_start`).
+  `__xip_end`, and `flash::read_raw` / `xip::image_in_window` / the flash commands' `resync_xip` reading the XIP window
+  below `__xip_start`).
 
   llvm-objdump -d --no-show-raw-insn fw.elf > fw.asm; llvm-nm -S -C -n --defined-only fw.elf > fw.nm
   tools/check-xip.py fw.asm fw.nm
@@ -51,10 +52,13 @@ SRAM_ONLY = [
     r"ctrl87_fw::xip::probe_sram",
     r"<ctrl87_fw::xip::Hot<.*> as core::future::future::Future>::poll",
 ]
-# Functions allowed to read the flash XIP window below `__xip_start` (e.g. the ABIN header in bank A).
+# Functions allowed to read the flash XIP window below `__xip_start` (e.g. the ABIN header in bank A). The flash
+# commands read the window's first word once they have put the XIP set-up back (`flash::resync_xip`).
 XIP_WINDOW_READERS = {
     "ctrl87_fw::flash::read_raw",
     "ctrl87_fw::xip::image_in_window",
+    "ctrl87_fw::flash::command_read",
+    "ctrl87_fw::flash::command_write",
 }
 JUMPS = {"jal", "j", "c.j", "c.jal", "beq", "bne", "blt", "bge", "bltu", "bgeu", "beqz", "bnez", "blez", "bgez",
          "bltz", "bgtz", "bgt", "ble", "bgtu", "bleu", "c.beqz", "c.bnez"}

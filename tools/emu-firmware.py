@@ -10,8 +10,8 @@ reaches the trap handler, runs into an unmapped address, or never settles into i
 The SPI flash is modelled too: the XIP window 0x13000000 holds a 1 MiB flash image (--flash, default all 0xFF), and
 the DWC_ssi controller at 0xA1000000 answers the commands our driver sends (JEDEC ID, status, write enable/disable,
 4 KiB erase, page program), with chip select held by 0xA1001080 or ending with each read command. Erase and program
-change the flash image and the XIP window. The T-Head data-cache operations by address (`th.dcache.cpa`, `ipa`,
-`cipa`), which Unicorn does not know, are replaced by nops.
+change the flash image and the XIP window. The T-Head cache operations Unicorn does not know (`th.dcache.cpa`, `ipa`,
+`cipa` by address, and `th.icache.iall`) are replaced by nops.
 `mtime` advances by one tick per instruction, so tasks that wait for time run.
 
 --poke ADDR=VALUE writes a byte once the firmware has settled, waits until the firmware changes it (a request it
@@ -115,10 +115,10 @@ def main():
     flash = bytearray(open(args.flash, "rb").read() if args.flash else b"\xff" * FLASH_SIZE)
     assert len(flash) == FLASH_SIZE, "the flash image must be 1 MiB"
     code = bytearray(img)
-    # th.dcache.cpa/ipa/cipa rs1 (0x0290000B/0x02A0000B/0x02B0000B | rs1 << 15) -> nop; code is 2-byte aligned
-    # (compressed instructions).
+    # th.dcache.cpa/ipa/cipa rs1 (0x0290000B/0x02A0000B/0x02B0000B | rs1 << 15) and th.icache.iall (0x0100000B) -> nop;
+    # code is 2-byte aligned (compressed instructions).
     for i in range(patch_from, len(code) - 3, 2):
-        if struct.unpack_from("<I", code, i)[0] & 0xFFF07FFF in (0x0290000B, 0x02A0000B, 0x02B0000B):
+        if struct.unpack_from("<I", code, i)[0] & 0xFFF07FFF in (0x0290000B, 0x02A0000B, 0x02B0000B, 0x0100000B):
             struct.pack_into("<I", code, i, 0x00000013)
     uc.mem_map(XIP, FLASH_SIZE)
     if args.ram is None:

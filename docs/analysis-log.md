@@ -4477,14 +4477,36 @@ work/fwbuild/rmk-0.10/ctrl87-rmk-abin.bin --yes --reboot`: read-back verify OK (
   (RMK's storage, backlight, battery) have worked on silicon; there the SRAM read-back reads the XIP window before
   returning. The H1 change (bytes by value) is unrelated: `command_read` did not change.
 
+## 2026-11-27 23:13 – M4 0.11 test build: `flash` with an XIP resync after every command (inconclusive)
+
+**M4 0.11 / M3 0.56** (`work/fwbuild/rmk-0.11/`, `d23a2918…0a9b`; `work/fwbuild/m3-0.56/`, `9a6b9c91…757b`; all
+emulator checks pass; `check-xip.py` now lets `command_read`/`command_write` read the window below `__xip_start`, and
+`emu-firmware.py` turns `th.icache.iall` into a nop): every flash command ends with `flash::resync_xip`, selectable
+with `flash resync N` (RAM only, default 3): bit 0 waits until the controller is idle and reads the window's first
+word from SRAM (data cache invalidated first: a fresh XIP transfer at an address no code uses), bit 1 runs
+`th.icache.iall`. `flash` now invalidates the I-cache before each of its commands, meant to force the return into
+cold XIP lines. **Flashed 23:13 with approval** (verify OK, `work/xloader/` log); start-up as 0.10 (`keymap crc
+a48d9d1a`, 139 ms; 3280 passes/s, 43,696 of 75,380 B stack never used).
+
+- **Results (confirmed):** `flash` 5 times each with resync 3, 1, 2 and **0**: every run complete (JEDEC `85 60 14`,
+  SR1/2/3 `00 02 00`, write-enable test ok), no restart (the crash record still shows only run 14's fault). Set back
+  to 3 afterwards.
+- **So the test does not discriminate:** with resync 0 the fault did not come back either, so a return into a cold
+  line right after a command is not enough to cause it (hypothesis (a) of 22:47, in the simple form, is refuted for
+  this layout). Still open: a timing-dependent cause, e.g. an XIP line fill (the CPU's next-line prefetch or the
+  controller's) in flight when `with_controller` clears `SSIENR`, if `SR.BUSY` does not cover XIP transfers
+  (inference). Resync 3 stays the default as a mitigation, unproven. The bootloader's `XIP_CTRL` `0x28C09466`,
+  decoded with the DWC_ssi field layout (not confirmed for this part): quad, 24-bit address, 8-bit instruction, mode
+  bits, 4 wait cycles, `INST_EN`, `CONT_XFER_EN` (bit 23) and bit 29 (prefetch enable in newer DWC_ssi versions).
+
 ## Open questions
 
 Highest priority first:
 
-0. **The `flash` command's fault on return into XIP (2026-11-27 22:47):** find which hypothesis holds, then make
-   every flash command return into XIP safely (e.g. wait until idle, read the window once from SRAM, invalidate the
-   I-cache), and check that `erase_sector`/`program` callers in XIP are not safe only by luck of layout. Until then,
-   do not run `flash` on the console.
+0. **The `flash` command's fault on return into XIP (2026-11-27 22:47):** not reproduced on M4 0.11, even with the
+   resync off (23:13). Next: whether it comes back on M4 0.10's layout (deterministic or not), then, if a cause shows,
+   a test that triggers it on purpose. M4 0.11 keeps the resync (wait idle, fresh XIP read, I-cache invalidate) after
+   every command as a mitigation; check also that `erase_sector`/`program` callers in XIP are not safe only by luck.
 1. **M3 works as a daily keyboard over USB** (2026-11-13), including F5–F9, the Fn layer and remote wake-up (0.4). **M4
    (RMK 0.9 with Vial) runs on the keyboard** (2026-11-14), with remote wake-up, the Esc loader entry and Vial editing
    tested, and it works in the PC's BIOS/UEFI set-up. Still to test: the full-speed fallback (needs a USB 1.1 hub), and whether the battery charges under our

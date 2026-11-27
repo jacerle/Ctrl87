@@ -20,9 +20,18 @@
 //! everything they call, must run from SRAM, and they wait for the flash by busy-polling instead of yielding to other
 //! tasks (which may run from XIP). `tools/check-xip.py` checks this in every build. The keyboard does not scan while
 //! the flash is busy: about 1–3 ms per page program, longer for a sector erase.
+//!
+//! **Back to XIP:** on M4 0.10 the console's `flash` faulted on the first instruction fetch from XIP after a
+//! `command_read` returned (docs/analysis-log.md, 2026-11-27 22:47): the fetch of the line right after the call's line.
+//! The cause is not known: on M4 0.11 a return into a cold line did not fault, with or without the measures below
+//! (2026-11-27 23:13). As a mitigation every command ends with `resync_xip`, selectable for tests (`flash resync N`,
+//! RAM only): bit 0 reads the window's first word from SRAM (a fresh XIP transfer at an address no code uses), bit 1
+//! invalidates the instruction cache (drops any line filled while the controller was out of XIP mode). The cost: a
+//! few microseconds per command, and the XIP code after it is fetched again.
 
 use core::fmt::Write;
 use core::ops::Range;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use crate::console::Line;
 use crate::rt;
@@ -144,6 +153,9 @@ pub fn battery_sector() -> Option<u32> {
 #[unsafe(link_section = ".sram.rodata.flash")]
 static SAVED_REGS: [usize; 7] = [CTRLR0, CTRLR1, SER, TXFTLR, DMACR, SPI_CTRLR0, CS_CTRL];
 
+/// What `resync_xip` does after every command (bits, see the module documentation); both by default.
+static RESYNC: AtomicU8 = AtomicU8::new(3);
+
 /// Run one command with the controller in manual mode, then put back the XIP set-up. Inlined into its callers, which
 /// stay in SRAM.
 fn with_controller<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
@@ -160,8 +172,35 @@ fn with_controller<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> 
             write(reg, value);
         }
         write(SSIENR, enabled);
+        resync_xip();
         result
     })
+}
+
+/// After a command, before the caller (possibly in XIP) fetches again: start the XIP side afresh (module
+/// documentation). Inlined into `with_controller`, so it runs from SRAM.
+#[inline(always)]
+fn resync_xip() {
+    let mode = RESYNC.load(Ordering::Relaxed);
+    if mode & 1 != 0 {
+        wait_until(STEP_TIMEOUT_US, || read(SR) & SR_BUSY == 0);
+        // SAFETY: `th.dcache.ipa` on the window's first line (never dirty: nothing writes the window), then a read of
+        // its first word, which misses the data cache and so goes to the controller.
+        unsafe {
+            core::arch::asm!("fence", ".insn r 0x0b, 0, 1, x0, {0}, x10", "fence", in(reg) XIP_BASE);
+            core::hint::black_box((XIP_BASE as *const u32).read_volatile());
+        }
+    }
+    if mode & 2 != 0 {
+        icache_invalidate();
+    }
+}
+
+/// `th.icache.iall`, framed by fences like the vendor's reset code.
+#[inline(always)]
+fn icache_invalidate() {
+    // SAFETY: invalidating the instruction cache only costs refetches.
+    unsafe { core::arch::asm!("fence", "fence", ".word 0x0100000b", "fence", "fence", "fence.i") };
 }
 
 /// Change the controller's input clock (clock ID 6) through `switch`, with the controller disabled, then set its receive
@@ -426,17 +465,33 @@ fn settle(e: Error) -> Error {
     e
 }
 
-/// The console's `flash` command: identification, status registers, controller set-up and the partition. Read-only,
-/// apart from a write-enable/write-disable pair that tests the command path (it changes no flash content).
-pub async fn report() {
-    match jedec_id() {
+/// The console's `flash` command: `flash` reports, `flash resync N` sets what `resync_xip` does (0–3, RAM only).
+pub async fn command(arg: Option<&str>, value: Option<&str>) {
+    match (arg, value.and_then(|v| v.parse::<u8>().ok())) {
+        (None, _) => report().await,
+        (Some("resync"), Some(mode @ 0..=3)) => {
+            RESYNC.store(mode, Ordering::Relaxed);
+            outln!("flash: resync {mode} (bit 0: fresh XIP read, bit 1: I-cache invalidate)");
+        }
+        (Some("resync"), _) => outln!("flash: resync {} (usage: flash resync 0-3)", RESYNC.load(Ordering::Relaxed)),
+        _ => outln!("usage: flash [resync 0-3]"),
+    }
+}
+
+/// Identification, status registers, controller set-up and the partition. Read-only, apart from a
+/// write-enable/write-disable pair that tests the command path (it changes no flash content). Every command starts with
+/// the instruction cache invalidated, so the code it returns into must be fetched from XIP again (the case that faulted
+/// on M4 0.10).
+async fn report() {
+    outln!("flash: resync {}", RESYNC.load(Ordering::Relaxed));
+    match icache_cold(jedec_id) {
         Ok([m, t, c]) => outln!("flash: JEDEC ID {m:02x} {t:02x} {c:02x}"),
         Err(e) => outln!("flash: JEDEC ID read failed: {e}"),
     }
     let mut l = Line::new();
     let _ = write!(l, "status:");
     for (name, op) in [("SR1", OP_READ_STATUS_1), ("SR2", OP_READ_STATUS_2), ("SR3", OP_READ_STATUS_3)] {
-        match read_status(op) {
+        match icache_cold(|| read_status(op)) {
             Ok(v) => {
                 let _ = write!(l, " {name} {v:02x}");
             }
@@ -464,8 +519,9 @@ pub async fn report() {
         let _ = write!(l, " {name} {:#x}", read(reg));
     }
     crate::console::out_line(&l).await;
-    let wel = command_write(OP_WRITE_ENABLE, None, &[]).and_then(|_| read_status(OP_READ_STATUS_1));
-    let cleared = command_write(OP_WRITE_DISABLE, None, &[]).and_then(|_| read_status(OP_READ_STATUS_1));
+    let wel = icache_cold(|| command_write(OP_WRITE_ENABLE, None, &[]).and_then(|_| read_status(OP_READ_STATUS_1)));
+    let cleared =
+        icache_cold(|| command_write(OP_WRITE_DISABLE, None, &[]).and_then(|_| read_status(OP_READ_STATUS_1)));
     match (wel, cleared) {
         (Ok(a), Ok(b)) => outln!(
             "write enable test: SR1 {a:02x} after 06, {b:02x} after 04 ({})",
@@ -483,4 +539,10 @@ pub async fn report() {
         ),
         None => outln!("no partition: unknown boot bank {:#x}", read(HEADER_BANK_OFFSET)),
     }
+}
+
+/// Run `f` with the instruction cache invalidated first.
+fn icache_cold<T>(f: impl FnOnce() -> T) -> T {
+    icache_invalidate();
+    f()
 }
