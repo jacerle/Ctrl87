@@ -10,17 +10,18 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 - **Firmware branch:** [`m4-firmware`](https://github.com/jacerle/Ctrl87/tree/m4-firmware) (local and GitHub,
   tracking `origin/m4-firmware`). Renamed from `m3-firmware` without changing commit history.
 
-- **State (2026-11-27 23:13): keyboard M4 0.11 (RMK 0.9) `d23a2918…0a9b` in bank A** (flashed with approval, verify
-  OK; `keymap crc a48d9d1a`; 0.10's second-review fixes plus an XIP resync after every flash command), dongle 1.05.
-  M3 0.56 built offline (`work/fwbuild/m3-0.56/`, `9a6b9c91…757b`). **The `flash` fault of 0.10** (22:47) did not
+- **State (2026-11-28 00:06): keyboard M4 0.12 (RMK 0.9) `b323fc46…eecf` in bank A** (flashed with approval, verify
+  OK; `keymap crc a48d9d1a`; 0.10's second-review fixes, 0.11's XIP resync after every flash command, and 0.12's
+  USB suspend flag cleared after a remote wake-up), dongle 1.05. M3 0.57 built offline (`work/fwbuild/m3-0.57/`,
+  `1e412790…a8f0`). **The `flash` fault of 0.10** (22:47) did not
   come back on 0.11 in 20 runs, with the resync on or off (`flash resync N`, default 3): not understood, the resync
   is a mitigation (analysis-log.md 2026-11-27 23:13, open question 0). **Remote wake-up checked 23:18–23:27** (the
   wake key arrives after a USB autosuspend; after S3 this PC resets USB, so it is dropped there by design) and **the
   non-blocking Vial macro 23:37–23:38** (analysis-log.md). The user's Vial macro M0 (`abc`, 2 s, `def`) is on Fn+1
   (layer 1): put back whatever belongs there. **Held-key Vial edit checked 23:44.** **M4 0.11 has a stale USB
   suspend flag after a remote wake-up** (slow sleeps under an active link; analysis-log.md 23:44): M4 0.12 fixes it.
-  **Next (each keyboard step needs the user's approval):** flash M4 0.12, then idle sleep with USB output and the
-  cable out (`power`); optionally whether 0.10
+  **Next (each keyboard step needs the user's approval):** check 0.12's suspend flag after a remote wake-up, then
+  idle sleep with USB output and the cable out (`power`); optionally whether 0.10
   (`work/fwbuild/rmk-0.10/`) faults on `flash` again. Way back: `work/fwbuild/rmk-0.9/` (`2d9417f4…bdcb`). Root hub
   wake-up stays enabled until a reboot; autosuspend for the keyboard is off again (`control` = `on`).
   Earlier: M3 0.54 built offline (`work/fwbuild/m3-0.54/`, `4ababe6f…907e`); optional Fn+F6 (`MediaSelect` / `0x183`) check after setting it in Vial, and daily-use monitoring (battery/sleep in static display modes, Vial bulk/macro writes).

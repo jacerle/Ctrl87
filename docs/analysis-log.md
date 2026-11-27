@@ -4552,6 +4552,15 @@ host: Python buffered the reads behind `select`, inference; not the keyboard). U
   yet): **M4 0.12** `work/fwbuild/rmk-0.12/ctrl87-rmk-abin.bin` (`b323fc46…eecf`), **M3 0.57**
   `work/fwbuild/m3-0.57/ctrl87-m3-abin.bin` (`1e412790…a8f0`).
 
+## 2026-11-28 00:06 – M4 0.12 flashed
+
+**Flashed with approval, cable secured:** `c87-console.py loader`, `xloader.py write 0x2000
+work/fwbuild/rmk-0.12/ctrl87-rmk-abin.bin --yes --reboot`: verify OK (`b323fc46…eecf`, CRC-32 `0x9F5467AF`,
+`work/xloader/20261128-000608-write.txt`); M4 0.11 had run 3157 s without a restart. Start-up: `storage: 0 sectors
+erased, 0 writes, 22577 reads, 0 errors in 151 ms; keymap crc a48d9d1a`; radio connected; USB high speed
+`Configured`; `power`: `usb: configured, not suspended`, no sleep with the host active; `flash` write-enable test
+ok; 2720 passes/s, 43,944 of 75,380 B stack never used.
+
 ## Open questions
 
 Highest priority first:
