@@ -70,7 +70,6 @@ const CACHE_LINE: usize = 32;
 const HEADER_BANK_OFFSET: usize = 0x2000_2038;
 /// Bank A and bank B as the CTRL87's `BENV` lists them; both are `0x76000` bytes long (bank B ends where the vendor
 /// settings start, `0xEE000`).
-const BANKS: [u32; 2] = [0x2000, 0x78000];
 const BANK_SIZE: u32 = 0x76000;
 pub const PARTITION_SIZE: u32 = 0x8000;
 
@@ -120,8 +119,11 @@ impl core::fmt::Display for Error {
 
 /// The flash offset of the bank this firmware was booted from, if it is one of the two known banks.
 pub fn boot_bank() -> Option<u32> {
-    let offset = read(HEADER_BANK_OFFSET);
-    BANKS.contains(&offset).then_some(offset)
+    match read(HEADER_BANK_OFFSET) {
+        0x2000 => Some(0x2000),
+        0x78000 => Some(0x78000),
+        _ => None,
+    }
 }
 
 /// The storage partition: the last `PARTITION_SIZE` bytes of the boot bank.
@@ -139,7 +141,8 @@ pub fn battery_sector() -> Option<u32> {
     settings_sector().map(|s| s - SECTOR)
 }
 
-const SAVED_REGS: [usize; 7] = [CTRLR0, CTRLR1, SER, TXFTLR, DMACR, SPI_CTRLR0, CS_CTRL];
+#[unsafe(link_section = ".sram.rodata.flash")]
+static SAVED_REGS: [usize; 7] = [CTRLR0, CTRLR1, SER, TXFTLR, DMACR, SPI_CTRLR0, CS_CTRL];
 
 /// Run one command with the controller in manual mode, then put back the XIP set-up. Inlined into its callers, which
 /// stay in SRAM.
@@ -169,6 +172,7 @@ fn with_controller<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> 
 /// bootloader's, and the vendor's for this part), so SCLK = `mhz` / 2. Nothing may read the XIP window until this
 /// returns, so it runs from SRAM, as `switch` must.
 #[inline(never)]
+#[unsafe(link_section = ".sram.text.flash")]
 pub fn set_input_clock(mhz: u32, switch: impl FnOnce()) -> Result<u32, Error> {
     let half = (mhz * 4 + 85) / 170;
     let delay = (half & 1) << 16 | half >> 1;
@@ -188,6 +192,7 @@ pub fn set_input_clock(mhz: u32, switch: impl FnOnce()) -> Result<u32, Error> {
 /// Send an opcode and read `rx.len()` bytes (at most 8, so they fit into the receive FIFO), like the bootloader's
 /// `0x10000044`: EEPROM-read mode, chip select driven by the controller.
 #[inline(never)]
+#[unsafe(link_section = ".sram.text.flash")]
 fn command_read(op: u8, rx: &mut [u8]) -> Result<(), Error> {
     assert!(!rx.is_empty() && rx.len() <= 8);
     with_controller(|| {
@@ -211,6 +216,7 @@ fn command_read(op: u8, rx: &mut [u8]) -> Result<(), Error> {
 
 /// Send the concatenation of `parts`, transmit only, with the chip select held low for the whole command.
 #[inline(never)]
+#[unsafe(link_section = ".sram.text.flash")]
 fn command_write(parts: &[&[u8]]) -> Result<(), Error> {
     with_controller(|| {
         write(CS_CTRL, CS_LOW);
@@ -252,10 +258,13 @@ pub fn jedec_id() -> Result<[u8; 3], Error> {
     Ok(id)
 }
 
+#[unsafe(link_section = ".sram.rodata.flash")]
+static OP_WREN: [u8; 1] = [OP_WRITE_ENABLE];
+
 /// Write enable, checked through the status register. Status-register writes (`0x01`, non-volatile protection and QE
 /// bits) are never sent by this module.
 fn write_enable() -> Result<(), Error> {
-    command_write(&[&[OP_WRITE_ENABLE]])?;
+    command_write(&[&OP_WREN])?;
     if read_status(OP_READ_STATUS_1)? & STATUS_WEL == 0 {
         return Err(Error::WriteEnable);
     }
@@ -359,6 +368,7 @@ fn address(op: u8, offset: u32) -> [u8; 4] {
 /// Blocks until the flash is ready (typically tens of milliseconds). On success the read-back has left every cache line
 /// of the sector fresh; on an error the whole sector is invalidated (`read_cached` relies on both).
 #[inline(never)]
+#[unsafe(link_section = ".sram.text.flash")]
 pub fn erase_sector(offset: u32) -> Result<(), Error> {
     if offset % SECTOR != 0 {
         return Err(Error::NotAligned);
@@ -380,6 +390,7 @@ pub fn erase_sector(offset: u32) -> Result<(), Error> {
 /// read-back. Bits can only go from 1 to 0, as with any NOR flash. Blocks until done (a few ms per page). As with
 /// `erase_sector`, every cache line of the range is fresh afterwards, also after an error.
 #[inline(never)]
+#[unsafe(link_section = ".sram.text.flash")]
 pub fn program(offset: u32, data: &[u8]) -> Result<(), Error> {
     check_in_partition(offset, data.len() as u32)?;
     let pages = || {

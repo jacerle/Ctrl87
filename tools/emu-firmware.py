@@ -125,6 +125,9 @@ def main():
         flash[args.bank:args.bank + len(code)] = code
         code = code[:copy]
         struct.pack_into("<I", code, 0x38, args.bank)
+        # Bootloader leaves the SPI flash controller enabled in XIP mode with controller-driven CS.
+        for off, val in ((0x08, 1), (0x14, 2), (0xF0, 1), (0x1080, 1)):
+            uc.mem_write(SSI + off, struct.pack("<I", val))
     else:
         uc.mem_write(0xB0700008, struct.pack("<I", 3))
     uc.mem_write(XIP, bytes(flash))
@@ -162,6 +165,8 @@ def main():
             writes.append((pc, addr, value))
 
     def on_read(uc, access, addr, size, value, _):
+        if XIP <= addr < XIP + FLASH_SIZE and spi.xip_disabled():
+            spi.errors.append(f"XIP data read {addr:#010x} while flash busy/disabled at pc {uc.reg_read(UC_RISCV_REG_PC):#010x}")
         if SSI <= addr < SSI + SSI_SIZE:
             spi.read(addr - SSI)
         elif addr in (SAR + 0x14, SAR_FIFO + 0x14, SAR_FIFO + 0x18):
@@ -178,6 +183,8 @@ def main():
             uc.mem_write(addr, struct.pack("<I", 0))
 
     def on_code(uc, addr, size, _):
+        if XIP <= addr < XIP + FLASH_SIZE and spi.xip_disabled():
+            spi.errors.append(f"XIP fetch {addr:#010x} while flash busy/disabled")
         stats["insns"] += 1
         sp = uc.reg_read(UC_RISCV_REG_SP)
         if sp >= 0x20000000:  # once `_start` has set it
@@ -311,6 +318,9 @@ class SpiFlash:
         self.wel = False
         self.log, self.errors = [], []
         self.erases = self.programs = 0
+
+    def xip_disabled(self):
+        return self.regs.get(self.SSIENR, 1) == 0 or self.regs.get(self.CS, 1) == 2
 
     def write(self, off, value):
         self.regs[off] = value

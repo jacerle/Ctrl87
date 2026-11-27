@@ -44,6 +44,11 @@ pub const ROW_PINS: [usize; ROWS] = [38, 37, 34, 32, 31, 30, 29];
 /// Column pads in key-index column order, so that key index = row × 16 + column. This is the order of the vendor's
 /// `kscan` pin list (confirmed with the M3 key test, 2026-11-13; docs/layout.md).
 pub const COL_PINS: [usize; COLS] = [16, 11, 10, 14, 15, 26, 27, 28, 18, 19, 20, 21, 13, 12, 1, 0];
+/// Compact SRAM copies of `ROW_PINS` and `COL_PINS` for `init` (`xip::early_start`) and the GPIO scan hot path.
+#[unsafe(link_section = ".sram.rodata.matrix")]
+static ROW_PINS_SRAM: [u8; ROWS] = [38, 37, 34, 32, 31, 30, 29];
+#[unsafe(link_section = ".sram.rodata.matrix")]
+static COL_PINS_SRAM: [u8; COLS] = [16, 11, 10, 14, 15, 26, 27, 28, 18, 19, 20, 21, 13, 12, 1, 0];
 /// All row bits of a row mask.
 const ROW_BITS: u8 = (1 << ROWS) - 1;
 
@@ -112,7 +117,7 @@ pub static MATRIX: Mutex<RefCell<Matrix>> = Mutex::new(RefCell::new(Matrix {
 }));
 
 fn row_mask(inputs: u64) -> u8 {
-    ROW_PINS.iter().enumerate().fold(0, |m, (i, &p)| m | (((inputs >> p) & 1) as u8) << i)
+    ROW_PINS_SRAM.iter().enumerate().fold(0, |m, (i, &p)| m | (((inputs >> p as usize) & 1) as u8) << i)
 }
 
 /// Microseconds from `mtime` (wraps after about 71 minutes; only differences are used).
@@ -124,13 +129,14 @@ pub fn now_us() -> u32 {
 /// levels (see `describe`). Part of the start-up that runs before anything in XIP, so it does not format text.
 pub fn init() {
     soc::clock_on(soc::CLK_PAD);
-    for pin in ROW_PINS.into_iter().chain(COL_PINS) {
+    for pin in ROW_PINS_SRAM.iter().chain(&COL_PINS_SRAM) {
+        let pin = *pin as usize;
         soc::gpio_make_input(pin);
         soc::pinmux(pin, 3);
         soc::pad_config(pin, Pull::Mode3);
     }
-    for pin in COL_PINS {
-        soc::gpio_set_level(pin, false);
+    for &pin in &COL_PINS_SRAM {
+        soc::gpio_set_level(pin as usize, false);
     }
     rt::delay_us(500);
     let idle = row_mask(soc::gpio_inputs());
@@ -146,7 +152,8 @@ pub fn describe(log: &mut Line) {
 /// Drive each column low in turn and return, per column, the rows that followed it (bit set = key closed).
 fn scan_raw() -> [u8; COLS] {
     let mut hits = [0u8; COLS];
-    for (c, &pin) in COL_PINS.iter().enumerate() {
+    for (c, &pin) in COL_PINS_SRAM.iter().enumerate() {
+        let pin = pin as usize;
         soc::gpio_make_output(pin);
         rt::delay_us(SETTLE_US);
         let inputs = soc::gpio_inputs();
@@ -160,13 +167,13 @@ fn scan_raw() -> [u8; COLS] {
 /// = a key closed somewhere in that row). Any closed key pulls its row low through its diode, whichever other keys
 /// are closed, so 0 means that no key is closed: the per-column pass would return all zeros.
 fn rows_closed() -> u8 {
-    for pin in COL_PINS {
-        soc::gpio_make_output(pin);
+    for &pin in &COL_PINS_SRAM {
+        soc::gpio_make_output(pin as usize);
     }
     rt::delay_us(SETTLE_US);
     let inputs = soc::gpio_inputs();
-    for pin in COL_PINS {
-        soc::gpio_make_input(pin);
+    for &pin in &COL_PINS_SRAM {
+        soc::gpio_make_input(pin as usize);
     }
     !row_mask(inputs) & ROW_BITS
 }

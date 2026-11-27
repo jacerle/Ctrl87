@@ -64,7 +64,7 @@ use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 use keyboard::Keyboard;
 use ctrl87_fw::keymap::{self, Action};
 
-const VERSION: &str = "M3 0.51";
+const VERSION: &str = "M3 0.52";
 
 /// The watchdog's timeout: at least this long (the loop never stands still for more than about 1 s, `battery`).
 const WATCHDOG_MS: u32 = 4000;
@@ -1099,7 +1099,7 @@ impl App for M3 {
     }
 
     fn help(&self) -> &'static [u8] {
-        ctrl87_fw::xip_bytes!(b"  hid on|off       HID reports (default on)\r\n\
+        b"  hid on|off       HID reports (default on)\r\n\
   nkro on|off      NKRO bitmap instead of the 6-key boot report (default on)\r\n\
   radio [on|off]   key output: on = 2.4 GHz through the vendor dongle (pairing record of the vendor firmware; USB HID\r\n\
                    reports stay empty), off = USB; as Fn+4 / Fn+5, until the next reset (start-up: radio if\r\n\
@@ -1140,7 +1140,7 @@ impl App for M3 {
   tilt [up|down [MS]]  the tilt motor: a run for MS ms or to the estimated end, never past its limit (the time to\r\n\
                    the end from the position estimate, plus 1 s); tilt stop; without an argument: state, estimate,\r\n\
                    limits, last run and PWM registers. The tilt buttons run it while held, within the same limit\r\n\
-  tilt travel UP_MS DOWN_MS  full travel times for the estimate (RAM only); tilt forget: position unknown\r\n")
+  tilt travel UP_MS DOWN_MS  full travel times for the estimate (RAM only); tilt forget: position unknown\r\n"
     }
 }
 
@@ -1547,17 +1547,25 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
 
     let keyboard = join(scan, join(radio_link, join(boot_reports, shared_reports)));
     let session = join5(run_device, console::serve(cdc, &M3), keyboard, usb::poll_interrupts(state), idle);
-    match block_on(select(session, console::wait_request())) {
+    // The session is polled on every pass: its state machine goes into xip::Hot's poll in SRAM, not into `run_session`'s in XIP.
+    match block_on(xip::hot(select(session, console::wait_request()))) {
         Either::First(_) => unreachable!(),
         Either::Second(r) => r,
     }
 }
 
 #[unsafe(no_mangle)]
+#[unsafe(link_section = ".sram.text.main")]
 extern "C" fn main() -> ! {
     // First: how the previous run ended (the crash record), and a watchdog that the reset left running stopped.
     crash::start();
     xip::early_start();
+    main_xip()
+}
+
+/// Everything after the SRAM-only start-up; runs from XIP by default (`link.x`).
+#[inline(never)]
+fn main_xip() -> ! {
     let mut l = Line::new();
     let _ = write!(l, "{VERSION}: ");
     matrix::describe(&mut l);

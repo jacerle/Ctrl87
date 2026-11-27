@@ -447,42 +447,42 @@ async fn cmd_scan(args: [Option<&str>; 3]) {
     out_line(&l).await;
 }
 
-/// The help text is in XIP (`xip_bytes!`): about 5 KiB that would otherwise sit in SRAM.
+/// The help text stays in XIP `.rodata` by default (`link.x`).
 async fn cmd_help<A: App>(app: &A) {
-    out(crate::xip_bytes!(b"commands:\r\n\
+    out(b"commands:\r\n\
   info             clocks, PMU, boot-mode and USB registers, stack watermark, loop rate; measures mtime\r\n\
-  efuse            the 32 eFuse bytes (read only)\r\n"))
+  efuse            the 32 eFuse bytes (read only)\r\n")
     .await;
     if A::KEYBOARD_IMAGE {
-        out(crate::xip_bytes!(b"\
+        out(b"\
   flash            SPI flash ID, status registers, controller set-up, storage partition\r\n\
-  xip              code in the flash XIP window; cache-miss cost of code and data in XIP and SRAM\r\n"))
+  xip              code in the flash XIP window; cache-miss cost of code and data in XIP and SRAM\r\n")
         .await;
     }
-    out(crate::xip_bytes!(b"\
+    out(b"\
   peek ADDR [LEN]  hex dump of memory below 0x40000000 (faults show as --------)\r\n\
   reg ADDR         read one 32-bit register at any address\r\n\
-  rom              peek 0 10000 (the mask ROM)\r\n"))
+  rom              peek 0 10000 (the mask ROM)\r\n")
     .await;
     if A::KEYBOARD_IMAGE {
-        out(crate::xip_bytes!(b"\
+        out(b"\
   scan [gpio|hw [vendor|up|none] [S]] the scan mode, RAM only: hw = the kscan block (pad pulls as the vendor's or all\r\n\
                    up/none; starts once no key is down; with S, back to gpio after S seconds), gpio = back at once;\r\n\
                    after a reset M3 asks for hw, RMK scans by gpio; matrix statistics and keys down\r\n\
-  log on|off       key event log (default off)\r\n"))
+  log on|off       key event log (default off)\r\n")
         .await;
     }
     out(app.help()).await;
     if A::KEYBOARD_IMAGE {
-        out(crate::xip_bytes!(b"\
+        out(b"\
   crash [clear]    the crash record: how the previous run ended, the latest automatic restart (trap, panic, or no\r\n\
                    recorded end: the watchdog), the alert (clear: dismiss it), the watchdog's state\r\n\
-  crash test trap|panic|hang  crash on purpose (hang: interrupts off for ever; only with the watchdog running)\r\n"))
+  crash test trap|panic|hang  crash on purpose (hang: interrupts off for ever; only with the watchdog running)\r\n")
         .await;
     }
-    out(crate::xip_bytes!(b"\
+    out(b"\
   reboot           soft reset (CSR 0x7e1), boot-mode register unchanged\r\n\
-  loader           boot-mode register = 3, then soft reset: the ROM USB loader\r\n"))
+  loader           boot-mode register = 3, then soft reset: the ROM USB loader\r\n")
     .await;
 }
 

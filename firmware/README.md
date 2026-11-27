@@ -48,10 +48,10 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 
 | File | Contents |
 |---|---|
-| `link.x` | The SRAM part (code linked for the `0x3000` view, data for the `0x2000` view, loaded through the `0x1000` view; `.data` on a 32-byte cache line for DMA buffers; `.lowram` in the bootloader's 8 KiB below the image) and the XIP part at image offset `0x28000` (runs at `0x1302A000`) |
-| `link/<app>/xip-sections.x` | Per binary: which input sections (functions) go into the XIP part |
+| `link.x` | XIP-by-default linker script: the SRAM part (`.text`, `.sram.*`, `.data`, `.bss`, `.lowram`) linked for `0x3000`/`0x2000` and loaded via `0x1000`, followed immediately by `.xip` and `.xip.rodata` in flash (`0x13002000 + offset`, no padding gap) |
+| `link/sram-common.x`, `link/<app>/sram-sections.x` | Shared and per-binary allowlists of mandatory root helpers and hot-loop/timing-critical code kept in SRAM |
 | `link-ram.x` | The RAM probe: everything in SRAM from `0x20002980` (entered at `0x10002980`, where the loader's stage 1 jumps), at most up to `0x20011DB0`; no XIP part |
-| `src/xip.rs` | The start-up that must not depend on XIP (`early_start`: safe pins, matrix, Esc check, check that the XIP window shows our image), `Cold` and `Hot` (futures polled from a function of their own in XIP or in SRAM, so a state machine is not inlined into its caller), `xip_bytes!` (read-only bytes in XIP: the console help, about 5 KiB, since M3 0.42), the cache-miss benchmark |
+| `src/xip.rs` | The start-up that must not depend on XIP (`early_start`: safe pins, matrix, Esc check, check that the XIP window shows our image), `Cold` and `Hot` (futures polled from a function of their own in XIP or in SRAM, so a state machine is not inlined into its caller), the cache-miss benchmark (`probe_xip` in XIP vs `probe_sram` in SRAM) |
 | `src/rt.rs` | Entry stub, `.bss`, stack watermark (`_start` fills the free stack with a pattern), trap handler (recovers from faults in `probe_read` only), critical section, clock bookkeeping, `embassy-time` driver on `mtime`, panic handler |
 | `src/soc.rs` | Clock gates, pinmux, pads, GPIO, eFuse read, the safe pin states, the USB prelude, soft reset |
 | `src/clock.rs` | Core voltage (PMU, eFuse trims, the regulator change in `wfi`), PLL and clock selectors for 160 MHz |
@@ -63,7 +63,7 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 | `src/bin/m3/main.rs` | M3: start-up, then the USB session: HID interfaces, console, scan and report tasks, the radio link task (`radio on`, the emulator's `SRF_SELFTEST`), remote wake-up, in a polling loop without interrupts |
 | `src/bin/m3/power.rs` | M3: the idle sleep in `wfi` between the polling loop's passes, its modes and counters (`power`) |
 | `src/bin/m3/backlight.rs` | M3 (0.25, 0.27): the lighting's two zones (keys, the five lights next to Esc) with fw 1.13's Fn keys, the custom mode and painting keys, Caps Lock, idle dimming, the record in the settings sector (`backlight`) |
-| `src/effects.rs` | fw 1.13's 20 key modes and 4 logo modes (our own code from docs/lighting-fw113.md), stepped per millisecond; its tables read from fw 1.13 in bank B. Runs from XIP (`link/m3/xip-sections.x`) |
+| `src/effects.rs` | fw 1.13's 20 key modes and 4 logo modes (our own code from docs/lighting-fw113.md), stepped per millisecond; its tables read from fw 1.13 in bank B. Runs from XIP by default (`link.x`) |
 | `src/bin/m3/keyboard.rs` | M3: layer choice per key at press time; the boot, NKRO and consumer reports; the NKRO/consumer report descriptor |
 | `src/bin/rmk/main.rs` | M4: the vendor keymap converted to RMK actions, the matrix scan as an RMK input device, RMK's USB transport plus our console, all in the same busy-polling loop |
 | `src/bin/rmk/store.rs` | M4: the flash partition as a `NorFlash` for RMK's storage, and the reader that migrates a keymap record of 0.2/0.3 |
@@ -665,8 +665,8 @@ the hue wheel). **Off by default.** fw 1.13's lighting is described in [docs/lig
   of them goes dark, the chain stays powered while another still shows something and goes off otherwise
   (`backlight::release`). `led off` on the console darkens everything, the lighting too, until its next change.
 - **Size:** the effects (about 8 KB) and the lighting's cold paths (settings read, Fn keys, console helpers) run from
-  XIP (`link/m3/xip-sections.x`), since SRAM had no room left for them next to the 16 KiB stack reserve; the tables
-  (1.7 KiB) are in SRAM.
+  XIP by default (`link.x`), leaving SRAM for the polling loop and 16 KiB stack reserve; the tables
+  (1.7 KiB) stay in RAM.
 - **Checks:** `tools/build-firmware.sh m3` in the emulator: the first start from an erased settings sector finds it
   empty and sends no LED frame; `BACKLIGHT_SELFTEST` = 1 turns the keys on in the custom mode at level 3 with LED 5
   orange and saves at once: the sector must hold exactly that format-2 record (CRC-32 checked against zlib), a start
@@ -924,7 +924,6 @@ Build (see [tools/README.md](../tools/README.md#open-firmware-build-and-offline-
 ```sh
 tools/build-firmware.sh m3     # -> work/fwbuild/ctrl87-m3-abin.bin
 tools/build-firmware.sh rmk    # -> work/fwbuild/ctrl87-rmk-abin.bin
-tools/build-firmware.sh rmk --all-sram   # -> work/fwbuild/ctrl87-rmk-sram-abin.bin, for a loop-rate comparison
 tools/build-firmware.sh probe  # -> work/fwbuild/ctrl87-probe.bin (RAM only, see above)
 ```
 

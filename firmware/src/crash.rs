@@ -111,7 +111,8 @@ struct Record {
 const WORDS: usize = size_of::<Record>() / 4;
 const _: () = assert!(size_of::<Record>() % 4 == 0 && size_of::<Record>() <= 256);
 
-const NEW: Record = Record { magic: MAGIC, boots: 0, crashes: 0, alert: 0, state: NONE, uptime_ms: 0, last: NO_CRASH, check: 0 };
+#[unsafe(link_section = ".sram.rodata.crash")]
+static NEW: Record = Record { magic: MAGIC, boots: 0, crashes: 0, alert: 0, state: NONE, uptime_ms: 0, last: NO_CRASH, check: 0 };
 
 struct Slot(UnsafeCell<MaybeUninit<Record>>);
 
@@ -174,6 +175,7 @@ static AON_AT_START: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), Ato
 /// At start-up, before anything else: stop a watchdog the reset left running, classify how the previous run ended,
 /// and start this run's entry. SRAM only (`tools/check-xip.py`).
 #[inline(never)]
+#[unsafe(link_section = ".sram.text.crash")]
 pub fn start() {
     if let Some(cr) = wdt::stop_if_running() {
         WDT_AT_START.store(cr | 1 << 31, Ordering::Relaxed);
@@ -279,6 +281,7 @@ static C87_TRAP_FRAME: [AtomicU32; 6] =
 /// The crash path of `_trap`, on a fresh stack at `_stack_top`. SRAM only (`tools/check-xip.py`).
 #[unsafe(no_mangle)]
 #[inline(never)]
+#[unsafe(link_section = ".sram.text.crash")]
 extern "C" fn c87_crash_trap() -> ! {
     let f = |i: usize| C87_TRAP_FRAME[i].load(Ordering::Relaxed);
     record_crash(Crash {
@@ -300,6 +303,7 @@ static PANICKING: AtomicBool = AtomicBool::new(false);
 /// `c87_crash_panic` (whose larger frame lies below `sp`) does not start in stale slots. `info` stays unused, so that
 /// the panic messages and locations are left out of the image.
 #[panic_handler]
+#[unsafe(link_section = ".sram.text.crash")]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     let sp: u32;
     // SAFETY: reads the stack pointer.
@@ -311,6 +315,7 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 /// (`tools/check-xip.py`).
 #[unsafe(no_mangle)]
 #[inline(never)]
+#[unsafe(link_section = ".sram.text.crash")]
 extern "C" fn c87_crash_panic(sp: u32) -> ! {
     if !PANICKING.swap(true, Ordering::Relaxed) {
         record_crash(Crash { kind: PANIC, sp, stack: scan_stack(sp), ..NO_CRASH });

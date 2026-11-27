@@ -40,7 +40,7 @@ use rmk::usb::UsbTransport;
 use rmk::{KeymapData, initialize_keymap_and_storage, run_all};
 use static_cell::StaticCell;
 
-const VERSION: &str = concat!("M4 0.5 (RMK 0.9", env!("CTRL87_VARIANT"), ")");
+const VERSION: &str = "M4 0.6 (RMK 0.9)";
 
 /// Row 6 of the matrix has no keys (docs/layout.md).
 const ROW: usize = 6;
@@ -268,6 +268,7 @@ async fn run(high_speed: bool) -> Request {
 }
 
 #[unsafe(no_mangle)]
+#[unsafe(link_section = ".sram.text.main")]
 extern "C" fn main() -> ! {
     // As in M3: the crash record first (RMK has no watchdog yet; a trap or panic is recorded and resets).
     crash::start();

@@ -63,11 +63,6 @@ codegen-units = 1
 debug = true
 panic = "abort"
 
-# RMK makes the image about 2.5 times as large as M3; it has to fit into SRAM with its stack.
-[profile.release-rmk]
-inherits = "release"
-opt-level = "z"
-
 [profile.dev]
 panic = "abort"
 opt-level = 1

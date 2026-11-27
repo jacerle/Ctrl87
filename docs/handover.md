@@ -1,13 +1,13 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-26 19:30. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-27 08:15. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **State (2026-11-26 19:30): keyboard M3 0.51 (`radio afh` auto, `radio gate on`, `power slow idle`, cable in), dongle 1.05 (item 5 below).**
+- **State (2026-11-27 08:15): keyboard M3 0.51 (`radio afh` auto, `radio gate on`, `power slow idle`, cable in), dongle 1.05; M3 0.52 & M4 0.6 built and emulator-verified under XIP-by-default (not flashed).**
   **Driver v5 sent 2026-11-24 ~17:05** via the b4 web endpoint (the user sent the v4 review reply first):
   Message-ID `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`
   (https://lore.kernel.org/all/20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me/), tag
@@ -65,12 +65,12 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
        both 4-channel (`8 24 36 76`) and 3-channel (`16 68 76`) interference scenarios (`0` link losses, `0` retries
        after switch).
      - **Next:**
-       1. Daily / couch use on M3 0.51 (unplugged with `radio gate on` and `power slow idle` active).
+       1. Daily / couch use on M3 0.51 (or flash M3 0.52 `95547ef7…39ba` from `work/fwbuild/m3-0.52/` after approval).
        2. Watch driver v5 review replies on lore (`<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`).
        3. When the USB-C power meter arrives: measure `radio gate` and `power slow xtal|pll|volt|idle`, and consider
           making `radio gate on` / `power slow idle` default once proven over a longer run.
        4. Deeper sleep step (b) (`AON +0x00 = 2`, long-idle disconnect/sleep) after the power meter measurements, then
-          flip `firmware/link.x` to XIP-by-default before merging M3 features into RMK.
+          port M3's features into RMK (M4 0.6 `9be88712…38e1` is now XIP-by-default with `95,956 B` emulated stack headroom).
 - **Before 0.43: M3 0.42** (SHA-256 `f36e7bbe…63a4`, `0x3A000` bytes, flashed 2026-11-23 20:24, verify OK,
   console reports `M3 0.42`; `work/fwbuild/m3-0.42/`): 0.40 with the lead gap 0 (was 30 µs), the console help text in
   XIP (`xip_bytes!`), and 0.41's `radio leads` test removed. SRAM: 5.1 KiB below the 16 KiB stack reserve (0.41: 128
@@ -288,14 +288,13 @@ Everything on the keyboard needs the user's approval for that action and the cab
      `xip` and `info` (0.4: 29 670 passes/s);
    - from Vial: the `Reboot` and `QK_CLEAR_EEPROM` keys, the tap dance on J, a macro and a combo;
    - whether the battery charges under our firmware;
-   - **Before porting M3's features into RMK: flip [firmware/link.x](../firmware/link.x) to XIP-by-default**
-     ([firmware-plan.md](firmware-plan.md#code-in-xip-stage-3-xip-by-default-before-merging-m3-into-rmk-planned-2026-11-25)).
-     Bank A flash has ~201 KiB free, but SRAM is already tight under the current SRAM-by-default layout (M3 0.45:
-     111.9 KiB SRAM copy + 20.8 KiB `.bss`, 3.1 KiB below the 16 KiB stack reserve; RMK: 106.4 KiB SRAM copy + 26.9 KiB
-     peak stack). Put `.text` and `.rodata` in XIP by default (like fw 1.13's 48.5 KiB SRAM / 277.9 KiB XIP split),
-     keep only the mandatory SRAM roots (flash commands, startup, trap/panic, clock/sleep) and hot paths
-     (radio/USB/kscan) in `.sram.*`, and extend `tools/check-xip.py` to reject XIP `.rodata` loads from SRAM-only roots
-     (not only XIP calls). Also consider lowering `XIP_IMAGE_OFFSET` (`0x28000`) once the SRAM copy shrinks.
+   - **Code in XIP stage 3 (XIP-by-default) done 2026-11-27**
+     ([firmware-plan.md](firmware-plan.md#code-in-xip-stage-3-xip-by-default-before-merging-m3-into-rmk-done-2026-11-27),
+     [analysis-log.md](analysis-log.md#2026-11-27--stage-3-xip-by-default-m3-052-m4-06)): `.text` and `.rodata` now
+     default to XIP right after `_image_end_load` (no `0x28000` padding gap); `tools/check-xip.py` rejects XIP `.rodata`
+     accesses from all 13 SRAM roots. **M3 0.52** (`work/fwbuild/m3-0.52/`, `95547ef7…39ba`): `51.9 KiB` SRAM copy,
+     `67,408 B` emulated stack headroom. **M4 0.6** (`work/fwbuild/rmk-0.6/`, `9be88712…38e1`): `26.8 KiB` SRAM copy,
+     `95,956 B` emulated stack headroom. Ready to port M3's features into RMK:
    - M3's later work is not in RMK yet: the `kscan` block, the idle sleep, the watchdog and crash record, the radio,
      the LEDs and the display, the battery gauge, the backlight; the user wants the gauge's and the backlight's
      hotkeys configurable in Vial (custom keycodes, wishlist B2/L2; 2026-11-17);

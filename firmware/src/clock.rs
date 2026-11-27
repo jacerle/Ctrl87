@@ -20,30 +20,30 @@ const IRQ_PMU: usize = 11;
 #[derive(Clone, Copy)]
 struct Id {
     id: u8,
-    offset: usize,
-    flags: u32,
+    flags: u8,
+    offset: u16,
 }
 
-const ID_CPU: Id = Id { id: 0x00, offset: 0x0C, flags: 0x7B };
+const ID_CPU: Id = Id { id: 0x00, flags: 0x7B, offset: 0x0C };
 /// The SPI flash controller's input clock (`flash::set_input_clock`).
-const ID_6: Id = Id { id: 0x06, offset: 0x80, flags: 0x5F };
-const ID_7: Id = Id { id: 0x07, offset: 0x84, flags: 0x5F };
+const ID_6: Id = Id { id: 0x06, flags: 0x5F, offset: 0x80 };
+const ID_7: Id = Id { id: 0x07, flags: 0x5F, offset: 0x84 };
 
 /// The SAR ADC (docs/hardware.md, "Battery voltage ADC").
-const ID_SAR: Id = Id { id: 0x19, offset: 0xF4, flags: 0x3F };
+const ID_SAR: Id = Id { id: 0x19, flags: 0x3F, offset: 0xF4 };
 /// The key-scan block `kscan` (docs/hardware.md, "The kscan controller"). For this ID bit 0 = 1 is the 24 MHz crystal and
 /// bit 0 = 0 a low-power clock of about 65 kHz; the vendor's `0x30003842(0x17, 0)` sets bit 0.
-const ID_KSCAN: Id = Id { id: 0x17, offset: 0xE8, flags: 0x7F };
+const ID_KSCAN: Id = Id { id: 0x17, flags: 0x7F, offset: 0xE8 };
 /// The IODMA block of the LEDs (`led.rs`).
-const ID_IODMA: Id = Id { id: 0x16, offset: 0xE4, flags: 0x7F };
+const ID_IODMA: Id = Id { id: 0x16, flags: 0x7F, offset: 0xE4 };
 /// The PWM/timer channels at `0xB0101000` (the tilt motor, `motor.rs`).
-const ID_PWM: Id = Id { id: 0x0A, offset: 0xA0, flags: 0x3F };
+const ID_PWM: Id = Id { id: 0x0A, flags: 0x3F, offset: 0xA0 };
 
-const F_SOURCE: u32 = 0x01;
-const F_DIV8: u32 = 0x02;
-const F_DIV16: u32 = 0x04;
-const F_BIT28: u32 = 0x08;
-const F_BIT29: u32 = 0x10;
+const F_SOURCE: u8 = 0x01;
+const F_DIV8: u8 = 0x02;
+const F_DIV16: u8 = 0x04;
+const F_BIT28: u8 = 0x08;
+const F_BIT29: u8 = 0x10;
 
 /// The core-voltage trims from eFuse bytes 15–24, named by the PMU register they adjust (`0x3000730C`).
 #[derive(Clone, Copy, Default)]
@@ -79,7 +79,7 @@ fn divider_field(addr: usize, shift: u32, div: u32) {
 
 /// `0x30003A4E(id, div)`, only the branch for a clock that still runs from the crystal (bit 0 clear).
 fn set_divider_on_crystal(c: Id, div: u32) {
-    let r = CLOCK_BASE + c.offset;
+    let r = CLOCK_BASE + c.offset as usize;
     if c.id == 0x00 || c.id == 0x1C {
         divider_field(r, 8, div);
     }
@@ -104,7 +104,7 @@ fn set_divider_on_crystal(c: Id, div: u32) {
 /// the divider into bits 13:8 and ÷1 (field 0) into bits 21:16, then bit 28 back off if it was off.
 fn set_divider_bit0_set(c: Id, div: u32) {
     debug_assert!(c.flags & (F_DIV8 | F_DIV16) == F_DIV8 | F_DIV16 && div <= 64);
-    let r = CLOCK_BASE + c.offset;
+    let r = CLOCK_BASE + c.offset as usize;
     let gate28 = c.flags & F_BIT28 != 0 && read(r) & 1 << 28 != 0;
     if !gate28 {
         modify(r, |v| v | 1 << 28);
@@ -119,7 +119,7 @@ fn set_divider_bit0_set(c: Id, div: u32) {
 /// `0x30003842(id, src)`: switch the source glitch-free. Both gates on, switch, then keep only the gate of the new
 /// source (or none, if the clock was gated off). `pll` is the new bit 0 (1 = the PLL for most IDs; see `ID_KSCAN`).
 fn select_source(c: Id, pll: bool) {
-    let r = CLOCK_BASE + c.offset;
+    let r = CLOCK_BASE + c.offset as usize;
     if c.flags & F_SOURCE == 0 || (read(r) & 1 != 0) == pll {
         return;
     }
@@ -219,23 +219,9 @@ unsafe extern "C" {
 /// `0x3000728E`: change the regulator mode in `0xB07100B8` and wait in `wfi` with only the PMU interrupt enabled.
 /// Deviation: if `mtime` runs, the machine timer is enabled as well, 50 ms ahead, so a missing PMU interrupt cannot
 /// hang the firmware. Interrupts stay globally off (`mstatus.MIE` = 0); `wfi` wakes on a pending enabled interrupt.
-fn set_regulator_mode(value: u32, log: &mut Line) {
-    match regulator_mode(value) {
-        None => {
-            let _ = write!(log, " b8 already {value:#06x};");
-        }
-        Some((ip_before, ip_after, slept)) => {
-            let _ = write!(
-                log,
-                " b8 {value:#06x}: ip11 {ip_before}->{ip_after}, {slept} cycles, now {:#x};",
-                read(AON_BASE + 0xB8)
-            );
-        }
-    }
-}
-
-/// `set_regulator_mode` without the log: `None` if the mode is set already, else the PMU interrupt's pending bit
-/// before and after and the cycles spent in the `wfi`.
+/// Returns `None` if the mode is set already, else the PMU interrupt's pending bit before and after and the cycles
+/// spent in the `wfi`.
+#[unsafe(link_section = ".sram.text.clock")]
 fn regulator_mode(value: u32) -> Option<(u8, u8, u32)> {
     let reg = AON_BASE + 0xB8;
     if read(reg) & 0xFFFF == value {
@@ -283,6 +269,7 @@ fn regulator_mode(value: u32) -> Option<(u8, u8, u32)> {
 }
 
 /// `0x300071B2`: the field in `0xB0700024` bits 16:12, with the handshake on `0xB0710090` and the second trim.
+#[unsafe(link_section = ".sram.text.clock")]
 fn set_pmu_24(level_value: u32, t: &Trims) {
     let p = (level_value as i32 + t.t24).clamp(0, 31) as u32;
     let x = read(SYS_BASE + 0x24) & 0xFFFE_0FFF | p << 12;
@@ -299,23 +286,153 @@ fn set_pmu_24(level_value: u32, t: &Trims) {
 }
 
 /// `0x30007178`: `0xB0700020` bits 15:12 = level + trim.
+#[unsafe(link_section = ".sram.text.clock")]
 fn set_pmu_20(level: u32, t: &Trims) {
     let p = (level as i32 + t.t20).clamp(0, 15) as u32;
     modify(SYS_BASE + 0x20, |v| v & 0xFFFF_0FFF | p << 12);
 }
 
 /// Read the chip ID and the PMU trims from eFuse, and check the ID like `0x300040F4` does before going above 96 MHz.
-fn check_chip(log: &mut Line) -> Result<Trims, ()> {
+/// Runs from SRAM without formatting (`switch_to_160mhz_raw`).
+#[unsafe(link_section = ".sram.text.clock")]
+fn check_chip_raw() -> Result<(u32, Trims), Option<u32>> {
     let mut id = [0u8; 4];
     let mut e = [0u8; 10];
     if soc::efuse_read(0, &mut id).is_err() || soc::efuse_read(15, &mut e).is_err() {
-        let _ = write!(log, " efuse read failed");
-        return Err(());
+        return Err(None);
     }
     let w = u32::from_le_bytes(id);
     let ok = (w & 0xFFFF) >> 4 == 0x831 && (w & 0xFF == 0x15 || (0x10..=0x13).contains(&(w & 0xFF)));
-    let _ = write!(log, " chip id {w:#010x}{};", if ok { "" } else { " (not allowed above 96 MHz)" });
-    if ok { Ok(Trims::from_efuse(&e)) } else { Err(()) }
+    if ok { Ok((w, Trims::from_efuse(&e))) } else { Err(Some(w)) }
+}
+
+/// Outcomes recorded by `switch_to_160mhz_raw` so `switch_to_160mhz` can format them from XIP.
+#[derive(Default)]
+struct SwitchTrace {
+    refused: Option<(u16, u32)>,
+    efuse_failed: bool,
+    chip_id: Option<(u32, bool)>,
+    pll_before: u32,
+    bus_div_set: bool,
+    bit0_timeout: bool,
+    bit0_set: bool,
+    reg_2052: Option<(u8, u8, u32, u32)>,
+    reg_3043: Option<(u8, u8, u32, u32)>,
+    pll_lock_failed: Option<u32>,
+    id7_left: Option<u32>,
+    flash_delay: Option<Result<u32, flash::Error>>,
+    mtime_cal: (u32, u32),
+}
+
+#[unsafe(link_section = ".sram.rodata.clock")]
+static PLL_CHECK_OFFSETS: [u16; 4] = [ID_CPU.offset, 0x80, ID_7.offset, 0xC4];
+
+/// SRAM-only core of `switch_to_160mhz`: switches the CPU, flash controller and PMU without calling `core::fmt` or
+/// touching XIP (clock ID 6 changes source here).
+#[inline(never)]
+#[unsafe(link_section = ".sram.text.clock")]
+fn switch_to_160mhz_raw() -> (Result<(), ()>, SwitchTrace) {
+    let mut trace = SwitchTrace::default();
+    let pll = read(PLL);
+    for &off in &PLL_CHECK_OFFSETS {
+        let v = read(CLOCK_BASE + off as usize);
+        if v & 1 != 0 {
+            trace.refused = Some((off, v));
+            return (Err(()), trace);
+        }
+    }
+    let (chip_id, t) = match check_chip_raw() {
+        Ok(ok) => ok,
+        Err(None) => {
+            trace.efuse_failed = true;
+            return (Err(()), trace);
+        }
+        Err(Some(w)) => {
+            trace.chip_id = Some((w, false));
+            return (Err(()), trace);
+        }
+    };
+    trace.chip_id = Some((chip_id, true));
+    critical_section::with(|cs| TRIMS.borrow(cs).set(Some(t)));
+    trace.pll_before = pll;
+    modify(PLL, |v| v | 1 << 27);
+
+    // The early init (`0x30002604`): bus divider 2 for clock IDs 0x28/0x29 (`0x30003640`), and the clock-source
+    // switch in `+0x08` (`0x30003658(1)`), if not already done.
+    if (read(CLOCK_BASE + 0x10) >> 8) & 0x3F != 1 {
+        divider_field(CLOCK_BASE + 0x10, 8, 2);
+        trace.bus_div_set = true;
+    }
+    if read(CLOCK_BASE + 0x08) & 1 == 0 {
+        if !wait_until(10_000, || read(CLOCK_BASE + 0x08) & 4 != 0) {
+            trace.bit0_timeout = true;
+            return (Err(()), trace);
+        }
+        modify(CLOCK_BASE + 0x08, |v| v & !1 | 1);
+        modify(CLOCK_BASE + 0x08, |v| v | 0x100);
+        rt::delay_cycles(64);
+        trace.bit0_set = true;
+    }
+
+    // PMU init (`0x3000730C`): level 6 with the trims, then `+0x14` bits 14:12.
+    set_pmu_24(0x0C, &t);
+    set_pmu_20(6, &t);
+    trace.reg_2052 = regulator_mode(0x2052).map(|(a, b, c)| (a, b, c, read(AON_BASE + 0xB8)));
+    let v14 = (t.t14 + 2).clamp(0, 7) as u32;
+    modify(SYS_BASE + 0x14, |v| v & 0xFFFF_8FFF | v14 << 12);
+    // Level 8 (`0x3000742E`, raising: `+0x24`, `+0x20`, then the regulator mode).
+    set_pmu_24(0x0C, &t);
+    set_pmu_20(8, &t);
+    trace.reg_3043 = regulator_mode(0x3043).map(|(a, b, c)| (a, b, c, read(AON_BASE + 0xB8)));
+
+    // PLL (`0x30003698`): N 20, M 1, P1 3, P2 1 = 24 MHz × 20 / 3.
+    modify(PLL, |v| v | 1 << 26);
+    modify(PLL, |v| v & !(1 << 27));
+    modify(PLL, |v| v & 0xFC0F_FFFF | 1 << 20);
+    modify(PLL, |v| v & 0xFFFF_F000 | 20);
+    modify(PLL, |v| v & 0xFFFF_8FFF | 3 << 12);
+    modify(PLL, |v| v & 0xFFF8_FFFF | 1 << 16);
+    if !wait_until(10_000, || read(PLL) & 1 << 31 != 0) {
+        modify(PLL, |v| v | 1 << 27);
+        trace.pll_lock_failed = Some(read(PLL));
+        return (Err(()), trace);
+    }
+    modify(PLL, |v| v & !(1 << 26));
+    modify(SYS_DIV, |v| v & !(1 << 28) | 1 << 28);
+
+    // `0x300037E0(1)`, then the CPU clock and clock ID 7 (`0x300040F4`, the branch for 97–160 MHz).
+    divider_field(SYS_DIV, 8, 1);
+    set_divider_on_crystal(ID_CPU, 1);
+    select_source(ID_CPU, true);
+    rt::set_sysclk_hz(160_000_000);
+    let id7 = read(CLOCK_BASE + ID_7.offset as usize);
+    if id7 & 0xF000_0000 == 0 {
+        set_divider_on_crystal(ID_7, 1);
+        select_source(ID_7, true);
+    } else {
+        trace.id7_left = Some(id7);
+    }
+    // Clock ID 6, as `0x300040F4` does it after ID 0 (the vendor switches ID 7 after it; the order of the two does not
+    // matter here, ID 7 was handled above), gated on as `0x30003430` does (it is on already: the bootloader reads the
+    // flash through it), then the controller's timing (`0x30003430`).
+    trace.flash_delay = Some(flash::set_input_clock(160, || {
+        set_divider_on_crystal(ID_6, 1);
+        select_source(ID_6, true);
+        soc::clock_on(soc::CLK_FLASH);
+    }));
+    trace.mtime_cal = rt::calibrate_mtime();
+    (Ok(()), trace)
+}
+
+fn write_reg_mode(value: u32, r: Option<(u8, u8, u32, u32)>, log: &mut Line) {
+    match r {
+        None => {
+            let _ = write!(log, " b8 already {value:#06x};");
+        }
+        Some((ip_before, ip_after, slept, now)) => {
+            let _ = write!(log, " b8 {value:#06x}: ip11 {ip_before}->{ip_after}, {slept} cycles, now {now:#x};");
+        }
+    }
 }
 
 /// Switch the CPU to 160 MHz like the vendor. Refuses (and changes nothing) unless the eFuse chip ID allows it and the
@@ -327,94 +444,58 @@ fn check_chip(log: &mut Line) -> Result<Trims, ()> {
 /// Deviation from the vendor: clock ID 7 is only switched if it is gated off, which is the state the vendor's early init
 /// leaves it in. Clock ID 6 (the flash controller) goes to the PLL as in the vendor's `0x300040F4`, with the
 /// controller disabled and its sample delay set for 160 MHz at once (`flash::set_input_clock`, the vendor's
-/// `0x30003430`), so SCLK goes from 12 to 80 MHz. Runs from SRAM (not inlined into callers that may
-/// be in XIP); `tools/check-xip.py` checks that it does not call into XIP.
+/// `0x30003430`), so SCLK goes from 12 to 80 MHz. The switching itself runs from SRAM (`switch_to_160mhz_raw`, checked
+/// by `tools/check-xip.py`); formatting runs afterwards from XIP.
 #[inline(never)]
 pub fn switch_to_160mhz(log: &mut Line) -> Result<(), ()> {
-    let pll = read(PLL);
-    let on_pll = [ID_CPU.offset, 0x80, ID_7.offset, 0xC4].into_iter().find(|&off| read(CLOCK_BASE + off) & 1 != 0);
-    if let Some(off) = on_pll {
-        let _ = write!(log, " refused: clock register +{off:#x} = {:#x} runs from the PLL", read(CLOCK_BASE + off));
-        return Err(());
+    let (res, t) = switch_to_160mhz_raw();
+    if let Some((off, v)) = t.refused {
+        let _ = write!(log, " refused: clock register +{off:#x} = {v:#x} runs from the PLL");
+        return res;
     }
-    let t = check_chip(log)?;
-    critical_section::with(|cs| TRIMS.borrow(cs).set(Some(t)));
-    let _ = write!(log, " PLL was {pll:#x}, now off;");
-    modify(PLL, |v| v | 1 << 27);
-
-    // The early init (`0x30002604`): bus divider 2 for clock IDs 0x28/0x29 (`0x30003640`), and the clock-source
-    // switch in `+0x08` (`0x30003658(1)`), if not already done.
-    if (read(CLOCK_BASE + 0x10) >> 8) & 0x3F != 1 {
-        divider_field(CLOCK_BASE + 0x10, 8, 2);
+    if t.efuse_failed {
+        let _ = write!(log, " efuse read failed");
+        return res;
+    }
+    if let Some((w, ok)) = t.chip_id {
+        let _ = write!(log, " chip id {w:#010x}{};", if ok { "" } else { " (not allowed above 96 MHz)" });
+        if !ok {
+            return res;
+        }
+    }
+    let _ = write!(log, " PLL was {:#x}, now off;", t.pll_before);
+    if t.bus_div_set {
         let _ = write!(log, " bus div 2;");
     }
-    if read(CLOCK_BASE + 0x08) & 1 == 0 {
-        if !wait_until(10_000, || read(CLOCK_BASE + 0x08) & 4 != 0) {
-            let _ = write!(log, " +08 not ready");
-            return Err(());
-        }
-        modify(CLOCK_BASE + 0x08, |v| v & !1 | 1);
-        modify(CLOCK_BASE + 0x08, |v| v | 0x100);
-        rt::delay_cycles(64);
+    if t.bit0_timeout {
+        let _ = write!(log, " +08 not ready");
+        return res;
+    }
+    if t.bit0_set {
         let _ = write!(log, " +08 bit0 set;");
     }
-
-    // PMU init (`0x3000730C`): level 6 with the trims, then `+0x14` bits 14:12.
-    set_pmu_24(0x0C, &t);
-    set_pmu_20(6, &t);
-    set_regulator_mode(0x2052, log);
-    let v14 = (t.t14 + 2).clamp(0, 7) as u32;
-    modify(SYS_BASE + 0x14, |v| v & 0xFFFF_8FFF | v14 << 12);
-    // Level 8 (`0x3000742E`, raising: `+0x24`, `+0x20`, then the regulator mode).
-    set_pmu_24(0x0C, &t);
-    set_pmu_20(8, &t);
-    set_regulator_mode(0x3043, log);
-
-    // PLL (`0x30003698`): N 20, M 1, P1 3, P2 1 = 24 MHz × 20 / 3.
-    modify(PLL, |v| v | 1 << 26);
-    modify(PLL, |v| v & !(1 << 27));
-    modify(PLL, |v| v & 0xFC0F_FFFF | 1 << 20);
-    modify(PLL, |v| v & 0xFFFF_F000 | 20);
-    modify(PLL, |v| v & 0xFFFF_8FFF | 3 << 12);
-    modify(PLL, |v| v & 0xFFF8_FFFF | 1 << 16);
-    if !wait_until(10_000, || read(PLL) & 1 << 31 != 0) {
-        modify(PLL, |v| v | 1 << 27);
-        let _ = write!(log, " PLL did not lock ({:#x}); PLL off again", read(PLL));
-        return Err(());
+    write_reg_mode(0x2052, t.reg_2052, log);
+    write_reg_mode(0x3043, t.reg_3043, log);
+    if let Some(pll) = t.pll_lock_failed {
+        let _ = write!(log, " PLL did not lock ({pll:#x}); PLL off again");
+        return res;
     }
-    modify(PLL, |v| v & !(1 << 26));
-    modify(SYS_DIV, |v| v & !(1 << 28) | 1 << 28);
-
-    // `0x300037E0(1)`, then the CPU clock and clock ID 7 (`0x300040F4`, the branch for 97–160 MHz).
-    divider_field(SYS_DIV, 8, 1);
-    set_divider_on_crystal(ID_CPU, 1);
-    select_source(ID_CPU, true);
-    rt::set_sysclk_hz(160_000_000);
-    let id7 = read(CLOCK_BASE + ID_7.offset);
-    if id7 & 0xF000_0000 == 0 {
-        set_divider_on_crystal(ID_7, 1);
-        select_source(ID_7, true);
-    } else {
+    if let Some(id7) = t.id7_left {
         let _ = write!(log, " id7 left alone ({id7:#x});");
     }
-    // Clock ID 6, as `0x300040F4` does it after ID 0 (the vendor switches ID 7 after it; the order of the two does not
-    // matter here, ID 7 was handled above), gated on as `0x30003430` does (it is on already: the bootloader reads the
-    // flash through it), then the controller's timing (`0x30003430`).
-    match flash::set_input_clock(160, || {
-        set_divider_on_crystal(ID_6, 1);
-        select_source(ID_6, true);
-        soc::clock_on(soc::CLK_FLASH);
-    }) {
-        Ok(delay) => {
-            let _ = write!(log, " flash clock 160 MHz, rx delay {delay:#x};");
-        }
-        Err(e) => {
-            let _ = write!(log, " flash clock left on the crystal ({e});");
+    if let Some(flash) = t.flash_delay {
+        match flash {
+            Ok(delay) => {
+                let _ = write!(log, " flash clock 160 MHz, rx delay {delay:#x};");
+            }
+            Err(e) => {
+                let _ = write!(log, " flash clock left on the crystal ({e});");
+            }
         }
     }
-    let (dt, dc) = rt::calibrate_mtime();
+    let (dt, dc) = t.mtime_cal;
     let _ = write!(log, " 160 MHz; mtime {dt} per {dc} cycles");
-    Ok(())
+    res
 }
 
 /// The PMU trims, kept by `switch_to_160mhz` for `slow_sleep`'s voltage changes.
@@ -462,10 +543,11 @@ pub const VOLT_MARGIN_US: u64 = 400;
 /// XIP window until it runs again. This runs from SRAM (`tools/check-xip.py`). A PLL that never locks again is waited
 /// for until the watchdog resets the chip.
 #[inline(never)]
+#[unsafe(link_section = ".sram.text.clock")]
 pub fn slow_sleep(at: u64, wake: Option<usize>, how: Slow) -> Option<SlowSleep> {
     const FAST: u64 = 160_000_000;
     const XTAL: u64 = 24_000_000;
-    if rt::sysclk_hz() as u64 != FAST || read(CLOCK_BASE + ID_CPU.offset) & 1 == 0 {
+    if rt::sysclk_hz() as u64 != FAST || read(CLOCK_BASE + ID_CPU.offset as usize) & 1 == 0 {
         return None;
     }
     let trims = critical_section::with(|cs| TRIMS.borrow(cs).get());

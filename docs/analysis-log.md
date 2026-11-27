@@ -4250,6 +4250,43 @@ to understand step (b) before considering any silicon experiment. Updated
   - Restored `radio gate on` and `power slow idle`; sysfs `rdmctmzt-2002-199712170414-battery` reports `99` (`Charging`,
     capped at 99 % while USB power is present and pin 25 is high).
 
+## 2026-11-27 – Stage 3: XIP-by-default (M3 0.52, M4 0.6)
+
+- **Why ([firmware-plan.md](firmware-plan.md#code-in-xip-stage-3-xip-by-default-before-merging-m3-into-rmk-done-2026-11-27)):**
+  Under SRAM-by-default, M3 0.51 left only `3,808 B` of emulated stack headroom above `.bss` (`0x1c840` / `114.1 KiB`
+  SRAM copy), blocking merging M3's features into RMK.
+- **Changes (`firmware/link.x`, `firmware/link/sram-common.x`, `firmware/link/<app>/sram-sections.x`, `tools/check-xip.py`,
+  `tools/emu-firmware.py`, `firmware/src/`):**
+  - Flipped `firmware/link.x` so `.text` and `.rodata` default to `.xip` and `.xip.rodata`, placed dynamically right
+    after `_image_end_load` (no `0x28000` padding gap). Replaced `link/*/xip-sections.x` and `--all-sram` with
+    `link/sram-common.x` and `link/<app>/sram-sections.x` (matching v0 mangled trait backrefs with `*`), updated
+    `link-ram.x` for `.sram.rodata`, and switched RMK from `release-rmk` (`opt-level = "z"`) to `release`
+    (`opt-level = "s"`) to eliminate MachineOutliner stubs (`OUTLINED_FUNCTION_*`).
+  - Split `clock::switch_to_160mhz_raw` (`.sram.text.clock`, zero `core::fmt` calls, 4-byte `clock::Id`,
+    `PLL_CHECK_OFFSETS` in `.sram.rodata.clock`) from its XIP formatter `clock::switch_to_160mhz`. Moved
+    `flash::SAVED_REGS` / `OP_WREN`, `matrix::ROW_PINS_SRAM` / `COL_PINS_SRAM`, `soc::SAFE_PINS`, and `crash::NEW` into
+    `.sram.rodata.*`, annotated `xip::probe_sram` as `.sram.text.probe`, split M3's `main` / `main_xip`, wrapped M3's
+    session loop in `xip::hot`, and removed `xip_bytes!`.
+  - Extended `tools/check-xip.py` (with `tools/test_check_xip.py`, 6 tests) to reject XIP `.rodata` loads/pointers from
+    all 13 SRAM roots (0 `core::fmt` indirect calls allowed; `xip::Hot::poll` required for both M3 and RMK). Added
+    `SpiFlash.xip_disabled()` in `tools/emu-firmware.py` and initialized the bootloader's SSI state (`SSIENR = 1`,
+    `BAUDR = 2`, `RX_SAMPLE_DLY = 1`, `CS_CTRL = 1`) for flash-booted emulation; the new guard caught the missing
+    `SSIENR`/`CS_CTRL` initialization immediately during testing.
+- **Verification (offline only; keyboard remains on M3 0.51) [C]:**
+  - `work/venv/bin/python -m unittest discover -s tools -p 'test_*.py'`: `32` tests passed (`OK`).
+  - **M3 0.52 (`tools/build-firmware.sh m3`, archived in `work/fwbuild/m3-0.52/`):** `.text 46,110  .rodata 176  .data
+    6,784  .bss 21,248  .xip 119,808  .xip.rodata 26,704`; SRAM copy `0xcfa0` (`51.9 KiB`), image `0x31000` bytes
+    (SHA-256 `95547ef7…39ba`), `check-xip` `48` functions from `13` roots, emulated deepest SP `0x200249f0` (`67,408 B`
+    above `.bss`). All M3 emulator checks passed (battery, crash, low battery, stored cell, backlight v1/v2, tilt,
+    SmartRF radio link + `compare-radio.py`, `kscan` + `compare-kscan.py` + bounce, flash clock, full-speed fallback,
+    LED, all 5 display checks).
+  - **M4 0.6 (`tools/build-firmware.sh rmk`, archived in `work/fwbuild/rmk-0.6/`):** `.text 25,958  .rodata 176  .data
+    1,216  .bss 4,428  .xip 147,200  .xip.rodata 15,672`; SRAM copy `0x6b20` (`26.8 KiB`), image `0x2f000` bytes (SHA-256
+    `9be88712…38e1`), `check-xip` `44` functions from `13` roots, emulated deepest SP `0x20021340` (`95,956 B` above
+    `.bss`). All RMK emulator checks passed (smoke test, storage setup/reload, legacy keymap migration/reload).
+  - **RAM probe (`tools/build-firmware.sh probe`):** `.text 50,002  .rodata 5,284  .data 912  .bss 25,664`, SHA-256
+    `74e8ad97…6229`, `65,424 B` stack headroom; all emulator and host-role checks passed.
+
 ## Open questions
 
 Highest priority first:
