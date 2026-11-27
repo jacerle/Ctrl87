@@ -89,6 +89,14 @@
 *(.text.*24embassy_usb_synopsys_otg*3Bus*4poll*)
 *(.text.*24embassy_usb_synopsys_otg*11ControlPipe*)
 
+/* Idle sleep hot-loop helpers (`app::power`; status/command/cost stay in XIP). */
+*(.text.*9ctrl87_fw3app5power*4idle*)
+*(.text.*9ctrl87_fw3app5power*6decide*)
+*(.text.*9ctrl87_fw3app5power*9wake_time*)
+*(.text.*9ctrl87_fw3app5power*10slow_sleep*)
+*(.text.*9ctrl87_fw3app5power*7measure*)
+*(.text.*9ctrl87_fw3app5power*8snapshot*)
+
 /* Core/compiler helpers reachable from SRAM roots and hot paths. */
 *(.text.*4core9panicking*)
 *(.text.*4core5slice5index*)

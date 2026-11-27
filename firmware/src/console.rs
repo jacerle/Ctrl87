@@ -48,6 +48,11 @@ pub trait App {
     fn help(&self) -> &'static [u8] {
         b""
     }
+
+    /// Additional shared help lines printed after `help`.
+    fn help_extra(&self) -> &'static [u8] {
+        b""
+    }
 }
 
 /// A formatted line on the stack; output beyond its capacity is cut off.
@@ -468,11 +473,12 @@ async fn cmd_help<A: App>(app: &A) {
         out(b"\
   scan [gpio|hw [vendor|up|none] [S]] the scan mode, RAM only: hw = the kscan block (pad pulls as the vendor's or all\r\n\
                    up/none; starts once no key is down; with S, back to gpio after S seconds), gpio = back at once;\r\n\
-                   after a reset M3 asks for hw, RMK scans by gpio; matrix statistics and keys down\r\n\
+                   after a reset the keyboard firmware asks for hw; matrix statistics and keys down\r\n\
   log on|off       key event log (default off)\r\n")
         .await;
     }
     out(app.help()).await;
+    out(app.help_extra()).await;
     if A::KEYBOARD_IMAGE {
         out(b"\
   crash [clear]    the crash record: how the previous run ended, the latest automatic restart (trap, panic, or no\r\n\

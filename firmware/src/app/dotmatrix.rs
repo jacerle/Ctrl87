@@ -20,18 +20,18 @@ use core::cell::RefCell;
 use core::fmt::Write;
 
 use critical_section::Mutex;
-use ctrl87_fw::console::{self, Line};
-use ctrl87_fw::display::{self, VENDOR_IMAGE_COUNT};
-use ctrl87_fw::effects::{self, COLOURS};
-use ctrl87_fw::keymap::{
+use crate::console::{self, Line};
+use crate::display::{self, VENDOR_IMAGE_COUNT};
+use crate::effects::{self, COLOURS};
+use crate::keymap::{
     VENDOR_DISPLAY_COLOUR, VENDOR_DISPLAY_DOWN, VENDOR_DISPLAY_FASTER, VENDOR_DISPLAY_LABELS, VENDOR_DISPLAY_MODE,
     VENDOR_DISPLAY_SLOWER, VENDOR_DISPLAY_TOGGLE, VENDOR_DISPLAY_UP,
 };
-use ctrl87_fw::led::{self, DISPLAY_COLS, DISPLAY_ROWS};
-use ctrl87_fw::matrix::Event;
-use ctrl87_fw::{flash, outln, rt};
+use crate::led::{self, DISPLAY_COLS, DISPLAY_ROWS};
+use crate::matrix::Event;
+use crate::{flash, rt};
 
-use crate::{alert, backlight, screen};
+use super::{alert, backlight, screen};
 
 const PIXELS: usize = DISPLAY_ROWS * DISPLAY_COLS;
 type Pixels = [[u8; 3]; PIXELS];

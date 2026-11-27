@@ -29,12 +29,13 @@ use core::fmt::Write;
 use core::sync::atomic::Ordering;
 
 use critical_section::Mutex;
-use ctrl87_fw::console::{self, Line};
-use ctrl87_fw::display::{self, Image, Symbol};
-use ctrl87_fw::led::{self, DISPLAY_ROWS};
-use ctrl87_fw::{crash, rt};
+use crate::console::{self, Line};
+use crate::display::{self, Image, Symbol};
+use crate::led::{self, DISPLAY_ROWS};
+use crate::{crash, rt};
 
-use crate::{RADIO_OUTPUT, alert, backlight, battery};
+use super::link::RADIO_OUTPUT;
+use super::{alert, backlight, battery};
 
 const GREEN: [u8; 3] = [0, 0x10, 0];
 const YELLOW: [u8; 3] = [0x10, 0x10, 0];
@@ -143,7 +144,7 @@ pub fn poll() {
     let cell = battery::cell_now();
     if let Some((power, full_pin)) = battery::pins() {
         let full = power && !full_pin;
-        let level = cell.map(ctrl87_fw::battery::level);
+        let level = cell.map(crate::battery::level);
         let changed = with_state(|s| {
             if s.power != Some(power) {
                 // At start-up only on battery; afterwards on every change.

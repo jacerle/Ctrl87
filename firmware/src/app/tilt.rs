@@ -26,10 +26,10 @@ use core::fmt::Write;
 use core::mem::MaybeUninit;
 
 use critical_section::Mutex;
-use ctrl87_fw::console::{self, Line};
-use ctrl87_fw::keymap::{VENDOR_TILT_DOWN, VENDOR_TILT_UP};
-use ctrl87_fw::motor::{self, Dir};
-use ctrl87_fw::{outln, rt};
+use crate::console::{self, Line};
+use crate::keymap::{VENDOR_TILT_DOWN, VENDOR_TILT_UP};
+use crate::motor::{self, Dir};
+use crate::rt;
 
 /// The position scale: 0 is flat, `FULL` the top.
 const FULL: u32 = 1_000_000;

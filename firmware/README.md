@@ -8,28 +8,8 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
 - **M1** was tested on the keyboard on 2026-11-13: it enumerates at full speed with the pid.codes test ID `1209:0001`.
 - **M2 diag** (0.4) ran on the keyboard on 2026-11-13: the matrix scan, the 160 MHz + high-speed switch and the clip-free
   flash loop all worked. Bank A was then restored to the vendor image.
-- **M3** (`src/bin/m3`), a keyboard for daily use over USB with our own keyboard logic. **0.4 ran on the keyboard on
-  2026-11-13**: high speed at 160 MHz, all keys tried, the Fn layer (F1–F12 consumer keys, PrtSc), NKRO and remote wake-up
-  from S3 work. (0.1 had wrong pads for columns 8–15; 0.2 and 0.3 hung after a resume, see `src/usb.rs`.) 0.5 adds the
-  Esc-at-start-up loader entry and moves the log ring to `.lowram`; 0.6 adds the board-support changes of M4 0.2 (the
-  `flash` command, a smaller log ring, the stack watermark) and of M4 0.3 (the XIP start-up check, the `xip` command,
-  the loop rate in `info`; only its console commands and the cache probe run from flash, about 9 KB). Neither has run on the keyboard yet.
-  **0.7** adds the 2.4 GHz link through the unmodified vendor dongle (on the keyboard since 2026-11-14 15:29; loses
-  sync every ~8 s); **0.8** re-anchors events and keeps one content per PID (in daily use over the dongle since
-  2026-11-15 05:57); **0.9** (offline, emulator only) adds the event delay setting, the radio as the key output at
-  start-up, Fn+4 / Fn+5 and media keys over the radio ([below](#24-ghz-through-the-vendor-dongle-m3-08-09)).
-- **M4** (`src/bin/rmk`), the same board support under [RMK](https://github.com/rmk-rs/rmk) 0.9 with Vial. **0.1 runs on
-  the keyboard since 2026-11-14** (bank A): typing, the Fn layer, Vial (read and edit), remote wake-up, the Esc loader
-  entry and the BIOS/UEFI set-up (boot protocol) work (see [below](#behaviour-of-m4-rmk)). **0.2 runs on the keyboard since
-  2026-11-14 01:18:** it saves Vial keymap changes in flash; a changed key survived a
-  replug. **0.3 runs on the keyboard since 2026-11-14 01:56:** its event and start-up code runs from flash
-  ([code in XIP](#code-in-xip-m4-03)); typing, Vial saves and the stored keymap work, and 34 KB of stack stay unused.
-  **0.4 runs on the keyboard since 2026-11-14 08:23:** it replaces our keymap store by RMK's own storage, so all Vial
-  settings survive a restart (tested with a key and a tap dance) ([settings storage](#settings-storage-m4-04)), and migrates a keymap saved by 0.2/0.3.
-- M4 has no motor. M3 drives the tilt motor since 0.32 ([below](#the-tilt-m3-032-033)) and the LED chain (0.15 on): the
-  display's pictures (0.20–0.23) and the lighting (0.25, fw 1.13's modes since 0.27,
-  [below](#the-lighting-m3-025-027)); M4 has no lighting. Of the wireless modes only M3
-  (0.7–0.9) has the vendor's 2.4 GHz link (no pairing).
+- **M3** (`src/bin/m3`), a keyboard for daily use over USB and 2.4 GHz. **0.4–0.51** ran on the keyboard (0.51 in daily couch use with `radio gate on` and `power slow idle`); **0.53** shares `src/app/` with M4 and makes `radio gate on` and `power slow idle` the defaults (offline emulator verified).
+- **M4** (`src/bin/rmk`), the same board support and `src/app/` features under [RMK](https://github.com/rmk-rs/rmk) 0.9 with Vial. **0.1–0.4 ran on the keyboard** (Vial edits, XIP, RMK settings storage); **0.7** (built 2026-11-27, offline emulator verified) brings all M3 features (`kscan`, watchdog + crash record, 2.4 GHz SmartRF link + AFH, `power slow idle`, battery ADC, LED chain + lighting/display effects, tilt motor) and 27 Vial `customKeycodes` (`USER00..=USER26`) into RMK ([below](#behaviour-of-m4-rmk)).
 - **RAM probe** (`src/bin/probe`): a USB console that the mask ROM's loader runs from SRAM (`tools/xloader.py run`), so
   nothing is written to flash. It is meant for the 2.4 GHz dongle, which has no verified way back once its flash holds
   code of ours ([docs/safety.md](../docs/safety.md)). **0.1 ran on the dongle on 2026-11-14 10:43** and enumerated at
@@ -60,12 +40,9 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 | `src/flash.rs` | SPI NOR flash through the DWC_ssi controller ([docs/hardware.md](../docs/hardware.md#spi-flash-controller-dwc_ssi-2026-11-14)): reads through the cached XIP window, status/erase/program commands with the XIP set-up saved and restored, writes only inside the boot bank's last 32 KiB (the storage partition), the 4 KiB before it (the settings sector, M3 0.25) and the 4 KiB before that (the battery sector, M3 0.36), every write read back. The commands run from SRAM and block while the flash is busy |
 | `src/console.rs` | Log ring buffer (3.75 KiB in `.lowram`), the console commands, the CDC-ACM console task; applications add commands through `console::App` |
 | `src/usb.rs` | Wraps `embassy-usb-synopsys-otg` 0.4.0: DWC2 core reset and PHY set-up, endpoint numbers from GHWCFG1/2 (this core has IN-only endpoints 1–6 and OUT-only 7–12), OUT endpoints re-armed with EPENA, high-speed `bInterval` encoding, full speed unless the clock switch succeeded. Back-ports two upstream fixes made after 0.4.0: queued IN transfers are stopped properly on a bus reset (and when an endpoint is disabled or stalled), and control-transfer stages end on a bus reset. Logs bus events to the console |
-| `src/bin/m3/main.rs` | M3: start-up, then the USB session: HID interfaces, console, scan and report tasks, the radio link task (`radio on`, the emulator's `SRF_SELFTEST`), remote wake-up, in a polling loop without interrupts |
-| `src/bin/m3/power.rs` | M3: the idle sleep in `wfi` between the polling loop's passes, its modes and counters (`power`) |
-| `src/bin/m3/backlight.rs` | M3 (0.25, 0.27): the lighting's two zones (keys, the five lights next to Esc) with fw 1.13's Fn keys, the custom mode and painting keys, Caps Lock, idle dimming, the record in the settings sector (`backlight`) |
-| `src/effects.rs` | fw 1.13's 20 key modes and 4 logo modes (our own code from docs/lighting-fw113.md), stepped per millisecond; its tables read from fw 1.13 in bank B. Runs from XIP by default (`link.x`) |
-| `src/bin/m3/keyboard.rs` | M3: layer choice per key at press time; the boot, NKRO and consumer reports; the NKRO/consumer report descriptor |
-| `src/bin/rmk/main.rs` | M4: the vendor keymap converted to RMK actions, the matrix scan as an RMK input device, RMK's USB transport plus our console, all in the same busy-polling loop |
+| `src/app/` | Shared application layer for M3 and M4 (0.53 / M4 0.7): `link` (2.4 GHz SmartRF link, AFH, host battery, `radio gate on` default), `power` (`wfi` idle sleep + `power slow idle` default), `battery`, `backlight`, `dotmatrix`, `screen`, `alert`, `tilt`, and console helpers/selftests |
+| `src/bin/m3/main.rs`, `keyboard.rs` | M3 (`0.53`): USB HID (boot + NKRO + consumer) and console wrapper over `ctrl87_fw::app` |
+| `src/bin/rmk/main.rs` | M4 (`0.7`, RMK 0.9): the vendor keymap converted to RMK actions + `User(0..=26)` Vial custom keycodes, `Scanner` (`kscan`/GPIO), `radio_link` bridging `EXT_REPORT_CHANNEL` to `app::link`, RMK's USB transport + console + `app::poll_idle` |
 | `src/bin/rmk/store.rs` | M4: the flash partition as a `NorFlash` for RMK's storage, and the reader that migrates a keymap record of 0.2/0.3 |
 | `src/bin/rmk/vial.json` | Vial keyboard definition (layout from [docs/layout.md](../docs/layout.md)); `build.rs` compresses it into the image |
 | `src/bin/probe/main.rs` | The RAM probe: records the USB registers as the ROM left them, then a full-speed USB session with the console only; `efuse` and the `radio` commands (0.2, 0.3) |
@@ -278,7 +255,7 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
     run): the awake part of a 1 ms pass went from 6215 to 3493 instructions (74.7 % → 85.8 % of the pass in `wfi`),
     49.2 M instead of 43.3 M of the run's 100 M instructions slept. Expected on the keyboard with the cable out:
     about 85–88 % in `wfi` instead of 65 % (inference: 225 µs of the 350 µs awake per ms are gone).
-  - **Slow sleeps (0.44, 2026-11-25), `power slow off|xtal|pll|volt|idle`** (RAM only, `off` after a reset): a sleep of
+  - **Slow sleeps (0.44, 2026-11-25; default `idle` since M3 0.53 / M4 0.7), `power slow off|xtal|pll|volt|idle`** (RAM only, `idle` after a reset since 0.53 / M4 0.7): a sleep of
     2 ms or more with no active USB host runs on the 24 MHz crystal (`clock::slow_sleep`): `xtal` the CPU only, `pll`
     also the PLL off (bit 27, relocked after the `wfi`), `volt` also core voltage level 6 (`+0x20` and regulator mode
     `0x2052`, back to level 8 and `0x3043` before the PLL), `idle` (0.45) lowers the voltage only after 30 s without a
@@ -294,7 +271,7 @@ protocol is in [docs/hardware.md](../docs/hardware.md#smartrf-link-layer-fw-113-
     late (10–17 µs otherwise) and 3.1 % of events failed (`xtal` 2.4 %, `pll` 1.6 %); no link losses, typing normal
     in all three. What each mode saves is not measured yet (a USB power meter is coming). With a USB host active
     nothing is slowed, so a measurement needs the meter on a USB charger, not on the PC.
-  - **PHY clock gating (0.45), `radio gate [on|off]`** (RAM only, `off` after a reset): gates the radio PHY clock
+  - **PHY clock gating (0.45; default `on` since M3 0.53 / M4 0.7), `radio gate [on|off]`** (RAM only, `on` after a reset since 0.53 / M4 0.7): gates the radio PHY clock
     between transfers (`0xB0600104` = 0, `0xB06000C0` = saved & `0x521FFFFF`, as fw 1.13 `0x3000B8B4`), ungating before
     each TX, RX, and channel change. The SmartRF engine and its timer keep running.
 - **Console:** `radio` and `info` show the state, the channel, the queue, the pairing record's addresses and counters
@@ -755,15 +732,15 @@ starts and stops it as fw 1.13 does, `src/bin/m3/tilt.rs` decides when.
 | `crash clear` | dismiss the alert (as Fn+Backspace held 2 s) | the record's alert (SRAM) |
 | `crash test trap\|panic\|hang` | crash on purpose: an illegal instruction, a panic, or interrupts off for ever (`hang` only while the watchdog runs); recorded, then the chip restarts | **yes** (restart) |
 | `hid on/off`, `nkro on/off` | M3 only: HID reports, NKRO bitmap vs. the 6-key boot report | no |
-| `power [auto\|off]`, `power test N`, `power cost`, `power slow off\|xtal\|pll\|volt` | M3 only (0.9, 2026-11-15): the idle sleep in `wfi` ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); `off` busy-polls as before, `test N` sleeps for N s even with USB active; without an argument the mode and counters. `cost` (0.13): cycles per call (mean of 1000, from the console task, so the loop stands still for a few ms) of an `mtime` read, a critical section, an atomic load, a 32-bit division, `battery::poll` and the idle sleep's decision without the sleep. `slow` (0.44): long sleeps without a USB host on the 24 MHz crystal, with the PLL off (`pll`) and the core voltage lowered (`volt`) | the sleep mode (RAM only) |
-| `battery` | M3 only (0.10): one battery reading through the SAR ADC with the vendor's percentage, the ADC's reference, trim and calibration, charger pins 2/25, the history's state ([above](#battery-voltage-and-its-history-m3-010)) | no (the ADC and pins 2/25 are set up at start-up by the history's first entry, as fw 1.13 does: clock ID `0x19`, `0xB5000038`–`0x44`, calibration in `0xB030000C`, pins 2/25 GPIO inputs) |
-| `battery history [clear]` | M3 only (0.10): the history, one entry a minute since start-up, oldest first; `clear` empties it | `clear`: the history (RAM) |
-| `led I[-J]\|all\|group\|keys\|display R G B`, `led pixel ROW COL R G B`, `led off`, `led delay N`, `led` | M3 only (since 0.15; on silicon 2026-11-16, default delay 3 since 0.16): the LED chain through IODMA (`src/led.rs`; [docs/hardware.md](../docs/hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15)): LEDs 0–4 five lights under one diffuser next to Esc, 5–88 the keys, 89–280 the display (`pixel`: row 0–11 from the top, column 0–15); each channel 0 to `0x50`; the first `led` sets the block up and drives pins 4 and 17 high; `off` sends a dark frame and drives them low again; `delay` = IODMA clocks per sample − 1 (24 MHz, default 3 = 167 ns; 2 lit only some LEDs on silicon); without an argument the state, frames sent and frames whose done bit (`+0x1010` bit 0) was not seen | pins 3, 4, 17, clock ID `0x16`, the IODMA block (RAM only; off after a reset) |
-| `led text R G B LINE [LINE]`, `led image N R G B` | M3 only (0.20; on silicon 2026-11-17): pictures on the display (`src/display.rs`), drawn in one colour (each channel 0 to `0x50`), the rest of the display dark, the keys unchanged. `text`: up to 2 lines of up to 4 characters in a 3 × 5 font of our own (A–Z, lower case drawn as upper case, 0–9, space and `. - : % / + ! ? = _ < >`), each line centred; a line is one console word. `image`: fw 1.13's display image N (0–95: key labels, large digits 1–0 as images 17–26, arrows and symbols), read from fw 1.13 in bank B at `0xC6BA8` (`0x13050BA8` in its own image) after checking bank B's `ABIN` header, so nothing of the vendor's is in our image | as `led` |
-| `backlight on\|off\|level N\|mode N\|mode custom\|speed N\|colour N\|colour rainbow`, `backlight logo …` (the same words, modes 0–5), `backlight logo dither on\|off`, `backlight I[-J]\|all R G B`, `backlight paint R G B`, `backlight paint off`, `backlight` | M3 only (0.25, 0.27; `logo dither` 0.29): the lighting ([above](#the-lighting-m3-025-027)): a zone's on/off, level (0–5), mode (keys 0 = dark to 20 or custom, logo 0–5), speed (0 fastest to 4), colour (0–7: red, orange, yellow, green, cyan, blue, purple, white) or the wheel, as the Fn keys; the logo's dithering on or off (RAM only); the custom colour of key LEDs I..J (5–88), 0–255 per channel at full brightness; `paint`: the custom mode on, keys pressed take the colour and are not typed, until Esc or 60 s without a key; without an argument both zones, idle state, Caps Lock, whether the effect tables loaded, the save state and counters | the settings (saved in the settings sector 5 s later; not `logo dither`) |
-| `display on\|off\|mode N\|level N\|speed N\|colour N\|colour rainbow\|labels on\|off`, `display` | M3 only (0.35): the display's modes ([above](#the-displays-modes-m3-035)), as the keys; without an argument the settings and where the custom picture and GIF frames are | the settings (saved with the lighting's, 5 s later) |
-| `radio [on\|off]`, `radio log`, `radio timer`, `radio delay [US]` | M3 only (0.7; `delay` 0.9; since 0.9 `on`/`off` switch the key output like Fn+4/Fn+5): the 2.4 GHz link through the vendor dongle ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); without an argument the output, the radio's state and counters | radio registers, radio clock, `0xB0700028`; reads the vendor's KV store; `delay` changes the event timing |
-| `tilt up\|down [MS]`, `tilt stop`, `tilt travel UP_MS DOWN_MS`, `tilt forget`, `tilt` | M3 only (0.32; up/down, `travel`, `forget` 0.33): a run of the tilt motor for MS ms or to the estimated end, never past its limit ([above](#the-tilt-m3-032-033)), or stop it; the full travel times for the estimate (1000–60000 ms each, RAM only); the position unknown again; without an argument the state, the estimate, both limits, the buttons held, the last run and the PWM registers | **yes: the motor moves** (`up`, `down`); the estimate |
+| `power [auto\|off]`, `power test N`, `power cost`, `power slow off\|xtal\|pll\|volt\|idle` | (M3 0.9 / M4 0.7; default `idle` since 0.53 / M4 0.7): the idle sleep in `wfi` ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); `off` busy-polls, `test N` sleeps for N s even with USB active; without an argument the mode and counters. `cost`: cycles per call of an `mtime` read, CS, atomic load, division, `battery::poll` and `idle` check. `slow`: long sleeps without a USB host on the 24 MHz crystal (`pll`, `volt`, `idle` = `volt` after 30 s idle) | the sleep mode (RAM only) |
+| `battery` | (M3 0.10 / M4 0.7): one battery reading through the SAR ADC with the vendor's percentage, reference, trim, calibration, charger pins 2/25, and history state ([above](#battery-voltage-and-its-history-m3-010)) | no (sets up ADC + pins 2/25 on first entry) |
+| `battery history [clear]` | (M3 0.10 / M4 0.7): the history, one entry a minute since start-up, oldest first; `clear` empties it | `clear`: the history (RAM) |
+| `led I[-J]\|all\|group\|keys\|display R G B`, `led pixel ROW COL R G B`, `led off`, `led delay N`, `led` | (M3 0.15 / M4 0.7): the LED chain through IODMA (`src/led.rs`; [docs/hardware.md](../docs/hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15)): LEDs 0–4 five lights next to Esc, 5–88 keys, 89–280 display (`pixel`: row 0–11, column 0–15); each channel `0..=0x50` | pins 3, 4, 17, clock ID `0x16`, IODMA (RAM only) |
+| `led text R G B LINE [LINE]`, `led image N R G B` | (M3 0.20 / M4 0.7): pictures on the display (`src/display.rs`), in one colour (`0..=0x50`), reading fw 1.13 images from bank B (`0xC6BA8`) | as `led` |
+| `backlight ...` | (M3 0.25 / M4 0.7): key + logo lighting (`on\|off\|level N\|mode N\|custom\|speed N\|colour N\|rainbow`, `logo ...`, `logo dither on\|off`, `paint R G B`, per-LED colours) saved in sector `0x6f000` | sector `0x6f000` (5 s later; not `logo dither`) |
+| `display on\|off\|mode N\|level N\|speed N\|colour N\|colour rainbow\|labels on\|off`, `display` | (M3 0.35 / M4 0.7): the display's modes (`1` eyes, `2` dinosaur, `3` code rain, `4` custom picture, `5` GIF, `0` dark) | sector `0x6f000` (5 s later) |
+| `radio [on\|off]`, `radio log`, `radio timer`, `radio delay [US]`, `radio lead [off\|US]`, `radio gate [on\|off]`, `radio afh ...` | (M3 0.7 / M4 0.7; `gate on` default since 0.53 / M4 0.7): the 2.4 GHz link through the vendor dongle ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); without an argument the output, radio state, AFH state, and counters | radio registers/clock, `0xB0700028`, reads KV store (RAM only) |
+| `tilt up\|down [MS]`, `tilt stop`, `tilt travel UP_MS DOWN_MS`, `tilt forget`, `tilt` | (M3 0.32 / M4 0.7): run or stop the tilt motor (PWM channel 1 + pins 40/43) with estimated travel limits | **yes: motor moves** (`up`/`down`) |
 | `keymap` | M4 only: the storage partition, a migration, flash operations at start-up and since, errors, the keymap's CRC | no |
 | `keymap reset` | M4 only: erase the storage partition (keymap and all Vial settings), then soft reset: the defaults | **yes** (flash) |
 | `reboot` | soft reset through CSR `0x7E1`; boot-mode register untouched | **yes** |
@@ -824,27 +801,14 @@ tools/c87-console.py --serial probe info            # the keyboard may be 1209:0
 
 ## Behaviour of M4 (RMK)
 
-The same start-up (including Esc for the loader), scan, debounce and console as M3; RMK does the rest.
+Since **0.7** (2026-11-27), M4 includes all M3 board features (`src/app/`: `kscan` by default, idle/`slow` sleep defaulting to `power slow idle`, watchdog + crash record + alert, 2.4 GHz SmartRF link with `radio gate on` by default + AFH + host battery + host LEDs, battery ADC + history + stored cell, LED chain + lighting/display modes + custom pictures, and tilt motor).
 
-- **Keymap:** 4 layers. Layers 0 and 1 are the vendor's (as in M3), converted to RMK actions: Fn is `MO(1)`, consumer
-  usages become RMK's consumer keys, vendor functions do nothing. RMK has no consumer usage `0x183` (AL Consumer Control
-  Configuration), so Fn+F6 does nothing. Layers 2 and 3 are transparent, for the user.
-- **Vial:** keyboard ID `a54b8e308e0715be`, definition `src/bin/rmk/vial.json` (the ANSI keys only). Unlock: hold Esc and
-  Enter. Keymap changes are saved in flash (0.2 on); from 0.4 on RMK's own storage keeps all Vial settings (see below).
-  Linux needs
-  [tools/udev/70-ctrl87-vial.rules](../tools/udev/70-ctrl87-vial.rules) for the Vial app or vial.rocks (tested in Chromium,
-  also as a Flatpak); `tools/vial-probe.py` reads the protocol versions, the definition and the keymap.
-- **USB (`1209:0001`, "CTRL87 RMK (test)", serial `vial:f64c2b3c;rmk:0.9.0`):** RMK's boot keyboard (interface 0, 6-key
-  report, LED output), its composite report (interface 1: mouse, consumer, system control), the Vial interface (2), and our
-  CDC-ACM console (3, 4). **No NKRO** (RMK 0.9 has none), and no full-speed fallback: RMK's USB stack is built once, so on a
-  full-speed link the high-speed descriptors stay and the console logs it.
-- **Remote wake-up:** RMK requests it when a report is due while the bus is suspended (tested from S3, 2026-11-14).
-- **Size (0.4):** about 99 KB of code and data in SRAM plus about 58 KB of code in XIP (0.3: 97 KB and 33 KB), built with
-  `opt-level = "z"`. The emulated start-up of 0.4 leaves about 24.7 KB of stack unused (0.3: 35.8 KB). The
-  RMK future and its first poll live on the stack. `info` shows the stack that has never been used since start-up (the
-  watermark). 0.2 (everything in SRAM, 125 KB) had 5596 of 25684 bytes unused on the keyboard after start-up and 4960 after
-  a Vial session; 0.3 had 35100 of 55636 unused after start-up and 34464 after a Vial session (2026-11-14).
-- **Console:** the same commands, without `hid` and `nkro`, plus `keymap`.
+- **Keymap & Vial `customKeycodes`:** 4 layers. Layers 0 and 1 are the vendor's defaults, converted to RMK actions: Fn is `MO(1)`, consumer usages become RMK's consumer keys (note: RMK 0.9 has no consumer usage `0x183`, so Fn+F6 does nothing), and all M3 vendor/hotkey functions map to the 27 Vial `customKeycodes` `USER00`–`USER26` (`2.4G`, `USB`, `Batt`, key/logo lighting controls, display controls, tilt up/down). `vial.json` also includes the row-3 hardware buttons (`(3,12)` display button, `(3,14)` tilt up, `(3,15)` tilt down). Layers 2 and 3 are transparent. Because `RMK_BUILD_HASH` stayed `0x308d1ad9`, keyboards with pre-existing M4 0.4–0.6 storage keep their saved layers and can run `keymap reset` or bind `USER00..=USER26` in Vial.
+- **Vial:** keyboard ID `a54b8e308e0715be`, definition `src/bin/rmk/vial.json`. Unlock: hold Esc and Enter. Keymap changes and Vial settings are saved in flash (`0x70000`–`0x78000`). Linux needs [tools/udev/70-ctrl87-vial.rules](../tools/udev/70-ctrl87-vial.rules); `tools/vial-probe.py` inspects the protocol/definition/keymap.
+- **USB & 2.4 GHz switching:** USB enumerates with RMK's boot keyboard (interface 0, 6-key report, LED output), composite report (interface 1: mouse, consumer, system control), Vial interface (2), and CDC-ACM console (3, 4). When key output is switched to the 2.4 GHz dongle (`USER00` or `radio on`), `firmware/patches/rmk-0.9.0.patch` routes `send_hid_report`/`try_send_hid_report` via `EXT_REPORT_CHANNEL` (draining USB reports and queueing all-up USB releases only if configured) into `app::link`. **No NKRO** (RMK 0.9 has none) and no full-speed fallback (logged if enumerated at full speed).
+- **Remote wake-up:** RMK requests it when a report is due while the USB bus is suspended (when USB is the key output).
+- **Size (0.7):** `.text 45970`, `.rodata 176`, `.data 6240`, `.bss 25548`, `.xip 229440`, `.xip.rodata 34116` (`0xcd00` B SRAM copy, `0x4e000` B image, `45,492` B emulated stack headroom above `.bss`), built with `opt-level = "z"`. `info` shows the stack watermark.
+- **Console:** all M3 commands (`radio`, `power`, `battery`, `led`, `backlight`, `display`, `tilt`, `scan`, `crash`, etc.) without `hid` and `nkro`, plus `keymap` / `keymap reset`.
 
 ### Code in XIP (M4 0.3)
 

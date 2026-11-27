@@ -21,6 +21,7 @@ use core::cell::RefCell;
 
 use critical_section::Mutex;
 use ctrl87_fw::flash::{self, PARTITION_SIZE, SECTOR};
+use ctrl87_fw::wdt;
 use embedded_storage_async::nor_flash::{ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash};
 use postcard::experimental::max_size::MaxSize;
 use rmk::core_traits::Runnable;
@@ -162,6 +163,7 @@ impl NorFlash for Partition {
         }
         let at = self.at(from, (to - from) as usize)?;
         for sector in (at..at + (to - from)).step_by(SECTOR as usize) {
+            wdt::feed();
             count(flash::erase_sector(sector), |s| s.erases += 1)?;
         }
         Ok(())
@@ -172,6 +174,7 @@ impl NorFlash for Partition {
             return Err(Error(flash::Error::NotAligned));
         }
         let at = self.at(offset, bytes.len())?;
+        wdt::feed();
         count(flash::program(at, bytes), |s| s.writes += 1)
     }
 }

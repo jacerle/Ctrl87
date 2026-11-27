@@ -12,10 +12,10 @@ use core::cell::RefCell;
 use core::fmt::Write;
 
 use critical_section::Mutex;
-use ctrl87_fw::console::{self, Line};
-use ctrl87_fw::{battery, crash, led, rt};
+use crate::console::{self, Line};
+use crate::{battery, crash, led, rt};
 
-use crate::{backlight, screen};
+use super::{backlight, screen};
 
 /// Row 0, column 0 of the display.
 const PIXEL: usize = led::FIRST_PIXEL;

@@ -7,7 +7,7 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 ## Where things are now
 
-- **State (2026-11-27 08:15): keyboard M3 0.51 (`radio afh` auto, `radio gate on`, `power slow idle`, cable in), dongle 1.05; M3 0.52 & M4 0.6 built and emulator-verified under XIP-by-default (not flashed).**
+- **State (2026-11-27 09:30): keyboard M3 0.51 (`radio afh` auto, `radio gate on`, `power slow idle`, cable in), dongle 1.05; M3 0.53 & M4 0.7 (RMK 0.9) built and emulator-verified offline (not flashed).**
   **Driver v5 sent 2026-11-24 ~17:05** via the b4 web endpoint (the user sent the v4 review reply first):
   Message-ID `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`
   (https://lore.kernel.org/all/20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me/), tag
@@ -65,12 +65,10 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
        both 4-channel (`8 24 36 76`) and 3-channel (`16 68 76`) interference scenarios (`0` link losses, `0` retries
        after switch).
      - **Next:**
-       1. Daily / couch use on M3 0.51 (or flash M3 0.52 `95547ef7…39ba` from `work/fwbuild/m3-0.52/` after approval).
-       2. Watch driver v5 review replies on lore (`<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`).
-       3. When the USB-C power meter arrives: measure `radio gate` and `power slow xtal|pll|volt|idle`, and consider
-          making `radio gate on` / `power slow idle` default once proven over a longer run.
-       4. Deeper sleep step (b) (`AON +0x00 = 2`, long-idle disconnect/sleep) after the power meter measurements, then
-          port M3's features into RMK (M4 0.6 `9be88712…38e1` is now XIP-by-default with `95,956 B` emulated stack headroom).
+       1. Daily / couch use on M3 0.51 (or flash M3 0.53 `975282e8…ca1a` from `work/fwbuild/m3-0.53/` or M4 0.7 `26620f46…75b7` from `work/fwbuild/rmk-0.7/` after approval; both default to `radio gate on` and `power slow idle`).
+       2. If flashing M4 0.7 onto a keyboard with pre-existing M4 0.4–0.6 storage (`RMK_BUILD_HASH = 0x308d1ad9`), run `keymap reset` on the console once or assign the new `USER00..=USER26` custom keycodes in Vial.
+       3. Watch driver v5 review replies on lore (`<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`).
+       4. When the USB-C power meter arrives: measure `radio gate` and `power slow xtal|pll|volt|idle`, then evaluate deeper sleep step (b) (`AON +0x00 = 2`, long-idle disconnect/sleep).
 - **Before 0.43: M3 0.42** (SHA-256 `f36e7bbe…63a4`, `0x3A000` bytes, flashed 2026-11-23 20:24, verify OK,
   console reports `M3 0.42`; `work/fwbuild/m3-0.42/`): 0.40 with the lead gap 0 (was 30 µs), the console help text in
   XIP (`xip_bytes!`), and 0.41's `radio leads` test removed. SRAM: 5.1 KiB below the 16 KiB stack reserve (0.41: 128
@@ -288,16 +286,12 @@ Everything on the keyboard needs the user's approval for that action and the cab
      `xip` and `info` (0.4: 29 670 passes/s);
    - from Vial: the `Reboot` and `QK_CLEAR_EEPROM` keys, the tap dance on J, a macro and a combo;
    - whether the battery charges under our firmware;
-   - **Code in XIP stage 3 (XIP-by-default) done 2026-11-27**
+   - **Code in XIP stage 3 (XIP-by-default) and full M3 feature port into RMK done 2026-11-27**
      ([firmware-plan.md](firmware-plan.md#code-in-xip-stage-3-xip-by-default-before-merging-m3-into-rmk-done-2026-11-27),
-     [analysis-log.md](analysis-log.md#2026-11-27--stage-3-xip-by-default-m3-052-m4-06)): `.text` and `.rodata` now
-     default to XIP right after `_image_end_load` (no `0x28000` padding gap); `tools/check-xip.py` rejects XIP `.rodata`
-     accesses from all 13 SRAM roots. **M3 0.52** (`work/fwbuild/m3-0.52/`, `95547ef7…39ba`): `51.9 KiB` SRAM copy,
-     `67,408 B` emulated stack headroom. **M4 0.6** (`work/fwbuild/rmk-0.6/`, `9be88712…38e1`): `26.8 KiB` SRAM copy,
-     `95,956 B` emulated stack headroom. Ready to port M3's features into RMK:
-   - M3's later work is not in RMK yet: the `kscan` block, the idle sleep, the watchdog and crash record, the radio,
-     the LEDs and the display, the battery gauge, the backlight; the user wants the gauge's and the backlight's
-     hotkeys configurable in Vial (custom keycodes, wishlist B2/L2; 2026-11-17);
+     [analysis-log.md](analysis-log.md#2026-11-27--default-radio-gate-on--power-slow-idle-and-full-m3-feature-port-into-rmk-m3-053-m4-07)):
+     `.text` and `.rodata` default to XIP right after `_image_end_load` (no `0x28000` padding gap), and shared hardware/wireless modules live in `firmware/src/app/`.
+     **M3 0.53** (`work/fwbuild/m3-0.53/`, `975282e8…ca1a`): `0xd060` B SRAM copy, `66,688 B` emulated stack headroom.
+     **M4 0.7 (RMK 0.9)** (`work/fwbuild/rmk-0.7/`, `26620f46…75b7`): `0xcd00` B SRAM copy, `45,492 B` emulated stack headroom; now includes `kscan`, watchdog + crash record + alert, 2.4 GHz SmartRF link + AFH + host battery + host LEDs, `power slow idle` (`wfi` + `embassy-time` wake), battery ADC + history + stored cell, LED chain + backlight effects + display modes + custom pictures, tilt motor, all M3 console commands, and 27 Vial `customKeycodes` (`USER00..=USER26`, plus row-3 hardware buttons `(3,12)`, `(3,14)`, `(3,15)` in `vial.json`). Remaining gaps vs M3 in RMK 0.9:
    - NKRO and consumer usage `0x183` are missing in RMK 0.9 (its `MediaSelect` sends `0xB2`): candidates upstream;
    - the full-speed fallback (RMK's USB stack is built once; it would need a flag that survives the soft reset);
      untested behind a USB 1.1 hub (this PC has none).

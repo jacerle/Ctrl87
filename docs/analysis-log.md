@@ -4287,6 +4287,29 @@ to understand step (b) before considering any silicon experiment. Updated
   - **RAM probe (`tools/build-firmware.sh probe`):** `.text 50,002  .rodata 5,284  .data 912  .bss 25,664`, SHA-256
     `74e8ad97…6229`, `65,424 B` stack headroom; all emulator and host-role checks passed.
 
+## 2026-11-27 – M3 0.51 12.8 h unplugged live check (`radio gate on` + `power slow idle`)
+
+Live console check recorded in `work/console/20261127-m3-051-check.txt` after `46,250,107 ms` (~`12.8 h`) on battery with `radio gate on` and `power slow idle` enabled:
+- Uptime `46,250,107 ms`, `0` restarts, `153,144` watchdog feeds.
+- **2.4 GHz link:** `453,572 ok` / `3,515 failed` (`0.77 %`), `0` link losses; `51` AFH probes / `31` switches, active map `24 36 76`.
+- **Idle sleep:** `921,986` sleeps (`96.9 %` in `wfi`), `457,922` slow sleeps / `431,409` volt-lowered, latest wake-up `18 us`.
+- **Battery (`battery history`):** `4114 -> 4069 mV` (`-45 mV` over `12.58 h` / `44,640 s`), `0` failed ADC readings.
+
+## 2026-11-27 – Default `radio gate on` / `power slow idle` and full M3 feature port into RMK (M3 0.53, M4 0.7)
+
+- **Shared application layer (`firmware/src/app/`):** moved `alert`, `backlight`, `battery`, `dotmatrix`, `power`, `screen`, and `tilt` from `src/bin/m3/` into `ctrl87_fw::app`, and added `app::link` (SmartRF link + AFH + host battery protocol) and `app::mod` (`HELP`, `handle_command`, `poll_idle`, selftests).
+- **New defaults (`M3 0.53` and `M4 0.7`):** `radio gate on` (`Radio::with_gate(true)` in `app::link`; `ctrl87-probe` keeps `Radio::new()` default `false`) and `power slow idle` (`Slow::Voltage` with 30 s voltage step in `app::power`).
+- **RMK 0.9 integration (`firmware/patches/rmk-0.9.0.patch`, `firmware/src/bin/rmk/`):**
+  - Added `ctrl87_rmk_user_key` hook in `Keyboard::process_user`, `EXT_REPORT_CHANNEL` / `set_ext_output(bool)` (draining `USB_REPORT_CHANNEL` and queuing all-up USB keyboard/media release reports only when `current_usb_state() == UsbState::Configured`), public `current_usb_state()`, and unconditional `USB_LED_STATES` tracking in `run_led_reader`.
+  - Added `rt::take_embassy_wake()` in `BusyTimeDriver::schedule_wake` and `usb::{USB_RESET, SUSPENDED}` tracking so `app::poll_idle` coordinates `embassy-time` timers, `kscan` wakeups, and slow sleeps.
+  - Exposed 27 Vial `customKeycodes` (`USER00..=USER26`: 2.4G/USB switch, `Batt`, key/logo lighting controls, display controls, tilt up/down) and added row-3 hardware buttons `(3,12)`, `(3,14)`, `(3,15)` to `vial.json`. `RMK_BUILD_HASH` remains `0x308d1ad9` (pre-existing M4 0.4–0.6 storage can run `keymap reset` or reassign `USER00..=USER26` in Vial).
+  - Updated `tools/build-firmware.sh` so `rmk` runs the full shared hardware/wireless/kscan/LED/display/`compare-radio.py`/`compare-kscan.py` emulator suite (with `--idle-blocks 20000000` for RMK's cached XIP storage scan) in addition to RMK's storage/migration tests.
+- **Verified offline builds (0 compiler warnings; not flashed):**
+  - **`M3 0.53`** (`work/fwbuild/m3-0.53/ctrl87-m3-abin.bin`, `975282e8…ca1a`): `.text 46290 .rodata 176 .data 6784 .bss 21312 .xip 122288 .xip.rodata 26740`, copy `0xd060` B, image `0x32000` B, `check-xip` 48 functions / 13 roots, `66,688 B` stack headroom; all M3 emulator checks passed (`full speed`, `compare-radio.py` 92040/92040 writes, `compare-kscan.py`, `srf`, `led`, `display`).
+  - **`M4 0.7 (RMK 0.9)`** (`work/fwbuild/rmk-0.7/ctrl87-rmk-abin.bin`, `26620f46…75b7`): `.text 45970 .rodata 176 .data 6240 .bss 25548 .xip 229440 .xip.rodata 34116`, copy `0xcd00` B, image `0x4e000` B, `check-xip` 48 functions / 13 roots, `45,492 B` stack headroom; RMK storage/migration (`crc a48d9d1a`, migrated `4be3c7a8`) and all shared M3 hardware/wireless/`compare-radio.py`/`compare-kscan.py` checks passed.
+  - **`ctrl87-probe`** (`9445f3a1…34b4`): `.text 50144 .rodata 5288 .data 912 .bss 25664`, `65,296 B` stack headroom; `compare-radio.py` (`92040` writes) and `srf device` (`mean 240 us`, `max 246 us`) passed.
+  - Python `unittest` (`tools/test_*.py`): 32 tests passed.
+
 ## Open questions
 
 Highest priority first:

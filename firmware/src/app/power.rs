@@ -17,7 +17,7 @@
 //!   converted with the measured rate, 160 `mtime` ticks per µs on the keyboard, but not in the emulator.
 //! - Counters for `power`: sleeps, the time in `wfi`, early wake-ups and the latest wake-up after its time, and why the
 //!   passes that did not sleep did not.
-//! - **Slow sleeps (0.44, `power slow`, off after a reset):** a sleep of at least `SLOW_MIN_US` with no active USB host
+//! - **Slow sleeps (0.44, `power slow`, `idle` after a reset since 0.53):** a sleep of at least `SLOW_MIN_US` with no active USB host
 //!   runs on the 24 MHz crystal (`clock::slow_sleep`), with the PLL off and the core voltage lowered by the mode.
 //!   `idle` (0.45) lowers the voltage only after `VOLT_IDLE_S` without a key event, and keeps the PLL off before that.
 //!   Counters for `power`: the sleeps, the time they took by `mtime` and by the radio's timer (to check `mtime`'s
@@ -29,11 +29,12 @@ use core::hint::black_box;
 use core::sync::atomic::Ordering;
 
 use critical_section::Mutex;
-use ctrl87_fw::console::{self, Line};
-use ctrl87_fw::clock::{self, Slow};
-use ctrl87_fw::{kscan, outln, radio, rt};
+use crate::console::{self, Line};
+use crate::clock::{self, Slow};
+use crate::{kscan, radio, rt};
 
-use crate::{RADIO_ON, RADIO_OUTPUT, SCAN_SELFTEST, SRF_SELFTEST, SUSPENDED, USB_CONFIGURED, USB_RESET, with_link};
+use super::link::{RADIO_ON, RADIO_OUTPUT, with_link};
+use super::{SCAN_SELFTEST, SRF_SELFTEST, SUSPENDED, USB_CONFIGURED, USB_RESET};
 
 /// `auto` waits this long after start-up before the first sleep (µs).
 const START_WAIT_US: u64 = 3_000_000;
@@ -154,8 +155,8 @@ static POWER: Mutex<RefCell<Power>> = Mutex::new(RefCell::new(Power {
     awake: [0; 7],
     last: None,
     shown: None,
-    slow: None,
-    slow_idle: false,
+    slow: Some(Slow::Voltage),
+    slow_idle: true,
     last_key: 0,
     slow_stats: SLOW_ZERO,
 }));
@@ -492,7 +493,7 @@ async fn cost() {
     let division = cycles(empty, || {
         black_box(black_box(rt::mtime_hz()) / 1_000_000);
     });
-    let battery = cycles(empty, crate::battery::poll);
+    let battery = cycles(empty, super::battery::poll);
     let mut why = None;
     let decision = cycles(empty, || {
         why = with_power(|p| p.decide(0)).1.err();

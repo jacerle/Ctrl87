@@ -36,18 +36,18 @@ use core::cell::RefCell;
 use core::fmt::Write;
 
 use critical_section::Mutex;
-use ctrl87_fw::console::{self, Line};
-use ctrl87_fw::effects::{self, COLOURS, KEYS, LOGO_LEDS, LOGO_MODES, Look, MODES, SPEEDS};
-use ctrl87_fw::keymap::{
+use crate::console::{self, Line};
+use crate::effects::{self, COLOURS, KEYS, LOGO_LEDS, LOGO_MODES, Look, MODES, SPEEDS};
+use crate::keymap::{
     VENDOR_LIGHT_COLOUR, VENDOR_LIGHT_DOWN, VENDOR_LIGHT_FASTER, VENDOR_LIGHT_MODE, VENDOR_LIGHT_SLOWER,
     VENDOR_LIGHT_TOGGLE, VENDOR_LIGHT_UP, VENDOR_LOGO_COLOUR, VENDOR_LOGO_DOWN, VENDOR_LOGO_FASTER, VENDOR_LOGO_MODE,
     VENDOR_LOGO_SLOWER, VENDOR_LOGO_TOGGLE, VENDOR_LOGO_UP,
 };
-use ctrl87_fw::led::{self, BACKLIGHT_LEDS as N};
-use ctrl87_fw::matrix::Event;
-use ctrl87_fw::{flash, outln, rt};
+use crate::led::{self, BACKLIGHT_LEDS as N};
+use crate::matrix::Event;
+use crate::{flash, rt};
 
-use crate::{alert, battery, screen};
+use super::{alert, battery, screen};
 
 /// Idle: dim after this long without a key press (s), dark after this long (s), dimmed to this share (%), each step a
 /// fade over this long (ms).
@@ -405,7 +405,7 @@ fn encode(s: &State) -> [u8; RECORD] {
     for (i, z) in [s.keys, s.logo].iter().enumerate() {
         r[6 + 4 * i..10 + 4 * i].copy_from_slice(&[z.level, z.mode, z.speed, z.colour]);
     }
-    r[14..16].copy_from_slice(&crate::dotmatrix::packed().to_le_bytes());
+    r[14..16].copy_from_slice(&super::dotmatrix::packed().to_le_bytes());
     for (i, c) in s.custom.iter().enumerate() {
         r[HEADER + 3 * i..HEADER + 3 * i + 3].copy_from_slice(c);
     }
@@ -472,7 +472,7 @@ pub fn load() {
     });
     let Some(sector) = flash::settings_sector() else {
         console::log(b"backlight: no settings sector (unknown boot bank): defaults, changes not saved\r\n");
-        crate::dotmatrix::restore(None);
+        super::dotmatrix::restore(None);
         return;
     };
     let mut buf = [0u8; RECORD_1];
@@ -511,7 +511,7 @@ pub fn load() {
         None => write!(l, "backlight: no valid record in {used} used slot(s) of {sector:#x}: defaults (off)"),
     };
     console::log_line(&l);
-    crate::dotmatrix::restore(found.map(|(_, _, (_, _, _, display))| display));
+    super::dotmatrix::restore(found.map(|(_, _, (_, _, _, display))| display));
 }
 
 /// A zone for the log and the console: `off` or `mode M level L speed S colour C|rainbow`.
@@ -539,7 +539,7 @@ pub fn shown() -> bool {
 /// A picture or the alert pixel was taken away (its LEDs already dark in the frame): send the frame if anything is
 /// still lit, else turn the chain off.
 pub fn release() {
-    if shown() || screen::active() || alert::shown() || crate::dotmatrix::lit() { led::show() } else { led::off() }
+    if shown() || screen::active() || alert::shown() || super::dotmatrix::lit() { led::show() } else { led::off() }
 }
 
 /// The display's settings changed (`dotmatrix.rs`): save the record `SAVE_AFTER_MS` later, like a lighting change.
@@ -776,7 +776,7 @@ pub fn poll() {
     if with_state(|s| s.paint.take_if(|(_, until)| now >= *until).is_some()) {
         console::log(b"backlight: painting ended (no key for 60 s)\r\n");
     }
-    let caps = crate::host_leds() & 2 != 0;
+    let caps = super::host_leds() & 2 != 0;
     let frame = with_state(|s| {
         // Usually less than a millisecond since the last pass: no 64-bit division then.
         let ms = ticks(1).max(1);
@@ -1022,7 +1022,7 @@ pub async fn command(args: &str) {
             Idle::Dark => "dark",
         },
         quiet / rt::mtime_hz() as u64,
-        if crate::host_leds() & 2 != 0 { "on" } else { "off" },
+        if super::host_leds() & 2 != 0 { "on" } else { "off" },
         if tables { "loaded" } else { "missing" },
         shown()
     );

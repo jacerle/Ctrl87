@@ -70,6 +70,128 @@ index 717f86e..416e5a3 100644
 +        unsafe { ctrl87_rmk_reboot() }
 +    }
  }
+diff --git a/src/channel.rs b/src/channel.rs
+index 30051d8..4fe65bb 100644
+--- a/src/channel.rs
++++ b/src/channel.rs
+@@ -1,12 +1,17 @@
+ //! Exposed channels which can be used to share data across devices & processors
+ 
+ use core::future::poll_fn;
++use core::sync::atomic::{AtomicBool, Ordering};
+ 
+ use embassy_sync::channel::{Channel, TrySendError};
+ #[cfg(feature = "_ble")]
+ use embassy_sync::signal::Signal;
+ pub use embassy_sync::{blocking_mutex, channel, pubsub, zerocopy_channel};
+ use rmk_types::connection::ConnectionType;
++#[cfg(not(feature = "_no_usb"))]
++use rmk_types::connection::UsbState;
++#[cfg(not(feature = "_no_usb"))]
++use usbd_hid::descriptor::MediaKeyboardReport;
+ #[cfg(feature = "_ble")]
+ use {crate::ble::profile::BleProfileAction, rmk_types::led_indicator::LedIndicator};
+ 
+@@ -33,6 +38,35 @@ pub static USB_REPORT_CHANNEL: ReportChannel = Channel::new();
+ #[cfg(feature = "_ble")]
+ pub static BLE_REPORT_CHANNEL: ReportChannel = Channel::new();
+ 
++/// Drained by an external wireless task (ctrl87 SmartRF) when [`set_ext_output`] is enabled.
++pub static EXT_REPORT_CHANNEL: ReportChannel = Channel::new();
++
++static EXT_OUTPUT: AtomicBool = AtomicBool::new(false);
++
++/// Returns whether HID reports are currently routed to [`EXT_REPORT_CHANNEL`].
++pub fn ext_output() -> bool {
++    EXT_OUTPUT.load(Ordering::Relaxed)
++}
++
++/// Route HID reports to [`EXT_REPORT_CHANNEL`] instead of USB/BLE, clearing queued reports on transitions.
++pub fn set_ext_output(enabled: bool) {
++    if EXT_OUTPUT.swap(enabled, Ordering::Relaxed) == enabled {
++        return;
++    }
++    if enabled {
++        #[cfg(not(feature = "_no_usb"))]
++        {
++            USB_REPORT_CHANNEL.clear();
++            if crate::state::current_usb_state() == UsbState::Configured {
++                let _ = USB_REPORT_CHANNEL.try_send(Report::KeyboardReport(KeyboardReport::default()));
++                let _ = USB_REPORT_CHANNEL.try_send(Report::MediaKeyboardReport(MediaKeyboardReport { usage_id: 0 }));
++            }
++        }
++    } else {
++        EXT_REPORT_CHANNEL.clear();
++    }
++}
++
+ fn report_channel(transport: ConnectionType) -> Option<&'static ReportChannel> {
+     match transport {
+         #[cfg(not(feature = "_no_usb"))]
+@@ -51,6 +85,19 @@ fn active_report_channel() -> Option<(ConnectionType, &'static ReportChannel)> {
+ 
+ /// Reports generated while no transport is selected are dropped on the floor.
+ pub(crate) async fn send_hid_report(mut report: Report) {
++    if ext_output() {
++        loop {
++            match EXT_REPORT_CHANNEL.try_send(report) {
++                Ok(()) => return,
++                Err(TrySendError::Full(r)) => report = r,
++            }
++            poll_fn(|cx| EXT_REPORT_CHANNEL.poll_ready_to_send(cx)).await;
++            if !ext_output() {
++                return;
++            }
++        }
++    }
++
+     let Some((transport, ch)) = active_report_channel() else {
+         return;
+     };
+@@ -62,7 +109,7 @@ pub(crate) async fn send_hid_report(mut report: Report) {
+         }
+ 
+         poll_fn(|cx| ch.poll_ready_to_send(cx)).await;
+-        if crate::state::active_transport() != Some(transport) {
++        if ext_output() || crate::state::active_transport() != Some(transport) {
+             return;
+         }
+     }
+@@ -72,6 +119,10 @@ pub(crate) async fn send_hid_report(mut report: Report) {
+ /// transport is selected. Use for producers where back-pressure would block
+ /// the matrix scan (e.g. steno chord output).
+ pub(crate) fn try_send_hid_report(report: Report) {
++    if ext_output() {
++        let _ = EXT_REPORT_CHANNEL.try_send(report);
++        return;
++    }
+     if let Some((_, ch)) = active_report_channel() {
+         let _ = ch.try_send(report);
+     }
+diff --git a/src/hid.rs b/src/hid.rs
+index b217477..65ae254 100644
+--- a/src/hid.rs
++++ b/src/hid.rs
+@@ -15,6 +15,9 @@ use usbd_hid::descriptor::{AsInputReport, MediaKeyboardReport, MouseReport, Syst
+ use crate::event::{LedIndicatorEvent, publish_event};
+ use crate::keyboard::LOCK_LED_STATES;
+ 
++/// Most recent HID LED output report received over USB, updated regardless of active output transport.
++pub static USB_LED_STATES: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
++
+ /// KeyboardReport describes a report and its companion descriptor that can be
+ /// used to send keyboard button presses to a host and receive the status of the
+ /// keyboard LEDs.
+@@ -402,6 +405,9 @@ pub(crate) async fn run_led_reader<R: HidReaderTrait<ReportType = LedIndicator>>
+         match reader.read_report().await {
+             Ok(led_indicator) => {
+                 info!("Got led indicator");
++                if kind == ConnectionType::Usb {
++                    USB_LED_STATES.store(led_indicator.into_bits(), Ordering::Relaxed);
++                }
+                 if crate::state::active_transport() == Some(kind) {
+                     LOCK_LED_STATES.store(led_indicator.into_bits(), Ordering::Relaxed);
+                     publish_event(LedIndicatorEvent::new(led_indicator));
 diff --git a/src/host/via/mod.rs b/src/host/via/mod.rs
 index 74d283c..89cf648 100644
 --- a/src/host/via/mod.rs
@@ -83,3 +205,37 @@ index 74d283c..89cf648 100644
              }
              ViaCommand::BootloaderJump => {
                  warn!("Bootloader jumping");
+diff --git a/src/keyboard.rs b/src/keyboard.rs
+index 3959c4c..280e6e9 100644
+--- a/src/keyboard.rs
++++ b/src/keyboard.rs
+@@ -1704,6 +1704,16 @@ impl<'a> Keyboard<'a> {
+     async fn process_user(&mut self, id: u8, event: KeyboardEvent) {
+         debug!("Processing user key id: {:?}, event: {:?}", id, event);
+ 
++        // ctrl87: forward RMK `User(id)` key presses/releases to the application (`ctrl87_rmk_user_key`).
++        #[cfg(target_arch = "riscv32")]
++        {
++            unsafe extern "Rust" {
++                fn ctrl87_rmk_user_key(id: u8, pressed: bool);
++            }
++            // SAFETY: defined by the application with this signature.
++            unsafe { ctrl87_rmk_user_key(id, event.pressed) };
++        }
++
+         #[cfg(feature = "_ble")]
+         {
+             use crate::NUM_BLE_PROFILE;
+diff --git a/src/state.rs b/src/state.rs
+index c25340a..c7f30d2 100644
+--- a/src/state.rs
++++ b/src/state.rs
+@@ -23,7 +23,7 @@ pub(crate) fn current_connection_status() -> ConnectionStatus {
+     CONNECTION_STATUS.lock(|c| c.get())
+ }
+ 
+-pub(crate) fn current_usb_state() -> UsbState {
++pub fn current_usb_state() -> UsbState {
+     CONNECTION_STATUS.lock(|c| c.get().usb)
+ }
+ 

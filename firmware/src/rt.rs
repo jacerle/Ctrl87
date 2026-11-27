@@ -3,8 +3,10 @@
 //! panic handler), a stack watermark, critical sections, clock bookkeeping and an `embassy-time` driver.
 
 use core::arch::{asm, global_asm};
+use core::cell::Cell;
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::task::Waker;
+use critical_section::Mutex;
 
 // The bootloader jumps to the payload start (0x10002040, the instruction view of SRAM). Invalidate the instruction
 // cache like the vendor reset code does (`th.icache.iall`), then continue in the 0x3000 view the code is linked for.
@@ -352,6 +354,20 @@ pub fn calibrate_mtime() -> (u32, u32) {
     (dt, dc)
 }
 
+/// Earliest pending `embassy-time` deadline (1 MHz µs ticks, or `u64::MAX` for none) seen during this pass.
+static NEXT_EMBASSY_WAKE: Mutex<Cell<u64>> = Mutex::new(Cell::new(u64::MAX));
+
+/// Consume and return the earliest `embassy-time` wake deadline scheduled since the previous call, converted to
+/// `mtime` ticks (`u64::MAX` if none).
+pub fn take_embassy_wake() -> u64 {
+    let at = critical_section::with(|cs| NEXT_EMBASSY_WAKE.borrow(cs).replace(u64::MAX));
+    if at == u64::MAX {
+        u64::MAX
+    } else {
+        at.saturating_mul((mtime_hz() / 1_000_000).max(1) as u64)
+    }
+}
+
 /// Time driver for `embassy-time` (1 MHz ticks). Everything runs in a busy-polling loop, so a wake-up request is
 /// answered by waking at once; the task polls again and checks the time itself.
 struct BusyTimeDriver;
@@ -361,7 +377,11 @@ impl embassy_time_driver::Driver for BusyTimeDriver {
         mtime() / (mtime_hz() / 1_000_000).max(1) as u64
     }
 
-    fn schedule_wake(&self, _at: u64, waker: &Waker) {
+    fn schedule_wake(&self, at: u64, waker: &Waker) {
+        critical_section::with(|cs| {
+            let cell = NEXT_EMBASSY_WAKE.borrow(cs);
+            cell.set(cell.get().min(at));
+        });
         waker.wake_by_ref();
     }
 }

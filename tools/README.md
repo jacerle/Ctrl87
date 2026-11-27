@@ -154,7 +154,7 @@ python3 -m venv work/venv && work/venv/bin/pip install unicorn   # once, for the
 `build-firmware.sh` runs `cargo build` (profile `release`),
 `llvm-objcopy` (SRAM part and XIP part), `check-xip.py`, `abin.py wrap` (entry = `_entry` in the `0x1000` view; copy
 length = the SRAM part, `--copy-end`), `abin.py select` against the flash backup, and `emu-firmware.py`. It prints the section sizes. The build is reproducible (the header has no time stamp).
-For `m3` it also runs the 2.4 GHz link in `emu-vendor.py` ([below](#m3s-24-ghz-link-in-the-emulator)).
+For both `m3` and `rmk`, it also runs the shared hardware and 2.4 GHz link checks (`emu-vendor.py`, [below](#m3s-24-ghz-link-in-the-emulator), using `--idle-blocks 20000000` so `rmk`'s XIP storage scan does not trip the idle-block limit).
 `probe` builds the RAM probe ([firmware/README.md](../firmware/README.md#ram-probe)) with `firmware/link-ram.x`: a raw
 image for `0x20002980` without an `ABIN` header, no XIP check and no bank check. Its emulator run uses `--ram` and
 `--allow-writes` (below), so the build fails if the probe writes a register outside the USB start-up. A second run pokes
@@ -410,10 +410,9 @@ those of clock ID `0x17` (`0xB06000E8`) to be equal in order and value, except t
 be 32-byte aligned SRAM offsets) and `+0x103C` (the bus clock in MHz), and the 23 matrix pads, their pinmux registers
 and `0xB0700010` to hold the same values at the enable.
 
-### M3's 2.4 GHz link in the emulator
+### M3 and RMK 2.4 GHz link and hardware checks in the emulator
 
-`build-firmware.sh m3` (with `work/xloader/flash-1.bin` and the venv) runs M3's SmartRF device role (`src/srf.rs`)
-against the modelled dongle in one `emu-vendor.py` run of 100 million instructions (about 3 minutes):
+`build-firmware.sh m3` and `build-firmware.sh rmk` (with `work/xloader/flash-1.bin` and the venv) both run the SmartRF device role (`src/app/link.rs`, `src/srf.rs`) against the modelled dongle in `emu-vendor.py` (for `rmk`, also copying pre-formatted storage from `emu-flash.bin` into `0x70000..0x78000` and shifting poke instruction timestamps past RMK's storage load):
 
 - M3's `ABIN` image goes into bank A of a copy of the keyboard's flash dump (`work/fwbuild/emu-m3-flash-srf.bin`), so the
   vendor's KV store with the pairing record is there, and boots as the bootloader starts it. So M3 starts the radio as
