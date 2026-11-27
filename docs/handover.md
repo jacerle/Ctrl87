@@ -7,7 +7,7 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 ## Where things are now
 
-- **State (2026-11-27 09:30): keyboard M3 0.51 (`radio afh` auto, `radio gate on`, `power slow idle`, cable in), dongle 1.05; M3 0.53 & M4 0.7 (RMK 0.9) built and emulator-verified offline (not flashed).**
+- **State (2026-11-27 10:56): keyboard M4 0.7 (RMK 0.9) in bank A (`radio gate on`, `power slow idle`, `radio afh` auto, existing M4 0.4 storage `crc 0f2fba5a`), dongle 1.05.**
   **Driver v5 sent 2026-11-24 ~17:05** via the b4 web endpoint (the user sent the v4 review reply first):
   Message-ID `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`
   (https://lore.kernel.org/all/20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me/), tag
@@ -65,10 +65,9 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
        both 4-channel (`8 24 36 76`) and 3-channel (`16 68 76`) interference scenarios (`0` link losses, `0` retries
        after switch).
      - **Next:**
-       1. Daily / couch use on M3 0.51 (or flash M3 0.53 `975282e8…ca1a` from `work/fwbuild/m3-0.53/` or M4 0.7 `26620f46…75b7` from `work/fwbuild/rmk-0.7/` after approval; both default to `radio gate on` and `power slow idle`).
-       2. If flashing M4 0.7 onto a keyboard with pre-existing M4 0.4–0.6 storage (`RMK_BUILD_HASH = 0x308d1ad9`), run `keymap reset` on the console once or assign the new `USER00..=USER26` custom keycodes in Vial.
-       3. Watch driver v5 review replies on lore (`<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`).
-       4. When the USB-C power meter arrives: measure `radio gate` and `power slow xtal|pll|volt|idle`, then evaluate deeper sleep step (b) (`AON +0x00 = 2`, long-idle disconnect/sleep).
+       1. Daily use on **M4 0.7 (RMK 0.9)** (`26620f46…75b7`); either run `keymap reset` once to load the default `USER00..=USER26` bindings for Fn hotkeys and row-3 buttons (`(3,12)`, `(3,14)`, `(3,15)`), or assign them in Vial over the preserved M4 0.4 storage (`crc 0f2fba5a`).
+       2. Watch driver v5 review replies on lore (`<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`).
+       3. When the USB-C power meter arrives: measure `radio gate` and `power slow xtal|pll|volt|idle`, then evaluate deeper sleep step (b) (`AON +0x00 = 2`, long-idle disconnect/sleep).
 - **Before 0.43: M3 0.42** (SHA-256 `f36e7bbe…63a4`, `0x3A000` bytes, flashed 2026-11-23 20:24, verify OK,
   console reports `M3 0.42`; `work/fwbuild/m3-0.42/`): 0.40 with the lead gap 0 (was 30 µs), the console help text in
   XIP (`xip_bytes!`), and 0.41's `radio leads` test removed. SRAM: 5.1 KiB below the 16 KiB stack reserve (0.41: 128

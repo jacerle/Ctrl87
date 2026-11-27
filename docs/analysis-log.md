@@ -4310,6 +4310,13 @@ Live console check recorded in `work/console/20261127-m3-051-check.txt` after `4
   - **`ctrl87-probe`** (`9445f3a1…34b4`): `.text 50144 .rodata 5288 .data 912 .bss 25664`, `65,296 B` stack headroom; `compare-radio.py` (`92040` writes) and `srf device` (`mean 240 us`, `max 246 us`) passed.
   - Python `unittest` (`tools/test_*.py`): 32 tests passed.
 
+## 2026-11-27 10:46 – M4 0.7 (RMK 0.9) flashed to bank A and verified on silicon
+
+Flashed `work/fwbuild/rmk-0.7/ctrl87-rmk-abin.bin` (`26620f46…75b7`, CRC-32 `0x6E3A34F2`) to `0x2000..0x50000` (`work/xloader/20261127-104612-write.txt`, verified OK) and verified via `tools/c87-console.py` and `tools/vial-probe.py`:
+- **Boot & XIP:** `160 MHz` + high-speed USB (`Configured`), `xip` window check `true` (`263,556 B`; `1 KiB` code cold/warm `6157/267` cycles vs SRAM `273/487`; `4 KiB` data `25680/5348`), `3,080` passes/s, `46,728` of `77,364 B` stack unused.
+- **RMK storage & Vial:** existing M4 0.4–0.6 storage loaded with `0` erases / `0` writes / `22,024` reads in `119 ms` (`keymap crc 0f2fba5a`); `vial-probe.py` confirmed VIA `0x0009` / Vial `6` / `956`-byte compressed definition matching `firmware/src/bin/rmk/vial.json` (older stored layer 1 keeps `0x0000` in the hotkey/row-3 slots until `keymap reset` or Vial reassignment).
+- **Wireless, power & peripherals:** `radio` connected at start-up (`gate on`, AFH `auto`), `power: auto` with `slow: idle` (`volt` after `30 s`), `scan: hw (kscan)`, `watchdog: on (5592 ms)`, `0` automatic restarts, `battery` `4254 mV` (stored cell `4080 mV`), `backlight` record `2 of 8` at `0x6f000`, `display`, and `tilt` position preserved. User confirmed normal operation.
+
 ## Open questions
 
 Highest priority first:
