@@ -21,17 +21,14 @@
 //! tasks (which may run from XIP). `tools/check-xip.py` checks this in every build. The keyboard does not scan while
 //! the flash is busy: about 1–3 ms per page program, longer for a sector erase.
 //!
-//! **Back to XIP:** on M4 0.10 the console's `flash` faulted on the first instruction fetch from XIP after a
-//! `command_read` returned (docs/analysis-log.md, 2026-11-27 22:47): the fetch of the line right after the call's line.
-//! The cause is not known: on M4 0.11 a return into a cold line did not fault, with or without the measures below
-//! (2026-11-27 23:13). As a mitigation every command ends with `resync_xip`, selectable for tests (`flash resync N`,
-//! RAM only): bit 0 reads the window's first word from SRAM (a fresh XIP transfer at an address no code uses), bit 1
-//! invalidates the instruction cache (drops any line filled while the controller was out of XIP mode). The cost: a
-//! few microseconds per command, and the XIP code after it is fetched again.
+//! **Back to XIP:** on M4 0.10 the console's `flash` faulted once on the first instruction fetch from XIP after a
+//! `command_read` returned (docs/analysis-log.md, 2026-11-27 22:47). Every manual command now follows fw 1.13's
+//! `ssi_disable` handshake (`0x3000291C` → `0x300028F8`: wait `SR.BUSY == 0`, clear `SSIENR`, wait for
+//! `0xA1001084 & 8 != 0` when `0xA1001000 > 0x30000`, which reads `0x30300` on this SoC) and reads back `SSIENR` +
+//! `fence` after re-enabling.
 
 use core::fmt::Write;
 use core::ops::Range;
-use core::sync::atomic::{AtomicU8, Ordering};
 
 use crate::console::Line;
 use crate::rt;
@@ -52,9 +49,15 @@ const SPI_CTRLR0: usize = SSI + 0xF4;
 const XIP_INCR_INST: usize = SSI + 0x100;
 const XIP_CTRL: usize = SSI + 0x108;
 const XIP_SER: usize = SSI + 0x10C;
+/// Wrapper version/configuration word (`0x30200` / `0x30100` in fw 1.13).
+const SSI_VER: usize = SSI + 0x1000;
 /// Chip-select control, two bits per chip select: 1 = driven by the controller (XIP and short commands), 2 = held low,
 /// 3 = held high (vendor `0x3000325E` and `0x300031FC`).
 const CS_CTRL: usize = SSI + 0x1080;
+/// Wrapper status word: when `SSI_VER > 0x30000`, bit 3 becomes 1 once `SSIENR = 0` has taken effect (vendor
+/// `0x300028F8`, called by `ssi_disable` `0x3000291C`).
+const SSI_STATUS: usize = SSI + 0x1084;
+const SSI_STATUS_DISABLED: u32 = 1 << 3;
 
 const SR_BUSY: u32 = 1 << 0;
 const SR_TFNF: u32 = 1 << 1;
@@ -153,47 +156,50 @@ pub fn battery_sector() -> Option<u32> {
 #[unsafe(link_section = ".sram.rodata.flash")]
 static SAVED_REGS: [usize; 7] = [CTRLR0, CTRLR1, SER, TXFTLR, DMACR, SPI_CTRLR0, CS_CTRL];
 
-/// What `resync_xip` does after every command (bits, see the module documentation); both by default.
-static RESYNC: AtomicU8 = AtomicU8::new(3);
+/// Wait until the controller is idle, clear `SSIENR`, and wait for the wrapper's disable handshake (vendor
+/// `0x3000291C` → `0x300028F8`). Inlined into its SRAM callers.
+#[inline(always)]
+fn disable_ssi() -> Result<(), Error> {
+    if !wait_until(STEP_TIMEOUT_US, || read(SR) & SR_BUSY == 0) {
+        return Err(Error::Timeout);
+    }
+    write(SSIENR, 0);
+    if read(SSI_VER) > 0x30000 {
+        if !wait_until(STEP_TIMEOUT_US, || read(SSI_STATUS) & SSI_STATUS_DISABLED != 0) {
+            return Err(Error::Timeout);
+        }
+    } else {
+        for _ in 0..10 {
+            core::hint::black_box(read(SSIENR));
+        }
+    }
+    Ok(())
+}
+
+/// Re-enable `SSIENR` and ensure the MMIO write has landed before returning to XIP.
+#[inline(always)]
+fn enable_ssi(enabled: u32) {
+    write(SSIENR, enabled);
+    core::hint::black_box(read(SSIENR));
+    // SAFETY: order the MMIO write/read-back before any subsequent XIP instruction fetch.
+    unsafe { core::arch::asm!("fence") };
+}
 
 /// Run one command with the controller in manual mode, then put back the XIP set-up. Inlined into its callers, which
 /// stay in SRAM.
 fn with_controller<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     critical_section::with(|_| {
-        if !wait_until(STEP_TIMEOUT_US, || read(SR) & SR_BUSY == 0) {
-            return Err(Error::Timeout);
-        }
         let enabled = read(SSIENR);
         let saved = SAVED_REGS.map(read);
-        write(SSIENR, 0);
+        disable_ssi()?;
         let result = f();
-        write(SSIENR, 0);
+        let _ = disable_ssi();
         for (&reg, &value) in SAVED_REGS.iter().zip(&saved) {
             write(reg, value);
         }
-        write(SSIENR, enabled);
-        resync_xip();
+        enable_ssi(enabled);
         result
     })
-}
-
-/// After a command, before the caller (possibly in XIP) fetches again: start the XIP side afresh (module
-/// documentation). Inlined into `with_controller`, so it runs from SRAM.
-#[inline(always)]
-fn resync_xip() {
-    let mode = RESYNC.load(Ordering::Relaxed);
-    if mode & 1 != 0 {
-        wait_until(STEP_TIMEOUT_US, || read(SR) & SR_BUSY == 0);
-        // SAFETY: `th.dcache.ipa` on the window's first line (never dirty: nothing writes the window), then a read of
-        // its first word, which misses the data cache and so goes to the controller.
-        unsafe {
-            core::arch::asm!("fence", ".insn r 0x0b, 0, 1, x0, {0}, x10", "fence", in(reg) XIP_BASE);
-            core::hint::black_box((XIP_BASE as *const u32).read_volatile());
-        }
-    }
-    if mode & 2 != 0 {
-        icache_invalidate();
-    }
 }
 
 /// `th.icache.iall`, framed by fences like the vendor's reset code.
@@ -216,14 +222,11 @@ pub fn set_input_clock(mhz: u32, switch: impl FnOnce()) -> Result<u32, Error> {
     let half = (mhz * 4 + 85) / 170;
     let delay = (half & 1) << 16 | half >> 1;
     critical_section::with(|_| {
-        if !wait_until(STEP_TIMEOUT_US, || read(SR) & SR_BUSY == 0) {
-            return Err(Error::Timeout);
-        }
         let enabled = read(SSIENR);
-        write(SSIENR, 0);
+        disable_ssi()?;
         switch();
         write(RX_SAMPLE_DLY, delay);
-        write(SSIENR, enabled);
+        enable_ssi(enabled);
         Ok(delay)
     })
 }
@@ -465,25 +468,10 @@ fn settle(e: Error) -> Error {
     e
 }
 
-/// The console's `flash` command: `flash` reports, `flash resync N` sets what `resync_xip` does (0–3, RAM only).
-pub async fn command(arg: Option<&str>, value: Option<&str>) {
-    match (arg, value.and_then(|v| v.parse::<u8>().ok())) {
-        (None, _) => report().await,
-        (Some("resync"), Some(mode @ 0..=3)) => {
-            RESYNC.store(mode, Ordering::Relaxed);
-            outln!("flash: resync {mode} (bit 0: fresh XIP read, bit 1: I-cache invalidate)");
-        }
-        (Some("resync"), _) => outln!("flash: resync {} (usage: flash resync 0-3)", RESYNC.load(Ordering::Relaxed)),
-        _ => outln!("usage: flash [resync 0-3]"),
-    }
-}
-
 /// Identification, status registers, controller set-up and the partition. Read-only, apart from a
 /// write-enable/write-disable pair that tests the command path (it changes no flash content). Every command starts with
-/// the instruction cache invalidated, so the code it returns into must be fetched from XIP again (the case that faulted
-/// on M4 0.10).
-async fn report() {
-    outln!("flash: resync {}", RESYNC.load(Ordering::Relaxed));
+/// the instruction cache invalidated, so the code it returns into must be fetched from XIP again.
+pub async fn report() {
     match icache_cold(jedec_id) {
         Ok([m, t, c]) => outln!("flash: JEDEC ID {m:02x} {t:02x} {c:02x}"),
         Err(e) => outln!("flash: JEDEC ID read failed: {e}"),
@@ -514,7 +502,9 @@ async fn report() {
         ("xip_inst", XIP_INCR_INST),
         ("xip_ctrl", XIP_CTRL),
         ("xip_ser", XIP_SER),
+        ("ver", SSI_VER),
         ("cs", CS_CTRL),
+        ("wrap", SSI_STATUS),
     ] {
         let _ = write!(l, " {name} {:#x}", read(reg));
     }

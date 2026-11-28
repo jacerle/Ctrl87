@@ -309,7 +309,7 @@ def parse_ranges(s):
 
 class SpiFlash:
     """The DWC_ssi registers our driver uses, and a SPI NOR flash behind them."""
-    SR, DR, SSIENR, CTRLR0, CTRLR1, CS = 0x28, 0x60, 0x08, 0x00, 0x04, 0x1080
+    SR, DR, SSIENR, CTRLR0, CTRLR1, VER, CS, WRAP_STATUS = 0x28, 0x60, 0x08, 0x00, 0x04, 0x1000, 0x1080, 0x1084
 
     def __init__(self, uc, flash):
         self.uc, self.flash = uc, flash
@@ -344,6 +344,9 @@ class SpiFlash:
             self.uc.mem_write(SSI + off, struct.pack("<I", 0x6 | (0x8 if self.rx else 0)))
         elif off == self.DR:
             self.uc.mem_write(SSI + off, struct.pack("<I", self.rx.pop(0) if self.rx else 0))
+        elif off == self.WRAP_STATUS:
+            disabled = 0x8 if self.regs.get(self.SSIENR, 1) == 0 else 0
+            self.uc.mem_write(SSI + off, struct.pack("<I", disabled))
 
     def response(self, cmd, n):
         op = cmd[0]

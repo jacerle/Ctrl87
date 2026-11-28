@@ -4574,14 +4574,59 @@ ok; 2720 passes/s, 43,944 of 75,380 B stack never used.
   the replug: `usb state: Configured`, `usb: configured, not suspended`, no sleep with the host active, no new
   restart (crash record still shows only run 14's fault). Before 0.10 the loop stayed awake (`USB is the key output`).
 
+## 2026-11-28 12:55 – Static check of fw 1.13's `gx_nor` SSI disable/enable around the M4 0.10 `flash` fault
+
+Checked M4 0.10's disassembly (`work/fwbuild/rmk-0.10/ctrl87-rmk.asm`) and fw 1.13's `gx_nor` driver (`work/ghidra`,
+`work/out/spi-ssienr-dec.txt`, `spi-ssienr-asm.txt`, `spi-28f8-dec.txt`, `spi-28f8-asm.txt`):
+
+- **M4 0.10's fault site (confirmed):** `0x130163d4: jalr <flash::command_read>` returned to `0x130163d8` (`lbu`) and
+  `0x130163dc` (`zext.b`), both in the same hot 32-byte line, then crossed into the cold line at `0x130163e0`
+  (`mcause = 0x30000001`, instruction access fault = AHB bus error). In M4 0.10, `command_read` ended with
+  `sw a6, 0x8(t1)` (`SSIENR = 1`), `csrsi mstatus, 8`, `addi sp`, `ret` — no `fence` and no register read-back.
+- **fw 1.13's `ssi_disable` (`0x3000291C` → `0x300028F8`, confirmed):** spins on `SR.BUSY == 0`, writes `SSIENR = 0`,
+  then checks `*(0xA1001000) > 0x30000`; if true, **spins until `(*(0xA1001084) & 8) != 0`** (otherwise runs a
+  10-iteration delay loop). Its `ssi_enable` (`0x3000292E`) writes `SSIENR = 1` and returns with no fence, dummy XIP
+  read, or `th.icache.iall`, though all of its callers execute more SRAM code before returning to XIP.
+- **Our `flash::with_controller` omits the `0xA1001084 & 8` wait** after both `write(SSIENR, 0)` calls.
+- **Hypotheses for the M4 0.10 fault:** (1) posted-write/sync race on `SSIENR = 1` reaching DWC_ssi before the cold
+  XIP fetch at `0x130163e0` (~6–8 cycles at 160 MHz); (2) missing `0xA1001084 & 8` disable-complete handshake after
+  `SSIENR = 0` causing register restores to race with the disable FSM; (3) in-flight next-line prefetch of `0x130163e0`
+  racing with `SSIENR = 0`. Next: read `0xA1001000` and `0xA1001084` on silicon (`peek`), then decide whether to test
+  reproduction or replace `resync_xip` with the `0xA1001084 & 8` wait + `SSIENR` read-back/`fence`.
+
+## 2026-11-28 13:30–14:15 – M4 0.13 on silicon: `0xA1001000`/`0xA1001084` confirmed, 900 cold-XIP runs pass, `resync_xip` replaced by vendor disable handshake
+
+- **Diagnostic build 1 (`544e2070…7039`, flashed 13:30 with approval, verify OK, `work/xloader/20261128-133003-write.txt`):**
+  - `flash` confirmed **`ver 0x30300`** (`0xA1001000 > 0x30000`) and **`wrap 0x0`** (`0xA1001084`) while enabled;
+    `disable_ssi()` waited on `0xA1001084 & 8` after `SSIENR = 0` with zero timeouts (confirming bit 3 sets on
+    disable on Sagitta).
+  - `flash test 3`, `2`, `1`, `0` (100 runs each of `OP_READ_STATUS_1` returning from SRAM straight into a cold XIP
+    line): **400/400 passed** (`sum 0x19c8`), ruling out a bare cold-XIP return race after `SSIENR = 1`.
+- **Diagnostic build 2 (`work/fwbuild/rmk-0.13-test/`, `fd292317…ff6e`, flashed 13:51 with approval, verify OK,
+  `work/xloader/20261128-135122-write.txt`):**
+  - Exact 32-byte-aligned XIP caller (`xip_entry_caller` at `0x1300f8a0`, `jalr` to SRAM `sram_test_entry` at `+20`,
+    2 nops at `+24`/`+28`, cold line at `+32`, matching M4 0.10's `0x130163d4` → `0x130163e0`) with `icache_invalidate`
+    before calling XIP (no fence on SRAM entry).
+  - `flash test 7`, `3`, `1`, `2`, `0` (100 runs each across disable-wait, enable-fence, and entry-fence combinations):
+    **500/500 passed** (`sum 0x19c8`), ruling out a simple next-line prefetch race as well.
+- **Final clean M4 0.13 (`work/fwbuild/rmk-0.13/ctrl87-rmk-abin.bin`, `93f49689…676e`, `0x50000` B, `.text 47856`,
+  `42,308 B` emulated stack headroom, `check-xip` tightened back to remove `command_read`/`command_write` from
+  `XIP_WINDOW_READERS`, all emulator checks pass):**
+  - Keeps `disable_ssi()` (`SR.BUSY == 0`, `SSIENR = 0`, wait `0xA1001084 & 8` when `0xA1001000 > 0x30000`) in
+    `with_controller` and `set_input_clock`, `enable_ssi()` (`read(SSIENR)` + `fence`), and `ver`/`wrap` in `flash`.
+  - Drops `resync_xip` (the heavy full I-cache flush after every flash command) and the temporary `flash test`.
+  - **Flashed 14:13 with approval, cable secured:** verify OK (`93f49689…676e`, CRC-32 `0x6AFE5521`,
+    `work/xloader/20261128-141342-write.txt`). Start-up clean (`keymap crc a48d9d1a`, 155 ms, radio connected, USB
+    high speed); `flash` reports JEDEC `85 60 14`, SR1/2/3 `00 02 00`, `ver 0x30300`, `wrap 0x0`, write-enable test ok.
+
 ## Open questions
 
 Highest priority first:
 
-0. **The `flash` command's fault on return into XIP (2026-11-27 22:47):** not reproduced on M4 0.11, even with the
-   resync off (23:13). Next: whether it comes back on M4 0.10's layout (deterministic or not), then, if a cause shows,
-   a test that triggers it on purpose. M4 0.11 keeps the resync (wait idle, fresh XIP read, I-cache invalidate) after
-   every command as a mitigation; check also that `erase_sector`/`program` callers in XIP are not safe only by luck.
+0. **The `flash` command's one-off fault on return into XIP (2026-11-27 22:47):** did not reproduce on M4 0.11 (resync
+   on or off) or across 900 targeted cold-XIP / 32-byte-boundary runs on M4 0.13 (2026-11-28). M4 0.13 now uses fw
+   1.13's confirmed `0xA1001084 & 8` disable handshake (`ver 0x30300` confirmed on silicon) plus `read(SSIENR)` +
+   `fence` on re-enable, and drops `resync_xip`. Watch in daily use; reopen if any XIP access fault recurs.
 1. **M3 works as a daily keyboard over USB** (2026-11-13), including F5–F9, the Fn layer and remote wake-up (0.4). **M4
    (RMK 0.9 with Vial) runs on the keyboard** (2026-11-14), with remote wake-up, the Esc loader entry and Vial editing
    tested, and it works in the PC's BIOS/UEFI set-up. Still to test: the full-speed fallback (needs a USB 1.1 hub), and whether the battery charges under our

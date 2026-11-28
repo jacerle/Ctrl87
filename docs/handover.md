@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-28 00:15 (session wrapped up). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-28 14:15 (M4 0.13 flashed & verified). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -10,22 +10,18 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 - **Firmware branch:** [`m4-firmware`](https://github.com/jacerle/Ctrl87/tree/m4-firmware) (local and GitHub,
   tracking `origin/m4-firmware`). Renamed from `m3-firmware` without changing commit history.
 
-- **State (2026-11-28 00:15, session end): keyboard M4 0.12 (RMK 0.9) `b323fc46…eecf` in bank A, vendor 1.13 in
-  bank B; cable in, key output USB (Fn+5 during the tests; Fn+4 = radio), power switch on. Dongle 1.05 in the PC,
-  paired.** `keymap crc a48d9d1a` (the user's Vial settings; Fn+1 was set back by the user, the test macro M0 may
-  still be in Vial's macro list). M4 0.12 = 0.10's fixes for the second review (`code-review.md`), 0.11's XIP resync after every
-  flash command, and 0.12's USB suspend flag cleared after a remote wake-up. M3 0.57 built offline
-  (`work/fwbuild/m3-0.57/`, `1e412790…a8f0`), not flashed. **Checked on silicon 2026-11-27/28** (analysis-log.md
-  22:47–00:12): storage kept, remote wake-up (the wake key arrives after a USB autosuspend; after S3 this PC resets
-  USB and drops it, by design), a Vial macro with a delay no longer holds up typing, a Vial edit of a held key leaves
-  no key stuck, the suspend flag after a remote wake-up, idle sleep with USB output and the cable out (93 % in
-  `wfi`). **Open:** the console `flash` faulted once on 0.10 (22:47) and not since (0.11/0.12, resync on or off):
-  cause unknown, the resync is a mitigation (open question 0). **Next, when the user wants:** daily use of M4 0.12;
-  optionally reflash 0.10 (`work/fwbuild/rmk-0.10/`) and run `flash` a few times to see whether its fault repeats
-  (approval needed; `c87-console.py loader`, then `xloader.py write 0x2000 work/fwbuild/rmk-0.10/ctrl87-rmk-abin.bin
-  --yes --reboot`, `c87-console.py flash`, `c87-console.py crash`). Way back: `work/fwbuild/rmk-0.11/` or
-  `rmk-0.9/` (`2d9417f4…bdcb`). Until the PC's next reboot the USB root hub `usb3` keeps wake-up enabled (set by the
-  user for the tests); autosuspend for the keyboard is off (`3-3/power/control` = `on`).
+- **State (2026-11-28 14:15): keyboard M4 0.13 (RMK 0.9) `93f49689…676e` in bank A, vendor 1.13 in bank B; cable in,
+  key output radio (start-up; Fn+5 = USB, Fn+4 = radio), power switch on. Dongle 1.05 in the PC, paired.**
+  `keymap crc a48d9d1a`. M4 0.13 replaces M4 0.11's heavy `resync_xip` I-cache flush with fw 1.13's confirmed
+  `0xA1001084 & 8` disable handshake (`ver 0x30300` confirmed on silicon; `0x3000291C` → `0x300028F8`) plus
+  `read(SSIENR)` + `fence` on re-enable, and prints `ver`/`wrap` in `flash`. Way back:
+  `work/fwbuild/rmk-0.12/ctrl87-rmk-abin.bin` (`b323fc46…eecf`) or `work/xloader/flash-1.bin`. **Checked on silicon
+  2026-11-28** (analysis-log.md 13:30–14:15): `ver 0x30300`, `wrap 0x0`, 900/900 targeted cold-XIP / 32-byte-boundary
+  tests passed without faulting; final M4 0.13 boots cleanly and `flash` passes. **Next, when the user wants:**
+  daily use of M4 0.13; push local commits on `m4-firmware`; check lore for replies to driver v5.
+  (Earlier: M4 0.12 `b323fc46…eecf` verified 2026-11-27/28: storage kept, remote wake-up, Vial macros with delays,
+  held-key Vial edit, USB suspend flag cleared after remote wake-up, idle sleep 93 % `wfi`; M3 0.57 built offline in
+  `work/fwbuild/m3-0.57/`, `1e412790…a8f0`.)
   Earlier: M3 0.54 built offline (`work/fwbuild/m3-0.54/`, `4ababe6f…907e`); optional Fn+F6 (`MediaSelect` / `0x183`) check after setting it in Vial, and daily-use monitoring (battery/sleep in static display modes, Vial bulk/macro writes).
   **Driver v5 sent 2026-11-24 ~17:05** via the b4 web endpoint (the user sent the v4 review reply first):
   Message-ID `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`

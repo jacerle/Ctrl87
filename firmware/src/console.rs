@@ -461,7 +461,6 @@ async fn cmd_help<A: App>(app: &A) {
     if A::KEYBOARD_IMAGE {
         out(b"\
   flash            SPI flash ID, status registers, controller set-up, storage partition\r\n\
-  flash resync N   after each flash command: 1 fresh XIP read, 2 I-cache invalidate, 3 both (default; RAM only)\r\n\
   xip              code in the flash XIP window; cache-miss cost of code and data in XIP and SRAM\r\n")
         .await;
     }
@@ -549,7 +548,7 @@ async fn cmd_crash(a1: Option<&str>, a2: Option<&str>) {
 /// The default `App::keyboard_command`.
 pub async fn keyboard_command(cmd: &str, [a1, a2, a3]: [Option<&str>; 3]) -> bool {
     match cmd {
-        "flash" => crate::flash::command(a1, a2).await,
+        "flash" => crate::flash::report().await,
         "xip" => cmd_xip().await,
         "scan" => crate::xip::cold(cmd_scan([a1, a2, a3])).await,
         "log" => {
