@@ -238,13 +238,16 @@ pub fn gpio_output_low(pin: usize) {
     pinmux(pin, 3);
 }
 
+#[unsafe(link_section = ".sram.rodata.soc")]
+static SAFE_PINS: [u8; 6] = [40, 43, 36, 41, 4, 17];
+
 /// Put the hardware we do not drive into its "off" state (docs/firmware-plan.md): the tilt-motor enables 40 and 43,
 /// the motor's direction pins 36 and 41 (the TC118S's standby, `motor.rs`) and the LED power enables 4 and 17 as
 /// outputs driving low.
 pub fn safe_pins() {
     clock_on(CLK_GPIO);
-    for pin in [40, 43, 36, 41, 4, 17] {
-        gpio_output_low(pin);
+    for &pin in &SAFE_PINS {
+        gpio_output_low(pin as usize);
     }
 }
 
@@ -335,6 +338,7 @@ pub fn usb_fifo_words() -> u16 {
 /// already), and a reset into the ROM loader (boot mode 3) stops the watchdog. Not inlined: it stays in SRAM
 /// (`tools/check-xip.py`).
 #[inline(never)]
+#[unsafe(link_section = ".sram.text.soc")]
 pub fn system_reset(boot_mode: Option<u32>) -> ! {
     // SAFETY: masks interrupts.
     unsafe { core::arch::asm!("csrci mstatus, 8") };

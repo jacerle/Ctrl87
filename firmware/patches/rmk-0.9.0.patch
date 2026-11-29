@@ -50,7 +50,7 @@ index f887a3f..4c9717e 100644
 +    u32::from_str_radix(hex, 16).unwrap_or_else(|_| panic!("RMK_BUILD_HASH is not a 32-bit hex number: {value}"))
  }
 diff --git a/src/boot.rs b/src/boot.rs
-index 717f86e..416e5a3 100644
+index 717f86e..fb13beb 100644
 --- a/src/boot.rs
 +++ b/src/boot.rs
 @@ -48,4 +48,16 @@ pub(crate) fn reboot_keyboard() {
@@ -59,8 +59,8 @@ index 717f86e..416e5a3 100644
      esp_hal::system::software_reset();
 +
 +    // ctrl87: on the Sagitta the application resets the chip (USB disconnect, then the soft reset); it defines
-+    // `ctrl87_rmk_reboot` (firmware/src/bin/rmk/main.rs). Called after VIA's EEPROM reset and a failed storage read
-+    // (both erase the storage first), and by the `Reboot` and `Bootloader` keys.
++    // `ctrl87_rmk_reboot` (firmware/src/bin/rmk/main.rs). Called after VIA's EEPROM reset (which erases the storage
++    // first), and by the `Reboot` and `Bootloader` keys.
 +    #[cfg(target_arch = "riscv32")]
 +    {
 +        unsafe extern "Rust" {
@@ -70,16 +70,1384 @@ index 717f86e..416e5a3 100644
 +        unsafe { ctrl87_rmk_reboot() }
 +    }
  }
+diff --git a/src/channel.rs b/src/channel.rs
+index 30051d8..7956ce6 100644
+--- a/src/channel.rs
++++ b/src/channel.rs
+@@ -1,12 +1,17 @@
+ //! Exposed channels which can be used to share data across devices & processors
+ 
+ use core::future::poll_fn;
++use core::sync::atomic::{AtomicBool, Ordering};
+ 
+ use embassy_sync::channel::{Channel, TrySendError};
+ #[cfg(feature = "_ble")]
+ use embassy_sync::signal::Signal;
+ pub use embassy_sync::{blocking_mutex, channel, pubsub, zerocopy_channel};
+ use rmk_types::connection::ConnectionType;
++#[cfg(not(feature = "_no_usb"))]
++use rmk_types::connection::UsbState;
++#[cfg(not(feature = "_no_usb"))]
++use usbd_hid::descriptor::MediaKeyboardReport;
+ #[cfg(feature = "_ble")]
+ use {crate::ble::profile::BleProfileAction, rmk_types::led_indicator::LedIndicator};
+ 
+@@ -33,6 +38,36 @@ pub static USB_REPORT_CHANNEL: ReportChannel = Channel::new();
+ #[cfg(feature = "_ble")]
+ pub static BLE_REPORT_CHANNEL: ReportChannel = Channel::new();
+ 
++/// Drained by an external wireless task (ctrl87 SmartRF) when [`set_ext_output`] is enabled.
++pub static EXT_REPORT_CHANNEL: ReportChannel = Channel::new();
++
++static EXT_OUTPUT: AtomicBool = AtomicBool::new(false);
++
++/// Returns whether HID reports are currently routed to [`EXT_REPORT_CHANNEL`].
++pub fn ext_output() -> bool {
++    EXT_OUTPUT.load(Ordering::Relaxed)
++}
++
++/// Route HID reports to [`EXT_REPORT_CHANNEL`] instead of USB/BLE, clearing queued reports on transitions.
++pub fn set_ext_output(enabled: bool) {
++    if EXT_OUTPUT.swap(enabled, Ordering::Relaxed) == enabled {
++        return;
++    }
++    if enabled {
++        #[cfg(not(feature = "_no_usb"))]
++        {
++            USB_REPORT_CHANNEL.clear();
++            // A suspended host gets them after its resume, without being woken for them (`send_after_resume`).
++            if matches!(crate::state::current_usb_state(), UsbState::Configured | UsbState::Suspended) {
++                let _ = USB_REPORT_CHANNEL.try_send(Report::KeyboardReport(KeyboardReport::default()));
++                let _ = USB_REPORT_CHANNEL.try_send(Report::MediaKeyboardReport(MediaKeyboardReport { usage_id: 0 }));
++            }
++        }
++    } else {
++        EXT_REPORT_CHANNEL.clear();
++    }
++}
++
+ fn report_channel(transport: ConnectionType) -> Option<&'static ReportChannel> {
+     match transport {
+         #[cfg(not(feature = "_no_usb"))]
+@@ -51,6 +86,19 @@ fn active_report_channel() -> Option<(ConnectionType, &'static ReportChannel)> {
+ 
+ /// Reports generated while no transport is selected are dropped on the floor.
+ pub(crate) async fn send_hid_report(mut report: Report) {
++    if ext_output() {
++        loop {
++            match EXT_REPORT_CHANNEL.try_send(report) {
++                Ok(()) => return,
++                Err(TrySendError::Full(r)) => report = r,
++            }
++            poll_fn(|cx| EXT_REPORT_CHANNEL.poll_ready_to_send(cx)).await;
++            if !ext_output() {
++                return;
++            }
++        }
++    }
++
+     let Some((transport, ch)) = active_report_channel() else {
+         return;
+     };
+@@ -62,7 +110,7 @@ pub(crate) async fn send_hid_report(mut report: Report) {
+         }
+ 
+         poll_fn(|cx| ch.poll_ready_to_send(cx)).await;
+-        if crate::state::active_transport() != Some(transport) {
++        if ext_output() || crate::state::active_transport() != Some(transport) {
+             return;
+         }
+     }
+@@ -72,6 +120,10 @@ pub(crate) async fn send_hid_report(mut report: Report) {
+ /// transport is selected. Use for producers where back-pressure would block
+ /// the matrix scan (e.g. steno chord output).
+ pub(crate) fn try_send_hid_report(report: Report) {
++    if ext_output() {
++        let _ = EXT_REPORT_CHANNEL.try_send(report);
++        return;
++    }
+     if let Some((_, ch)) = active_report_channel() {
+         let _ = ch.try_send(report);
+     }
+@@ -117,6 +169,7 @@ pub(crate) static VIAL_BLE_RX_CHANNEL: Channel<RawMutex, [u8; 32], VIAL_CHANNEL_
+ pub(crate) static RYNK_BLE_RX_PIPE: embassy_sync::pipe::Pipe<RawMutex, 512> = embassy_sync::pipe::Pipe::new();
+ 
+ /// Macros are triggered on key press but run by the keyboard loop to avoid recursion
+-/// (`execute_macro` dispatches a macro's ops back through the action path).
+-/// Producer: the `TriggerMacro` action. Consumer: the keyboard loop.
++/// (ctrl87: `Keyboard::advance_macro` plays them step by step between physical key events
++/// and dispatches a macro's ops back through the action path).
++/// Producer: the `TriggerMacro` action. Consumer: the keyboard loop, one macro at a time.
+ pub(crate) static MACRO_TRIGGER_CHANNEL: Channel<RawMutex, (u8, KeyboardEvent), 4> = Channel::new();
+diff --git a/src/hid.rs b/src/hid.rs
+index b217477..65ae254 100644
+--- a/src/hid.rs
++++ b/src/hid.rs
+@@ -15,6 +15,9 @@ use usbd_hid::descriptor::{AsInputReport, MediaKeyboardReport, MouseReport, Syst
+ use crate::event::{LedIndicatorEvent, publish_event};
+ use crate::keyboard::LOCK_LED_STATES;
+ 
++/// Most recent HID LED output report received over USB, updated regardless of active output transport.
++pub static USB_LED_STATES: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
++
+ /// KeyboardReport describes a report and its companion descriptor that can be
+ /// used to send keyboard button presses to a host and receive the status of the
+ /// keyboard LEDs.
+@@ -402,6 +405,9 @@ pub(crate) async fn run_led_reader<R: HidReaderTrait<ReportType = LedIndicator>>
+         match reader.read_report().await {
+             Ok(led_indicator) => {
+                 info!("Got led indicator");
++                if kind == ConnectionType::Usb {
++                    USB_LED_STATES.store(led_indicator.into_bits(), Ordering::Relaxed);
++                }
+                 if crate::state::active_transport() == Some(kind) {
+                     LOCK_LED_STATES.store(led_indicator.into_bits(), Ordering::Relaxed);
+                     publish_event(LedIndicatorEvent::new(led_indicator));
+diff --git a/src/host/context.rs b/src/host/context.rs
+index 32b1458..a7fa580 100644
+--- a/src/host/context.rs
++++ b/src/host/context.rs
+@@ -52,6 +52,13 @@ impl<'a> KeyboardContext<'a> {
+     }
+ 
+     pub async fn set_action(&self, layer: u8, row: u8, col: u8, action: KeyAction) {
++        // ctrl87: guard flash persistence against out-of-range VIA coordinates so malformed packets cannot pollute
++        // storage with unremovable entries.
++        let (rows, cols, layers) = self.keymap_dimensions();
++        if (layer as usize) >= layers || (row as usize) >= rows || (col as usize) >= cols {
++            warn!("Key position ({}, {}) out of range on layer {}", row, col, layer);
++            return;
++        }
+         self.keymap
+             .set_action_at(KeyboardEventPos::key_pos(col, row), layer as usize, action);
+         #[cfg(feature = "storage")]
+@@ -65,39 +72,21 @@ impl<'a> KeyboardContext<'a> {
+             .await;
+     }
+ 
+-    /// Synchronous on purpose: Vial's bulk-write path (`DynamicKeymapSetBuffer`)
+-    /// calls this in a tight loop and would otherwise serialize against flash
+-    /// for the whole packet. Drops the persist message on a full channel
+-    /// rather than awaiting capacity, matching pre-context Vial behavior.
+-    ///
+-    /// `rows` / `cols` are passed in so callers can hoist the dimensions read
+-    /// out of their loop — see `keymap_dimensions()`.
+-    pub fn try_set_action_flat(&self, index: usize, action: KeyAction, rows: usize, cols: usize) {
+-        self.keymap.set_action_by_flat_index(index, action);
+-        #[cfg(feature = "storage")]
+-        {
+-            let layer_size = rows * cols;
+-            let layer = index / layer_size;
+-            let layer_offset = index % layer_size;
+-            let row = layer_offset / cols;
+-            let col = layer_offset % cols;
+-            if FLASH_CHANNEL
+-                .try_send(FlashOperationMessage::KeymapKey {
+-                    layer: layer as u8,
+-                    row: row as u8,
+-                    col: col as u8,
+-                    action,
+-                })
+-                .is_err()
+-            {
+-                error!(
+-                    "Failed to persist keymap key at layer {} ({},{}): flash channel full",
+-                    layer, row, col
+-                );
+-            }
++    /// ctrl87: persist each bulk-written key asynchronously through [`Self::set_action`] so `FLASH_CHANNEL`
++    /// (capacity 4) does not drop keys 5–14 of a 28-byte `DynamicKeymapSetBuffer` packet.
++    pub async fn set_action_flat(&self, index: usize, action: KeyAction, rows: usize, cols: usize) {
++        let layer_size = rows * cols;
++        if layer_size == 0 {
++            return;
+         }
+-        #[cfg(not(feature = "storage"))]
+-        let _ = (rows, cols);
++        let layer = index / layer_size;
++        let layer_offset = index % layer_size;
++        let row = layer_offset / cols;
++        let col = layer_offset % cols;
++        if layer > u8::MAX as usize || row > u8::MAX as usize || col > u8::MAX as usize {
++            return;
++        }
++        self.set_action(layer as u8, row as u8, col as u8, action).await;
+     }
+ 
+     pub fn get_encoder(&self, layer: u8, idx: u8) -> Option<EncoderAction> {
+@@ -149,9 +138,13 @@ impl<'a> KeyboardContext<'a> {
+         self.keymap.read_macro_buffer(offset, target);
+     }
+ 
+-    /// Vial's protocol expects every set to be followed by a full-buffer save.
+-    pub async fn write_macro_buffer(&self, offset: usize, data: &[u8]) {
++    /// Update the macro buffer in RAM without flushing to flash yet.
++    pub fn write_macro_buffer_ram(&self, offset: usize, data: &[u8]) {
+         self.keymap.write_macro_buffer(offset, data);
++    }
++
++    /// Flush the full macro buffer from RAM to persistent storage.
++    pub async fn flush_macro_buffer(&self) {
+         #[cfg(feature = "storage")]
+         {
+             let buf = self.keymap.get_macro_sequences();
+@@ -160,6 +153,13 @@ impl<'a> KeyboardContext<'a> {
+         }
+     }
+ 
++    /// Vial's protocol expects every set to be followed by a full-buffer save.
++    #[allow(dead_code)]
++    pub async fn write_macro_buffer(&self, offset: usize, data: &[u8]) {
++        self.write_macro_buffer_ram(offset, data);
++        self.flush_macro_buffer().await;
++    }
++
+     pub fn reset_macro_buffer(&self) {
+         self.keymap.reset_macro_buffer();
+     }
 diff --git a/src/host/via/mod.rs b/src/host/via/mod.rs
-index 74d283c..89cf648 100644
+index 74d283c..2795971 100644
 --- a/src/host/via/mod.rs
 +++ b/src/host/via/mod.rs
-@@ -140,7 +140,7 @@ impl<'a> VialService<'a> {
+@@ -1,5 +1,8 @@
+-use byteorder::{BigEndian, ByteOrder, LittleEndian};
+-use embassy_time::Instant;
++use core::cell::Cell;
++
++use byteorder::{BigEndian, ByteOrder};
++use embassy_futures::select::{Either, select};
++use embassy_time::{Instant, Timer};
+ use embedded_io_async::{Read, Write};
+ use rmk_types::protocol::vial::{VIA_FIRMWARE_VERSION, VIA_PROTOCOL_VERSION, ViaCommand, ViaKeyboardInfo};
+ use vial::process_vial;
+@@ -19,6 +22,8 @@ pub struct VialService<'a> {
+     vial_config: VialConfig<'static>,
+     #[cfg(feature = "host_lock")]
+     locker: crate::host::lock::HostLock<'a>,
++    /// ctrl87: RAM macro buffer has chunks not yet flushed to flash.
++    macro_dirty: Cell<bool>,
+ }
+ 
+ impl<'a> VialService<'a> {
+@@ -34,15 +39,22 @@ impl<'a> VialService<'a> {
+                 config.vial_config.insecure,
+                 embassy_time::Duration::from_millis(100),
+             ),
++            macro_dirty: Cell::new(false),
+         }
+     }
+ 
+     async fn process_via_packet(&self, report: &mut ViaReport) {
+         let command_id = report.output_data[0];
++        let command: ViaCommand = command_id.into();
++        if !matches!(command, ViaCommand::DynamicKeymapMacroSetBuffer | ViaCommand::EepromReset)
++            && self.macro_dirty.replace(false)
++        {
++            self.ctx.flush_macro_buffer().await;
++        }
+ 
+         // Caller pre-fills `input_data` from `output_data`, so individual arms
+         // only need to overwrite the bytes they actually change.
+-        match command_id.into() {
++        match command {
+             ViaCommand::GetProtocolVersion => {
+                 BigEndian::write_u16(&mut report.input_data[1..3], VIA_PROTOCOL_VERSION);
+             }
+@@ -139,8 +151,9 @@ impl<'a> VialService<'a> {
+             }
              ViaCommand::EepromReset => {
                  warn!("Resetting storage..");
++                self.macro_dirty.set(false);
                  self.ctx.reset_storage().await;
 -                // TODO: Reboot after a eeprom reset?
 +                // ctrl87: the storage task erases the storage and then reboots (`boot::reboot_keyboard`).
              }
              ViaCommand::BootloaderJump => {
                  warn!("Bootloader jumping");
+@@ -165,7 +178,6 @@ impl<'a> VialService<'a> {
+                 }
+             }
+             ViaCommand::DynamicKeymapMacroSetBuffer => {
+-                // Every write writes all buffer space of the macro(if it's not empty)
+                 let offset = BigEndian::read_u16(&report.output_data[1..3]);
+                 // Current sequence size, <= 28
+                 let size = report.output_data[3];
+@@ -173,17 +185,22 @@ impl<'a> VialService<'a> {
+                 // is only valid for size <= 28. Reject oversized writes instead of
+                 // panicking, mirroring the DynamicKeymapMacroGetBuffer handler above.
+                 if size <= 28 {
+-                    // End of current sequence in the macro cache
+                     // The first sequence, reset the macro cache
+                     if offset == 0 {
+                         self.ctx.reset_macro_buffer();
+                     }
+ 
+-                    // Update macro cache + flush full buffer to storage
++                    // ctrl87: update RAM cache and flush once on the final chunk (or after 200 ms idle / next
++                    // command / session exit) instead of writing the full 256-byte buffer on every 28-byte chunk.
+                     info!("Setting macro buffer, offset: {}, size: {}", offset, size);
+                     self.ctx
+-                        .write_macro_buffer(offset as usize, &report.output_data[4..4 + size as usize])
+-                        .await;
++                        .write_macro_buffer_ram(offset as usize, &report.output_data[4..4 + size as usize]);
++                    if (size as usize) < 28 || (offset as usize).saturating_add(size as usize) >= MACRO_SPACE_SIZE {
++                        self.macro_dirty.set(false);
++                        self.ctx.flush_macro_buffer().await;
++                    } else {
++                        self.macro_dirty.set(true);
++                    }
+                 } else {
+                     report.input_data[0] = 0xFF;
+                 }
+@@ -195,33 +212,32 @@ impl<'a> VialService<'a> {
+                 report.input_data[1] = self.ctx.keymap_dimensions().2 as u8;
+             }
+             ViaCommand::DynamicKeymapGetBuffer => {
+-                let offset = BigEndian::read_u16(&report.output_data[1..3]);
+-                // size <= 28
+-                let size = report.output_data[3];
+-                debug!("Getting keymap buffer, offset: {}, size: {}", offset, size);
+-                let mut idx = 4;
+-                let start = (offset / 2) as usize;
+-                let count = (size / 2) as usize;
+-                for i in 0..count {
+-                    let a = self.ctx.get_action_flat(start + i);
+-                    let kc = to_via_keycode(a);
+-                    BigEndian::write_u16(&mut report.input_data[idx..idx + 2], kc);
+-                    idx += 2;
++                debug!("Getting keymap buffer: {:?}", report.output_data);
++                match keymap_buffer_keys(&report.output_data, self.ctx.keymap_dimensions()) {
++                    Some((start, count)) => {
++                        for i in 0..count {
++                            let kc = to_via_keycode(self.ctx.get_action_flat(start + i));
++                            BigEndian::write_u16(&mut report.input_data[4 + 2 * i..6 + 2 * i], kc);
++                        }
++                    }
++                    None => report.input_data[0] = 0xFF,
+                 }
+             }
+             ViaCommand::DynamicKeymapSetBuffer => {
+                 debug!("Dynamic keymap set buffer");
+-                let offset = BigEndian::read_u16(&report.output_data[1..3]);
+-                // size <= 28
+-                let size = report.output_data[3];
+-                let mut idx = 4;
+-                let (rows, cols, _) = self.ctx.keymap_dimensions();
+-                for i in 0..(size as usize) {
+-                    let via_keycode = LittleEndian::read_u16(&report.output_data[idx..idx + 2]);
+-                    let action = from_via_keycode(via_keycode);
+-                    let flat_index = offset as usize + i;
+-                    self.ctx.try_set_action_flat(flat_index, action, rows, cols);
+-                    idx += 2;
++                let (rows, cols, layers) = self.ctx.keymap_dimensions();
++                match keymap_buffer_keys(&report.output_data, (rows, cols, layers)) {
++                    // ctrl87: keycodes are big-endian, as in the getter and QMK's EEPROM layout; await each persist so
++                    // FLASH_CHANNEL never drops keys in a 28-byte chunk.
++                    Some((start, count)) => {
++                        for i in 0..count {
++                            let via_keycode = BigEndian::read_u16(&report.output_data[4 + 2 * i..6 + 2 * i]);
++                            self.ctx
++                                .set_action_flat(start + i, from_via_keycode(via_keycode), rows, cols)
++                                .await;
++                        }
++                    }
++                    None => report.input_data[0] = 0xFF,
+                 }
+             }
+             ViaCommand::DynamicKeymapGetEncoder => {
+@@ -248,6 +264,20 @@ impl<'a> VialService<'a> {
+     }
+ }
+ 
++/// ctrl87: the keys addressed by `DynamicKeymapGetBuffer`/`SetBuffer`. The offset (bytes 1–2, big-endian) and size
++/// (byte 3) count bytes of VIA's keymap buffer: 2 bytes per keycode in layer, row, column order (RMK's flat index),
++/// with up to 28 bytes of keycodes from byte 4 of the 32-byte report. Returns the first flat key index and the number
++/// of keys that exist from there, or `None` for an odd offset or size, or a size above 28.
++fn keymap_buffer_keys(output_data: &[u8], (rows, cols, layers): (usize, usize, usize)) -> Option<(usize, usize)> {
++    let offset = BigEndian::read_u16(&output_data[1..3]) as usize;
++    let size = output_data[3] as usize;
++    if offset % 2 != 0 || size % 2 != 0 || size > 28 {
++        return None;
++    }
++    let start = offset / 2;
++    Some((start, (size / 2).min((rows * cols * layers).saturating_sub(start))))
++}
++
+ impl VialService<'_> {
+     /// Drive one Vial session against `rx`/`tx` (32-byte request → 32-byte
+     /// response, processed in place). Returns on any read/write error;
+@@ -255,7 +285,23 @@ impl VialService<'_> {
+     pub async fn run_session<R: Read, T: Write>(&self, rx: &mut R, tx: &mut T) {
+         let mut buf = [0u8; 32];
+         loop {
+-            if rx.read_exact(&mut buf).await.is_err() {
++            let read = if self.macro_dirty.get() {
++                match select(rx.read_exact(&mut buf), Timer::after_millis(200)).await {
++                    Either::First(r) => r,
++                    Either::Second(()) => {
++                        if self.macro_dirty.replace(false) {
++                            self.ctx.flush_macro_buffer().await;
++                        }
++                        continue;
++                    }
++                }
++            } else {
++                rx.read_exact(&mut buf).await
++            };
++            if read.is_err() {
++                if self.macro_dirty.replace(false) {
++                    self.ctx.flush_macro_buffer().await;
++                }
+                 return;
+             }
+             let mut report = ViaReport {
+@@ -264,6 +310,9 @@ impl VialService<'_> {
+             };
+             self.process_via_packet(&mut report).await;
+             if tx.write_all(&report.input_data).await.is_err() {
++                if self.macro_dirty.replace(false) {
++                    self.ctx.flush_macro_buffer().await;
++                }
+                 return;
+             }
+         }
+diff --git a/src/keyboard.rs b/src/keyboard.rs
+index 3959c4c..f966f90 100644
+--- a/src/keyboard.rs
++++ b/src/keyboard.rs
+@@ -137,11 +137,51 @@ impl CapsWordState {
+     }
+ }
+ 
++/// ctrl87: the next thing a playing macro does once its deadline passes. Upstream
++/// ran a whole macro inside the keyboard task, awaiting each of its delays, so no
++/// physical key event was processed (or reported) until the macro ended, and the
++/// backlog then got late tap-hold/combo timestamps. The keyboard loop now advances
++/// the macro by deadline instead, between physical events.
++#[derive(Clone, Copy)]
++enum MacroStep {
++    /// Run the operation at the playback offset
++    Next,
++    /// Release a tapped key
++    TapRelease(HidKeyCode),
++    /// Release a tapped extended action
++    #[cfg(feature = "vial")]
++    TapActionRelease(Action),
++    /// Press a capital text character after its shift-only report
++    TextPress(HidKeyCode),
++    /// Release a text character; `true` for a capital, which still needs its shift-only report
++    TextRelease(HidKeyCode, bool),
++    /// Send the shift-only report that follows a capital text character
++    TextShiftRelease,
++}
++
++/// ctrl87: a macro being played back, see [`MacroStep`].
++#[derive(Clone, Copy)]
++struct MacroPlayback {
++    /// Start of the macro sequence in the macro space
++    start: usize,
++    /// Offset of the next operation, relative to `start`
++    offset: usize,
++    /// The press that triggered the macro; its position owns the macro's key slots
++    event: KeyboardEvent,
++    /// What to do when `deadline` passes
++    step: MacroStep,
++    deadline: Instant,
++}
++
+ impl Runnable for Keyboard<'_> {
+     /// Main keyboard processing task, it receives input devices result, processes keys.
+     /// The report is sent using `send_report`.
+     async fn run(&mut self) -> ! {
+         loop {
++            // ctrl87: start a queued macro and run the due macro step, if any. Macro
++            // steps never wait for their deadline here; the waits below wake for it.
++            self.advance_macro().await;
++
+             // TODO: Now the unprocessed_events is only used in held_for_5s.
+             // Maybe it can be removed in the future?
+             if !self.unprocessed_events.is_empty() {
+@@ -153,16 +193,22 @@ impl Runnable for Keyboard<'_> {
+                 // Process buffered held key
+                 self.process_buffered_key(key).await
+             } else {
+-                // If a mouse repeat or one-shot expiry is pending, race subscriber against the earliest deadline
+-                let deadline = [self.mouse.next_deadline(), self.osm_deadline, self.osl_deadline]
+-                    .into_iter()
+-                    .flatten()
+-                    .min();
++                // If a mouse repeat, one-shot expiry or (ctrl87) macro step is pending, race subscriber against the earliest deadline
++                let deadline = [
++                    self.mouse.next_deadline(),
++                    self.osm_deadline,
++                    self.osl_deadline,
++                    self.macro_deadline(),
++                ]
++                .into_iter()
++                .flatten()
++                .min();
+                 let event = if let Some(deadline) = deadline {
+                     match with_deadline(deadline, self.keyboard_event_subscriber.next_message_pure()).await {
+                         Ok(event) => event,
+                         Err(_) => {
+-                            // Deadline expired: fire pending one-shot expiry and/or mouse repeat
++                            // Deadline expired: fire pending one-shot expiry and/or mouse repeat.
++                            // A due macro step runs at the top of the loop.
+                             self.fire_oneshot_timeout().await;
+                             if self.mouse.next_deadline().is_some_and(|d| d <= Instant::now()) {
+                                 self.fire_mouse_repeat().await;
+@@ -176,11 +222,6 @@ impl Runnable for Keyboard<'_> {
+                 };
+                 self.process_inner(event).await
+             };
+-
+-            // Run any macros triggered while handling the event.
+-            while let Ok((macro_idx, event)) = crate::channel::MACRO_TRIGGER_CHANNEL.try_receive() {
+-                self.execute_macro(macro_idx, event).await;
+-            }
+         }
+     }
+ }
+@@ -235,6 +276,9 @@ pub struct Keyboard<'a> {
+     macro_texting: bool,
+     macro_caps: bool,
+ 
++    /// ctrl87: the macro being played back, advanced by `advance_macro`
++    macro_playback: Option<MacroPlayback>,
++
+     /// The real state before fork activations is stored here
+     fork_states: [Option<ActiveFork>; FORK_MAX_NUM], // chosen replacement key of the currently triggered forks and the related modifier suppression
+     fork_keep_mask: ModifierCombination, // aggregate here the explicit modifiers pressed since the last fork activations
+@@ -284,6 +328,7 @@ impl<'a> Keyboard<'a> {
+             with_modifiers: ModifierCombination::default(),
+             macro_texting: false,
+             macro_caps: false,
++            macro_playback: None,
+             fork_states: [None; FORK_MAX_NUM],
+             fork_keep_mask: ModifierCombination::default(),
+             unprocessed_events: Vec::new(),
+@@ -340,12 +385,16 @@ impl<'a> Keyboard<'a> {
+                     "[Combo] Waiting combo, timeout in: {:?}ms",
+                     (key.timeout_time.saturating_duration_since(Instant::now())).as_millis()
+                 );
+-                match with_deadline(key.timeout_time, self.keyboard_event_subscriber.next_message_pure()).await {
++                // ctrl87: also wake for a due macro step; `run` advances it and comes back here.
++                let deadline = self.buffered_key_deadline(&key);
++                match with_deadline(deadline, self.keyboard_event_subscriber.next_message_pure()).await {
+                     Ok(event) => {
+                         // Process new key event
+                         debug!("[Combo] Interrupted by a new key event: {:?}", event);
+                         self.process_inner(event).await;
+                     }
++                    // ctrl87: woken for a macro step before the combo timed out
++                    Err(_timeout) if key.timeout_time > Instant::now() => {}
+                     Err(_timeout) => {
+                         // Timeout, dispatch combo
+                         debug!("[Combo] Timeout, dispatch combo");
+@@ -356,11 +405,15 @@ impl<'a> Keyboard<'a> {
+             KeyState::Pressed(_) | KeyState::Released(_) | KeyState::EarlyFired(_) if key.action.is_morse() => {
+                 // Wait for timeout or new key event
+                 info!("Waiting morse key: {:?}", key.action);
+-                match with_deadline(key.timeout_time, self.keyboard_event_subscriber.next_message_pure()).await {
++                // ctrl87: also wake for a due macro step; `run` advances it and comes back here.
++                let deadline = self.buffered_key_deadline(&key);
++                match with_deadline(deadline, self.keyboard_event_subscriber.next_message_pure()).await {
+                     Ok(event) => {
+                         debug!("Buffered morse key interrupted by a new key event: {:?}", event);
+                         self.process_inner(event).await;
+                     }
++                    // ctrl87: woken for a macro step before the morse key timed out
++                    Err(_timeout) if key.timeout_time > Instant::now() => {}
+                     Err(_timeout) => {
+                         debug!("Buffered morse key timeout");
+                         self.handle_morse_timeout(&key).await;
+@@ -371,6 +424,18 @@ impl<'a> Keyboard<'a> {
+         }
+     }
+ 
++    /// ctrl87: wake time while waiting on a buffered key: its own timeout, or the
++    /// playing macro's next step if that comes first.
++    fn buffered_key_deadline(&self, key: &HeldKey) -> Instant {
++        self.macro_deadline()
++            .map_or(key.timeout_time, |d| d.min(key.timeout_time))
++    }
++
++    /// ctrl87: deadline of the playing macro's next step
++    fn macro_deadline(&self) -> Option<Instant> {
++        self.macro_playback.map(|p| p.deadline)
++    }
++
+     /// Process key changes at (row, col)
+     pub async fn process_inner(&mut self, event: KeyboardEvent) {
+         // Check for mode transitions (e.g., entering/exiting passkey entry)
+@@ -1704,6 +1769,16 @@ impl<'a> Keyboard<'a> {
+     async fn process_user(&mut self, id: u8, event: KeyboardEvent) {
+         debug!("Processing user key id: {:?}, event: {:?}", id, event);
+ 
++        // ctrl87: forward RMK `User(id)` key presses/releases to the application (`ctrl87_rmk_user_key`).
++        #[cfg(target_arch = "riscv32")]
++        {
++            unsafe extern "Rust" {
++                fn ctrl87_rmk_user_key(id: u8, pressed: bool);
++            }
++            // SAFETY: defined by the application with this signature.
++            unsafe { ctrl87_rmk_user_key(id, event.pressed) };
++        }
++
+         #[cfg(feature = "_ble")]
+         {
+             use crate::NUM_BLE_PROFILE;
+@@ -1770,33 +1845,75 @@ impl<'a> Keyboard<'a> {
+         }
+     }
+ 
+-    async fn execute_macro(&mut self, macro_idx: u8, event: KeyboardEvent) {
+-        // Read macro operations until the end of the macro
+-        let macro_idx = self.keymap.get_macro_sequence_start(macro_idx);
+-        if let Some(macro_start_idx) = macro_idx {
+-            let mut offset = 0;
+-            loop {
+-                // First, get the next macro operation
+-                let (operation, new_offset) = self.keymap.get_next_macro_operation(macro_start_idx, offset);
+-                // Execute the operation
++    /// ctrl87: start the next queued macro when none is playing, then run every
++    /// macro step whose deadline has passed. Returns as soon as the next step lies
++    /// in the future (every step schedules the next one at least 1 ms ahead), so
++    /// the keyboard loop keeps consuming physical key events while a macro plays.
++    /// Macros still run one at a time, in trigger order.
++    async fn advance_macro(&mut self) {
++        loop {
++            if self.macro_playback.is_none() {
++                let Ok((macro_idx, event)) = crate::channel::MACRO_TRIGGER_CHANNEL.try_receive() else {
++                    return;
++                };
++                match self.keymap.get_macro_sequence_start(macro_idx) {
++                    Some(start) => {
++                        self.macro_playback = Some(MacroPlayback {
++                            start,
++                            offset: 0,
++                            event,
++                            step: MacroStep::Next,
++                            deadline: Instant::now(),
++                        })
++                    }
++                    None => {
++                        error!("Macro not found");
++                        continue;
++                    }
++                }
++            }
++            let Some(playback) = self.macro_playback else {
++                return;
++            };
++            if playback.deadline > Instant::now() {
++                return;
++            }
++            self.run_macro_step(playback).await;
++        }
++    }
++
++    /// ctrl87: run one step of a macro, then schedule the next one (or end the macro).
++    /// The waits between steps are the ones upstream's blocking `execute_macro` used:
++    /// 1 ms after each operation, 2 ms between the press and release of a tap, 12 ms
++    /// between the reports of a text character, plus the macro's own delays.
++    async fn run_macro_step(&mut self, mut playback: MacroPlayback) {
++        let event = playback.event;
++        let (step, wait_ms) = match playback.step {
++            MacroStep::Next => {
++                if playback.offset > MACRO_SPACE_SIZE {
++                    self.end_macro().await;
++                    return;
++                }
++                let (operation, new_offset) = self.keymap.get_next_macro_operation(playback.start, playback.offset);
++                playback.offset = new_offset;
+                 match operation {
+                     MacroOperation::Press(k) => {
+                         self.macro_texting = false;
+                         self.register_key(k, event);
+                         self.send_keyboard_report_with_resolved_modifiers(true).await;
++                        (MacroStep::Next, 1)
+                     }
+                     MacroOperation::Release(k) => {
+                         self.macro_texting = false;
+                         self.unregister_key(k, event);
+                         self.send_keyboard_report_with_resolved_modifiers(false).await;
++                        (MacroStep::Next, 1)
+                     }
+                     MacroOperation::Tap(k) => {
+                         self.macro_texting = false;
+                         self.register_key(k, event);
+                         self.send_keyboard_report_with_resolved_modifiers(true).await;
+-                        embassy_time::Timer::after_millis(2).await;
+-                        self.unregister_key(k, event);
+-                        self.send_keyboard_report_with_resolved_modifiers(false).await;
++                        (MacroStep::TapRelease(k), 2)
+                     }
+                     // A macro can't trigger another macro: that would re-enter this queue, and a
+                     // self- or cycle-triggering macro would loop here forever. Drop it at the source.
+@@ -1805,6 +1922,7 @@ impl<'a> Keyboard<'a> {
+                     | MacroOperation::ReleaseAction(Action::TriggerMacro(_))
+                     | MacroOperation::TapAction(Action::TriggerMacro(_)) => {
+                         warn!("A macro cannot trigger another macro");
++                        (MacroStep::Next, 1)
+                     }
+                     // Extended (16-bit) keycodes (BT profile, PDF, ...) run the decoded action
+                     // through the normal dispatcher, with press/release synthesized from the event.
+@@ -1813,6 +1931,7 @@ impl<'a> Keyboard<'a> {
+                         self.macro_texting = false;
+                         self.process_key_action_normal(action, KeyboardEvent { pressed: true, ..event })
+                             .await;
++                        (MacroStep::Next, 1)
+                     }
+                     #[cfg(feature = "vial")]
+                     MacroOperation::ReleaseAction(action) => {
+@@ -1825,62 +1944,88 @@ impl<'a> Keyboard<'a> {
+                             },
+                         )
+                         .await;
++                        (MacroStep::Next, 1)
+                     }
+                     #[cfg(feature = "vial")]
+                     MacroOperation::TapAction(action) => {
+                         self.macro_texting = false;
+                         self.process_key_action_normal(action, KeyboardEvent { pressed: true, ..event })
+                             .await;
+-                        embassy_time::Timer::after_millis(2).await;
+-                        self.process_key_action_normal(
+-                            action,
+-                            KeyboardEvent {
+-                                pressed: false,
+-                                ..event
+-                            },
+-                        )
+-                        .await;
++                        (MacroStep::TapActionRelease(action), 2)
+                     }
+                     MacroOperation::Text(k, is_cap) => {
+                         self.macro_texting = true;
+                         self.macro_caps = is_cap;
+                         if is_cap {
++                            // Shift-only report first, then the character
+                             self.send_keyboard_report_with_resolved_modifiers(true).await;
+-                            embassy_time::Timer::after_millis(12).await;
+-                        }
+-                        self.register_keycode(k, event);
+-                        self.send_keyboard_report_with_resolved_modifiers(true).await;
+-                        embassy_time::Timer::after_millis(12).await;
+-                        self.unregister_keycode(k, event);
+-                        self.send_keyboard_report_with_resolved_modifiers(false).await;
+-                        if is_cap {
+-                            self.macro_caps = false;
+-                            embassy_time::Timer::after_millis(12).await;
+-                            self.send_keyboard_report_with_resolved_modifiers(false).await;
++                            (MacroStep::TextPress(k), 12)
++                        } else {
++                            self.register_keycode(k, event);
++                            self.send_keyboard_report_with_resolved_modifiers(true).await;
++                            (MacroStep::TextRelease(k, false), 12)
+                         }
+                     }
+-                    MacroOperation::Delay(t) => {
+-                        embassy_time::Timer::after_millis(t as u64).await;
+-                    }
++                    MacroOperation::Delay(t) => (MacroStep::Next, t as u64 + 1),
+                     MacroOperation::End => {
+-                        if self.macro_texting {
+-                            //restore the state of the keyboard (held modifiers, etc.) after text typing
+-                            self.send_keyboard_report_with_resolved_modifiers(false).await;
+-                            self.macro_texting = false;
+-                        }
+-                        break;
++                        self.end_macro().await;
++                        return;
+                     }
+-                };
+-
+-                offset = new_offset;
+-                if offset > MACRO_SPACE_SIZE {
+-                    break;
+                 }
+-                embassy_time::Timer::after_millis(1).await;
+             }
+-        } else {
+-            error!("Macro not found");
++            MacroStep::TapRelease(k) => {
++                self.unregister_key(k, event);
++                self.send_keyboard_report_with_resolved_modifiers(false).await;
++                (MacroStep::Next, 1)
++            }
++            #[cfg(feature = "vial")]
++            MacroStep::TapActionRelease(action) => {
++                self.process_key_action_normal(
++                    action,
++                    KeyboardEvent {
++                        pressed: false,
++                        ..event
++                    },
++                )
++                .await;
++                (MacroStep::Next, 1)
++            }
++            MacroStep::TextPress(k) => {
++                self.register_keycode(k, event);
++                self.send_keyboard_report_with_resolved_modifiers(true).await;
++                (MacroStep::TextRelease(k, true), 12)
++            }
++            MacroStep::TextRelease(k, is_cap) => {
++                self.unregister_keycode(k, event);
++                self.send_keyboard_report_with_resolved_modifiers(false).await;
++                if is_cap {
++                    self.macro_caps = false;
++                    (MacroStep::TextShiftRelease, 12)
++                } else {
++                    (MacroStep::Next, 1)
++                }
++            }
++            MacroStep::TextShiftRelease => {
++                self.send_keyboard_report_with_resolved_modifiers(false).await;
++                (MacroStep::Next, 1)
++            }
++        };
++        playback.step = step;
++        // Measured after the step's reports went out, so the next deadline is always ahead.
++        playback.deadline = Instant::now() + Duration::from_millis(wait_ms);
++        self.macro_playback = Some(playback);
++    }
++
++    /// ctrl87: end the playing macro. Text typing must not outlive its macro: while
++    /// it is set, every report (physical keys' too) drops the held modifiers.
++    async fn end_macro(&mut self) {
++        self.macro_playback = None;
++        if self.macro_texting {
++            //restore the state of the keyboard (held modifiers, etc.) after text typing
++            self.send_keyboard_report_with_resolved_modifiers(false).await;
++            self.macro_texting = false;
+         }
++        self.macro_caps = false;
+     }
+ 
+     /// Build the keyboard report for the current held keycodes with modifiers
+diff --git a/src/keymap.rs b/src/keymap.rs
+index 1c9d56a..a5e1177 100644
+--- a/src/keymap.rs
++++ b/src/keymap.rs
+@@ -6,7 +6,7 @@ use rmk_types::fork::Fork;
+ use rmk_types::morse::{Morse, MorseProfile};
+ #[cfg(all(feature = "storage", feature = "host"))]
+ use {
+-    crate::{boot::reboot_keyboard, storage::Storage},
++    crate::storage::Storage,
+     embedded_storage_async::nor_flash::NorFlash,
+ };
+ 
+@@ -21,6 +21,16 @@ use crate::matrix::MatrixState;
+ 
+ pub(crate) const HOLD_BUFFER_SIZE: usize = 16;
+ 
++// ctrl87: the key layer cache stores the press layer in the low bits and this
++// flag while the key is held, so a live host (Vial) edit can tell whether it is
++// rewriting the binding a held key resolved to. Layer numbers stay < 0x80.
++const LAYER_CACHE_HELD: u8 = 0x80;
++
++// ctrl87: max number of held keys whose press-time binding was overwritten by
++// a live host edit before they were released. Each entry keeps the original
++// action so the release undoes what the press did.
++const PINNED_ACTION_MAX: usize = 8;
++
+ /// All allocated data needed to build a [`KeyMap`].
+ pub struct KeymapData<const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_ENCODER: usize = 0> {
+     /// Per-layer key actions
+@@ -100,6 +110,9 @@ struct KeyMapInner<'a> {
+     layer_cache: &'a mut [u8],
+     /// Layer cache for encoders: num_encoder * 2
+     encoder_layer_cache: &'a mut [u8],
++    /// ctrl87: (key cache index, original action) for held keys whose press
++    /// binding was rewritten by a host edit; consumed on release.
++    pinned_actions: heapless::Vec<(u16, KeyAction), PINNED_ACTION_MAX>,
+     /// Behavior configuration
+     behavior: &'a mut BehaviorConfig,
+     /// Hand info: row * col (read-only)
+@@ -129,6 +142,37 @@ impl KeyMapInner<'_> {
+         row * self.col + col
+     }
+ 
++    // ctrl87: bounds-checked key cache index; an out-of-range col must not
++    // alias the next row's cache slot.
++    #[inline]
++    fn key_cache_index(&self, row: usize, col: usize) -> Option<usize> {
++        (row < self.row && col < self.col).then(|| self.cache_index(row, col))
++    }
++
++    // ctrl87: before overwriting (layer, ci), keep the current action if a
++    // held key resolved to exactly that slot, so its release still sees it.
++    fn pin_if_held(&mut self, ci: usize, layer_num: usize) {
++        let Some(&cache) = self.layer_cache.get(ci) else {
++            return;
++        };
++        if cache & LAYER_CACHE_HELD == 0 || (cache & !LAYER_CACHE_HELD) as usize != layer_num {
++            return;
++        }
++        if self.pinned_actions.iter().any(|(p, _)| *p as usize == ci) {
++            // Already pinned: the first (press-time) action wins.
++            return;
++        }
++        let action = self.layers[layer_num * self.row * self.col + ci];
++        if self.pinned_actions.push((ci as u16, action)).is_err() {
++            warn!("Too many held keys remapped; release will use the new binding");
++        }
++    }
++
++    fn unpin(&mut self, ci: usize) -> Option<KeyAction> {
++        let i = self.pinned_actions.iter().position(|(p, _)| *p as usize == ci)?;
++        Some(self.pinned_actions.swap_remove(i).1)
++    }
++
+     #[inline]
+     fn encoder_cache_index(&self, id: usize, direction: usize) -> usize {
+         id * 2 + direction
+@@ -202,6 +246,8 @@ impl KeyMapInner<'_> {
+                     return;
+                 }
+                 let idx = self.layer_index(layer_num, row, col);
++                // ctrl87: a held key must release what it pressed.
++                self.pin_if_held(self.cache_index(row, col), layer_num);
+                 self.layers[idx] = action;
+             }
+             KeyboardEventPos::RotaryEncoder(encoder_pos) => {
+@@ -220,8 +266,22 @@ impl KeyMapInner<'_> {
+     }
+ 
+     fn get_action_with_layer_cache(&mut self, event: KeyboardEvent) -> KeyAction {
++        // ctrl87: the release of a key whose binding a host edit replaced while
++        // it was held acts on the original (press-time) action, not the new one.
++        // A press re-resolution (buffered tap-hold/morse keys, not yet fired)
++        // drops any stale pin and resolves against the current keymap.
++        let pinned = match event.pos {
++            KeyboardEventPos::Key(k) => match self.key_cache_index(k.row as usize, k.col as usize) {
++                Some(ci) => self.unpin(ci),
++                None => None,
++            },
++            KeyboardEventPos::RotaryEncoder(_) => None,
++        };
+         if !event.pressed {
+             let layer = self.pop_layer_from_cache(event.pos);
++            if let Some(action) = pinned {
++                return action;
++            }
+             return self.get_action_at(event.pos, layer as usize);
+         }
+ 
+@@ -254,10 +314,10 @@ impl KeyMapInner<'_> {
+     fn pop_layer_from_cache(&mut self, pos: KeyboardEventPos) -> u8 {
+         match pos {
+             KeyboardEventPos::Key(key_pos) => {
+-                let ci = self.cache_index(key_pos.row as usize, key_pos.col as usize);
+-                if let Some(cache) = self.layer_cache.get_mut(ci) {
+-                    let layer = *cache;
+-                    *cache = self.behavior.default_layer;
++                // ctrl87: bounds-checked index; strip the held flag.
++                if let Some(ci) = self.key_cache_index(key_pos.row as usize, key_pos.col as usize) {
++                    let layer = self.layer_cache[ci] & !LAYER_CACHE_HELD;
++                    self.layer_cache[ci] = self.behavior.default_layer;
+                     return layer;
+                 }
+                 self.behavior.default_layer
+@@ -279,9 +339,9 @@ impl KeyMapInner<'_> {
+     fn save_layer_cache(&mut self, pos: KeyboardEventPos, layer_num: u8) {
+         match pos {
+             KeyboardEventPos::Key(key_pos) => {
+-                let ci = self.cache_index(key_pos.row as usize, key_pos.col as usize);
+-                if let Some(cache) = self.layer_cache.get_mut(ci) {
+-                    *cache = layer_num;
++                // ctrl87: bounds-checked index; mark the key held until release.
++                if let Some(ci) = self.key_cache_index(key_pos.row as usize, key_pos.col as usize) {
++                    self.layer_cache[ci] = layer_num | LAYER_CACHE_HELD;
+                 }
+             }
+             KeyboardEventPos::RotaryEncoder(encoder_pos) => {
+@@ -383,6 +443,7 @@ impl<'a> KeyMap<'a> {
+                 layer_state,
+                 layer_cache,
+                 encoder_layer_cache,
++                pinned_actions: heapless::Vec::new(),
+                 behavior,
+                 hand,
+                 mouse_buttons: 0,
+@@ -421,7 +482,12 @@ impl<'a> KeyMap<'a> {
+         fill_vec(&mut behavior.morse.morses);
+ 
+         // Read from storage BEFORE flattening (storage expects typed arrays).
++        // ctrl87: a storage found unreadable at start-up is not read; one that fails here (after `Storage::new` read
++        // every item) is kept as well, without the erase and reboot: a failure that repeats would keep the keyboard
++        // from ever enumerating, and a decode error would wipe every Vial setting. The keymap may then mix stored and
++        // default keys; nothing is saved until a reset.
+         if let Some(storage) = storage
++            && !storage.unreadable
+             && {
+                 Ok(())
+                     .and(storage.read_keymap(data, behavior).await)
+@@ -437,9 +503,8 @@ impl<'a> KeyMap<'a> {
+             }
+             .is_err()
+         {
+-            error!("Failed to read from storage, clearing...");
+-            storage.flash.erase_all().await.ok();
+-            reboot_keyboard();
++            error!("Failed to read from storage: kept as it is, changes are not saved");
++            storage.unreadable = true;
+         }
+ 
+         Self::build(data, behavior, positional_config)
+@@ -721,6 +786,9 @@ impl<'a> KeyMap<'a> {
+     pub(crate) fn set_action_by_flat_index(&self, index: usize, action: KeyAction) {
+         let mut inner = self.inner.borrow_mut();
+         if index < inner.layers.len() {
++            // ctrl87: a held key must release what it pressed.
++            let per_layer = inner.row * inner.col;
++            inner.pin_if_held(index % per_layer, index / per_layer);
+             inner.layers[index] = action;
+         }
+     }
+@@ -982,4 +1050,33 @@ mod test {
+             k!(A)
+         );
+     }
++
++    // ctrl87: a host edit of a held key's binding must not change what its
++    // release acts on; the next press uses the new binding.
++    #[test]
++    fn release_uses_press_action_after_live_remap() {
++        use crate::config::{BehaviorConfig, PositionalConfig};
++        use crate::event::{KeyboardEvent, KeyboardEventPos};
++        use crate::keymap::{KeyMap, KeymapData};
++
++        let mut data = KeymapData::<1, 2, 2>::new([[[k!(A), k!(B)]], [[k!(C), k!(D)]]]);
++        let mut behavior = BehaviorConfig::default();
++        let positional = PositionalConfig::<1, 2>::default();
++        let keymap = KeyMap::build(&mut data, &mut behavior, &positional);
++
++        assert_eq!(keymap.get_action_with_layer_cache(KeyboardEvent::key(0, 0, true)), k!(A));
++        // Edit on another layer: not pinned, release still reads layer 0.
++        keymap.set_action_at(KeyboardEventPos::key_pos(0, 0), 1, k!(E));
++        // Edit of the resolved slot while held.
++        keymap.set_action_at(KeyboardEventPos::key_pos(0, 0), 0, k!(F));
++        keymap.set_action_at(KeyboardEventPos::key_pos(0, 0), 0, k!(G));
++        assert_eq!(keymap.get_action_with_layer_cache(KeyboardEvent::key(0, 0, false)), k!(A));
++        assert_eq!(keymap.get_action_with_layer_cache(KeyboardEvent::key(0, 0, true)), k!(G));
++        assert_eq!(keymap.get_action_with_layer_cache(KeyboardEvent::key(0, 0, false)), k!(G));
++
++        // Edit of a key that is not held is never pinned.
++        keymap.set_action_at(KeyboardEventPos::key_pos(1, 0), 0, k!(H));
++        assert_eq!(keymap.get_action_with_layer_cache(KeyboardEvent::key(0, 1, true)), k!(H));
++        assert_eq!(keymap.get_action_with_layer_cache(KeyboardEvent::key(0, 1, false)), k!(H));
++    }
+ }
+diff --git a/src/state.rs b/src/state.rs
+index c25340a..c7f30d2 100644
+--- a/src/state.rs
++++ b/src/state.rs
+@@ -23,7 +23,7 @@ pub(crate) fn current_connection_status() -> ConnectionStatus {
+     CONNECTION_STATUS.lock(|c| c.get())
+ }
+ 
+-pub(crate) fn current_usb_state() -> UsbState {
++pub fn current_usb_state() -> UsbState {
+     CONNECTION_STATUS.lock(|c| c.get().usb)
+ }
+ 
+diff --git a/src/storage/mod.rs b/src/storage/mod.rs
+index 86250ad..3628976 100644
+--- a/src/storage/mod.rs
++++ b/src/storage/mod.rs
+@@ -9,6 +9,9 @@ use postcard::experimental::max_size::MaxSize;
+ use rmk_types::connection::ConnectionType;
+ use rmk_types::morse::MorseProfile;
+ use sequential_storage::Error as SSError;
++// ctrl87: the page caches (`Storage::new`).
++use sequential_storage::cache::page_pointers::ArrayPagePointers;
++use sequential_storage::cache::page_states::ArrayPageStates;
+ use sequential_storage::cache::{Cache, Uncached};
+ use sequential_storage::map::{Key, MapConfig, MapStorage, PostcardValue, SerializationError};
+ #[cfg(feature = "host")]
+@@ -370,7 +373,13 @@ pub async fn new_storage_without_keymap<F: AsyncNorFlash>(
+     .await
+ }
+ 
+-type StorageCache = Cache<Uncached, Uncached, Uncached, StorageKey>;
++/// ctrl87: the most storage sectors (pages) the page caches cover; `Storage::new` checks the configuration against it.
++/// There is no key-pointer cache: one for every item (about 400, 8 bytes each) cost about 23 KB of stack on the
++/// CTRL87, because the async start-up keeps several copies of `Storage`. Lookups still scan the map; the CTRL87's flash
++/// adapter yields between reads instead, so a long compaction does not stop the keyboard.
++const CACHE_PAGES: usize = 8;
++
++type StorageCache = Cache<ArrayPageStates<CACHE_PAGES>, ArrayPagePointers<CACHE_PAGES>, Uncached, StorageKey>;
+ 
+ pub struct Storage<
+     F: AsyncNorFlash,
+@@ -381,6 +390,10 @@ pub struct Storage<
+ > {
+     pub(crate) flash: MapStorage<StorageKey, F, StorageCache>,
+     pub(crate) buffer: [u8; get_buffer_size()],
++    /// ctrl87: the storage could not be read at start-up (a flash error, or an item that does not decode). It is kept
++    /// as it is instead of being erased: the keyboard runs with the defaults and nothing is written, except by an
++    /// explicit reset (`FlashOperationMessage::Reset`).
++    pub(crate) unreadable: bool,
+ }
+ 
+ /// Read out storage config, update and then save back.
+@@ -461,13 +474,38 @@ impl<F: AsyncNorFlash, const ROW: usize, const COL: usize, const NUM_LAYER: usiz
+             start_addr as u32..(start_addr + storage_config.num_sectors as usize * F::ERASE_SIZE) as u32
+         };
+ 
++        // ctrl87: cache the page states and where each page's free space starts, instead of reading them for every
++        // operation (a few dozen bytes).
++        assert!(
++            storage_config.num_sectors as usize <= CACHE_PAGES,
++            "More storage sectors than the cache has pages"
++        );
+         let mut storage = Self {
+-            flash: MapStorage::new(flash, MapConfig::new(storage_range), Cache::new_uncached()),
++            flash: MapStorage::new(
++                flash,
++                MapConfig::new(storage_range),
++                Cache::new(ArrayPageStates::new(), ArrayPagePointers::new(), Uncached),
++            ),
+             buffer: [0; get_buffer_size()],
++            unreadable: false,
+         };
+ 
+-        // Check whether keymap and configs have been storaged in flash
+-        if !storage.check_enable().await || storage_config.clear_storage {
++        // ctrl87: only a storage that reads as blank, holds no valid marker, or was written by another build is
++        // erased and set up again. A storage that cannot be read is kept (`unreadable`), so a read or decode error
++        // never erases the user's settings; RMK used to erase it here and again in `KeyMap::new_from_storage`, and
++        // reboot.
++        let enabled = if storage_config.clear_storage {
++            Ok(false)
++        } else {
++            match storage.check_enable().await {
++                Ok(true) => storage.read_all_items().await.map(|()| true),
++                other => other,
++            }
++        };
++        if enabled.is_err() {
++            error!("Storage unreadable: kept as it is, running with the defaults, changes are not saved");
++            storage.unreadable = true;
++        } else if enabled == Ok(false) {
+             // Clear storage first
+             debug!("Clearing storage!");
+             let _ = storage.flash.erase_all().await;
+@@ -537,17 +575,6 @@ impl<F: AsyncNorFlash, const ROW: usize, const COL: usize, const NUM_LAYER: usiz
+         #[cfg(feature = "host")] encoder_map: &Option<&mut [[EncoderAction; NUM_ENCODER]; NUM_LAYER]>,
+         behavior: &config::BehaviorConfig,
+     ) -> Result<(), ()> {
+-        // Save storage config
+-        self.store_data(
+-            StorageKey::StorageConfig,
+-            &StorageData::from(LocalStorageConfig {
+-                enable: true,
+-                build_hash: BUILD_HASH,
+-            }),
+-        )
+-        .await
+-        .map_err(|e| print_storage_error::<F>(e))?;
+-
+         // Save layout config
+         self.store_data(
+             StorageKey::LayoutConfig,
+@@ -593,6 +620,18 @@ impl<F: AsyncNorFlash, const ROW: usize, const COL: usize, const NUM_LAYER: usiz
+             }
+         }
+ 
++        // ctrl87: the valid marker goes last, so a set-up cut short (a power loss, an error) leaves no marker and is
++        // redone at the next start instead of passing for a complete storage with keys missing.
++        self.store_data(
++            StorageKey::StorageConfig,
++            &StorageData::from(LocalStorageConfig {
++                enable: true,
++                build_hash: BUILD_HASH,
++            }),
++        )
++        .await
++        .map_err(|e| print_storage_error::<F>(e))?;
++
+         Ok(())
+     }
+ 
+@@ -643,14 +682,39 @@ impl<F: AsyncNorFlash, const ROW: usize, const COL: usize, const NUM_LAYER: usiz
+         Ok(())
+     }
+ 
+-    async fn check_enable(&mut self) -> bool {
+-        if let Some(StorageData::StorageConfig(config)) = self.fetch_data(StorageKey::StorageConfig).await
+-            && config.enable
+-            && config.build_hash == BUILD_HASH
+-        {
+-            return true;
++    /// ctrl87: `Ok(true)` for a valid marker of this build, `Ok(false)` for no marker, `enable: false` or another
++    /// build's marker (set the storage up again), `Err` if the marker cannot be read.
++    async fn check_enable(&mut self) -> Result<bool, ()> {
++        match self.flash.fetch_item(&mut self.buffer, &StorageKey::StorageConfig).await {
++            Ok(Some(StorageData::StorageConfig(config))) => Ok(config.enable && config.build_hash == BUILD_HASH),
++            Ok(_) => Ok(false),
++            Err(e) => {
++                print_storage_error::<F>(e);
++                Err(())
++            }
+         }
+-        false
++    }
++
++    /// ctrl87: read and decode every item once, so a storage that cannot be read whole is found before any of it is
++    /// applied (`KeyMap::new_from_storage` changes the keymap item by item).
++    async fn read_all_items(&mut self) -> Result<(), ()> {
++        let mut items = self
++            .flash
++            .fetch_all_items(&mut self.buffer)
++            .await
++            .map_err(|e| print_storage_error::<F>(e))?;
++        while items
++            .next::<StorageData>(&mut self.buffer)
++            .await
++            .map_err(|e| print_storage_error::<F>(e))?
++            .is_some()
++        {}
++        Ok(())
++    }
++
++    /// ctrl87: whether the storage was found unreadable at start-up and kept (see the field).
++    pub fn unreadable(&self) -> bool {
++        self.unreadable
+     }
+ }
+ 
+@@ -661,6 +725,8 @@ impl<F: AsyncNorFlash, const ROW: usize, const COL: usize, const NUM_LAYER: usiz
+         loop {
+             let info: FlashOperationMessage = FLASH_CHANNEL.receive().await;
+             debug!("Flash operation: {:?}", info);
++            // ctrl87: an unreadable storage is left as it is; only an explicit reset still erases it.
++            let refused = self.unreadable && !matches!(info, FlashOperationMessage::Reset);
+ 
+             let write_result: Result<(), SSError<F::Error>> = match info {
+                 #[cfg(feature = "_ble")]
+@@ -700,6 +766,11 @@ impl<F: AsyncNorFlash, const ROW: usize, const COL: usize, const NUM_LAYER: usiz
+                     continue;
+                 }
+ 
++                _ if refused => {
++                    warn!("Storage unreadable, change not saved");
++                    FLASH_OPERATION_FINISHED.signal(false);
++                    continue;
++                }
+                 FlashOperationMessage::LayoutOptions(layout_option) => {
+                     update_storage_field!(&mut self.flash, &mut self.buffer, LayoutConfig, layout_option)
+                 }
+diff --git a/src/usb/mod.rs b/src/usb/mod.rs
+index eca884d..15399f8 100644
+--- a/src/usb/mod.rs
++++ b/src/usb/mod.rs
+@@ -74,8 +74,9 @@ impl<'d, D: Driver<'d>> UsbKeyboardWriter<'_, 'd, D> {
+             // EndpointError::Disabled never fires on non-OTG STM32/GD32
+             // peripherals during suspend, so signal wakeup proactively when a
+             // USB report is pending and the bus is suspended.
++            // ctrl87: and keep the report for after the resume instead of dropping it (`send_after_resume`).
+             if current_usb_state() == UsbState::Suspended {
+-                USB_REMOTE_WAKEUP.signal(());
++                self.send_after_resume(report).await;
+                 continue;
+             }
+ 
+@@ -96,6 +97,52 @@ impl<'d, D: Driver<'d>> UsbKeyboardWriter<'_, 'd, D> {
+         }
+     }
+ 
++    /// ctrl87: a report that arrives while the bus is suspended is kept, not dropped: the first one (the key that
++    /// wakes the host, or the all-up that `set_ext_output` queues when the keys go to another output) and then the
++    /// newest of each kind, sent in that order once the host resumes, so a wake key arrives and the host ends with
++    /// the current state. Remote wakeup is requested for each report, except while reports go to the external output:
++    /// the all-up alone must not wake the host. Reports are drained meanwhile, so a producer never blocks behind a host
++    /// that does not allow remote wakeup. If the bus leaves the suspend in any other way (a reset, a disconnect), the
++    /// kept reports are dropped: the host starts again from all keys up.
++    async fn send_after_resume(&mut self, first: Report) {
++        fn kind(report: &Report) -> usize {
++            match report {
++                Report::KeyboardReport(_) => 0,
++                Report::MouseReport(_) => 1,
++                Report::MediaKeyboardReport(_) => 2,
++                Report::SystemControlReport(_) => 3,
++                #[cfg(feature = "steno")]
++                Report::StenoReport(_) => 4,
++            }
++        }
++        fn request_wakeup() {
++            if !crate::channel::ext_output() {
++                USB_REMOTE_WAKEUP.signal(());
++            }
++        }
++        let mut latest: [Option<Report>; 5] = [const { None }; 5];
++        request_wakeup();
++        loop {
++            match current_usb_state() {
++                UsbState::Suspended => {}
++                UsbState::Configured => break,
++                _ => return,
++            }
++            if let Either::First(r) = select(USB_REPORT_CHANNEL.receive(), embassy_time::Timer::after_millis(10)).await {
++                let k = kind(&r);
++                latest[k] = Some(r);
++                request_wakeup();
++            }
++        }
++        // A request still pending after a resume by the host would wake it right after its next suspend.
++        USB_REMOTE_WAKEUP.reset();
++        for report in core::iter::once(first).chain(latest.into_iter().flatten()) {
++            if let Err(e) = self.write_report(&report).await {
++                error!("Failed to send report after resume: {:?}", e);
++            }
++        }
++    }
++
+     async fn write_composite<R: AsInputReport>(
+         &mut self,
+         kind: CompositeReportType,
+@@ -553,7 +600,11 @@ macro_rules! usb_hid_state_and_config {
+         }
+ 
+         let state = paste::paste! { [<$descriptor:snake:upper _STATE>].init(::embassy_usb::class::hid::State::new()) };
+-        let request_handler = paste::paste! { [<$descriptor:snake:upper _HANDLER>].init($crate::usb::UsbRequestHandler {}) };
++        let request_handler = paste::paste! {
++            [<$descriptor:snake:upper _HANDLER>].init($crate::usb::UsbRequestHandler {
++                is_keyboard: matches!($protocol, ::embassy_usb::class::hid::HidBootProtocol::Keyboard),
++            })
++        };
+ 
+         let hid_config = ::embassy_usb::class::hid::Config {
+             report_descriptor: <$descriptor>::desc(),
+@@ -604,11 +655,26 @@ pub(crate) use add_usb_reader_writer;
+ pub(crate) use add_usb_writer;
+ pub(crate) use usb_hid_state_and_config;
+ 
+-pub(crate) struct UsbRequestHandler {}
++pub(crate) struct UsbRequestHandler {
++    pub(crate) is_keyboard: bool,
++}
+ 
+ impl RequestHandler for UsbRequestHandler {
+     fn set_report(&mut self, id: ReportId, data: &[u8]) -> OutResponse {
+         info!("Set report for {:?}: {:?}", id, data);
++        // ctrl87: hosts using EP0 SET_REPORT instead of the Interrupt OUT endpoint (macOS, BIOS, some KVMs)
++        // update keyboard LEDs here; mirror `run_led_reader`.
++        if self.is_keyboard
++            && matches!(id, ReportId::Out(_))
++            && let Some(&bits) = data.first()
++        {
++            let led_indicator = rmk_types::led_indicator::LedIndicator::from_bits(bits);
++            crate::hid::USB_LED_STATES.store(bits, core::sync::atomic::Ordering::Relaxed);
++            if crate::state::active_transport() == Some(ConnectionType::Usb) {
++                crate::keyboard::LOCK_LED_STATES.store(bits, core::sync::atomic::Ordering::Relaxed);
++                crate::event::publish_event(crate::event::LedIndicatorEvent::new(led_indicator));
++            }
++        }
+         OutResponse::Accepted
+     }
+ }

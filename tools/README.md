@@ -147,18 +147,14 @@ from `docker.io/library/rust:1-slim` plus the target and `llvm-tools`). The carg
 tools/rust-env.sh cargo build --release      # any command, run in firmware/
 tools/build-firmware.sh m3                   # M3 -> work/fwbuild/ctrl87-m3-abin.bin, check the bank choice, smoke test
 tools/build-firmware.sh rmk                  # M4 (RMK) -> work/fwbuild/ctrl87-rmk-abin.bin
-tools/build-firmware.sh rmk --all-sram       # the same without the XIP patterns -> work/fwbuild/ctrl87-rmk-sram-abin.bin
 tools/build-firmware.sh probe                # RAM probe -> work/fwbuild/ctrl87-probe.bin (raw, for xloader.py run)
 python3 -m venv work/venv && work/venv/bin/pip install unicorn   # once, for the smoke test
 ```
 
-`build-firmware.sh` runs `cargo build` (profile `release` for M3, `release-rmk` with `opt-level = "z"` for RMK),
+`build-firmware.sh` runs `cargo build` (profile `release`),
 `llvm-objcopy` (SRAM part and XIP part), `check-xip.py`, `abin.py wrap` (entry = `_entry` in the `0x1000` view; copy
 length = the SRAM part, `--copy-end`), `abin.py select` against the flash backup, and `emu-firmware.py`. It prints the section sizes. The build is reproducible (the header has no time stamp).
-For `m3` it also runs the 2.4 GHz link in `emu-vendor.py` ([below](#m3s-24-ghz-link-in-the-emulator)).
-`--all-sram` sets `CTRL87_ALL_SRAM=1`, so `build.rs` links with `firmware/link/sram/xip-sections.x` (no patterns) instead of
-the app's, and the version string ends in ", all SRAM": only the `.xip.*` sections stay in flash. It is meant for
-comparing the polling loop rate (`info`) with the XIP build of the same version, and only fits while the code does.
+For both `m3` and `rmk`, it also runs the shared hardware and 2.4 GHz link checks (`emu-vendor.py`, [below](#m3s-24-ghz-link-in-the-emulator), using `--idle-blocks 20000000` so `rmk`'s XIP storage scan does not trip the idle-block limit).
 `probe` builds the RAM probe ([firmware/README.md](../firmware/README.md#ram-probe)) with `firmware/link-ram.x`: a raw
 image for `0x20002980` without an `ABIN` header, no XIP check and no bank check. Its emulator run uses `--ram` and
 `--allow-writes` (below), so the build fails if the probe writes a register outside the USB start-up. A second run pokes
@@ -167,8 +163,8 @@ against the vendor's.
 
 `check-xip.py` reads the disassembly and the symbol table (`work/fwbuild/<name>.asm`, `.nm`) and checks that the code
 which must not depend on the XIP window (the flash commands, `xip::early_start`, the trap handler, the clock switch, the
-soft reset) cannot reach XIP code or an unresolved indirect call; the build stops otherwise
-([firmware-plan.md](../docs/firmware-plan.md#code-in-xip-stage-1-m4-03-2026-11-14)). `-v` lists the functions it reached.
+soft reset) cannot reach XIP code, XIP `.rodata`, or an unresolved indirect call; the build stops otherwise
+([firmware-plan.md](../docs/firmware-plan.md#code-in-xip-stage-3-xip-by-default-before-merging-m3-into-rmk-done-2026-11-27)). `-v` lists the functions it reached.
 
 `emu-firmware.py` writes the image into the emulated flash at the boot bank and runs it in Unicorn (RV32) with SRAM
 mapped at all three views and the XIP part in the flash window, reports the keyboard's GHWCFG1–4
@@ -184,9 +180,10 @@ bank's offset goes into header word `0x38` (`--bank`, default `0x2000`). `--poke
 firmware has settled and waits until the firmware answers by changing it (`--pokes N` repeats that); `--log` prints the
 console log ring. For the RMK build (M4 0.4 on), `build-firmware.sh` checks RMK's storage with four runs (about 3 minutes
 in total): the smoke test on an erased flash must set up the storage (8 sectors erased, no error); a second start on that
-flash must only read (no erase, no write) and log the same keymap CRC; a flash with a keymap record of M4 0.2/0.3 (a test
-keymap, followed by a half-programmed header) must be migrated, the new storage holding the record's keymap (its CRC);
-and a start on the migrated flash must read it back without writing. The logs are `work/fwbuild/emu-rmk*.txt`.
+flash must only read (no erase, no write) and log the same keymap CRC; a copy of that flash whose first item no longer
+decodes (an unknown value variant with its CRC fixed up) must be kept byte for byte, logged as `UNREADABLE`, with the
+default keymap; and a copy whose valid marker is removed (its CRC zeroed) must be set up again (since M4 0.10; up to
+0.9 the last two runs checked the migration of an M4 0.2/0.3 keymap record). The logs are `work/fwbuild/emu-rmk*.txt`.
 
 The SAR ADC (`0xB0300000`) and its result FIFO (`0xA8000000`) are modelled too, as far as `firmware/src/battery.rs` uses
 them: a start queues the conversions at once, the battery input (8) reads `--sar-battery CODE` (default 2230) except
@@ -414,10 +411,9 @@ those of clock ID `0x17` (`0xB06000E8`) to be equal in order and value, except t
 be 32-byte aligned SRAM offsets) and `+0x103C` (the bus clock in MHz), and the 23 matrix pads, their pinmux registers
 and `0xB0700010` to hold the same values at the enable.
 
-### M3's 2.4 GHz link in the emulator
+### M3 and RMK 2.4 GHz link and hardware checks in the emulator
 
-`build-firmware.sh m3` (with `work/xloader/flash-1.bin` and the venv) runs M3's SmartRF device role (`src/srf.rs`)
-against the modelled dongle in one `emu-vendor.py` run of 100 million instructions (about 3 minutes):
+`build-firmware.sh m3` and `build-firmware.sh rmk` (with `work/xloader/flash-1.bin` and the venv) both run the SmartRF device role (`src/app/link.rs`, `src/srf.rs`) against the modelled dongle in `emu-vendor.py` (for `rmk`, also copying pre-formatted storage from `emu-flash.bin` into `0x70000..0x78000` and shifting poke instruction timestamps past RMK's storage load):
 
 - M3's `ABIN` image goes into bank A of a copy of the keyboard's flash dump (`work/fwbuild/emu-m3-flash-srf.bin`), so the
   vendor's KV store with the pairing record is there, and boots as the bootloader starts it. So M3 starts the radio as

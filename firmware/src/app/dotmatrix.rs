@@ -20,18 +20,18 @@ use core::cell::RefCell;
 use core::fmt::Write;
 
 use critical_section::Mutex;
-use ctrl87_fw::console::{self, Line};
-use ctrl87_fw::display::{self, VENDOR_IMAGE_COUNT};
-use ctrl87_fw::effects::{self, COLOURS};
-use ctrl87_fw::keymap::{
+use crate::console::{self, Line};
+use crate::display::{self, VENDOR_IMAGE_COUNT};
+use crate::effects::{self, COLOURS};
+use crate::keymap::{
     VENDOR_DISPLAY_COLOUR, VENDOR_DISPLAY_DOWN, VENDOR_DISPLAY_FASTER, VENDOR_DISPLAY_LABELS, VENDOR_DISPLAY_MODE,
     VENDOR_DISPLAY_SLOWER, VENDOR_DISPLAY_TOGGLE, VENDOR_DISPLAY_UP,
 };
-use ctrl87_fw::led::{self, DISPLAY_COLS, DISPLAY_ROWS};
-use ctrl87_fw::matrix::Event;
-use ctrl87_fw::{flash, outln, rt};
+use crate::led::{self, DISPLAY_COLS, DISPLAY_ROWS};
+use crate::matrix::Event;
+use crate::{flash, rt};
 
-use crate::{alert, backlight, screen};
+use super::{alert, backlight, screen};
 
 const PIXELS: usize = DISPLAY_ROWS * DISPLAY_COLS;
 type Pixels = [[u8; 3]; PIXELS];
@@ -145,7 +145,6 @@ fn ticks(ms: u64) -> u64 {
 
 impl State {
     /// fw 1.13's mode set-up (`0x1301DDC2`).
-    #[unsafe(link_section = ".xip.text.dotmatrix")]
     fn restart(&mut self) {
         (self.ticks, self.ms_in_tick, self.phase, self.hold, self.frame) = (0, 0, 0, 0, 0);
         (self.rain_interval, self.rain_ms, self.rain_slow) = (RAIN_SLOWEST, 0, 0);
@@ -153,14 +152,12 @@ impl State {
         self.dirty = true;
     }
 
-    #[unsafe(link_section = ".xip.text.dotmatrix")]
     fn changed(&mut self) {
         self.dirty = true;
         backlight::save_soon();
     }
 
     /// One millisecond of fw 1.13's display counters (display tick = max(speed, 1) ms) and its mode steps.
-    #[unsafe(link_section = ".xip.text.dotmatrix")]
     fn step_ms(&mut self) {
         if self.set.mode == 3 {
             self.rain_ms = self.rain_ms.saturating_add(1);
@@ -202,7 +199,7 @@ impl State {
                 self.frame = (self.frame + 1) % DINO_FRAMES;
                 self.dirty = true;
             }
-            5 if self.ticks >= 30 => {
+            5 if self.gif_frames > 1 && self.ticks >= 30 => {
                 self.ticks = 0;
                 self.frame = if self.frame + 1 >= self.gif_frames { 0 } else { self.frame + 1 };
                 self.dirty = true;
@@ -210,11 +207,20 @@ impl State {
             _ => {}
         }
     }
+
+    fn animated(&self) -> bool {
+        self.set.on
+            && self.set.level > 0
+            && match self.set.mode {
+                1 | 2 | 3 => true,
+                5 => self.gif_frames > 1,
+                _ => false,
+            }
+    }
 }
 
 /// The settings as stored in the lighting's record: bit 15 set (written by 0.35 or later), 0 on, 1–3 mode, 4–6 level,
 /// 7 rainbow, 8–10 speed, 11–13 colour, 14 labels.
-#[unsafe(link_section = ".xip.text.dotmatrix")]
 #[inline(never)]
 pub fn packed() -> u16 {
     with_state(|s| {
@@ -232,7 +238,6 @@ pub fn packed() -> u16 {
 
 /// At start-up, from the lighting's record (`None`: no record, or one from before 0.35): the settings, and where the
 /// user's pictures are. Logs what it found.
-#[unsafe(link_section = ".xip.text.dotmatrix")]
 #[inline(never)]
 pub fn restore(stored: Option<u16>) {
     let set = stored.filter(|v| v & 1 << 15 != 0).and_then(|v| {
@@ -274,7 +279,6 @@ pub fn restore(stored: Option<u16>) {
 }
 
 /// The offset of the last written record of an append-log sector of fw 1.13 (`size`-byte records from its start).
-#[unsafe(link_section = ".xip.text.dotmatrix")]
 fn last_record(sector: u32, size: u32) -> Option<u32> {
     let mut last = None;
     let mut head = [0u8; 4];
@@ -300,7 +304,6 @@ fn last_record(sector: u32, size: u32) -> Option<u32> {
 
 /// For the emulator's check (`LED_SELFTEST` 9 and 11 in main.rs): the display on in `mode` at level 4 with its first
 /// frame drawn at once, at full idle brightness (RAM only, nothing saved).
-#[unsafe(link_section = ".xip.text.dotmatrix")]
 #[inline(never)]
 pub fn selftest(mode: u8) {
     with_state(|s| {
@@ -318,7 +321,6 @@ pub fn lit() -> bool {
 }
 
 /// Every matrix event: the key labels and mode 3's speed.
-#[unsafe(link_section = ".xip.text.dotmatrix")]
 #[inline(never)]
 pub fn key_event(e: &Event) {
     let index = e.row as usize * DISPLAY_COLS + e.col as usize;
@@ -350,7 +352,6 @@ pub fn key_event(e: &Event) {
 }
 
 /// A vendor function key: the display's (`keymap::VENDOR_DISPLAY_*`); others are ignored.
-#[unsafe(link_section = ".xip.text.dotmatrix")]
 #[inline(never)]
 pub fn vendor_key(func: u8, down: bool) {
     let mut l = Line::new();
@@ -399,15 +400,30 @@ pub fn vendor_key(func: u8, down: bool) {
 /// When the polling loop must run again for the next frame (`u64::MAX`: nothing to do).
 #[inline(never)]
 pub fn wake_at() -> u64 {
-    with_state(|s| {
-        if s.dirty && s.set.on {
-            0
-        } else if s.lit {
-            s.last_frame + ticks(FRAME_MS)
-        } else {
-            u64::MAX
+    let Some((dirty, last_frame, label_until, animating, lit, shown_level)) = with_state(|s| {
+        if !s.set.on && !s.lit {
+            return None;
         }
-    })
+        Some((s.dirty, s.last_frame, s.label.map(|(_, u)| u), s.lit && s.animated(), s.lit, s.shown_level))
+    }) else {
+        return u64::MAX;
+    };
+    if screen::active() {
+        return u64::MAX;
+    }
+    let mut wake = u64::MAX;
+    if dirty {
+        wake = wake.min((last_frame + ticks(FRAME_MS)).max(led::ready_at()));
+    }
+    if let Some(until) = label_until {
+        wake = wake.min(until);
+    }
+    if animating {
+        wake = wake.min((last_frame + ticks(FRAME_MS)).max(led::ready_at()));
+    } else if lit {
+        wake = wake.min(backlight::idle_wake_at(shown_level, last_frame, FRAME_MS));
+    }
+    wake
 }
 
 /// From the polling loop, on every pass: nothing while the display is off and dark; else `step`.
@@ -420,7 +436,6 @@ pub fn poll() {
 
 /// Count the elapsed milliseconds, and send a changed picture at most every `FRAME_MS` when the chain is ready and no
 /// screen picture covers the display. In XIP like the effects: it runs only while the display is in use.
-#[unsafe(link_section = ".xip.text.dotmatrix")]
 #[inline(never)]
 fn step() {
     let now = rt::mtime();
@@ -461,7 +476,6 @@ fn step() {
 }
 
 /// Compose and send the display's picture now (`level`: the idle brightness in 256ths).
-#[unsafe(link_section = ".xip.text.dotmatrix")]
 #[inline(never)]
 fn render(level: u32) {
     let mut px: Pixels = [[0; 3]; PIXELS];
@@ -501,7 +515,6 @@ struct Snapshot {
 }
 
 /// The picture at full brightness (fw 1.13's values 0–255; scaled by the caller).
-#[unsafe(link_section = ".xip.text.dotmatrix")]
 fn compose(s: &Snapshot, px: &mut Pixels) {
     let fixed = COLOURS[s.set.colour as usize % 8];
     if let Some(n) = s.label {
@@ -542,7 +555,6 @@ fn compose(s: &Snapshot, px: &mut Pixels) {
     }
 }
 
-#[unsafe(link_section = ".xip.text.dotmatrix")]
 fn mono(image: &display::Image, px: &mut Pixels, colour: impl Fn(usize, usize) -> [u8; 3]) {
     for (r, bits) in image.iter().enumerate() {
         for c in 0..DISPLAY_COLS {
@@ -554,7 +566,6 @@ fn mono(image: &display::Image, px: &mut Pixels, colour: impl Fn(usize, usize) -
 }
 
 /// A frame of 576 bytes, B, G, R per pixel, behind pointer `n` of the table at `ptrs`.
-#[unsafe(link_section = ".xip.text.dotmatrix")]
 fn bgr(ptrs: u32, n: u8, px: &mut Pixels) {
     let mut p = [0u8; 4];
     if display::vendor_bytes(ptrs + 4 * n as u32, &mut p).is_err() {
@@ -570,7 +581,6 @@ fn bgr(ptrs: u32, n: u8, px: &mut Pixels) {
 }
 
 /// A picture of 192 RGB565 pixels (u16 LE) at flash offset `at`, expanded as fw 1.13 does.
-#[unsafe(link_section = ".xip.text.dotmatrix")]
 fn rgb565(at: u32, px: &mut Pixels) {
     let mut buf = [0u8; RGB565_LEN];
     if flash::read_raw(at, &mut buf).is_err() {
@@ -586,7 +596,6 @@ fn rgb565(at: u32, px: &mut Pixels) {
 struct Text<'a>(&'a Settings);
 
 impl core::fmt::Display for Text<'_> {
-    #[unsafe(link_section = ".xip.text.dotmatrix")]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let t = self.0;
         write!(f, "{}, mode {} level {} speed {} colour ", if t.on { "on" } else { "off" }, t.mode, t.level, t.speed)?;

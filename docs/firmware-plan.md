@@ -95,22 +95,16 @@ loop's hot code stays in SRAM.
   cached reads), no pause noticed while editing in Vial, 24196 bytes of stack never used after a Vial session, 29670
   passes/s.
 
-## Code in XIP (stage 3: XIP-by-default before merging M3 into RMK, planned 2026-11-25)
+## Code in XIP (stage 3: XIP-by-default before merging M3 into RMK, done 2026-11-27)
 
-- **Why:** Bank A flash has plenty of room (~201 KiB free of 432 KiB in M3 0.45, ~209 KiB free in RMK), but SRAM
-  (160 KiB) is tight because `firmware/link.x` places `.text` and `.rodata` in SRAM by default and only moves
-  allowlisted symbols to XIP. As of 2026-11-25, M3 0.45 copies 111.9 KiB into SRAM (85.5 KiB `.text`, 20.2 KiB
-  `.rodata`, 6.2 KiB `.data`) plus 20.8 KiB `.bss` (3.1 KiB below the 16 KiB stack reserve, 6.4 KiB above emulated
-  peak stack), while RMK copies 106.4 KiB into SRAM and uses 26.9 KiB of stack. Combining M3's features and RMK will
-  not fit without flipping the default; by comparison, fw 1.13 keeps only 48.5 KiB in SRAM and 277.9 KiB in XIP.
-- **Plan (do before porting M3's features into M4/RMK; leave M3 0.45 untouched during stability/power testing):**
-  1. Put `.text` and `.rodata` in `.xip` by default in `firmware/link.x`.
-  2. Explicitly place only mandatory SRAM code (the `tools/check-xip.py` roots: early startup, trap/crash/panic, flash
-     commands, clock/sleep transitions) and hot-loop/timing-critical paths (radio, USB, kscan) into `.sram.*`.
-  3. Extend `tools/check-xip.py` to check that SRAM-only roots cannot load `.rodata` addresses from XIP (not just call
-     XIP code), since XIP data reads also fail while flash is erasing or programming.
-  4. Optionally reduce `XIP_IMAGE_OFFSET` (currently fixed at `0x28000`, leaving ~48 KiB of zero padding in flash) once
-     the SRAM copy shrinks.
+- **Why:** Bank A flash has plenty of room, but SRAM (160 KiB) was tight under the SRAM-by-default layout (M3 0.51 copied `0x1c840` bytes / 114.1 KiB into SRAM with only `3,808 B` of emulated stack headroom above `.bss`; RMK M4 0.5 copied `0x1a980` bytes / 106.4 KiB). Combining M3's features and RMK requires XIP-by-default.
+- **Changes (`firmware/link.x`, `firmware/link/sram-common.x`, `firmware/link/<app>/sram-sections.x`, `tools/check-xip.py`, `tools/emu-firmware.py`):**
+  1. Flipped `firmware/link.x` so `.text` and `.rodata` go into `.xip` and `.xip.rodata` by default, placed immediately after `_image_end_load` with no `0x28000` zero-padding gap. Replaced `link/*/xip-sections.x` and `--all-sram` (`CTRL87_ALL_SRAM`) with `link/sram-common.x` + `link/<app>/sram-sections.x` allowlists. Removed `profile.release-rmk` (`opt-level = "z"`) so RMK uses `release` (`opt-level = "s"`) without LLVM MachineOutliner stubs crossing SRAM/XIP.
+  2. Made every mandatory SRAM root self-contained in `.sram.text.*` / `.sram.rodata.*`: split `clock::switch_to_160mhz_raw` (no `core::fmt` calls, formatting runs in XIP afterwards; `clock::Id` shrunk to 4 bytes; `PLL_CHECK_OFFSETS` in `.sram.rodata.clock`), put `flash::SAVED_REGS` / `OP_WREN`, `matrix::ROW_PINS_SRAM` / `COL_PINS_SRAM`, `soc::SAFE_PINS`, and `crash::NEW` in `.sram.rodata.*`, annotated `xip::probe_sram` as `.sram.text.probe`, split M3's `main` / `main_xip`, and wrapped M3's polling loop in `xip::hot` (`check-xip.py` requires `xip::Hot::poll` for both M3 and RMK). Removed the now-redundant `xip_bytes!` macro.
+  3. Extended `tools/check-xip.py` (with unit tests in `tools/test_check_xip.py`) to track `auipc`/`lui`/`addi`/`mv`/loads/`raw_hi` and fail on any XIP `.rodata` load or pointer materialization from SRAM roots (except `xip::early_start` reading `__xip_start`/`__xip_end` and `flash::read_raw` / `xip::image_in_window` reading the XIP window below `__xip_start`) and disallowed all `core::fmt` indirect calls. Added `SpiFlash.xip_disabled()` in `tools/emu-firmware.py` to fail on any XIP fetch or read while the flash controller is disabled or CS is held low.
+- **Result (emulator-verified, not yet flashed):**
+  - **M3 0.52:** `.text 46,110 B`, `.rodata 176 B`, `.data 6,784 B`, `.bss 21,248 B`, `.xip 119,808 B`, `.xip.rodata 26,704 B`; SRAM copy `0xcfa0` (`51.9 KiB`, down from `114.1 KiB`), image `0x31000` bytes (down from `0x3d000`), emulated deepest SP `0x200249f0` (`67,408 B` above `.bss`, up from `3,808 B`).
+  - **M4 0.6 (RMK):** `.text 25,958 B`, `.rodata 176 B`, `.data 1,216 B`, `.bss 4,428 B`, `.xip 147,200 B`, `.xip.rodata 15,672 B`; SRAM copy `0x6b20` (`26.8 KiB`, down from `106.4 KiB`), image `0x2f000` bytes (down from `0x38000`), emulated deepest SP `0x20021340` (`95,956 B` above `.bss`).
 
 ## Hardware bring-up sequence (from the vendor code)
 
@@ -169,7 +163,7 @@ Each step is one image in bank A, written in the ROM loader after the user's app
 | M1b | The vendor's clock sequence to 160 MHz (PMU voltage first), then high speed. **Done 2026-11-13** (`hs` console command of the M2 diag build) | The kernel log shows a high-speed device | `RST`; restore bank A |
 | M2 | Matrix scan by GPIO polling, both diode directions. **Done 2026-11-13:** columns drive, rows read, pull-ups (pad mode 3) | Keys produce reports; the log tells which direction works | Restore bank A |
 | M3 | Full keymap layer 0 from [layout.md](layout.md#firmware-key-matrix-7--16-confirmed-2026-11-13), Fn layer, NKRO and media keys, 160 MHz + high speed at start-up. **Done 2026-11-13** (0.2, [firmware/README.md](../firmware/README.md#behaviour-of-m3)) | Usable as a daily keyboard over USB | Restore bank A |
-| M4 | RMK on top (if M1–M3 were done outside RMK). **0.1 runs on the keyboard since 2026-11-14:** RMK 0.9 with Vial, M3's scan and console ([firmware/README.md](../firmware/README.md#behaviour-of-m4-rmk)). **0.2** (on the keyboard since 2026-11-14) stores the keymap in flash; RMK's own storage does not fit into SRAM. **0.3** (on the keyboard since 2026-11-14 01:56) runs its event and start-up code from flash ([code in XIP](#code-in-xip-stage-1-m4-03-2026-11-14)). **0.4** (built 2026-11-14, emulator only) uses RMK's own storage for all Vial settings ([stage 2](#code-in-xip-stage-2-rmks-storage-m4-04-2026-11-14)). Missing: NKRO (not in RMK 0.9) | Vial or RMK configuration works | Restore bank A |
+| M4 | RMK on top (if M1–M3 were done outside RMK). **0.1 runs on the keyboard since 2026-11-14:** RMK 0.9 with Vial, M3's scan and console ([firmware/README.md](../firmware/README.md#behaviour-of-m4-rmk)). **0.2** (on the keyboard since 2026-11-14) stores the keymap in flash; RMK's own storage does not fit into SRAM. **0.3** (on the keyboard since 2026-11-14 01:56) runs its event and start-up code from flash ([code in XIP](#code-in-xip-stage-1-m4-03-2026-11-14)). **0.4** (on the keyboard since 2026-11-14 08:23) uses RMK's own storage for all Vial settings ([stage 2](#code-in-xip-stage-2-rmks-storage-m4-04-2026-11-14)). **0.7** (built 2026-11-27, offline emulator verified) brings all M3 features (`kscan`, idle/slow sleep, watchdog/crash, 2.4 GHz link + AFH, battery ADC, lighting/display, tilt) and 27 Vial `customKeycodes` into RMK. Missing: NKRO and USB full-speed rebuild (RMK 0.9) | Vial or RMK configuration works | Restore bank A |
 
 M0 has no positive signal of its own; it mainly proves the boot contract with our own linker layout. It can be merged
 into M1.

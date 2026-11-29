@@ -10,8 +10,8 @@ reaches the trap handler, runs into an unmapped address, or never settles into i
 The SPI flash is modelled too: the XIP window 0x13000000 holds a 1 MiB flash image (--flash, default all 0xFF), and
 the DWC_ssi controller at 0xA1000000 answers the commands our driver sends (JEDEC ID, status, write enable/disable,
 4 KiB erase, page program), with chip select held by 0xA1001080 or ending with each read command. Erase and program
-change the flash image and the XIP window. The T-Head data-cache operations by address (`th.dcache.cpa`, `ipa`,
-`cipa`), which Unicorn does not know, are replaced by nops.
+change the flash image and the XIP window. The T-Head cache operations Unicorn does not know (`th.dcache.cpa`, `ipa`,
+`cipa` by address, and `th.icache.iall`) are replaced by nops.
 `mtime` advances by one tick per instruction, so tasks that wait for time run.
 
 --poke ADDR=VALUE writes a byte once the firmware has settled, waits until the firmware changes it (a request it
@@ -115,16 +115,19 @@ def main():
     flash = bytearray(open(args.flash, "rb").read() if args.flash else b"\xff" * FLASH_SIZE)
     assert len(flash) == FLASH_SIZE, "the flash image must be 1 MiB"
     code = bytearray(img)
-    # th.dcache.cpa/ipa/cipa rs1 (0x0290000B/0x02A0000B/0x02B0000B | rs1 << 15) -> nop; code is 2-byte aligned
-    # (compressed instructions).
+    # th.dcache.cpa/ipa/cipa rs1 (0x0290000B/0x02A0000B/0x02B0000B | rs1 << 15) and th.icache.iall (0x0100000B) -> nop;
+    # code is 2-byte aligned (compressed instructions).
     for i in range(patch_from, len(code) - 3, 2):
-        if struct.unpack_from("<I", code, i)[0] & 0xFFF07FFF in (0x0290000B, 0x02A0000B, 0x02B0000B):
+        if struct.unpack_from("<I", code, i)[0] & 0xFFF07FFF in (0x0290000B, 0x02A0000B, 0x02B0000B, 0x0100000B):
             struct.pack_into("<I", code, i, 0x00000013)
     uc.mem_map(XIP, FLASH_SIZE)
     if args.ram is None:
         flash[args.bank:args.bank + len(code)] = code
         code = code[:copy]
         struct.pack_into("<I", code, 0x38, args.bank)
+        # Bootloader leaves the SPI flash controller enabled in XIP mode with controller-driven CS.
+        for off, val in ((0x08, 1), (0x14, 2), (0xF0, 1), (0x1080, 1)):
+            uc.mem_write(SSI + off, struct.pack("<I", val))
     else:
         uc.mem_write(0xB0700008, struct.pack("<I", 3))
     uc.mem_write(XIP, bytes(flash))
@@ -162,6 +165,8 @@ def main():
             writes.append((pc, addr, value))
 
     def on_read(uc, access, addr, size, value, _):
+        if XIP <= addr < XIP + FLASH_SIZE and spi.xip_disabled():
+            spi.errors.append(f"XIP data read {addr:#010x} while flash busy/disabled at pc {uc.reg_read(UC_RISCV_REG_PC):#010x}")
         if SSI <= addr < SSI + SSI_SIZE:
             spi.read(addr - SSI)
         elif addr in (SAR + 0x14, SAR_FIFO + 0x14, SAR_FIFO + 0x18):
@@ -178,6 +183,8 @@ def main():
             uc.mem_write(addr, struct.pack("<I", 0))
 
     def on_code(uc, addr, size, _):
+        if XIP <= addr < XIP + FLASH_SIZE and spi.xip_disabled():
+            spi.errors.append(f"XIP fetch {addr:#010x} while flash busy/disabled")
         stats["insns"] += 1
         sp = uc.reg_read(UC_RISCV_REG_SP)
         if sp >= 0x20000000:  # once `_start` has set it
@@ -302,7 +309,7 @@ def parse_ranges(s):
 
 class SpiFlash:
     """The DWC_ssi registers our driver uses, and a SPI NOR flash behind them."""
-    SR, DR, SSIENR, CTRLR0, CTRLR1, CS = 0x28, 0x60, 0x08, 0x00, 0x04, 0x1080
+    SR, DR, SSIENR, CTRLR0, CTRLR1, VER, CS, WRAP_STATUS = 0x28, 0x60, 0x08, 0x00, 0x04, 0x1000, 0x1080, 0x1084
 
     def __init__(self, uc, flash):
         self.uc, self.flash = uc, flash
@@ -311,6 +318,9 @@ class SpiFlash:
         self.wel = False
         self.log, self.errors = [], []
         self.erases = self.programs = 0
+
+    def xip_disabled(self):
+        return self.regs.get(self.SSIENR, 1) == 0 or self.regs.get(self.CS, 1) == 2
 
     def write(self, off, value):
         self.regs[off] = value
@@ -334,6 +344,9 @@ class SpiFlash:
             self.uc.mem_write(SSI + off, struct.pack("<I", 0x6 | (0x8 if self.rx else 0)))
         elif off == self.DR:
             self.uc.mem_write(SSI + off, struct.pack("<I", self.rx.pop(0) if self.rx else 0))
+        elif off == self.WRAP_STATUS:
+            disabled = 0x8 if self.regs.get(self.SSIENR, 1) == 0 else 0
+            self.uc.mem_write(SSI + off, struct.pack("<I", disabled))
 
     def response(self, cmd, n):
         op = cmd[0]

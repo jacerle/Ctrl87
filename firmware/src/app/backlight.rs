@@ -36,18 +36,18 @@ use core::cell::RefCell;
 use core::fmt::Write;
 
 use critical_section::Mutex;
-use ctrl87_fw::console::{self, Line};
-use ctrl87_fw::effects::{self, COLOURS, KEYS, LOGO_LEDS, LOGO_MODES, Look, MODES, SPEEDS};
-use ctrl87_fw::keymap::{
+use crate::console::{self, Line};
+use crate::effects::{self, COLOURS, KEYS, LOGO_LEDS, LOGO_MODES, Look, MODES, SPEEDS};
+use crate::keymap::{
     VENDOR_LIGHT_COLOUR, VENDOR_LIGHT_DOWN, VENDOR_LIGHT_FASTER, VENDOR_LIGHT_MODE, VENDOR_LIGHT_SLOWER,
     VENDOR_LIGHT_TOGGLE, VENDOR_LIGHT_UP, VENDOR_LOGO_COLOUR, VENDOR_LOGO_DOWN, VENDOR_LOGO_FASTER, VENDOR_LOGO_MODE,
     VENDOR_LOGO_SLOWER, VENDOR_LOGO_TOGGLE, VENDOR_LOGO_UP,
 };
-use ctrl87_fw::led::{self, BACKLIGHT_LEDS as N};
-use ctrl87_fw::matrix::Event;
-use ctrl87_fw::{flash, outln, rt};
+use crate::led::{self, BACKLIGHT_LEDS as N};
+use crate::matrix::{self, Event};
+use crate::{flash, rt};
 
-use crate::{alert, battery, screen};
+use super::{alert, battery, screen};
 
 /// Idle: dim after this long without a key press (s), dark after this long (s), dimmed to this share (%), each step a
 /// fade over this long (ms).
@@ -180,6 +180,8 @@ struct State {
     next_slot: Option<u32>,
     /// The colour keys take and the `mtime` at which painting ends.
     paint: Option<([u8; 3], u64)>,
+    /// Bitmask of keys whose press was consumed by paint mode, so their matching release is suppressed too.
+    paint_suppressed: [u16; matrix::ROWS],
     saves: u32,
     erases: u32,
     last_save_us: u32,
@@ -207,6 +209,7 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     save_due: None,
     next_slot: None,
     paint: None,
+    paint_suppressed: [0; matrix::ROWS],
     saves: 0,
     erases: 0,
     last_save_us: 0,
@@ -405,7 +408,7 @@ fn encode(s: &State) -> [u8; RECORD] {
     for (i, z) in [s.keys, s.logo].iter().enumerate() {
         r[6 + 4 * i..10 + 4 * i].copy_from_slice(&[z.level, z.mode, z.speed, z.colour]);
     }
-    r[14..16].copy_from_slice(&crate::dotmatrix::packed().to_le_bytes());
+    r[14..16].copy_from_slice(&super::dotmatrix::packed().to_le_bytes());
     for (i, c) in s.custom.iter().enumerate() {
         r[HEADER + 3 * i..HEADER + 3 * i + 3].copy_from_slice(c);
     }
@@ -472,7 +475,7 @@ pub fn load() {
     });
     let Some(sector) = flash::settings_sector() else {
         console::log(b"backlight: no settings sector (unknown boot bank): defaults, changes not saved\r\n");
-        crate::dotmatrix::restore(None);
+        super::dotmatrix::restore(None);
         return;
     };
     let mut buf = [0u8; RECORD_1];
@@ -511,7 +514,7 @@ pub fn load() {
         None => write!(l, "backlight: no valid record in {used} used slot(s) of {sector:#x}: defaults (off)"),
     };
     console::log_line(&l);
-    crate::dotmatrix::restore(found.map(|(_, _, (_, _, _, display))| display));
+    super::dotmatrix::restore(found.map(|(_, _, (_, _, _, display))| display));
 }
 
 /// A zone for the log and the console: `off` or `mode M level L speed S colour C|rainbow`.
@@ -539,7 +542,7 @@ pub fn shown() -> bool {
 /// A picture or the alert pixel was taken away (its LEDs already dark in the frame): send the frame if anything is
 /// still lit, else turn the chain off.
 pub fn release() {
-    if shown() || screen::active() || alert::shown() || crate::dotmatrix::lit() { led::show() } else { led::off() }
+    if shown() || screen::active() || alert::shown() || super::dotmatrix::lit() { led::show() } else { led::off() }
 }
 
 /// The display's settings changed (`dotmatrix.rs`): save the record `SAVE_AFTER_MS` later, like a lighting change.
@@ -550,6 +553,31 @@ pub fn save_soon() {
 /// The idle dimming now, in 256ths of full: the display follows the keys' dim and dark.
 pub fn idle_brightness() -> u32 {
     with_state(|s| s.brightness(rt::mtime()))
+}
+
+/// When a consumer following `idle_brightness()` must wake next (`u64::MAX` once idle-dark).
+pub fn idle_wake_at(shown_level: u32, last_frame: u64, frame_ms: u64) -> u64 {
+    let now = rt::mtime();
+    let (fade_due, idle_at) = with_state(|s| {
+        let quiet = now.saturating_sub(s.activity);
+        let within = |start_s: u64| (ticks(start_s * 1000)..ticks(start_s * 1000 + FADE_MS)).contains(&quiet);
+        if within(DIM_AFTER_S) || within(OFF_AFTER_S) || s.brightness(now) != shown_level {
+            (true, 0)
+        } else {
+            let at = match s.idle(now) {
+                Idle::Active => s.activity + ticks(DIM_AFTER_S * 1000),
+                Idle::Dimmed => s.activity + ticks(OFF_AFTER_S * 1000),
+                Idle::Dark => u64::MAX,
+            };
+            (false, at)
+        }
+    });
+    if fade_due { (last_frame + ticks(frame_ms)).max(led::ready_at()) } else { idle_at }
+}
+
+/// Whether `backlight paint` is currently active.
+pub fn painting() -> bool {
+    with_state(|s| s.paint.is_some())
 }
 
 /// Every matrix event: a key press counts as activity (it ends the idle dimming), and the reactive modes see it.
@@ -710,8 +738,8 @@ pub fn mode_label(logo: bool, mode: u8, buf: &mut [u8; 3]) -> (Option<&str>, &'s
     (core::str::from_utf8(&buf[..=n]).ok(), name)
 }
 
-/// While painting, a key press takes the paint colour and is not passed on (true); Esc ends painting. Releases always
-/// pass (a release of a key whose press was taken changes nothing in `Keyboard`).
+/// While painting, a key press takes the paint colour and is not passed on (true); Esc ends painting. Releases of keys
+/// whose press was consumed are also suppressed so release-triggered vendor keys do not fire.
 pub fn paint_key(e: &Event) -> bool {
     enum Paint {
         Off,
@@ -719,12 +747,24 @@ pub fn paint_key(e: &Event) -> bool {
         Painted(usize),
         NoLed,
     }
-    if !e.down {
+    let (row, col) = (e.row as usize, e.col as usize);
+    if row >= matrix::ROWS || col >= matrix::COLS {
         return false;
     }
-    let (row, col) = (e.row as usize, e.col as usize);
+    let bit = 1u16 << col;
+    if !e.down {
+        return with_state(|s| {
+            if s.paint_suppressed[row] & bit != 0 {
+                s.paint_suppressed[row] &= !bit;
+                true
+            } else {
+                false
+            }
+        });
+    }
     let paint = with_state(|s| {
         let Some((rgb, _)) = s.paint else { return Paint::Off };
+        s.paint_suppressed[row] |= bit;
         if (row, col) == (0, 0) {
             s.paint = None;
             return Paint::Ended;
@@ -749,24 +789,36 @@ pub fn paint_key(e: &Event) -> bool {
 /// The `mtime` by which the polling loop must run again for the lighting (the idle sleep's limit): the next frame
 /// while something moves or fades, the next idle step while something is lit, else never.
 pub fn wake_at() -> u64 {
-    with_state(|s| {
-        let lit = s.lit;
+    enum Need {
+        Dirty,
+        Frame(u64),
+        At(u64),
+    }
+    let need = with_state(|s| {
+        if s.dirty {
+            return Need::Dirty;
+        }
+        if !s.lit {
+            return Need::At(u64::MAX);
+        }
         let now = rt::mtime();
         // Only while lit: nothing fades in.
-        let fading = lit && s.fading(now);
-        if s.dirty {
-            0
-        } else if lit && (fading || s.keys_animated() || s.logo_animated() || s.blink.is_some()) {
-            s.last_frame + ticks(s.frame_ms(s.shown_caps, fading))
-        } else if lit {
-            match s.idle(now) {
-                Idle::Active => s.activity + ticks(DIM_AFTER_S * 1000),
-                _ => s.activity + ticks(OFF_AFTER_S * 1000),
-            }
+        let fading = s.fading(now);
+        if fading || s.keys_animated() || s.logo_animated() || s.blink.is_some() {
+            Need::Frame(s.last_frame + ticks(s.frame_ms(s.shown_caps, fading)))
         } else {
-            u64::MAX
+            Need::At(match s.idle(now) {
+                Idle::Active => s.activity + ticks(DIM_AFTER_S * 1000),
+                Idle::Dimmed => s.activity + ticks(OFF_AFTER_S * 1000),
+                Idle::Dark => u64::MAX,
+            })
         }
-    })
+    });
+    match need {
+        Need::Dirty => led::ready_at(),
+        Need::Frame(at) => at.max(led::ready_at()),
+        Need::At(at) => at,
+    }
 }
 
 /// From the polling loop, on every pass: end painting after `PAINT_MS`, step the effects, send a changed frame when
@@ -776,7 +828,7 @@ pub fn poll() {
     if with_state(|s| s.paint.take_if(|(_, until)| now >= *until).is_some()) {
         console::log(b"backlight: painting ended (no key for 60 s)\r\n");
     }
-    let caps = crate::host_leds() & 2 != 0;
+    let caps = super::host_leds() & 2 != 0;
     let frame = with_state(|s| {
         // Usually less than a millisecond since the last pass: no 64-bit division then.
         let ms = ticks(1).max(1);
@@ -1022,7 +1074,7 @@ pub async fn command(args: &str) {
             Idle::Dark => "dark",
         },
         quiet / rt::mtime_hz() as u64,
-        if crate::host_leds() & 2 != 0 { "on" } else { "off" },
+        if super::host_leds() & 2 != 0 { "on" } else { "off" },
         if tables { "loaded" } else { "missing" },
         shown()
     );

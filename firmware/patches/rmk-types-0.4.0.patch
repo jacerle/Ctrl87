@@ -1,0 +1,52 @@
+diff --git a/src/keycode/consumer.rs b/src/keycode/consumer.rs
+index a0ec474..15dc070 100644
+--- a/src/keycode/consumer.rs
++++ b/src/keycode/consumer.rs
+@@ -72,6 +72,9 @@ pub enum ConsumerKey {
+     NextKeyboardLayoutSelect,
+     DesktopShowAllWindows,
+     AcSoftKeyLeft,
++    /// 15.15 AL Consumer Control Configuration (0x183), usually the media player; QMK's `KC_MEDIA_SELECT`. Last, so
++    /// that the serialized index of every other key stays the same.
++    AlConsumerControlConfig,
+ }
+ 
+ impl From<u16> for ConsumerKey {
+@@ -98,6 +101,7 @@ impl From<u16> for ConsumerKey {
+             0xE9 => Self::VolumeIncrement,
+             0xEA => Self::VolumeDecrement,
+             0xEB => Self::Reserved,
++            0x183 => Self::AlConsumerControlConfig,
+             0x18A => Self::Email,
+             0x192 => Self::Calculator,
+             0x194 => Self::LocalBrowser,
+@@ -158,6 +162,7 @@ impl From<ConsumerKey> for u16 {
+             ConsumerKey::VolumeIncrement => 0xE9,
+             ConsumerKey::VolumeDecrement => 0xEA,
+             ConsumerKey::Reserved => 0xEB,
++            ConsumerKey::AlConsumerControlConfig => 0x183,
+             ConsumerKey::Email => 0x18A,
+             ConsumerKey::Calculator => 0x192,
+             ConsumerKey::LocalBrowser => 0x194,
+@@ -210,7 +215,7 @@ impl ConsumerKey {
+             ConsumerKey::PrevTrack => Some(HidKeyCode::MediaPrevTrack),
+             ConsumerKey::StopPlay => Some(HidKeyCode::MediaStop),
+             ConsumerKey::PlayPause => Some(HidKeyCode::MediaPlayPause),
+-            ConsumerKey::Record => Some(HidKeyCode::MediaSelect),
++            ConsumerKey::AlConsumerControlConfig => Some(HidKeyCode::MediaSelect),
+             ConsumerKey::Eject => Some(HidKeyCode::MediaEject),
+             ConsumerKey::Email => Some(HidKeyCode::Mail),
+             ConsumerKey::Calculator => Some(HidKeyCode::Calculator),
+diff --git a/src/keycode/hid.rs b/src/keycode/hid.rs
+index a5cf56b..86039af 100644
+--- a/src/keycode/hid.rs
++++ b/src/keycode/hid.rs
+@@ -455,7 +455,7 @@ impl HidKeyCode {
+             HidKeyCode::MediaPrevTrack => Some(ConsumerKey::PrevTrack),
+             HidKeyCode::MediaStop => Some(ConsumerKey::StopPlay),
+             HidKeyCode::MediaPlayPause => Some(ConsumerKey::PlayPause),
+-            HidKeyCode::MediaSelect => Some(ConsumerKey::Record),
++            HidKeyCode::MediaSelect => Some(ConsumerKey::AlConsumerControlConfig),
+             HidKeyCode::MediaEject => Some(ConsumerKey::Eject),
+             HidKeyCode::Mail => Some(ConsumerKey::Email),
+             HidKeyCode::Calculator => Some(ConsumerKey::Calculator),

@@ -1,10 +1,11 @@
 //! Code that runs from the flash XIP window (docs/firmware-plan.md, "Code in XIP").
 //!
-//! The image has two parts: the SRAM part, which the bootloader copies to `0x10002000`, and the XIP part at image
-//! offset `XIP_IMAGE_OFFSET`, which runs in place from flash at `0x13002000` + that offset (`link.x`). Which functions
-//! go there is chosen per binary in `link/<app>/xip-sections.x`; `#[link_section = ".xip.text.*"]` also puts a
-//! function there. Everything that must not depend on XIP stays in SRAM: the start-up up to the Esc check, the trap
-//! handler, the clock switch, and the flash commands (`flash.rs`). `tools/check-xip.py` checks the call graph.
+//! The image has two parts: the SRAM part, which the bootloader copies to `0x10002000`, and the XIP part right after it,
+//! which runs in place from flash at `0x13002000` + that offset (`link.x`). Code and `.rodata` run from XIP by default;
+//! only the mandatory SRAM roots (`.sram.text.*`, `.sram.rodata.*`, `link/sram-common.x`) and hot-loop/timing-critical
+//! paths (`link/<app>/sram-sections.x`) stay in SRAM. Everything that must not depend on XIP stays in SRAM: the
+//! start-up up to the Esc check, the trap and panic handlers, the clock switch, and the flash commands (`flash.rs`).
+//! `tools/check-xip.py` checks both XIP calls and XIP `.rodata` accesses from those roots.
 //!
 //! The XIP code is linked for bank A with the vendor's remap unit off: `early_start` checks that the window shows our
 //! own image before anything runs from it.
@@ -33,6 +34,8 @@ const HEADER_COMPARED: usize = 0x38;
 
 /// Whether the XIP window at bank A shows the image we were booted from: the bootloader booted bank A, and the `ABIN`
 /// header there (magic, payload length and CRC, entry, copy length, …) equals our SRAM copy of it.
+#[inline(never)]
+#[unsafe(link_section = ".sram.text.xip")]
 pub fn image_in_window() -> bool {
     if flash::boot_bank() != Some(0x2000) {
         return false;
@@ -48,6 +51,7 @@ pub fn image_in_window() -> bool {
 /// loader), and the XIP check. If the window does not show our image (booted from bank B, or a remap left active),
 /// nothing in XIP may run, so the firmware reboots into the loader too.
 #[inline(never)]
+#[unsafe(link_section = ".sram.text.xip")]
 pub fn early_start() {
     soc::safe_pins();
     matrix::init();
@@ -77,34 +81,8 @@ impl<F: Future> Future for Cold<F> {
     }
 }
 
-/// Read-only bytes in the XIP part instead of SRAM (section `.xip.rodata.bytes`): `xip_bytes!(b"...")` is a
-/// `&'static [u8]`. For text that only the console prints (the help); never for anything the flash commands, the
-/// start-up before `early_start` or the trap and panic paths read. The RAM probe (link-ram.x) keeps them in its
-/// `.rodata`.
-#[macro_export]
-macro_rules! xip_bytes {
-    ($bytes:expr) => {{
-        const BYTES: &[u8] = $bytes;
-        #[unsafe(link_section = ".xip.rodata.bytes")]
-        static XIP_BYTES: [u8; BYTES.len()] = $crate::xip::array(BYTES);
-        &XIP_BYTES as &'static [u8]
-    }};
-}
-
-/// `bytes` as an array of its own length (for `xip_bytes!`, evaluated at compile time).
-pub const fn array<const N: usize>(bytes: &[u8]) -> [u8; N] {
-    let mut a = [0; N];
-    let mut i = 0;
-    while i < N {
-        a[i] = bytes[i];
-        i += 1;
-    }
-    a
-}
-
-/// The inverse of `Cold`: a future whose `poll` is a function of its own in SRAM (`.sram.text.hot`, which no XIP pattern
-/// matches), so that a hot state machine (the USB session, polled on every pass) is inlined there and not into a
-/// caller in XIP.
+/// The inverse of `Cold`: a future whose `poll` is a function of its own in SRAM (`.sram.text.hot`), so that a hot
+/// state machine (the USB session, polled on every pass) is inlined there and not into a caller in XIP.
 pub struct Hot<F>(F);
 
 pub fn hot<F: Future>(f: F) -> Hot<F> {
@@ -137,6 +115,7 @@ fn probe_xip() {
 }
 
 #[inline(never)]
+#[unsafe(link_section = ".sram.text.probe")]
 fn probe_sram() {
     probe_body!();
 }

@@ -26,10 +26,10 @@ use core::fmt::Write;
 use core::mem::MaybeUninit;
 
 use critical_section::Mutex;
-use ctrl87_fw::console::{self, Line};
-use ctrl87_fw::keymap::{VENDOR_TILT_DOWN, VENDOR_TILT_UP};
-use ctrl87_fw::motor::{self, Dir};
-use ctrl87_fw::{outln, rt};
+use crate::console::{self, Line};
+use crate::keymap::{VENDOR_TILT_DOWN, VENDOR_TILT_UP};
+use crate::motor::{self, Dir};
+use crate::rt;
 
 /// The position scale: 0 is flat, `FULL` the top.
 const FULL: u32 = 1_000_000;
@@ -154,8 +154,9 @@ static SAVED: Slot = Slot(UnsafeCell::new(MaybeUninit::uninit()));
 
 fn save(lo: u32, hi: u32) {
     let s = Saved { magic: MAGIC, lo, hi, check: Saved::check(MAGIC, lo, hi) };
-    // SAFETY: the slot is ours; a volatile write so that it is in SRAM before a reset.
+    // SAFETY: the slot is ours; a volatile write followed by a D-cache clean so it is in SRAM before a WDT reset.
     unsafe { SAVED.0.get().cast::<Saved>().write_volatile(s) };
+    crate::soc::dcache_clean(SAVED.0.get() as usize, core::mem::size_of::<Saved>());
 }
 
 /// At start-up: the interval kept across the restart, if valid (else the whole travel). Logged.

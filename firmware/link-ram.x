@@ -31,6 +31,7 @@ SECTIONS
 
   .rodata ALIGN(ADDR(.text) + SIZEOF(.text) - ALIAS_DATA_TO_LOAD, 16) : AT(ADDR(.rodata) - ALIAS_DATA_TO_LOAD)
   {
+    *(.sram.rodata .sram.rodata.*)
     *(.srodata .srodata.*)
     *(.rodata .rodata.* .xip.rodata .xip.rodata.*)
   } :rodata

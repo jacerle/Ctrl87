@@ -411,9 +411,13 @@ So under fw 1.13 the toggles of a bounce cannot leave a wrong state: only the ro
 the contact is open and no event byte follows that asks again. M3 0.37 accepts every toggle (no lock-out) and applies
 it relative to its own state, so once a row-word read or a missing edge has put a key out of step, the next toggle
 inverts it, and its release debounce then releases a held key after 7 ms (inference; analysis-log.md 2026-11-22
-17:10). Both firmwares set the request (`+0x18` bit 16) after the events and clear it in the same pass if the status
+17:10). fw 1.13 sets the request (`+0x18` bit 16) after the events and clears it in the same pass if the status
 already has bit 16, so row words latched before the last event can end the request (inference from the order in
-`0x3000B798`, the same in `kscan::poll`; whether the row words are latched or live is not known).
+`0x3000B798`; whether the row words are latched or live is not known). **Since M3 0.55 / M4 0.10, `kscan::poll`
+drops row words that arrive in the same pass as event bytes** (counted, acknowledged, the request kept), and
+`matrix` stamps applied row words with the previous pass's time, so a release is only confirmed from row words raised
+after its debounce deadline and never undone by a snapshot older than the newest edge (code review 2026-11-27; this
+assumes the words are no older than the status bit that announces them).
 
 **Power management.** After each batch of events: keys down = 0 → the `kscan` wake lock is released (`0x1301B2A4`),
 otherwise it is taken (`0x30007524`). The wake locks are the list at `0x2000E3C4` (`gp`+484) that the idle hook
@@ -683,8 +687,9 @@ program `0x30005492`, 4 KiB erase `0x30005440`, read `0x30005A36`). The register
 | `+0x100`, `+0x104` | `XIP_INCR_INST`, `XIP_WRAP_INST` | `0xEB` (quad I/O read) |
 | `+0x108` | `XIP_CTRL` | `0x28C09406` plus the address length |
 | `+0x10C`, `+0x114` | `XIP_SER`, `XIP_CNT_TIME_OUT` | 1, `0xFF` |
-| `+0x1000`, `+0x1004` | Version/configuration words | The app compares `+0x1000` with `0x30200` and `0x30100` |
+| `+0x1000`, `+0x1004` | Version/configuration words | The app compares `+0x1000` with `0x30200`, `0x30100` and `> 0x30000`. Reads **`0x30300`** on the keyboard (confirmed M4 0.13, 2026-11-28). |
 | `+0x1080` | **Chip-select control**, 2 bits per chip select | 1 = driven by the controller (XIP and the bootloader's commands); 2 = held low; 3 = held high. The app holds it low around a page program, so a transmit-FIFO underrun cannot end the command early, then writes 3 and 1 (`0x3000325E`, `0x300031FC`). Confirmed by our driver on the keyboard (2026-11-14). |
+| `+0x1084` | Wrapper status (SSI disabled / XIP idle) | After `SR.BUSY == 0` and `SSIENR = 0`, the app's `ssi_disable` (`0x3000291C` → `0x300028F8`) checks `*(+0x1000) > 0x30000` and spins until `(*(0xA1001084) & 8) != 0` (else a 10-iteration delay). Reads `0x0` while enabled and sets bit 3 after `SSIENR = 0` on the keyboard (confirmed M4 0.13, 2026-11-28). Its `ssi_enable` (`0x3000292E`) just writes `SSIENR = 1` and returns. |
 
 - **XIP reads are cached.** Before it copies from the XIP window `0x13000000`, the app invalidates every 32-byte data-cache
   line of the range with `th.dcache.ipa` (`0x1300E40E`). The app keeps a 4 KiB RAM copy of the sector it writes.

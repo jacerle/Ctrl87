@@ -4250,10 +4250,383 @@ to understand step (b) before considering any silicon experiment. Updated
   - Restored `radio gate on` and `power slow idle`; sysfs `rdmctmzt-2002-199712170414-battery` reports `99` (`Charging`,
     capped at 99 % while USB power is present and pin 25 is high).
 
+## 2026-11-27 – Stage 3: XIP-by-default (M3 0.52, M4 0.6)
+
+- **Why ([firmware-plan.md](firmware-plan.md#code-in-xip-stage-3-xip-by-default-before-merging-m3-into-rmk-done-2026-11-27)):**
+  Under SRAM-by-default, M3 0.51 left only `3,808 B` of emulated stack headroom above `.bss` (`0x1c840` / `114.1 KiB`
+  SRAM copy), blocking merging M3's features into RMK.
+- **Changes (`firmware/link.x`, `firmware/link/sram-common.x`, `firmware/link/<app>/sram-sections.x`, `tools/check-xip.py`,
+  `tools/emu-firmware.py`, `firmware/src/`):**
+  - Flipped `firmware/link.x` so `.text` and `.rodata` default to `.xip` and `.xip.rodata`, placed dynamically right
+    after `_image_end_load` (no `0x28000` padding gap). Replaced `link/*/xip-sections.x` and `--all-sram` with
+    `link/sram-common.x` and `link/<app>/sram-sections.x` (matching v0 mangled trait backrefs with `*`), updated
+    `link-ram.x` for `.sram.rodata`, and switched RMK from `release-rmk` (`opt-level = "z"`) to `release`
+    (`opt-level = "s"`) to eliminate MachineOutliner stubs (`OUTLINED_FUNCTION_*`).
+  - Split `clock::switch_to_160mhz_raw` (`.sram.text.clock`, zero `core::fmt` calls, 4-byte `clock::Id`,
+    `PLL_CHECK_OFFSETS` in `.sram.rodata.clock`) from its XIP formatter `clock::switch_to_160mhz`. Moved
+    `flash::SAVED_REGS` / `OP_WREN`, `matrix::ROW_PINS_SRAM` / `COL_PINS_SRAM`, `soc::SAFE_PINS`, and `crash::NEW` into
+    `.sram.rodata.*`, annotated `xip::probe_sram` as `.sram.text.probe`, split M3's `main` / `main_xip`, wrapped M3's
+    session loop in `xip::hot`, and removed `xip_bytes!`.
+  - Extended `tools/check-xip.py` (with `tools/test_check_xip.py`, 6 tests) to reject XIP `.rodata` loads/pointers from
+    all 13 SRAM roots (0 `core::fmt` indirect calls allowed; `xip::Hot::poll` required for both M3 and RMK). Added
+    `SpiFlash.xip_disabled()` in `tools/emu-firmware.py` and initialized the bootloader's SSI state (`SSIENR = 1`,
+    `BAUDR = 2`, `RX_SAMPLE_DLY = 1`, `CS_CTRL = 1`) for flash-booted emulation; the new guard caught the missing
+    `SSIENR`/`CS_CTRL` initialization immediately during testing.
+- **Verification (offline only; keyboard remains on M3 0.51) [C]:**
+  - `work/venv/bin/python -m unittest discover -s tools -p 'test_*.py'`: `32` tests passed (`OK`).
+  - **M3 0.52 (`tools/build-firmware.sh m3`, archived in `work/fwbuild/m3-0.52/`):** `.text 46,110  .rodata 176  .data
+    6,784  .bss 21,248  .xip 119,808  .xip.rodata 26,704`; SRAM copy `0xcfa0` (`51.9 KiB`), image `0x31000` bytes
+    (SHA-256 `95547ef7…39ba`), `check-xip` `48` functions from `13` roots, emulated deepest SP `0x200249f0` (`67,408 B`
+    above `.bss`). All M3 emulator checks passed (battery, crash, low battery, stored cell, backlight v1/v2, tilt,
+    SmartRF radio link + `compare-radio.py`, `kscan` + `compare-kscan.py` + bounce, flash clock, full-speed fallback,
+    LED, all 5 display checks).
+  - **M4 0.6 (`tools/build-firmware.sh rmk`, archived in `work/fwbuild/rmk-0.6/`):** `.text 25,958  .rodata 176  .data
+    1,216  .bss 4,428  .xip 147,200  .xip.rodata 15,672`; SRAM copy `0x6b20` (`26.8 KiB`), image `0x2f000` bytes (SHA-256
+    `9be88712…38e1`), `check-xip` `44` functions from `13` roots, emulated deepest SP `0x20021340` (`95,956 B` above
+    `.bss`). All RMK emulator checks passed (smoke test, storage setup/reload, legacy keymap migration/reload).
+  - **RAM probe (`tools/build-firmware.sh probe`):** `.text 50,002  .rodata 5,284  .data 912  .bss 25,664`, SHA-256
+    `74e8ad97…6229`, `65,424 B` stack headroom; all emulator and host-role checks passed.
+
+## 2026-11-27 – M3 0.51 12.8 h unplugged live check (`radio gate on` + `power slow idle`)
+
+Live console check recorded in `work/console/20261127-m3-051-check.txt` after `46,250,107 ms` (~`12.8 h`) on battery with `radio gate on` and `power slow idle` enabled:
+- Uptime `46,250,107 ms`, `0` restarts, `153,144` watchdog feeds.
+- **2.4 GHz link:** `453,572 ok` / `3,515 failed` (`0.77 %`), `0` link losses; `51` AFH probes / `31` switches, active map `24 36 76`.
+- **Idle sleep:** `921,986` sleeps (`96.9 %` in `wfi`), `457,922` slow sleeps / `431,409` volt-lowered, latest wake-up `18 us`.
+- **Battery (`battery history`):** `4114 -> 4069 mV` (`-45 mV` over `12.58 h` / `44,640 s`), `0` failed ADC readings.
+
+## 2026-11-27 – Default `radio gate on` / `power slow idle` and full M3 feature port into RMK (M3 0.53, M4 0.7)
+
+- **Shared application layer (`firmware/src/app/`):** moved `alert`, `backlight`, `battery`, `dotmatrix`, `power`, `screen`, and `tilt` from `src/bin/m3/` into `ctrl87_fw::app`, and added `app::link` (SmartRF link + AFH + host battery protocol) and `app::mod` (`HELP`, `handle_command`, `poll_idle`, selftests).
+- **New defaults (`M3 0.53` and `M4 0.7`):** `radio gate on` (`Radio::with_gate(true)` in `app::link`; `ctrl87-probe` keeps `Radio::new()` default `false`) and `power slow idle` (`Slow::Voltage` with 30 s voltage step in `app::power`).
+- **RMK 0.9 integration (`firmware/patches/rmk-0.9.0.patch`, `firmware/src/bin/rmk/`):**
+  - Added `ctrl87_rmk_user_key` hook in `Keyboard::process_user`, `EXT_REPORT_CHANNEL` / `set_ext_output(bool)` (draining `USB_REPORT_CHANNEL` and queuing all-up USB keyboard/media release reports only when `current_usb_state() == UsbState::Configured`), public `current_usb_state()`, and unconditional `USB_LED_STATES` tracking in `run_led_reader`.
+  - Added `rt::take_embassy_wake()` in `BusyTimeDriver::schedule_wake` and `usb::{USB_RESET, SUSPENDED}` tracking so `app::poll_idle` coordinates `embassy-time` timers, `kscan` wakeups, and slow sleeps.
+  - Exposed 27 Vial `customKeycodes` (`USER00..=USER26`: 2.4G/USB switch, `Batt`, key/logo lighting controls, display controls, tilt up/down) and added row-3 hardware buttons `(3,12)`, `(3,14)`, `(3,15)` to `vial.json`. `RMK_BUILD_HASH` remains `0x308d1ad9` (pre-existing M4 0.4–0.6 storage can run `keymap reset` or reassign `USER00..=USER26` in Vial).
+  - Updated `tools/build-firmware.sh` so `rmk` runs the full shared hardware/wireless/kscan/LED/display/`compare-radio.py`/`compare-kscan.py` emulator suite (with `--idle-blocks 20000000` for RMK's cached XIP storage scan) in addition to RMK's storage/migration tests.
+- **Verified offline builds (0 compiler warnings; not flashed):**
+  - **`M3 0.53`** (`work/fwbuild/m3-0.53/ctrl87-m3-abin.bin`, `975282e8…ca1a`): `.text 46290 .rodata 176 .data 6784 .bss 21312 .xip 122288 .xip.rodata 26740`, copy `0xd060` B, image `0x32000` B, `check-xip` 48 functions / 13 roots, `66,688 B` stack headroom; all M3 emulator checks passed (`full speed`, `compare-radio.py` 92040/92040 writes, `compare-kscan.py`, `srf`, `led`, `display`).
+  - **`M4 0.7 (RMK 0.9)`** (`work/fwbuild/rmk-0.7/ctrl87-rmk-abin.bin`, `26620f46…75b7`): `.text 45970 .rodata 176 .data 6240 .bss 25548 .xip 229440 .xip.rodata 34116`, copy `0xcd00` B, image `0x4e000` B, `check-xip` 48 functions / 13 roots, `45,492 B` stack headroom; RMK storage/migration (`crc a48d9d1a`, migrated `4be3c7a8`) and all shared M3 hardware/wireless/`compare-radio.py`/`compare-kscan.py` checks passed.
+  - **`ctrl87-probe`** (`9445f3a1…34b4`): `.text 50144 .rodata 5288 .data 912 .bss 25664`, `65,296 B` stack headroom; `compare-radio.py` (`92040` writes) and `srf device` (`mean 240 us`, `max 246 us`) passed.
+  - Python `unittest` (`tools/test_*.py`): 32 tests passed.
+
+## 2026-11-27 10:46 – M4 0.7 (RMK 0.9) flashed to bank A and verified on silicon
+
+Flashed `work/fwbuild/rmk-0.7/ctrl87-rmk-abin.bin` (`26620f46…75b7`, CRC-32 `0x6E3A34F2`) to `0x2000..0x50000` (`work/xloader/20261127-104612-write.txt`, verified OK) and verified via `tools/c87-console.py` and `tools/vial-probe.py`:
+- **Boot & XIP:** `160 MHz` + high-speed USB (`Configured`), `xip` window check `true` (`263,556 B`; `1 KiB` code cold/warm `6157/267` cycles vs SRAM `273/487`; `4 KiB` data `25680/5348`), `3,080` passes/s, `46,728` of `77,364 B` stack unused.
+- **RMK storage & Vial:** existing M4 0.4–0.6 storage loaded with `0` erases / `0` writes / `22,024` reads in `119 ms` (`keymap crc 0f2fba5a`); `vial-probe.py` confirmed VIA `0x0009` / Vial `6` / `956`-byte compressed definition matching `firmware/src/bin/rmk/vial.json` (older stored layer 1 keeps `0x0000` in the hotkey/row-3 slots until `keymap reset` or Vial reassignment).
+- **Wireless, power & peripherals:** `radio` connected at start-up (`gate on`, AFH `auto`), `power: auto` with `slow: idle` (`volt` after `30 s`), `scan: hw (kscan)`, `watchdog: on (5592 ms)`, `0` automatic restarts, `battery` `4254 mV` (stored cell `4080 mV`), `backlight` record `2 of 8` at `0x6f000`, `display`, and `tilt` position preserved. User confirmed normal operation.
+
+## 2026-11-27 – M4 0.8: fixes for an external firmware review (offline)
+
+A review of M4 0.7 reported one High and two Medium findings (no Critical). All three confirmed in the code and fixed:
+
+- **High, VIA `DynamicKeymapSetBuffer` (RMK 0.9.0 `src/host/via/mod.rs`):** `size` (bytes) was used as a keycode
+  count and `offset` (bytes) as a flat key index, and keycodes were read little-endian while the getter writes
+  big-endian (QMK's EEPROM layout and VIA's wire format are big-endian). A valid `size` 28 read `output_data[4..60]`
+  of a 32-byte report: a panic, so a restart through the crash record. The getter also panicked for `size` > 28.
+  Fixed in `firmware/patches/rmk-0.9.0.patch` (`keymap_buffer_keys`): even offset and size, size ≤ 28, else `0xFF`;
+  start key = offset / 2, count = size / 2 clipped to the keymap; big-endian both ways. `tools/vial-probe.py` already
+  reads with these semantics. Not yet exercised from a host.
+- **Medium, full-speed fallback (`src/bin/rmk/main.rs`):** on a full-speed link 0.7 only logged that it kept the
+  high-speed descriptors (512-byte CDC bulk packets, invalid at full speed). 0.8 ends the session with
+  `Request::FullSpeed` (`console::wait_request`, as M3), disconnects, writes a request into `.noinit`
+  (`usb::NEXT_START`, `0x20027f68` in this build: `FSLK` and its complement) and restarts; the next start takes and
+  clears it (cleaning the cache line) and offers full speed only. One extra restart per boot on such a link; no loop,
+  because a forced full-speed session never raises `FULL_SPEED_LINK`. New emulator check in `build-firmware.sh rmk`:
+  run 1 restarts after the first full-speed bus reset; run 2 with the request preset logs it and handles 5 full-speed
+  bus resets without a restart.
+- **Medium, Fn+F6 (`0x183`) did nothing:** rmk-types 0.4.0 had no `ConsumerKey` for it, and `HidKeyCode::MediaSelect`
+  (VIA `0xAF`) mapped to `Record` (`0xB2`) where QMK sends `AL_CC_CONFIG` (`0x183`). New
+  `firmware/patches/rmk-types-0.4.0.patch` (unpacked to `work/rmk-types-0.4.0` by `build-firmware.sh`, which now
+  handles both patched crates) adds `ConsumerKey::AlConsumerControlConfig` as the last variant (postcard indices of
+  stored keys unchanged) and maps `MediaSelect` to it both ways. The default keymap now has it on Fn+F6; a stored
+  keymap keeps its `KC_NO` there.
+- **Builds (0 compiler warnings, not flashed):** **M4 0.8** (`work/fwbuild/rmk-0.8/ctrl87-rmk-abin.bin`,
+  `bc9570c6…8879`): `.text 45914 .rodata 176 .data 6240 .bss 25548 .xip 229584 .xip.rodata 34172`, copy `0xccc0` B,
+  `45,556 B` stack headroom; all RMK emulator checks passed, plus the new full-speed check. **M3** rebuilt
+  bit-identical to 0.53 (`975282e8…ca1a`), all its checks passed with the refactored full-speed check.
+
+## 2026-11-27 – M4 0.9 / M3 0.54: fixes for the full firmware code review (offline)
+
+Addressed all 12 findings (0 Critical, 6 High H1–H6, 6 Medium M1–M6) from the full firmware audit (`code-review.md`):
+
+- **H1 (`firmware/patches/rmk-0.9.0.patch`):** `DynamicKeymapSetBuffer` now awaits `KeyboardContext::set_action_flat`
+  (`FLASH_CHANNEL.send().await`) instead of dropping keys 5–14 when `FLASH_CHANNEL` (capacity 4) fills on a 28-byte
+  Vial bulk keymap write.
+- **H2 (`firmware/src/rt.rs`, `console.rs`):** split read-only `rt::measure_mtime()` from boot-only
+  `rt::calibrate_mtime()` so console `info` never mutates `MTIME_HZ` at runtime; added rounded `rt::ticks_per_us()`
+  (`(mtime_hz + 500_000) / 1_000_000`) used across `BusyTimeDriver`, `take_embassy_wake`, `matrix`, `power`, and `led`,
+  keeping `embassy_time::Instant::now()` strictly monotonic.
+- **H3 (`firmware/src/led.rs`, `app/screen.rs`, `app/alert.rs`):** `led::wait_idle()` runs outside `critical_section`
+  before every `LED_FRAME` write (`set`, `set_display`, `set_display_rgb`, `off`), and `led::show()`/`off()` no longer
+  hold `critical_section` across 10–50 ms busy-waits; `led::ready()`/`ready_at()` recover after `DONE_TIMEOUT_US`;
+  `screen::poll()` and `alert::poll()` defer on `!led::ready()`.
+- **H4 (`firmware/src/app/dotmatrix.rs`, `app/backlight.rs`, `app/screen.rs`, `app/mod.rs`):** `dotmatrix::wake_at()`
+  returns `u64::MAX` while `screen::active()` or off, sleeps between frames/labels in static modes (Mode 0, Mode 4,
+  Mode 5 with `gif_frames <= 1`, with `step_ms()` also guarded on `gif_frames > 1`) via `backlight::idle_wake_at()`,
+  and both `dotmatrix::wake_at()` and `backlight::wake_at()` use `led::ready_at()` instead of `0` while DMA is busy;
+  added `screen::wake_at()` to `app::poll_idle`.
+- **H5 (`firmware/src/app/tilt.rs`):** `tilt::save()` now calls `soc::dcache_clean()` on `.noinit.tilt` so a watchdog
+  reset cannot discard the conservative position bound.
+- **H6 (`firmware/src/matrix.rs`, `console.rs`, `bin/rmk/main.rs`, `bin/m3/main.rs`):** widened `matrix::now_us()`,
+  `closed_at`, `rows_at`, `hw_until`, and `next_release()` to 64-bit `u64` microseconds, removing the 35.8-minute
+  half-range wrap in `rows_since()` and `scan hw ... >2147`.
+- **M1 (`firmware/src/bin/rmk/store.rs`):** added `wdt::feed()` inside the 8-sector erase loop in `store::erase_all()`.
+- **M2 (`firmware/src/kscan.rs`, `bin/rmk/main.rs`):** `kscan::State::cur` drains full DMA buffers in FIFO ring order;
+  RMK's `Scanner::run()` raises `events` capacity to `128` and reconciles `sent_state` against `matrix::state()` on any
+  overflow so key-ups can never be dropped.
+- **M3 (`firmware/patches/rmk-0.9.0.patch`):** `KeyboardContext::set_action()` rejects out-of-range `(layer, row, col)`
+  before enqueuing flash writes; `DynamicKeymapMacroSetBuffer` updates RAM and debounces `FLASH_CHANNEL` flushes to
+  once on the final chunk (`size < 28` or end of buffer), next non-macro command, disconnect, or 200 ms idle.
+- **M4 (`firmware/patches/rmk-0.9.0.patch`):** `UsbRequestHandler` tracks `is_keyboard` and updates `USB_LED_STATES`
+  (plus `LOCK_LED_STATES` / `LedIndicatorEvent` when USB is active) on EP0 `SET_REPORT` `ReportId::Out(_)`.
+- **M5 (`firmware/src/clock.rs`):** `clock::regulator_mode()` sets/clears `mie.MTIE`, clears `IRQ_MTIMER` pending
+  afterward, and computes the 50 ms fallback timeout from the active clock rate using `mtime_hw`/`set_mtimecmp_hw`.
+- **M6 (`firmware/src/app/backlight.rs`):** `backlight::paint_key()` tracks a `paint_suppressed` bitmask so matching
+  releases of consumed presses (such as `(3, 12)` Display Mode, Fn-layer toggles, and Esc) are suppressed too.
+- **Builds (0 compiler warnings across all 3 binaries):**
+  - **M4 0.9 (RMK 0.9)** (`work/fwbuild/rmk-0.9/ctrl87-rmk-abin.bin`, `2d9417f4…bdcb`): `.text 38592 .rodata 176 .data 6752 .bss 25548 .xip 242032 .xip.rodata 34236`, copy `0xb220` B, ABIN `0x4f000` B, `52,212 B` stack headroom; `check-xip` passed (49 SRAM functions from 13 roots); all RMK emulator checks passed.
+  - **M3 0.54** (`work/fwbuild/m3-0.54/ctrl87-m3-abin.bin`, `4ababe6f…907e`): `.text 47084 .rodata 176 .data 7296 .bss 21312 .xip 124176 .xip.rodata 26756`, copy `0xd560` B, ABIN `0x33000` B, `65,376 B` stack headroom; `check-xip` passed; all M3 emulator checks passed.
+  - **probe** (`f4839042…9c3b`): all emulator checks (USB, radio selftest, dongle comparison, host role) passed.
+- **Flashed M4 0.9 to keyboard & verified on silicon (2026-11-27 20:49):**
+  - Wrote `work/fwbuild/rmk-0.9/ctrl87-rmk-abin.bin` (`2d9417f4…bdcb`, CRC-32 `0xD711D4CA`) to `0x2000..0x51000` (`work/xloader/20261127-204913-write.txt`, read-back verified OK, rebooted cleanly).
+  - **Boot, clock & H2 live confirmation:** `160 MHz` (`b8 0x2052` 2283 cycles, `b8 0x3043` 671 cycles — M5 verified on silicon), high-speed USB (`Configured`), `xip` window check `true` (`276,268 B`; `1 KiB` code cold/warm `6161/267` cycles), `2,720` passes/s, `53,496` of `84,244 B` stack never used. Console `info` measured `159999900 Hz` vs `boot 160001599 Hz` — directly crossing the 160 MHz boundary that H2 fixed without mutating `MTIME_HZ` or jumping `Instant::now()`.
+  - **RMK storage, Vial & peripherals:** storage loaded with `0` erases / `0` writes / `21,935` reads in `119 ms` (`keymap crc a48d9d1a`); `vial-probe.py` confirmed VIA `0x0009` / Vial `6` / `952`-byte definition matching `firmware/src/bin/rmk/vial.json`; `radio` connected (`216` ok / `0` failed, AFH `auto`), `power: auto` / `slow: idle`, `scan: hw (kscan)`, `watchdog: on (5592 ms)`, `0` automatic restarts, `battery` `4338 mV` (stored cell `4082 mV`, 61/256), `backlight` record `4 of 8`, `display` mode 0, `tilt` stopped.
+
+## 2026-11-27 – M4 0.10 / M3 0.55: fixes for the second firmware review (offline)
+
+A second audit of M4 0.9 (`code-review.md`: 0 Critical, 3 High, 6 Medium). Everything below is offline (builds,
+emulator, RMK's unit tests); nothing was sent to the keyboard.
+
+- **H1 (`firmware/src/flash.rs`):** `command_write` took `&[&[u8]]`; the console's `flash` command (in XIP) passed
+  constant slices whose descriptors sat in `.xip.rodata`, read after the controller had left XIP mode (confirmed in
+  the 0.9 disassembly by the reviewer). It now takes the opcode and the optional 24-bit address by value plus a data
+  slice that must be in SRAM; `program` copies each page to a 256-byte stack buffer first (while the window is
+  readable). `check-xip.py` cannot see data pointers passed in from XIP callers, so this rests on the signature.
+- **H2 (RMK patch, `src/usb/mod.rs`, `src/channel.rs`):** a report arriving while the bus was suspended signalled
+  remote wake-up and was dropped. `send_after_resume` keeps the first report and the newest of each kind and sends
+  them once the host resumes (dropped if the bus is reset or disconnected instead), polling the USB state every 10 ms
+  and draining the channel meanwhile, so producers never block on a host without remote wake-up. It requests wake-up
+  only while USB is the key output, and clears a pending request after the resume (it would wake the host right after
+  its next suspend). `set_ext_output` now also queues the all-up reports for a suspended host.
+- **H3 (RMK patch, `src/storage/mod.rs`, `src/keymap.rs`; `src/bin/rmk/store.rs`, `main.rs`):** an error reading the
+  marker, or any later read error, erased the whole storage (and `new_from_storage` rebooted). Now `check_enable`
+  tells "no valid marker" (set up again) from "cannot read" (`Err`); with a valid marker every item is read and
+  decoded once (`read_all_items`) before any is applied; an unreadable storage is kept (`Storage::unreadable`), the
+  defaults run and the storage task writes nothing but an explicit reset. `initialize_storage_with_config` writes the
+  valid marker last. Emulator checks replace the migration check in `build-firmware.sh`: an item with an undecodable
+  value (CRC fixed up) is kept byte for byte with `UNREADABLE` logged; a removed marker (CRC zeroed) is set up again.
+  On the way: a partition holding the old `C87K` records reads as having no marker (sequential-storage skips what it
+  cannot parse), so it is set up anew, as before. **The M4 0.2/0.3 migration is removed** (the user's choice: the
+  keyboard migrated at 0.4, no other device has such a record).
+- **M1 compaction (`store.rs`, RMK `src/storage/mod.rs`):** `Partition` yields after each erase and program and every
+  64 reads, once the session runs (`startup_done`; during start-up nothing else runs and several hundred yields only
+  cost time), and waits while the tilt motor runs. `keymap reset` locks the adapter before it erases (the storage
+  task may be mid-operation). RMK's map now caches page states and page pointers (8 pages). **A key-pointer cache for
+  every item (512 × 8 bytes) was tried and dropped:** the emulated stack headroom fell by 23.6 KB (31.8 KB with it at
+  1 entry vs. 8.2 KB at 512), because the async start-up holds several copies of `Storage`.
+- **M2 `kscan` (`kscan.rs`, `matrix.rs`):** row words that arrive in the same pass as event bytes are dropped (the
+  request stays on); applied rows are stamped with the previous pass's time, so a release is only confirmed by rows
+  raised after its deadline. Assumes the words are no older than their status bit ([hardware.md](hardware.md)).
+- **M3 Vial remap (RMK `src/keymap.rs`):** an edit of a held key's binding pins the old action (up to 8) until the
+  key's release, which then uses it; new unit test `release_uses_press_action_after_live_remap`.
+- **M4 radio queue (`srf.rs`):** a full queue no longer evicts a keyboard or consumer state for other traffic: the
+  newest of the same kind is replaced, a vendor reply is dropped, else the oldest vendor reply (or the entry behind
+  the head) goes.
+- **M5 macros (RMK `src/keyboard.rs`):** macros play as a state machine advanced by deadline in the keyboard loop,
+  so key events are processed during a macro's delays. Event times are still taken at processing. Two scenario tests
+  were written but are not kept: the published crate's `tests/integration` needs an unpublished `rmk_macro::run_tests`.
+- **M6 idle sleep (`app/power.rs`):** `auto` sleeps whenever no USB host is active, whichever output is selected (the
+  `USB is the key output` reason is gone). A plug-in is seen at the next pass (≤ `MAX_SLEEP_US`).
+- **SRAM:** the 0.10 changes made the compiler inline RMK's task join into the session's poll, which matches the
+  SRAM section patterns: `.text` grew from 38,592 to 58,630 B and the emulated stack headroom fell from 52,212 to
+  31,828 B. `main.rs` now wraps `run_all!` in `xip::cold`, as the 0.9 build had it by the compiler's choice: `.text`
+  47,368 B, headroom 42,788 B. The USB transport's join stays out of line in SRAM (`*3rmk3usb*`, +8.4 KB; hot path).
+- **Checks:** RMK's 233 lib unit tests pass (`cargo test --lib` in the build container, one test per process with
+  `NEXTEST=1`, features `std,vial,storage,host_lock`). The RMK `kscan` emulator check first failed on timing only:
+  the block's first enable moved from before 13 M to 14.3 M instructions (inference: the extra read of every item at
+  start-up), so the scripted key 0x23 fell into the `scan gpio` window; the pokes were moved (`kscan_p1/p3/p5`).
+- **Builds (0 compiler warnings; not flashed):**
+  - **M4 0.10 (RMK 0.9)** (`work/fwbuild/rmk-0.10/ctrl87-rmk-abin.bin`, `ed0856ef…29dc`, `0x50000` B): `.text 47368
+    .rodata 176 .data 6720 .bss 25548 .xip 235968 .xip.rodata 34300`, copy `0xd440` B, `42,788 B` emulated stack
+    headroom; `check-xip` passed; all RMK emulator checks passed.
+  - **M3 0.55** (`work/fwbuild/m3-0.55/ctrl87-m3-abin.bin`, `91eeffe5…b36c`, `0x33000` B): `.text 47440 .rodata 176
+    .data 7296 .bss 21312 .xip 124176 .xip.rodata 26672`, copy `0xd6c0` B, `65,024 B` headroom; all M3 emulator checks
+    passed.
+
+## 2026-11-27 22:47 – M4 0.10 flashed; the console's `flash` command faults on return into XIP
+
+**Flashed 22:47 with approval, cable secured:** `c87-console.py loader`, `xloader.py write 0x2000
+work/fwbuild/rmk-0.10/ctrl87-rmk-abin.bin --yes --reboot`: read-back verify OK (`ed0856ef…29dc`, CRC-32 `0xD4F7BAA8`,
+`work/xloader/20261127-224737-write.txt`). Before it, M4 0.9 had run 7097 s: `keymap crc a48d9d1a`, 2700 passes/s.
+
+- **Start-up (confirmed):** `M4 0.10 (RMK 0.9)`, 160 MHz, `storage: 0 sectors erased, 0 writes, 22495 reads, 0 errors
+  in 152 ms; keymap crc a48d9d1a` (0.9: 21935 reads in 119 ms; the extra ~560 reads and ~33 ms are the new read of
+  every item, inference), no `UNREADABLE`; backlight, display, tilt and stored cell read back; radio connected; USB
+  high speed, `Configured`. After the restart below: 2840 passes/s, stack 43,824 of 75,508 B never used.
+- **`flash` (console) crashed the keyboard (confirmed, 8.6 s after start):** trap `mcause 0x30000001` (instruction
+  access fault), `mepc = mtval = 0x130163e0`, `ra 0x130163d8`, in `xip::Cold<M4::keyboard_command>::poll` (XIP), the
+  instruction right after the return from `flash::command_read` (the status-register loop of `flash::report`). The
+  crash record restarted the firmware (alert 1, red pixel); storage, keymap and settings were untouched (read-only
+  command). `0x130163e0` starts a 32-byte line: the first XIP fetch after the controller left manual mode missed the
+  cache and faulted. Not seen before because `flash` was last run on M3 0.43, and the code it returns into depends on
+  the layout. **Hypotheses, not tested:** (a) the controller does not yet serve XIP fetches right after `SSIENR` is
+  set again; (b) an instruction prefetch of that line was in flight when `with_controller` disabled the controller,
+  and the failed fill is reported when the line is executed. Callers in XIP that return from `erase_sector`/`program`
+  (RMK's storage, backlight, battery) have worked on silicon; there the SRAM read-back reads the XIP window before
+  returning. The H1 change (bytes by value) is unrelated: `command_read` did not change.
+
+## 2026-11-27 23:13 – M4 0.11 test build: `flash` with an XIP resync after every command (inconclusive)
+
+**M4 0.11 / M3 0.56** (`work/fwbuild/rmk-0.11/`, `d23a2918…0a9b`; `work/fwbuild/m3-0.56/`, `9a6b9c91…757b`; all
+emulator checks pass; `check-xip.py` now lets `command_read`/`command_write` read the window below `__xip_start`, and
+`emu-firmware.py` turns `th.icache.iall` into a nop): every flash command ends with `flash::resync_xip`, selectable
+with `flash resync N` (RAM only, default 3): bit 0 waits until the controller is idle and reads the window's first
+word from SRAM (data cache invalidated first: a fresh XIP transfer at an address no code uses), bit 1 runs
+`th.icache.iall`. `flash` now invalidates the I-cache before each of its commands, meant to force the return into
+cold XIP lines. **Flashed 23:13 with approval** (verify OK, `work/xloader/` log); start-up as 0.10 (`keymap crc
+a48d9d1a`, 139 ms; 3280 passes/s, 43,696 of 75,380 B stack never used).
+
+- **Results (confirmed):** `flash` 5 times each with resync 3, 1, 2 and **0**: every run complete (JEDEC `85 60 14`,
+  SR1/2/3 `00 02 00`, write-enable test ok), no restart (the crash record still shows only run 14's fault). Set back
+  to 3 afterwards.
+- **So the test does not discriminate:** with resync 0 the fault did not come back either, so a return into a cold
+  line right after a command is not enough to cause it (hypothesis (a) of 22:47, in the simple form, is refuted for
+  this layout). Still open: a timing-dependent cause, e.g. an XIP line fill (the CPU's next-line prefetch or the
+  controller's) in flight when `with_controller` clears `SSIENR`, if `SR.BUSY` does not cover XIP transfers
+  (inference). Resync 3 stays the default as a mitigation, unproven. The bootloader's `XIP_CTRL` `0x28C09466`,
+  decoded with the DWC_ssi field layout (not confirmed for this part): quad, 24-bit address, 8-bit instruction, mode
+  bits, 4 wait cycles, `INST_EN`, `CONT_XFER_EN` (bit 23) and bit 29 (prefetch enable in newer DWC_ssi versions).
+
+## 2026-11-27 23:18–23:27 – M4 0.11 on silicon: remote wake-up keeps the wake key (H2), except across a host reset
+
+Output USB (Fn+5), root hub wake-up enabled by the user (`usb3/power/wakeup`, was `disabled`; the keyboard's own was
+`enabled`). Host key events captured from `event30` with wall-clock times (throwaway reader in `/tmp`), next to the
+keyboard's USB log and the kernel log.
+
+- **System suspend (S3 `deep`), confirmed:** `PM: suspend entry` 23:19:33, keyboard `usb: suspend`; W tapped about
+  17 s later: `usb: remote wake-up`, the PC woke. 2.6 s later the keyboard saw a suspend and a bus reset (`usb: reset:
+  stopped the transfer queued on IN 1`), the kernel logged `usb 3-3: reset high-speed USB device` (every device on
+  the controller was reset) and `PM: suspend exit` 23:19:53. **No W reached the host**: the kept report was written
+  at the first resume, before the host polled the endpoint, and the reset dropped it (inference from the log order).
+  No key stuck afterwards. This
+  host resets USB devices when it leaves S3, so a wake key cannot arrive there; the firmware keeps it as designed
+  (dropped on a reset: the host starts from all keys up). The user saw the W only on the keyboard's display (labels).
+- **USB autosuspend (no reset), confirmed:** with `3-3/power/control` = `auto` the keyboard stayed `active`
+  (runtime suspended time 0): usbhid does not autosuspend a keyboard with an LED lit, and GNOME had NumLock on. With
+  the NumLock LED turned off through `event30` (an `EV_LED` write: an ordinary LED output report) it was suspended
+  2 s later (`usb: suspend` at 762 s). W tapped at 23:26:54: `usb: remote wake-up` (805 s), and the host got **W
+  down at 23:26:54.981 and W up 0.7 ms later**, no reset in the kernel log, and a `w` in the focused terminal. So
+  `send_after_resume` delivers the wake key and then the current state (all up). NumLock LED restored afterwards.
+
+## 2026-11-27 23:31–23:38 – M4 0.11 on silicon: a Vial macro no longer holds up typing (M5)
+
+The user set Vial macro M0 = text `abc`, delay 2000 ms, text `def`, on Fn+1 (layer 1), output USB, and typed `xyz`
+during the pause. Host key events were captured only for a–f, x, y, z, in a time-limited window, with the kernel's
+event times (an earlier capture printed the read time and showed releases late by up to 5 s, with no repeats on the
+host: Python buffered the reads behind `select`, inference; not the keyboard). USB autosuspend was off.
+
+- **Confirmed, 3 runs:** `a b c` (each about 20 ms down, 20 ms apart), then the user's `x y z` (or `z y x`) with
+  normal press lengths (85–115 ms) during the pause, then `d e f` 2.02–2.05 s after `c`'s release. No repeats on
+  the host (the user). RMK 0.9 would have reported the physical keys only after `def`.
+- **Storage:** the Vial edits wrote 6 items (`keymap`: 0 erases, 6 writes, no flash error).
+- **The first full key capture also recorded unrelated typing** (the lock-screen password at 23:19:56–23:20:03 and
+  chat messages); it is not kept in the repo, and later captures were limited to the test's keys and time window.
+
+## 2026-11-27 23:44 – M4 0.11: a Vial edit of a held key (M3); the USB suspend flag stays set after a remote wake-up
+
+- **Held-key edit, confirmed:** the user held Left Shift (host: down 23:44:02.028), set that key to `KC_NO` in Vial,
+  released it (host: up 23:44:12.275), typed `a` (lowercase on the host), and set the key back. A second hold and
+  release followed (23:44:34–38) with a lowercase `a` after it. Capture limited to Left Shift and `a`. RMK 0.9 would
+  have looked up `KC_NO` at the release and left Shift down on the host. Storage: 18 writes since start-up, no error.
+- **Found on the way (`power`, 23:45):** `usb: configured, suspended` and `the last pass slept`, while RMK reported
+  `usb state: Configured` and keys reached the host: the idle sleep ran under the active high-speed link (since
+  start-up 49,448 slow sleeps, 16,663 with the voltage lowered; how many of them with the host active is not known).
+  `ctrl87_fw::usb::SUSPENDED` is only cleared by a `Resume` or reset event, and
+  the core raises none for its own resume signalling: after `usb: remote wake-up` (805 s) no `usb: resume` was logged
+  (confirmed in the 23:26 log). M4 0.10's M6 change (sleep whenever no USB host is active, whichever the output)
+  exposed it: before, USB as the key output kept the loop awake anyway. Keys still worked; the risk is the
+  high-speed link under a 24 MHz AHB (inference; not seen to fail). **Fix in M4 0.12 / M3 0.57:** `Bus::remote_wakeup`
+  clears `SUSPENDED` once the resume signalling succeeded. Built (0 warnings, all emulator checks pass, not flashed
+  yet): **M4 0.12** `work/fwbuild/rmk-0.12/ctrl87-rmk-abin.bin` (`b323fc46…eecf`), **M3 0.57**
+  `work/fwbuild/m3-0.57/ctrl87-m3-abin.bin` (`1e412790…a8f0`).
+
+## 2026-11-28 00:06 – M4 0.12 flashed
+
+**Flashed with approval, cable secured:** `c87-console.py loader`, `xloader.py write 0x2000
+work/fwbuild/rmk-0.12/ctrl87-rmk-abin.bin --yes --reboot`: verify OK (`b323fc46…eecf`, CRC-32 `0x9F5467AF`,
+`work/xloader/20261128-000608-write.txt`); M4 0.11 had run 3157 s without a restart. Start-up: `storage: 0 sectors
+erased, 0 writes, 22577 reads, 0 errors in 151 ms; keymap crc a48d9d1a`; radio connected; USB high speed
+`Configured`; `power`: `usb: configured, not suspended`, no sleep with the host active; `flash` write-enable test
+ok; 2720 passes/s, 43,944 of 75,380 B stack never used.
+
+## 2026-11-28 00:07–00:12 – M4 0.12 on silicon: the suspend flag after a remote wake-up, idle sleep with USB output (M6)
+
+- **Suspend flag (0.12 fix), confirmed:** output USB (Fn+5), USB autosuspend on, NumLock LED off: keyboard
+  `suspended` at 00:07:49 (`usb: suspend` 98.5 s). W tapped: `usb: remote wake-up` (106.6 s), the host got the W; a
+  second autosuspend and remote wake-up followed (109.2 s, 116.8 s). With autosuspend off again: `power` shows `usb:
+  configured, not suspended` and `the last pass did not sleep: USB host active` (0.11: `suspended`, sleeping). No
+  reset of 3-3 in the kernel log. NumLock LED restored.
+- **Idle sleep with USB as the output and the cable out (M6), confirmed:** the user pulled the cable for about a
+  minute (power switch on, no keys). `battery history` entry 4 (180–240 s): `wfi 93.1 %`, entry 3 (cable pulled near
+  its end): `usb suspended  out usb`; sleeps 1,464 → 6,962, slow sleeps 3,502 (2,765 with the voltage lowered). After
+  the replug: `usb state: Configured`, `usb: configured, not suspended`, no sleep with the host active, no new
+  restart (crash record still shows only run 14's fault). Before 0.10 the loop stayed awake (`USB is the key output`).
+
+## 2026-11-28 12:55 – Static check of fw 1.13's `gx_nor` SSI disable/enable around the M4 0.10 `flash` fault
+
+Checked M4 0.10's disassembly (`work/fwbuild/rmk-0.10/ctrl87-rmk.asm`) and fw 1.13's `gx_nor` driver (`work/ghidra`,
+`work/out/spi-ssienr-dec.txt`, `spi-ssienr-asm.txt`, `spi-28f8-dec.txt`, `spi-28f8-asm.txt`):
+
+- **M4 0.10's fault site (confirmed):** `0x130163d4: jalr <flash::command_read>` returned to `0x130163d8` (`lbu`) and
+  `0x130163dc` (`zext.b`), both in the same hot 32-byte line, then crossed into the cold line at `0x130163e0`
+  (`mcause = 0x30000001`, instruction access fault = AHB bus error). In M4 0.10, `command_read` ended with
+  `sw a6, 0x8(t1)` (`SSIENR = 1`), `csrsi mstatus, 8`, `addi sp`, `ret` — no `fence` and no register read-back.
+- **fw 1.13's `ssi_disable` (`0x3000291C` → `0x300028F8`, confirmed):** spins on `SR.BUSY == 0`, writes `SSIENR = 0`,
+  then checks `*(0xA1001000) > 0x30000`; if true, **spins until `(*(0xA1001084) & 8) != 0`** (otherwise runs a
+  10-iteration delay loop). Its `ssi_enable` (`0x3000292E`) writes `SSIENR = 1` and returns with no fence, dummy XIP
+  read, or `th.icache.iall`, though all of its callers execute more SRAM code before returning to XIP.
+- **Our `flash::with_controller` omits the `0xA1001084 & 8` wait** after both `write(SSIENR, 0)` calls.
+- **Hypotheses for the M4 0.10 fault:** (1) posted-write/sync race on `SSIENR = 1` reaching DWC_ssi before the cold
+  XIP fetch at `0x130163e0` (~6–8 cycles at 160 MHz); (2) missing `0xA1001084 & 8` disable-complete handshake after
+  `SSIENR = 0` causing register restores to race with the disable FSM; (3) in-flight next-line prefetch of `0x130163e0`
+  racing with `SSIENR = 0`. Next: read `0xA1001000` and `0xA1001084` on silicon (`peek`), then decide whether to test
+  reproduction or replace `resync_xip` with the `0xA1001084 & 8` wait + `SSIENR` read-back/`fence`.
+
+## 2026-11-28 13:30–14:15 – M4 0.13 on silicon: `0xA1001000`/`0xA1001084` confirmed, 900 cold-XIP runs pass, `resync_xip` replaced by vendor disable handshake
+
+- **Diagnostic build 1 (`544e2070…7039`, flashed 13:30 with approval, verify OK, `work/xloader/20261128-133003-write.txt`):**
+  - `flash` confirmed **`ver 0x30300`** (`0xA1001000 > 0x30000`) and **`wrap 0x0`** (`0xA1001084`) while enabled;
+    `disable_ssi()` waited on `0xA1001084 & 8` after `SSIENR = 0` with zero timeouts (confirming bit 3 sets on
+    disable on Sagitta).
+  - `flash test 3`, `2`, `1`, `0` (100 runs each of `OP_READ_STATUS_1` returning from SRAM straight into a cold XIP
+    line): **400/400 passed** (`sum 0x19c8`), ruling out a bare cold-XIP return race after `SSIENR = 1`.
+- **Diagnostic build 2 (`work/fwbuild/rmk-0.13-test/`, `fd292317…ff6e`, flashed 13:51 with approval, verify OK,
+  `work/xloader/20261128-135122-write.txt`):**
+  - Exact 32-byte-aligned XIP caller (`xip_entry_caller` at `0x1300f8a0`, `jalr` to SRAM `sram_test_entry` at `+20`,
+    2 nops at `+24`/`+28`, cold line at `+32`, matching M4 0.10's `0x130163d4` → `0x130163e0`) with `icache_invalidate`
+    before calling XIP (no fence on SRAM entry).
+  - `flash test 7`, `3`, `1`, `2`, `0` (100 runs each across disable-wait, enable-fence, and entry-fence combinations):
+    **500/500 passed** (`sum 0x19c8`), ruling out a simple next-line prefetch race as well.
+- **Final clean M4 0.13 (`work/fwbuild/rmk-0.13/ctrl87-rmk-abin.bin`, `93f49689…676e`, `0x50000` B, `.text 47856`,
+  `42,308 B` emulated stack headroom, `check-xip` tightened back to remove `command_read`/`command_write` from
+  `XIP_WINDOW_READERS`, all emulator checks pass):**
+  - Keeps `disable_ssi()` (`SR.BUSY == 0`, `SSIENR = 0`, wait `0xA1001084 & 8` when `0xA1001000 > 0x30000`) in
+    `with_controller` and `set_input_clock`, `enable_ssi()` (`read(SSIENR)` + `fence`), and `ver`/`wrap` in `flash`.
+  - Drops `resync_xip` (the heavy full I-cache flush after every flash command) and the temporary `flash test`.
+  - **Flashed 14:13 with approval, cable secured:** verify OK (`93f49689…676e`, CRC-32 `0x6AFE5521`,
+    `work/xloader/20261128-141342-write.txt`). Start-up clean (`keymap crc a48d9d1a`, 155 ms, radio connected, USB
+    high speed); `flash` reports JEDEC `85 60 14`, SR1/2/3 `00 02 00`, `ver 0x30300`, `wrap 0x0`, write-enable test ok.
+
 ## Open questions
 
 Highest priority first:
 
+0. **The `flash` command's one-off fault on return into XIP (2026-11-27 22:47):** did not reproduce on M4 0.11 (resync
+   on or off) or across 900 targeted cold-XIP / 32-byte-boundary runs on M4 0.13 (2026-11-28). M4 0.13 now uses fw
+   1.13's confirmed `0xA1001084 & 8` disable handshake (`ver 0x30300` confirmed on silicon) plus `read(SSIENR)` +
+   `fence` on re-enable, and drops `resync_xip`. Watch in daily use; reopen if any XIP access fault recurs.
 1. **M3 works as a daily keyboard over USB** (2026-11-13), including F5–F9, the Fn layer and remote wake-up (0.4). **M4
    (RMK 0.9 with Vial) runs on the keyboard** (2026-11-14), with remote wake-up, the Esc loader entry and Vial editing
    tested, and it works in the PC's BIOS/UEFI set-up. Still to test: the full-speed fallback (needs a USB 1.1 hub), and whether the battery charges under our

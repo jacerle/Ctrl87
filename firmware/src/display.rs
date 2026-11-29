@@ -37,8 +37,7 @@ pub enum Error {
 }
 
 impl core::fmt::Display for Error {
-    #[unsafe(link_section = ".xip.text.display")]
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Error::TooLong => write!(f, "at most {MAX_LINES} lines of {MAX_CHARS} characters"),
             // Not `{:?}` of a char: its escaping pulls about 4 KB of Unicode tables into SRAM.
@@ -113,7 +112,6 @@ fn glyph(c: u8) -> Option<&'static [u8; GLYPH_H]> {
 
 /// Up to `MAX_LINES` lines of up to `MAX_CHARS` characters, each line centred, the block centred vertically. In XIP,
 /// like its callers (the console's `led`).
-#[unsafe(link_section = ".xip.text.display")]
 pub fn text(lines: &[&str]) -> Result<Image, Error> {
     if lines.len() > MAX_LINES {
         return Err(Error::TooLong);
@@ -129,7 +127,6 @@ pub fn text(lines: &[&str]) -> Result<Image, Error> {
 }
 
 /// Draw `line` (up to `MAX_CHARS` characters) centred across the display, its glyphs' top on row `top`.
-#[unsafe(link_section = ".xip.text.display")]
 fn draw_line(image: &mut Image, top: usize, line: &str) -> Result<(), Error> {
     // Bytes: a non-ASCII character has no glyph, and fails below.
     let n = line.len();
@@ -183,7 +180,6 @@ const GAUGE_LABEL_TOP: usize = 7;
 
 /// The battery gauge: `symbol` (if any) in columns 0–4 and a battery in columns 6–15 on rows 0–4, its inside filled in
 /// proportion to `percent` (none if `None` or 0; at least one column from 1 %), and `label` centred on rows 7–11.
-#[unsafe(link_section = ".xip.text.display")]
 pub fn gauge(percent: Option<u32>, symbol: Option<Symbol>, label: &str) -> Result<Image, Error> {
     let mut image = [0u16; DISPLAY_ROWS];
     if let Some(s) = symbol {
@@ -210,7 +206,6 @@ pub fn gauge(percent: Option<u32>, symbol: Option<Symbol>, label: &str) -> Resul
 }
 
 /// fw 1.13's display image `n`, read from bank B through the XIP window, after checking that bank B holds fw 1.13.
-#[unsafe(link_section = ".xip.text.display")]
 pub fn vendor_image(n: usize) -> Result<Image, Error> {
     if n >= VENDOR_IMAGE_COUNT {
         return Err(Error::Range);
@@ -223,7 +218,6 @@ pub const VENDOR_LINK: u32 = 0x1300_2000;
 
 /// The bytes at `addr` in fw 1.13's own view (`VENDOR_LINK` + image offset), read from bank B after checking that bank
 /// B holds fw 1.13 (docs/display-fw113.md has the addresses of its pictures and frames).
-#[unsafe(link_section = ".xip.text.display")]
 pub fn vendor_bytes(addr: u32, buf: &mut [u8]) -> Result<(), Error> {
     let mut header = [0u8; 16];
     flash::read_raw(VENDOR_BANK, &mut header).map_err(Error::Flash)?;
@@ -235,7 +229,6 @@ pub fn vendor_bytes(addr: u32, buf: &mut [u8]) -> Result<(), Error> {
 }
 
 /// A 24-byte mono picture of fw 1.13 at `addr` (a u16 LE per row, bit c = column c).
-#[unsafe(link_section = ".xip.text.display")]
 pub fn vendor_mono(addr: u32) -> Result<Image, Error> {
     let mut bytes = [0u8; 2 * DISPLAY_ROWS];
     vendor_bytes(addr, &mut bytes)?;

@@ -9,6 +9,7 @@ pub mod rt;
 #[macro_use]
 pub mod console;
 pub mod afh;
+pub mod app;
 pub mod battery;
 pub mod clock;
 pub mod crash;

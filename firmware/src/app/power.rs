@@ -1,23 +1,27 @@
-//! Idle sleep (`power`): on battery the polling loop would spin at 160 MHz without a pause. While the radio is the key
-//! output and no USB host is active, the loop sleeps in `wfi` (`rt::sleep_until`) at the end of each pass, until the
-//! next matrix scan (every millisecond) or until the radio needs it (`srf::Device::next_deadline`), whichever comes
-//! first. Interrupts stay off: the machine timer only ends the `wfi`, and the next pass checks everything as before, so
-//! a wake-up that comes early (or at once) costs one pass and nothing else. With the `kscan` block scanning (console
-//! `scan hw`), there is no millisecond scan: the block's interrupt 45 ends the `wfi` as well, and the loop sleeps until
-//! the radio's deadline, a key release that falls due, or `MAX_SLEEP_US` at most.
+//! Idle sleep (`power`): on battery the polling loop would spin at 160 MHz without a pause. While no USB host is
+//! active, whichever output carries the keys, the loop sleeps in `wfi` (`rt::sleep_until`) at the end of each pass,
+//! until the next matrix scan (every millisecond) or until the radio needs it (`srf::Device::next_deadline`),
+//! whichever comes first. Interrupts stay off: the machine timer only ends the `wfi`, and the next pass checks
+//! everything as before, so a wake-up that comes early (or at once) costs one pass and nothing else. With the `kscan`
+//! block scanning (console `scan hw`), there is no millisecond scan: the block's interrupt 45 ends the `wfi` as well,
+//! and the loop sleeps until the radio's deadline, a key release that falls due, or `MAX_SLEEP_US` at most. A host
+//! plugged in during the sleeps is served like this as well: the USB controller runs from the crystal (also in slow
+//! sleeps) and latches the bus reset, which the next pass (`MAX_SLEEP_US` later at most) hands to the USB stack; from
+//! then on the host is active and the loop no longer sleeps.
 //!
-//! - Modes (RAM only; `auto` after a reset). `auto` sleeps when the radio is the key output and no USB host is active
-//!   (no bus reset since start-up, or the bus suspended, as it is once the cable is pulled), from `START_WAIT_US` after
-//!   start-up on, so that with the cable in, the host has reset the bus before a first sleep could happen (the
-//!   emulator's self-test, `SRF_SELFTEST`, skips the wait). `off` never sleeps. `power test N` sleeps for N seconds even
-//!   with USB active or as the key output (a first test with the cable in; the console gets slower), then goes back to
-//!   the mode by itself.
+//! - Modes (RAM only; `auto` after a reset). `auto` sleeps when no USB host is active (no bus reset since start-up,
+//!   or the bus suspended, as it is once the cable is pulled), with the radio or USB as the key output (USB selected
+//!   but unplugged, or no usable SmartRF pairing, must not keep the loop spinning on battery), from `START_WAIT_US`
+//!   after start-up on, so that with the cable in, the host has reset the bus before a first sleep could happen (the
+//!   emulator's self-test, `SRF_SELFTEST`, skips the wait). `off` never sleeps. `power test N` sleeps for N seconds
+//!   even with USB active (a first test with the cable in; the console gets slower), then goes back to the mode by
+//!   itself.
 //! - Never while the radio is busy (`next_deadline` at or before now), and not on the radio's account before the rate
 //!   of the radio's µs timer against `mtime` has been measured (`RATE_BASE_US` after each radio start): the deadline is
 //!   converted with the measured rate, 160 `mtime` ticks per µs on the keyboard, but not in the emulator.
 //! - Counters for `power`: sleeps, the time in `wfi`, early wake-ups and the latest wake-up after its time, and why the
 //!   passes that did not sleep did not.
-//! - **Slow sleeps (0.44, `power slow`, off after a reset):** a sleep of at least `SLOW_MIN_US` with no active USB host
+//! - **Slow sleeps (0.44, `power slow`, `idle` after a reset since 0.53):** a sleep of at least `SLOW_MIN_US` with no active USB host
 //!   runs on the 24 MHz crystal (`clock::slow_sleep`), with the PLL off and the core voltage lowered by the mode.
 //!   `idle` (0.45) lowers the voltage only after `VOLT_IDLE_S` without a key event, and keeps the PLL off before that.
 //!   Counters for `power`: the sleeps, the time they took by `mtime` and by the radio's timer (to check `mtime`'s
@@ -29,11 +33,12 @@ use core::hint::black_box;
 use core::sync::atomic::Ordering;
 
 use critical_section::Mutex;
-use ctrl87_fw::console::{self, Line};
-use ctrl87_fw::clock::{self, Slow};
-use ctrl87_fw::{kscan, outln, radio, rt};
+use crate::console::{self, Line};
+use crate::clock::{self, Slow};
+use crate::{kscan, radio, rt};
 
-use crate::{RADIO_ON, RADIO_OUTPUT, SCAN_SELFTEST, SRF_SELFTEST, SUSPENDED, USB_CONFIGURED, USB_RESET, with_link};
+use super::link::{RADIO_ON, RADIO_OUTPUT, with_link};
+use super::{SCAN_SELFTEST, SRF_SELFTEST, SUSPENDED, USB_CONFIGURED, USB_RESET};
 
 /// `auto` waits this long after start-up before the first sleep (µs).
 const START_WAIT_US: u64 = 3_000_000;
@@ -56,17 +61,15 @@ const VOLT_IDLE_S: u64 = 30;
 enum Why {
     Off,
     StartUp,
-    UsbOutput,
     UsbActive,
     Radio,
     Short,
     Keys,
 }
 
-const WHY: [&str; 7] = [
+const WHY: [&str; 6] = [
     "off",
     "start-up wait",
-    "USB is the key output",
     "USB host active",
     "radio busy",
     "next wake-up too close",
@@ -93,7 +96,7 @@ struct Power {
     /// Sleeps that `kscan`'s interrupt ended (pending in the CLIC after the `wfi`).
     key_wakes: u32,
     /// Passes that did not sleep, by `Why`.
-    awake: [u32; 7],
+    awake: [u32; 6],
     /// Why the last pass did not sleep; `None` if it slept.
     last: Option<Why>,
     /// `mtime` and `slept` at the last status output.
@@ -151,11 +154,11 @@ static POWER: Mutex<RefCell<Power>> = Mutex::new(RefCell::new(Power {
     early: 0,
     late_max: 0,
     key_wakes: 0,
-    awake: [0; 7],
+    awake: [0; 6],
     last: None,
     shown: None,
-    slow: None,
-    slow_idle: false,
+    slow: Some(Slow::Voltage),
+    slow_idle: true,
     last_key: 0,
     slow_stats: SLOW_ZERO,
 }));
@@ -165,7 +168,7 @@ fn with_power<R>(f: impl FnOnce(&mut Power) -> R) -> R {
 }
 
 fn ticks_per_us() -> u64 {
-    (rt::mtime_hz() / 1_000_000).max(1) as u64
+    rt::ticks_per_us()
 }
 
 /// A USB host is active: it has reset the bus (enumerating or configured) and the bus is not suspended.
@@ -308,9 +311,6 @@ impl Power {
             {
                 return Err(Why::StartUp);
             }
-            if !RADIO_OUTPUT.load(Ordering::Relaxed) {
-                return Err(Why::UsbOutput);
-            }
             if usb_active() {
                 return Err(Why::UsbActive);
             }
@@ -387,15 +387,14 @@ pub async fn status() {
     );
     let w = &p.awake;
     outln!(
-        "passes awake: off {}, start-up wait {}, USB is the key output {}, USB host active {}, radio busy {}, next \
-         wake-up too close {}, kscan reported something {}",
+        "passes awake: off {}, start-up wait {}, USB host active {}, radio busy {}, next wake-up too close {}, kscan \
+         reported something {}",
         w[0],
         w[1],
         w[2],
         w[3],
         w[4],
-        w[5],
-        w[6]
+        w[5]
     );
     let host = if !USB_RESET.load(Ordering::Relaxed) {
         "no bus reset (no host)"
@@ -492,7 +491,7 @@ async fn cost() {
     let division = cycles(empty, || {
         black_box(black_box(rt::mtime_hz()) / 1_000_000);
     });
-    let battery = cycles(empty, crate::battery::poll);
+    let battery = cycles(empty, super::battery::poll);
     let mut why = None;
     let decision = cycles(empty, || {
         why = with_power(|p| p.decide(0)).1.err();

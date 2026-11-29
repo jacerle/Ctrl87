@@ -3,6 +3,35 @@
   "vendorId": "0x1209",
   "productId": "0x0001",
   "lighting": "none",
+  "customKeycodes": [
+    { "name": "Output 2.4G", "title": "Switch key output to 2.4 GHz radio", "shortName": "2.4G" },
+    { "name": "Output USB", "title": "Switch key output to USB", "shortName": "USB" },
+    { "name": "Battery", "title": "Show battery gauge on display", "shortName": "Batt" },
+    { "name": "BL Toggle", "title": "Backlight on/off (hold 2 s: dismiss crash alert)", "shortName": "BL\nTog" },
+    { "name": "BL Mode", "title": "Next key backlight mode", "shortName": "BL\nMode" },
+    { "name": "BL Colour", "title": "Next key backlight colour", "shortName": "BL\nCol" },
+    { "name": "BL Up", "title": "Key backlight brighter", "shortName": "BL\nUp" },
+    { "name": "BL Down", "title": "Key backlight dimmer", "shortName": "BL\nDn" },
+    { "name": "BL Faster", "title": "Key backlight faster", "shortName": "BL\nFast" },
+    { "name": "BL Slower", "title": "Key backlight slower", "shortName": "BL\nSlow" },
+    { "name": "Logo Toggle", "title": "Esc logo lights on/off", "shortName": "Logo\nTog" },
+    { "name": "Logo Mode", "title": "Next logo mode", "shortName": "Logo\nMode" },
+    { "name": "Logo Colour", "title": "Next logo colour", "shortName": "Logo\nCol" },
+    { "name": "Logo Up", "title": "Logo lights brighter", "shortName": "Logo\nUp" },
+    { "name": "Logo Down", "title": "Logo lights dimmer", "shortName": "Logo\nDn" },
+    { "name": "Logo Faster", "title": "Logo effect faster", "shortName": "Logo\nFast" },
+    { "name": "Logo Slower", "title": "Logo effect slower", "shortName": "Logo\nSlow" },
+    { "name": "Display Toggle", "title": "Display on/off", "shortName": "Disp\nTog" },
+    { "name": "Display Mode", "title": "Next display mode", "shortName": "Disp\nMode" },
+    { "name": "Display Colour", "title": "Next display colour", "shortName": "Disp\nCol" },
+    { "name": "Display Up", "title": "Display brighter", "shortName": "Disp\nUp" },
+    { "name": "Display Down", "title": "Display dimmer", "shortName": "Disp\nDn" },
+    { "name": "Display Faster", "title": "Display animation faster", "shortName": "Disp\nFast" },
+    { "name": "Display Slower", "title": "Display animation slower", "shortName": "Disp\nSlow" },
+    { "name": "Display Labels", "title": "Display key labels on/off", "shortName": "Disp\nLbl" },
+    { "name": "Tilt Up", "title": "Raise tilt piston while held", "shortName": "Tilt\nUp" },
+    { "name": "Tilt Down", "title": "Lower tilt piston while held", "shortName": "Tilt\nDn" }
+  ],
   "matrix": {
     "rows": 6,
     "cols": 16
@@ -87,7 +116,11 @@
         {
           "w": 1.5
         },
-        "2,13"
+        "2,13",
+        {
+          "x": 2.5
+        },
+        "3,15"
       ],
       [
         {
@@ -108,7 +141,11 @@
         {
           "w": 2.25
         },
-        "3,13"
+        "3,13",
+        {
+          "x": 2.5
+        },
+        "3,14"
       ],
       [
         {
@@ -130,8 +167,9 @@
         },
         "4,13",
         {
-          "x": 1.5
+          "x": 0.5
         },
+        "3,12",
         "4,14"
       ],
       [

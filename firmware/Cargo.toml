@@ -51,10 +51,12 @@ static_cell = { version = "2", optional = true }
 [build-dependencies]
 xz2 = { version = "0.1", optional = true }
 
-# RMK 0.9.0 with firmware/patches/rmk-0.9.0.patch (a fixed storage BUILD_HASH, the reboot on RISC-V);
-# tools/build-firmware.sh unpacks the published crate there and applies the patch before every build.
+# RMK 0.9.0 and rmk-types 0.4.0 with firmware/patches/rmk-0.9.0.patch (a fixed storage BUILD_HASH, the reboot on
+# RISC-V, VIA's keymap buffer commands) and firmware/patches/rmk-types-0.4.0.patch (consumer usage 0x183);
+# tools/build-firmware.sh unpacks the published crates there and applies the patches before every build.
 [patch.crates-io]
 rmk = { path = "../work/rmk-0.9.0" }
+rmk-types = { path = "../work/rmk-types-0.4.0" }
 
 [profile.release]
 opt-level = "s"
@@ -62,11 +64,6 @@ lto = true
 codegen-units = 1
 debug = true
 panic = "abort"
-
-# RMK makes the image about 2.5 times as large as M3; it has to fit into SRAM with its stack.
-[profile.release-rmk]
-inherits = "release"
-opt-level = "z"
 
 [profile.dev]
 panic = "abort"

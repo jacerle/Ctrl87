@@ -1,13 +1,28 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-26 19:30. Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-28 14:15 (M4 0.13 flashed & verified). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **State (2026-11-26 19:30): keyboard M3 0.51 (`radio afh` auto, `radio gate on`, `power slow idle`, cable in), dongle 1.05 (item 5 below).**
+- **Firmware branch:** [`m4-firmware`](https://github.com/jacerle/Ctrl87/tree/m4-firmware) (local and GitHub,
+  tracking `origin/m4-firmware`). Renamed from `m3-firmware` without changing commit history.
+
+- **State (2026-11-28 14:15): keyboard M4 0.13 (RMK 0.9) `93f49689…676e` in bank A, vendor 1.13 in bank B; cable in,
+  key output radio (start-up; Fn+5 = USB, Fn+4 = radio), power switch on. Dongle 1.05 in the PC, paired.**
+  `keymap crc a48d9d1a`. M4 0.13 replaces M4 0.11's heavy `resync_xip` I-cache flush with fw 1.13's confirmed
+  `0xA1001084 & 8` disable handshake (`ver 0x30300` confirmed on silicon; `0x3000291C` → `0x300028F8`) plus
+  `read(SSIENR)` + `fence` on re-enable, and prints `ver`/`wrap` in `flash`. Way back:
+  `work/fwbuild/rmk-0.12/ctrl87-rmk-abin.bin` (`b323fc46…eecf`) or `work/xloader/flash-1.bin`. **Checked on silicon
+  2026-11-28** (analysis-log.md 13:30–14:15): `ver 0x30300`, `wrap 0x0`, 900/900 targeted cold-XIP / 32-byte-boundary
+  tests passed without faulting; final M4 0.13 boots cleanly and `flash` passes. **Next, when the user wants:**
+  daily use of M4 0.13; push local commits on `m4-firmware`; check lore for replies to driver v5.
+  (Earlier: M4 0.12 `b323fc46…eecf` verified 2026-11-27/28: storage kept, remote wake-up, Vial macros with delays,
+  held-key Vial edit, USB suspend flag cleared after remote wake-up, idle sleep 93 % `wfi`; M3 0.57 built offline in
+  `work/fwbuild/m3-0.57/`, `1e412790…a8f0`.)
+  Earlier: M3 0.54 built offline (`work/fwbuild/m3-0.54/`, `4ababe6f…907e`); optional Fn+F6 (`MediaSelect` / `0x183`) check after setting it in Vial, and daily-use monitoring (battery/sleep in static display modes, Vial bulk/macro writes).
   **Driver v5 sent 2026-11-24 ~17:05** via the b4 web endpoint (the user sent the v4 review reply first):
   Message-ID `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`
   (https://lore.kernel.org/all/20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me/), tag
@@ -65,12 +80,9 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
        both 4-channel (`8 24 36 76`) and 3-channel (`16 68 76`) interference scenarios (`0` link losses, `0` retries
        after switch).
      - **Next:**
-       1. Daily / couch use on M3 0.51 (unplugged with `radio gate on` and `power slow idle` active).
+       1. Daily use on **M4 0.7 (RMK 0.9)** (`97465f5e…2ea0` in bank A, `keymap crc a48d9d1a` with updated `vial.json` button layout).
        2. Watch driver v5 review replies on lore (`<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`).
-       3. When the USB-C power meter arrives: measure `radio gate` and `power slow xtal|pll|volt|idle`, and consider
-          making `radio gate on` / `power slow idle` default once proven over a longer run.
-       4. Deeper sleep step (b) (`AON +0x00 = 2`, long-idle disconnect/sleep) after the power meter measurements, then
-          flip `firmware/link.x` to XIP-by-default before merging M3 features into RMK.
+       3. When the USB-C power meter arrives: measure `radio gate` and `power slow xtal|pll|volt|idle`, then evaluate deeper sleep step (b) (`AON +0x00 = 2`, long-idle disconnect/sleep).
 - **Before 0.43: M3 0.42** (SHA-256 `f36e7bbe…63a4`, `0x3A000` bytes, flashed 2026-11-23 20:24, verify OK,
   console reports `M3 0.42`; `work/fwbuild/m3-0.42/`): 0.40 with the lead gap 0 (was 30 µs), the console help text in
   XIP (`xip_bytes!`), and 0.41's `radio leads` test removed. SRAM: 5.1 KiB below the 16 KiB stack reserve (0.41: 128
@@ -288,20 +300,17 @@ Everything on the keyboard needs the user's approval for that action and the cab
      `xip` and `info` (0.4: 29 670 passes/s);
    - from Vial: the `Reboot` and `QK_CLEAR_EEPROM` keys, the tap dance on J, a macro and a combo;
    - whether the battery charges under our firmware;
-   - **Before porting M3's features into RMK: flip [firmware/link.x](../firmware/link.x) to XIP-by-default**
-     ([firmware-plan.md](firmware-plan.md#code-in-xip-stage-3-xip-by-default-before-merging-m3-into-rmk-planned-2026-11-25)).
-     Bank A flash has ~201 KiB free, but SRAM is already tight under the current SRAM-by-default layout (M3 0.45:
-     111.9 KiB SRAM copy + 20.8 KiB `.bss`, 3.1 KiB below the 16 KiB stack reserve; RMK: 106.4 KiB SRAM copy + 26.9 KiB
-     peak stack). Put `.text` and `.rodata` in XIP by default (like fw 1.13's 48.5 KiB SRAM / 277.9 KiB XIP split),
-     keep only the mandatory SRAM roots (flash commands, startup, trap/panic, clock/sleep) and hot paths
-     (radio/USB/kscan) in `.sram.*`, and extend `tools/check-xip.py` to reject XIP `.rodata` loads from SRAM-only roots
-     (not only XIP calls). Also consider lowering `XIP_IMAGE_OFFSET` (`0x28000`) once the SRAM copy shrinks.
-   - M3's later work is not in RMK yet: the `kscan` block, the idle sleep, the watchdog and crash record, the radio,
-     the LEDs and the display, the battery gauge, the backlight; the user wants the gauge's and the backlight's
-     hotkeys configurable in Vial (custom keycodes, wishlist B2/L2; 2026-11-17);
-   - NKRO and consumer usage `0x183` are missing in RMK 0.9 (its `MediaSelect` sends `0xB2`): candidates upstream;
-   - the full-speed fallback (RMK's USB stack is built once; it would need a flag that survives the soft reset);
-     untested behind a USB 1.1 hub (this PC has none).
+   - **Code in XIP stage 3 (XIP-by-default) and full M3 feature port into RMK done 2026-11-27**
+     ([firmware-plan.md](firmware-plan.md#code-in-xip-stage-3-xip-by-default-before-merging-m3-into-rmk-done-2026-11-27),
+     [analysis-log.md](analysis-log.md#2026-11-27--default-radio-gate-on--power-slow-idle-and-full-m3-feature-port-into-rmk-m3-053-m4-07)):
+     `.text` and `.rodata` default to XIP right after `_image_end_load` (no `0x28000` padding gap), and shared hardware/wireless modules live in `firmware/src/app/`.
+     **M3 0.53** (`work/fwbuild/m3-0.53/`, `975282e8…ca1a`): `0xd060` B SRAM copy, `66,688 B` emulated stack headroom.
+     **M4 0.7 (RMK 0.9)** (`work/fwbuild/rmk-0.7/`, `97465f5e…2ea0`; `.xip.rodata 34112`): `0xcd00` B SRAM copy, `45,492 B` emulated stack headroom; now includes `kscan`, watchdog + crash record + alert, 2.4 GHz SmartRF link + AFH + host battery + host LEDs, `power slow idle` (`wfi` + `embassy-time` wake), battery ADC + history + stored cell, LED chain + backlight effects + display modes + custom pictures, tilt motor, all M3 console commands, and 27 Vial `customKeycodes` (`USER00..=USER26`, plus `(3,15)` Tilt Up in row 2 above `(3,14)` Tilt Dn in row 3 and `(3,12)` Disp Mode in row 4 above `Left` in `vial.json`). Remaining gaps vs M3 in RMK 0.9:
+   - NKRO is missing in RMK 0.9: a candidate upstream. **M4 0.8 (offline, 2026-11-27)** closes the other gaps after a
+     review: Fn+F6 sends `0x183` (`firmware/patches/rmk-types-0.4.0.patch`), VIA's bulk keymap commands read bytes
+     and big-endian keycodes, and a full-speed link restarts the firmware once with full-speed descriptors (a
+     `.noinit` request); emulator-checked, untested behind a USB 1.1 hub (this PC has none). On the keyboard's
+     stored keymap, Fn+F6 stays empty until it is set to Media Select in Vial or `keymap reset` runs.
    RMK is built with `firmware/patches/rmk-0.9.0.patch`: its storage `BUILD_HASH` is fixed at `0x308d1ad9`, so a new
    image keeps the storage; changing `RMK_BUILD_HASH` in `firmware/.cargo/config.toml` resets it on purpose, `keymap
    reset` erases it ([firmware/README.md](../firmware/README.md#settings-storage-m4-04)).

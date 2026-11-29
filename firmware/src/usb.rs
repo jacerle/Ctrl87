@@ -12,17 +12,54 @@ use embassy_usb_synopsys_otg::{
 
 use crate::{USB_ENDPOINTS, soc};
 
+use core::cell::UnsafeCell;
 use core::future::{Future, poll_fn};
+use core::mem::MaybeUninit;
 use core::pin::pin;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use core::task::Poll;
 
 /// OUT packets received on non-control endpoints since start (diagnostics for the console).
 pub static RX_PACKETS: AtomicU32 = AtomicU32::new(0);
+/// The host has reset the bus since the session started or USB power was lost.
+pub static USB_RESET: AtomicBool = AtomicBool::new(false);
+/// The USB bus is suspended.
+pub static SUSPENDED: AtomicBool = AtomicBool::new(false);
 /// The host enumerated the device at full speed although high speed was offered (a full-speed hub, dock or KVM). The
 /// descriptors were built for high speed (512-byte bulk packets are invalid at full speed), so the session has to be
 /// rebuilt for full speed.
 pub static FULL_SPEED_LINK: AtomicBool = AtomicBool::new(false);
+
+/// A request to the next start to offer full speed only (`full_speed_at_next_start`), kept across a reset in SRAM
+/// that nothing clears (`.noinit`, link.x): a magic word and its complement, so that leftovers do not count.
+struct NextStart(UnsafeCell<MaybeUninit<[u32; 2]>>);
+
+// SAFETY: one hart; only start-up and the end of a run touch it.
+unsafe impl Sync for NextStart {}
+
+#[unsafe(link_section = ".noinit.usb")]
+static NEXT_START: NextStart = NextStart(UnsafeCell::new(MaybeUninit::uninit()));
+
+const FULL_SPEED_MAGIC: u32 = 0x4653_4C4B; // "FSLK"
+
+/// For an application whose USB stack is built once (RMK), so that it cannot rebuild its session for a full-speed link
+/// as M3 does: ask the next start, after `soc::system_reset`, to offer full speed only. A power-off loses the request.
+pub fn full_speed_at_next_start() {
+    // SAFETY: the slot is ours; volatile so that the write is not dropped before the reset, which cleans the data cache.
+    unsafe { NEXT_START.0.get().cast::<[u32; 2]>().write_volatile([FULL_SPEED_MAGIC, !FULL_SPEED_MAGIC]) };
+}
+
+/// At start-up: whether the previous run asked for full speed (`full_speed_at_next_start`). Clears the request (also
+/// in SRAM, for a later watchdog reset), so the start after this one offers high speed again.
+pub fn take_full_speed_request() -> bool {
+    let slot = NEXT_START.0.get().cast::<[u32; 2]>();
+    // SAFETY: the slot is ours, and any bit pattern is a valid `[u32; 2]`.
+    let words = unsafe { slot.read_volatile() };
+    // SAFETY: as above.
+    unsafe { slot.write_volatile([0, 0]) };
+    soc::dcache_clean(slot as usize, size_of::<[u32; 2]>());
+    words == [FULL_SPEED_MAGIC, !FULL_SPEED_MAGIC]
+}
 
 pub struct Driver<'d> {
     inner: OtgDriver<'d>,
@@ -53,6 +90,8 @@ impl<'d> Driver<'d> {
     /// earlier driver. With `high_speed` false the bus is forced to full speed through the high-speed PHY. High speed
     /// needs the AHB clock at 30 MHz or more, so it is only offered after the switch to 160 MHz.
     pub fn new(state: &'d StateStorage<USB_ENDPOINTS>, ep_out_buffer: &'d mut [u8], high_speed: bool) -> Self {
+        USB_RESET.store(false, Ordering::Relaxed);
+        SUSPENDED.store(false, Ordering::Relaxed);
         soc::usb_prelude();
         let regs = regs();
         let instance = OtgInstance {
@@ -165,6 +204,8 @@ impl embassy_usb_driver::Bus for Bus<'_> {
     }
 
     async fn disable(&mut self) {
+        USB_RESET.store(false, Ordering::Relaxed);
+        SUSPENDED.store(false, Ordering::Relaxed);
         self.inner.disable().await
     }
 
@@ -199,10 +240,24 @@ impl embassy_usb_driver::Bus for Bus<'_> {
         // The generic driver returns `Reset` once the speed is known (ENUMDNE).
         let full_speed = self.regs.dsts().read().enumspd() != vals::Dspd::HIGH_SPEED;
         match event {
-            Event::Reset => log_usb(format_args!("bus reset, {} speed", if full_speed { "full" } else { "high" })),
-            Event::Suspend => log_usb(format_args!("suspend")),
-            Event::Resume => log_usb(format_args!("resume")),
-            Event::PowerDetected | Event::PowerRemoved => {}
+            Event::Reset => {
+                USB_RESET.store(true, Ordering::Relaxed);
+                SUSPENDED.store(false, Ordering::Relaxed);
+                log_usb(format_args!("bus reset, {} speed", if full_speed { "full" } else { "high" }));
+            }
+            Event::Suspend => {
+                SUSPENDED.store(true, Ordering::Relaxed);
+                log_usb(format_args!("suspend"));
+            }
+            Event::Resume => {
+                SUSPENDED.store(false, Ordering::Relaxed);
+                log_usb(format_args!("resume"));
+            }
+            Event::PowerRemoved => {
+                USB_RESET.store(false, Ordering::Relaxed);
+                SUSPENDED.store(false, Ordering::Relaxed);
+            }
+            Event::PowerDetected => {}
         }
         if self.high_speed && matches!(event, Event::Reset) && full_speed {
             FULL_SPEED_LINK.store(true, Ordering::Relaxed);
@@ -237,7 +292,14 @@ impl embassy_usb_driver::Bus for Bus<'_> {
 
     async fn remote_wakeup(&mut self) -> Result<(), Unsupported> {
         log_usb(format_args!("remote wake-up"));
-        self.inner.remote_wakeup().await
+        let result = self.inner.remote_wakeup().await;
+        // The core raises no resume interrupt for its own resume signalling (on the keyboard, 2026-11-27: no `usb:
+        // resume` after `usb: remote wake-up`), so `poll` never sees a `Resume` here, and `SUSPENDED` would stay set
+        // with the host active again: the idle sleep (`app::power`) would then slow the clocks under a high-speed link.
+        if result.is_ok() {
+            SUSPENDED.store(false, Ordering::Relaxed);
+        }
+        result
     }
 }
 

@@ -384,6 +384,11 @@ impl Radio {
         }
     }
 
+    pub const fn with_gate(mut self, gate: bool) -> Self {
+        self.gate = gate;
+        self
+    }
+
     /// The vendor's SmartRF PHY start and PHY init (`0x130125F4`, `0x130121DA`) at `rate` Mbit/s (2 or 4) on
     /// `channel` (0–80), with the defaults of its configuration block: packet format 4, CRC initial value `0x555555`,
     /// the board's receive timeout and output power. `rx` sets the direction bits (`0xB4060004` bit 10, `0xA020000C`

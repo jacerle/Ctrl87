@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
 # Build one of the open firmware applications and wrap it into an ABIN image for bank A (docs/firmware-plan.md).
-#   tools/build-firmware.sh [m3|rmk] [--all-sram]   # default m3 -> work/fwbuild/ctrl87-<app>[-sram]-abin.bin
-#   tools/build-firmware.sh probe                   # the RAM probe -> work/fwbuild/ctrl87-probe.bin (raw, for
-#                                                   # tools/xloader.py run; never written to flash)
-# --all-sram links without the app's XIP patterns (link/sram), to compare the polling loop rate with the XIP build.
-# Runs cargo and objcopy in the podman container of tools/rust-env.sh, then tools/check-xip.py (the code that must stay
-# in SRAM does not reach the XIP part) and tools/abin.py on the host. If the flash
+#   tools/build-firmware.sh [m3|rmk]     # default m3 -> work/fwbuild/ctrl87-<app>-abin.bin
+#   tools/build-firmware.sh probe        # the RAM probe -> work/fwbuild/ctrl87-probe.bin (raw, for
+#                                        # tools/xloader.py run; never written to flash)
+# Runs cargo and objcopy in the podman container of tools/rust-env.sh, then tools/check-xip.py (the code and data that
+# must stay in SRAM do not reach the XIP part) and tools/abin.py on the host. If the flash
 # backup work/xloader/flash-1.bin exists, it also checks that the bootloader would boot the image from bank A, and with
 # a venv that has unicorn (work/venv), it runs tools/emu-firmware.py as a smoke test (trace in work/fwbuild/emu-<app>.txt);
-# for rmk it also checks RMK's storage in the emulated flash: set-up, reading back, and the migration of a keymap
-# record of M4 0.2/0.3; for m3 it checks the battery reading against the emulator's SAR ADC model, runs the 2.4 GHz
+# for rmk it also checks RMK's storage in the emulated flash: set-up, reading back, an undecodable item that must be
+# kept, and a removed valid marker that must be set up again; for m3 it checks the battery reading against the emulator's SAR ADC model, runs the 2.4 GHz
 # link (src/srf.rs) in tools/emu-vendor.py against the modelled dongle, and compares M3's two SmartRF starts with the
 # keyboard's vendor firmware if work/emu-vendor/kbd-113-bankA.bin exists.
 set -euo pipefail
@@ -17,59 +16,57 @@ set -euo pipefail
 app="${1:-m3}"
 case "$app" in
   m3) features=""; profile=release ;;
-  rmk) features="--features rmk"; profile=release-rmk ;;
+  rmk) features="--features rmk"; profile=release ;;
   probe) features=""; profile=release ;;
-  *) echo "usage: $0 [m3|rmk|probe] [--all-sram]" >&2; exit 2 ;;
+  *) echo "usage: $0 [m3|rmk|probe]" >&2; exit 2 ;;
 esac
-all_sram=0
-case "${2:-}" in
-  "") ;;
-  --all-sram) [[ "$app" != probe ]] || { echo "the probe always runs from SRAM" >&2; exit 2; }; all_sram=1 ;;
-  *) echo "usage: $0 [m3|rmk|probe] [--all-sram]" >&2; exit 2 ;;
-esac
+[[ $# -le 1 ]] || { echo "usage: $0 [m3|rmk|probe]" >&2; exit 2; }
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="$root/work/fwbuild"
 mkdir -p "$out"
 
-# RMK 0.9.0 with firmware/patches/rmk-0.9.0.patch (firmware/Cargo.toml [patch.crates-io]): the published crate, checked
-# against Cargo.lock's checksum, unpacked into work/rmk-0.9.0 with the patch applied; redone when the patch changes.
-# Every app needs it, because cargo resolves the patch even when RMK is not built. `tar -m` gives the files the current
-# time, so cargo rebuilds RMK after a new patch.
-rmk_crate_sha=b6e673c9d3f508dfed96a3eba93de67b7b5ad3de8b48068fdeb73334b4de06ec
-rmk_dir="$root/work/rmk-0.9.0"
-rmk_patch="$root/firmware/patches/rmk-0.9.0.patch"
-rmk_stamp="$(sha256sum "$rmk_patch" | cut -d' ' -f1)"
-if [[ "$(cat "$rmk_dir/.ctrl87-patch" 2>/dev/null)" != "$rmk_stamp" ]]; then
+# RMK 0.9.0 and rmk-types 0.4.0 with firmware/patches/<crate>-<version>.patch (firmware/Cargo.toml [patch.crates-io]):
+# the published crate, checked against the checksum it had in Cargo.lock, unpacked into work/<crate>-<version> with the
+# patch applied; redone when the patch changes. Every app needs them, because cargo resolves the patches even when RMK
+# is not built. `tar -m` gives the files the current time, so cargo rebuilds the crate after a new patch.
+unpack_patched() {
+  local name="$1" sha="$2"
+  local dir="$root/work/$name" patch="$root/firmware/patches/$name.patch"
+  local stamp crate tmp
+  stamp="$(sha256sum "$patch" | cut -d' ' -f1)"
+  [[ "$(cat "$dir/.ctrl87-patch" 2>/dev/null)" != "$stamp" ]] || return 0
   tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
-  crate="$(ls "$root"/work/cargo/cache/*/rmk-0.9.0.crate 2>/dev/null | head -1 || true)"
+  crate="$(ls "$root"/work/cargo/cache/*/"$name.crate" 2>/dev/null | head -1 || true)"
   if [[ -z "$crate" ]]; then
-    crate="$tmp/rmk-0.9.0.crate"
-    curl -sSfL -o "$crate" https://static.crates.io/crates/rmk/rmk-0.9.0.crate
+    crate="$tmp/$name.crate"
+    curl -sSfL -o "$crate" "https://static.crates.io/crates/${name%-*}/$name.crate"
   fi
-  echo "$rmk_crate_sha  $crate" | sha256sum -c --quiet
+  echo "$sha  $crate" | sha256sum -c --quiet
   tar -m -xzf "$crate" -C "$tmp"
-  (cd "$tmp/rmk-0.9.0" && git apply "$rmk_patch")
-  rm -rf "$rmk_dir"
-  mv "$tmp/rmk-0.9.0" "$rmk_dir"
-  echo "$rmk_stamp" > "$rmk_dir/.ctrl87-patch"
-  echo "work/rmk-0.9.0: RMK 0.9.0 with firmware/patches/rmk-0.9.0.patch"
-fi
+  (cd "$tmp/$name" && git apply "$patch")
+  rm -rf "$dir"
+  mv "$tmp/$name" "$dir"
+  rm -rf "$tmp"
+  echo "$stamp" > "$dir/.ctrl87-patch"
+  echo "work/$name: $name with firmware/patches/$name.patch"
+}
+unpack_patched rmk-0.9.0 b6e673c9d3f508dfed96a3eba93de67b7b5ad3de8b48068fdeb73334b4de06ec
+unpack_patched rmk-types-0.4.0 e99d79529fd045848d7692504eb733fb4dd7407f2ba1cf11397508cc68125140
+
 bin="ctrl87-$app"
 name="$bin"
-[[ $all_sram == 1 ]] && name="$bin-sram"
 elf=target/riscv32imafc-unknown-none-elf/$profile/$bin
 
 "$root/tools/rust-env.sh" bash -ec "
-  CTRL87_ALL_SRAM=$all_sram cargo build --profile $profile --bin $bin $features
-  llvm-objcopy -O binary -j .text -j .rodata -j .data -j .xip $elf /src/work/fwbuild/$name.bin
+  cargo build --profile $profile --bin $bin $features
+  llvm-objcopy -O binary -j .text -j .rodata -j .data -j .xip -j .xip.rodata $elf /src/work/fwbuild/$name.bin
   llvm-nm $elf | awk '\$3 == \"_image_end_load\" { print \$1 }' > /src/work/fwbuild/$name.copy_end
   llvm-nm -S -C -n --defined-only $elf > /src/work/fwbuild/$name.nm
   llvm-nm $elf | awk '\$3 == \"_entry\" { print \$1 }' > /src/work/fwbuild/$name.entry
   llvm-nm $elf | awk '\$3 == \"_trap\" { print \$1 }' > /src/work/fwbuild/$name.trap
   llvm-nm $elf | awk '\$3 == \"__bss_end\" { print \$1 }' > /src/work/fwbuild/$name.bss_end
-  llvm-size -A $elf | awk '\$1 ~ /^\\.(xip|text|rodata|data|bss)\$/ { printf \"%s %d  \", \$1, \$2 } END { print \"\" }'
+  llvm-size -A $elf | awk '\$1 ~ /^\\.(xip(\\.rodata)?|text|rodata|data|bss)\$/ { printf \"%s %d  \", \$1, \$2 } END { print \"\" }'
   llvm-objdump -d --no-show-raw-insn $elf > /src/work/fwbuild/$name.asm
 "
 
@@ -114,8 +111,7 @@ if [[ "$app" == probe ]]; then
 fi
 # The code is linked for the 0x3000 view of SRAM; the bootloader enters through the 0x1000 view.
 entry=$(printf '0x%08x' $((0x$(cat "$out/$name.entry") - 0x20000000)))
-require=()
-[[ "$app" == rmk ]] && require=(--require "<ctrl87_fw::xip::Hot<.*> as core::future::future::Future>::poll")
+require=(--require "<ctrl87_fw::xip::Hot<.*> as core::future::future::Future>::poll")
 python3 "$root/tools/check-xip.py" "$out/$name.asm" "$out/$name.nm" "${require[@]}"
 python3 "$root/tools/abin.py" wrap "$out/$name.bin" "$out/$name-abin.bin" --entry "$entry" --boot-ver 2 \
   --copy-end "0x$(cat "$out/$name.copy_end")"
@@ -126,8 +122,77 @@ if [[ -x "$root/work/venv/bin/python" ]] && "$root/work/venv/bin/python" -c 'imp
   "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")" \
     --bss-end "0x$(cat "$out/$name.bss_end")" --max-insns 400000000 --log --flash-out "$out/emu-flash.bin" > "$out/emu-$app.txt" || { tail -40 "$out/emu-$app.txt"; echo "emulator smoke test FAILED" >&2; exit 1; }
   grep -E "^deepest|settled" "$out/emu-$app.txt"
-  if [[ "$app" == m3 ]]; then
-    # The battery history's first entry (src/bin/m3/battery.rs, at the first pass of the polling loop) against the SAR
+  if [[ "$app" == rmk ]]; then
+    emu=("$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")"
+      --log --max-insns 400000000)
+    crc() { grep -o "storage: .*" "$1" | grep -o "keymap crc [0-9a-f]*" | cut -d' ' -f3; }
+    fail() { tail -20 "$@"; echo "emulated storage test FAILED" >&2; exit 1; }
+    # The smoke test above started from an erased flash: RMK set up its storage there.
+    grep -q "log: storage: 8 sectors erased, [0-9]* writes, [0-9]* reads, 0 errors" "$out/emu-$app.txt" || fail "$out/emu-$app.txt"
+    defaults=$(crc "$out/emu-$app.txt")
+    # A second start reads the storage back: no erase, no write, the same keymap.
+    "${emu[@]}" --flash "$out/emu-flash.bin" > "$out/emu-$app-load.txt" &&
+      grep -q "log: storage: 0 sectors erased, 0 writes, [0-9]* reads, 0 errors.*keymap crc $defaults" "$out/emu-$app-load.txt" ||
+      fail "$out/emu-$app-load.txt"
+    # Two damaged copies of that storage (sequential-storage's item format: a word-sized page marker, then items of an
+    # 8-byte header (data CRC-32C with initial value 0xEEEEEEEE, length, length CRC-16) and the postcard key and value
+    # padded to 4 bytes). "unreadable": the first item (LayoutConfig, written first) gets an unknown value variant
+    # and a matching CRC, so it no longer decodes. RMK must keep the storage untouched and run with the defaults.
+    # "nomarker": the valid marker (StorageConfig, written last) is removed (its CRC zeroed, as by an interrupted
+    # set-up): RMK must set the storage up again.
+    python3 - "$out/emu-flash.bin" "$out/emu-flash-unreadable.bin" "$out/emu-flash-nomarker.bin" <<'PY' || fail "$out/emu-$app-load.txt"
+import struct, sys
+
+def crc32c(data):
+    crc = 0xEEEEEEEE
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = crc >> 1 ^ (0x82F63B78 if crc & 1 else 0)
+    crc = ~crc & 0xFFFFFFFF
+    if crc == 0:
+        return 1
+    return crc ^ 1 if crc & 0xFF in (0, 0xFF) else crc
+
+def items(b):
+    for page in range(0x70000, 0x78000, 0x1000):
+        at = page + 4
+        while at + 8 <= page + 0x1000 - 4 and b[at:at + 8] != b"\xff" * 8:
+            length = struct.unpack_from("<H", b, at + 4)[0]
+            yield at, length
+            at += 8 + (length + 3) // 4 * 4
+
+b = bytearray(open(sys.argv[1], "rb").read())
+found = {b[at + 8]: (at, length) for at, length in reversed(list(items(b)))}
+unreadable = bytearray(b)
+at, length = found[1]
+assert unreadable[at + 8:at + 10] == b"\x01\x01", "first item is not LayoutConfig"
+unreadable[at + 9] = 0x7F
+struct.pack_into("<I", unreadable, at, crc32c(unreadable[at + 8:at + 8 + length]))
+open(sys.argv[2], "wb").write(unreadable)
+nomarker = bytearray(b)
+at, _ = found[0]
+struct.pack_into("<I", nomarker, at, 0)
+open(sys.argv[3], "wb").write(nomarker)
+PY
+    "${emu[@]}" --flash "$out/emu-flash-unreadable.bin" --flash-out "$out/emu-flash-unreadable-out.bin" \
+      > "$out/emu-$app-unreadable.txt" &&
+      grep -q "log: storage: 0 sectors erased, 0 writes, [0-9]* reads, 0 errors.*keymap crc $defaults; UNREADABLE" \
+        "$out/emu-$app-unreadable.txt" &&
+      cmp -s <(dd if="$out/emu-flash-unreadable.bin" bs=4096 skip=112 count=8 2>/dev/null) \
+        <(dd if="$out/emu-flash-unreadable-out.bin" bs=4096 skip=112 count=8 2>/dev/null) ||
+      fail "$out/emu-$app-unreadable.txt"
+    "${emu[@]}" --flash "$out/emu-flash-nomarker.bin" > "$out/emu-$app-nomarker.txt" &&
+      grep -q "log: storage: 8 sectors erased, [0-9]* writes, [0-9]* reads, 0 errors.*keymap crc $defaults" \
+        "$out/emu-$app-nomarker.txt" || fail "$out/emu-$app-nomarker.txt"
+    echo "emulated storage: set up and read back (keymap crc $defaults); an undecodable item kept untouched; no marker set up again"
+  fi
+  base_flash=()
+  if [[ "$app" == rmk ]]; then
+    base_flash=(--flash "$out/emu-flash.bin")
+  fi
+  if [[ "$app" == m3 || "$app" == rmk ]]; then
+    # The battery history's first entry (src/app/battery.rs, at the first pass of the polling loop) against the SAR
     # model of emu-firmware.py (battery code 2230, calibration codes 3900 and 200; no eFuse model, so Vref = 1800 mV):
     # gain (3931 - 164) * 2048 / (3900 - 200) = 2085, offset round(164 * 2048 / 2085 - 200) = -39, battery code
     # (2230 - 39) * 2085 / 2048 = 2230, so (2230 + 2230) * 1800 >> 11 = 3919 mV. The model's first conversion of each
@@ -137,8 +202,6 @@ if [[ -x "$root/work/venv/bin/python" ]] && "$root/work/venv/bin/python" -c 'imp
     want+="calibration gain 2085/2048 offset -39 (means 3900 and 200, expected 3931 and 164)"
     grep -E "^sar:|log: battery" "$out/emu-$app.txt"
     grep -qF "$want" "$out/emu-$app.txt" || { echo "battery reading check FAILED" >&2; exit 1; }
-  fi
-  if [[ "$app" == m3 ]]; then
     # The crash record (src/crash.rs) across emulated resets, the SRAM's `.noinit` carried from one run to the next:
     # run 1 (no record: power-on) traps on purpose (CRASH_SELFTEST = 1, the illegal instruction in crash::test_trap);
     # the trap handler must record it and request a reset. Run 2 must report the trap with its mepc inside
@@ -148,12 +211,12 @@ if [[ -x "$root/work/venv/bin/python" ]] && "$root/work/venv/bin/python" -c 'imp
     emu() { "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" \
       --trap "0x$(cat "$out/$name.trap")" --max-insns 400000000 --log "$@"; }
     sym=$(awk '$4 == "CRASH_SELFTEST" { print $1 }' "$out/$name.nm")
-    emu --allow-trap --expect-reset --poke "0x$sym=1" --noinit-out "$out/emu-crash-1.bin" > "$out/emu-$app-crash-1.txt" ||
+    emu "${base_flash[@]}" --allow-trap --expect-reset --poke "0x$sym=1" --noinit-out "$out/emu-crash-1.bin" > "$out/emu-$app-crash-1.txt" ||
       { tail -20 "$out/emu-$app-crash-1.txt"; echo "crash check FAILED: no reset after the trap" >&2; exit 1; }
-    emu --allow-trap --expect-reset --poke "0x$sym=2" --noinit-in "$out/emu-crash-1.bin" \
+    emu "${base_flash[@]}" --allow-trap --expect-reset --poke "0x$sym=2" --noinit-in "$out/emu-crash-1.bin" \
       --noinit-out "$out/emu-crash-2.bin" > "$out/emu-$app-crash-2.txt" ||
       { tail -20 "$out/emu-$app-crash-2.txt"; echo "crash check FAILED: no reset after the panic" >&2; exit 1; }
-    emu --noinit-in "$out/emu-crash-2.bin" > "$out/emu-$app-crash-3.txt" ||
+    emu "${base_flash[@]}" --noinit-in "$out/emu-crash-2.bin" > "$out/emu-$app-crash-3.txt" ||
       { tail -20 "$out/emu-$app-crash-3.txt"; echo "crash check FAILED: the run after the panic did not settle" >&2; exit 1; }
     python3 - "$out" "$app" "$out/$name.nm" <<'PY' || { echo "crash check FAILED" >&2; exit 1; }
 import re
@@ -177,24 +240,24 @@ if missing or not re.search(r"write 0xb0d00004 = 0x00000001", three):
 print("crash record: trap recorded (mepc in crash::test_trap) and reset, panic recorded and reset, alert 2 reported, "
       "the watchdog started, the restart picture sent")
 PY
-    # Low battery (M3 0.23's screen.rs): on battery (charger pin 2 reads low) with a battery code of 2050 (about 3600
+    # Low battery (src/app/screen.rs): on battery (charger pin 2 reads low) with a battery code of 2050 (about 3600
     # mV, 6 %), the first history entry must switch the red low gauge on (its log line) and an LED frame must start;
     # with the default code (about 3920 mV, 76 %) and USB power neither.
-    emu --gpio-low 2 --sar-battery 2050 > "$out/emu-$app-low.txt" ||
+    emu "${base_flash[@]}" --gpio-low 2 --sar-battery 2050 > "$out/emu-$app-low.txt" ||
       { tail -20 "$out/emu-$app-low.txt"; echo "low battery check FAILED: the run did not settle" >&2; exit 1; }
     grep -q "log: battery low ([0-9]* %): the red gauge stays on the display" "$out/emu-$app-low.txt" &&
       grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app-low.txt" &&
       ! grep -q "log: battery low" "$out/emu-$app.txt" ||
       { grep "log: battery" "$out/emu-$app-low.txt"; echo "low battery check FAILED" >&2; exit 1; }
     echo "low battery: the red gauge goes on at $(grep -o 'battery low ([0-9]* %)' "$out/emu-$app-low.txt") on battery"
-    # The stored cell reading (M3 0.36's battery.rs): the smoke test above ran with USB power from an erased flash, so
+    # The stored cell reading (src/app/battery.rs): the smoke test above ran with USB power from an erased flash, so
     # nothing may be stored. On battery the first history entry must store its reading as record 1 at 0x6E000 (magic,
     # mV, zero, zlib's CRC-32; the rest of the sector erased), and a start with USB power from that flash must read
     # it back and store nothing.
     grep -q "log: battery: no stored cell reading (0 of 256 slots used, 0x6e000)" "$out/emu-$app.txt" &&
       ! grep -q "cell reading [0-9]* mV stored" "$out/emu-$app.txt" ||
       { grep "log: battery" "$out/emu-$app.txt"; echo "stored cell check FAILED: the first start" >&2; exit 1; }
-    emu --gpio-low 2 --flash-out "$out/emu-flash-battery.bin" > "$out/emu-$app-battery-1.txt" &&
+    emu "${base_flash[@]}" --gpio-low 2 --flash-out "$out/emu-flash-battery.bin" > "$out/emu-$app-battery-1.txt" &&
       grep -q "log: battery: cell reading [0-9]* mV stored (record 1 of 256)" "$out/emu-$app-battery-1.txt" ||
       { grep "log: battery" "$out/emu-$app-battery-1.txt"; echo "stored cell check FAILED: not stored" >&2; exit 1; }
     mv=$(grep -o "cell reading [0-9]* mV stored" "$out/emu-$app-battery-1.txt" | head -1 | tr -dc 0-9)
@@ -213,7 +276,7 @@ if f[0x6E000:0x6E010] != want or f[0x6E010:0x6F000] != b"\xff" * 0xFF0:
 print(f"stored cell: {sys.argv[2]} mV stored on battery as record 1 at 0x6e000 (CRC-32 ok), read back at a start "
       "with USB power")
 PY
-    # The lighting (M3 0.25's backlight.rs, format 2 since 0.27): the smoke test above started from an erased flash,
+    # The lighting (src/app/backlight.rs, format 2): the smoke test above started from an erased flash,
     # so the settings sector must be reported empty and nothing lit (no LED frame). BACKLIGHT_SELFTEST = 1 turns the
     # keys on in the custom mode at level 3 with LED 5 in 0xFF 0x80 0x00 and saves at once: the settings sector
     # (0x6F000) must then hold exactly one format-2 record (zlib's CRC-32), and a start from that flash must read it
@@ -222,7 +285,7 @@ PY
       ! grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app.txt" ||
       { grep "backlight\|b0d00004" "$out/emu-$app.txt"; echo "backlight check FAILED: not off at the first start" >&2; exit 1; }
     sym=$(awk '$4 == "BACKLIGHT_SELFTEST" { print $1 }' "$out/$name.nm")
-    emu --poke "0x$sym=1" --flash-out "$out/emu-flash-backlight.bin" > "$out/emu-$app-backlight-1.txt" &&
+    emu "${base_flash[@]}" --poke "0x$sym=1" --flash-out "$out/emu-flash-backlight.bin" > "$out/emu-$app-backlight-1.txt" &&
       grep -q "log: backlight: saved (record 1 of 8, " "$out/emu-$app-backlight-1.txt" ||
       { grep "backlight" "$out/emu-$app-backlight-1.txt"; echo "backlight check FAILED: no save" >&2; exit 1; }
     emu --flash "$out/emu-flash-backlight.bin" > "$out/emu-$app-backlight-2.txt" &&
@@ -230,7 +293,7 @@ PY
         "$out/emu-$app-backlight-2.txt" &&
       grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app-backlight-2.txt" ||
       { grep "backlight" "$out/emu-$app-backlight-2.txt"; echo "backlight check FAILED: not read back" >&2; exit 1; }
-    python3 - "$out/emu-flash-backlight.bin" "$out/emu-flash-backlight-v1.bin" <<'PY' || { echo "backlight check FAILED: the record" >&2; exit 1; }
+    python3 - "$out/emu-flash-backlight.bin" "$out/emu-flash-backlight-v1.bin" "$app" "$out/emu-flash.bin" <<'PY' || { echo "backlight check FAILED: the record" >&2; exit 1; }
 import sys, zlib
 
 f = open(sys.argv[1], "rb").read()
@@ -244,7 +307,7 @@ rest = f[0x6F000 + 0x200:0x70000]
 if rec != want or rest != b"\xff" * len(rest):
     sys.exit(f"backlight: record {rec[:24].hex()}... differs, or more than one slot used")
 # A format-1 record as 0.25/0.26 wrote it: level 5, LED 5 orange, the rest white.
-old = bytearray(b"\xff" * 0x100000)
+old = bytearray(open(sys.argv[4], "rb").read()) if sys.argv[3] == "rmk" else bytearray(b"\xff" * 0x100000)
 v1 = b"C87L" + bytes([1, 5, 0, 0]) + b"".join(bytes([0xFF, 0x80, 0x00]) if i == 5 else b"\xff\xff\xff" for i in range(89))
 v1 += zlib.crc32(v1).to_bytes(4, "little")
 old[0x6F000:0x6F000 + len(v1)] = v1
@@ -258,7 +321,7 @@ PY
       grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app-backlight-v1.txt" ||
       { grep "backlight" "$out/emu-$app-backlight-v1.txt"; echo "backlight check FAILED: format 1 not read" >&2; exit 1; }
     echo "backlight: a format-1 record (0.25/0.26) is read as the custom mode at its level"
-    # The tilt motor (M3 0.32's tilt.rs, ctrl87_fw::motor): the smoke test must never drive the motor's enables (pins 40
+    # The tilt motor (src/app/tilt.rs, ctrl87_fw::motor): the smoke test must never drive the motor's enables (pins 40
     # and 43: GPIO port 1 bits 8 and 11, drive-high register 0xB0201018), and must find no position kept from before
     # (the emulated SRAM starts zeroed). TILT_SELFTEST = 1 runs the motor up for 2 ms as its button would: both enables
     # high, then PWM channel 1 (0xB0102000) with fw 1.13's period and compare at a 24 MHz input (24, 21) and pin 41 on
@@ -268,7 +331,7 @@ PY
       grep -qF "log: tilt: position 0-100 % (not known: no record from before)" "$out/emu-$app.txt" ||
       { grep "tilt" "$out/emu-$app.txt"; echo "tilt check FAILED: an enable driven high, or a position at the start" >&2; exit 1; }
     sym=$(awk '$4 == "TILT_SELFTEST" { print $1 }' "$out/$name.nm")
-    emu --poke "0x$sym=1" > "$out/emu-$app-tilt.txt" ||
+    emu "${base_flash[@]}" --poke "0x$sym=1" > "$out/emu-$app-tilt.txt" ||
       { tail -20 "$out/emu-$app-tilt.txt"; echo "tilt check FAILED: the run did not settle" >&2; exit 1; }
     python3 - "$out/emu-$app-tilt.txt" <<'PY' || { echo "tilt check FAILED" >&2; exit 1; }
 import re
@@ -301,30 +364,39 @@ print(f"tilt: a run up drove both enables and PWM channel 1 (period 24, compare 
       f"after {m.group(1)} ms (pin low, enables low)")
 PY
   fi
-  if [[ "$app" == m3 && -f "$root/work/xloader/flash-1.bin" ]]; then
-    # The SmartRF device role against the modelled dongle (emu-vendor.py --srf-host): M3 in bank A of a copy of the
-    # keyboard's flash dump (the vendor's KV store there holds the pairing record), so M3 starts the radio as its key
+  if [[ ( "$app" == m3 || "$app" == rmk ) && -f "$root/work/xloader/flash-1.bin" ]]; then
+    # The SmartRF device role against the modelled dongle (emu-vendor.py --srf-host): firmware in bank A of a copy of
+    # the keyboard's flash dump (the vendor's KV store there holds the pairing record; for rmk, also with pre-formatted
+    # RMK storage at 0x70000..0x78000 so boot does not format 8 sectors), so firmware starts the radio as its key
     # output at start-up; the self-test poked on (SRF_SELFTEST = 1) adds test reports between connection events
     # (keyboard and consumer), and 3 at the end switches the output back to USB as Fn+5 does (releases, disconnect
-    # request). The engine timer runs 0.05 us per instruction: the polling loop takes about 780 emulated instructions
-    # per pass and about 36 us on silicon (28 000 passes/s at 160 MHz), so M3's own delays around the radio come out as
-    # on the keyboard; the modelled dongle (dongle 1.05's link layer, --srf-host-fw 105) checks channel and timing and
-    # drops the first packet after each of its events (1.05's aborted-reception flag), which M3's lead (src/srf.rs)
-    # must take, so that each event's first try is answered. The dongle goes deaf from 1.5 s to 3.5 s, so the
-    # link must be lost and connected again. After the reconnect the dongle passes the host's vendor requests on its
-    # interface 1 (--srf-host-data, docs/hardware.md "Battery status to the host"): the battery query outside a session
-    # (refused), then start, query, end; M3 must answer each like fw 1.13 (srf host vendor replies).
-    # GINTSTS (0xB2000014) reads 0: the plain-memory model cannot clear its write-1-to-clear bits, so USB events would
-    # repeat for ever and starve the polling loop. The GPIO inputs read high (no key pressed: Esc held would enter the
-    # ROM loader; pin 2, USB power), except pin 25 (the charger reports full), so the battery query has an answer
-    # without a battery reading (the ADC has no model here): 100 %, full.
-    python3 - "$root/work/xloader/flash-1.bin" "$out/$name-abin.bin" "$out/emu-$app-flash-srf.bin" <<'PY'
+    # request).
+    python3 - "$root/work/xloader/flash-1.bin" "$out/$name-abin.bin" "$out/emu-$app-flash-srf.bin" "$app" "$out/emu-flash.bin" <<'PY'
 import sys
 dump = bytearray(open(sys.argv[1], "rb").read())
 image = open(sys.argv[2], "rb").read()
 dump[0x2000:0x2000 + len(image)] = image
+if sys.argv[4] == "rmk":
+    rmk_flash = open(sys.argv[5], "rb").read()
+    dump[0x70000:0x78000] = rmk_flash[0x70000:0x78000]
 open(sys.argv[3], "wb").write(dump)
 PY
+    kscan_ev="120000:+0x12,180000:-0x12,220000:+0x1C,225000:-0x1C,226000:+0x1C,300000:-0x1C,350000:+0x1F,400000:-0x1F,560000:+0x23,600000:-0x23"
+    bounce_ev="120000:+0x12,121000:-0x12,122000:+0x12!,200000:+0x1F,250000:-0x1F,300000:-0x12"
+    if [[ "$app" == rmk ]]; then
+      srf_off="2500000-4500000"; srf_d1=4800000; srf_d2=5000000; srf_d3=5150000; srf_d4=5300000
+      srf_poke3=115000000; srf_max=120000000
+      # The pokes count instructions (20 per us of the block's model), the key changes run from the block's enable
+      # (14.3 M instructions in M4 0.10): the log poke after the enable, `scan gpio` after key 0x1F's release
+      # (400 ms), `scan hw` before key 0x23 (560 ms).
+      kscan_p1=15000000; kscan_p3=23500000; kscan_p5=24500000; kscan_max=30000000; bounce_max=28000000
+      led_poke=17500000; led_max=20000000
+    else
+      srf_off="1500000-3500000"; srf_d1=3800000; srf_d2=4000000; srf_d3=4150000; srf_d4=4300000
+      srf_poke3=95000000; srf_max=100000000
+      kscan_p1=2000000; kscan_p3=10000000; kscan_p5=11000000; kscan_max=14000000; bounce_max=12000000
+      led_poke=2000000; led_max=4000000
+    fi
     sym=$(awk '$4 == "SRF_SELFTEST" { print $1 }' "$out/$name.nm")
     radio=b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0200200,a0208000-a0208020
     radio+=,b0700028-b070002c,b070002c-b0700030
@@ -334,17 +406,10 @@ PY
       --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFDFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
       --no-answer b0200000-b0202000,b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0210000,b0700028-b0700030 \
       --read-seq b40400a0:9:0xda8 --read-seq b40400cc:3:0x8 --read-seq b4040264:5:0x3 --time-scale 1 \
-      --srf-time-scale 0.05 --srf-host --srf-host-fw 105 --srf-host-off 1500000-3500000 --poke "0x$sym=1@1000000" \
-      --srf-host-data 3800000:02aa30000020000000000000 --srf-host-data 4000000:02aa10000020000000000000 \
-      --srf-host-data 4150000:02aa30000020000000000000 --srf-host-data 4300000:02aa11000020000000000000 \
-      --poke "0x$sym=3@95000000" --kscan "" --trace "$radio" --log --max-insns 100000000 > "$out/emu-$app-srf.txt"
-    # M3's own counters (console log ring): connected; before the dongle went deaf at least 8 events answered and at
-    # least 4 test reports answered between events (the counters in the link-lost line); the link lost and connected
-    # again; events answered after that; at least 2 consumer reports (`12 0E`, press and release) accepted by the
-    # modelled dongle; the output switched back to USB with the disconnect request answered; the idle sleep (power.rs,
-    # on in the self-test: USB is never configured there) slept in `wfi` until mtimecmp; the four vendor replies. The
-    # lead: at least 8 packets dropped by the modelled dongle's flag, and the packets answered after one came on average
-    # less than 150 us after it (the lead's first try; a retry after the 200 us receive window comes later).
+      --srf-time-scale 0.05 --srf-host --srf-host-fw 105 --srf-host-off "$srf_off" --poke "0x$sym=1@1000000" \
+      --srf-host-data "$srf_d1:02aa30000020000000000000" --srf-host-data "$srf_d2:02aa10000020000000000000" \
+      --srf-host-data "$srf_d3:02aa30000020000000000000" --srf-host-data "$srf_d4:02aa11000020000000000000" \
+      --poke "0x$sym=3@$srf_poke3" --kscan "" --trace "$radio" --log --idle-blocks 20000000 --max-insns "$srf_max" > "$out/emu-$app-srf.txt"
     python3 - "$out/emu-$app-srf.txt" <<'PY' || { echo "radio link check FAILED (see $out/emu-$app-srf.txt)" >&2; exit 1; }
 import re
 import sys
@@ -395,17 +460,6 @@ PY
       "$root/work/venv/bin/python" "$root/tools/compare-radio.py" keyboard "$out/emu-$app-radio.txt" \
         "$root/work/emu-vendor/kbd-113-bankA.bin"
     fi
-    # The key-scan block (src/kscan.rs; M3's scan mode after a reset since 0.18) against emu-vendor.py's model of it
-    # (--kscan; the radio connected to the modelled dongle as above, so the idle sleep runs). M3 must switch to the
-    # block at start-up by itself; SCAN_SELFTEST = 1 then turns the key event log on. After the block's first enable
-    # (times in us of the engine timer, 20 instructions each; the enable comes at about 69 ms, the log at 100 ms), three
-    # keys in kscan columns 2, 11 and 8 (key-index columns 2, 12 and 15: the vendor's column table), the second with a
-    # 1 ms bounce on its release. M3's log must show each key down and up once, in order, and at least one idle sleep
-    # must have been ended by interrupt 45. No column may be driven by GPIO while the block scans. SCAN_SELFTEST = 3
-    # then asks for the GPIO scan (`scan gpio`): logged, the 23 pad registers back to their values before the block,
-    # and the GPIO scan running again. SCAN_SELFTEST = 5 asks for the block again (`scan hw`): enabled again with the
-    # same pads as the first time, no GPIO scan after it, and a fourth key (kscan column 3 in row 2) down and up. Then
-    # the block's set-up at start-up is compared with fw 1.13's.
     sym=$(awk '$4 == "SCAN_SELFTEST" { print $1 }' "$out/$name.nm")
     "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
       --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
@@ -413,10 +467,10 @@ PY
       --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
       --no-answer b0200000-b0202000,b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0210000,b0700028-b0700030 \
       --read-seq b40400a0:9:0xda8 --read-seq b40400cc:3:0x8 --read-seq b4040264:5:0x3 --time-scale 1 \
-      --srf-time-scale 0.05 --srf-host --poke "0x$sym=1@2000000" --poke "0x$sym=3@10000000" --poke "0x$sym=5@11000000" \
-      --kscan 120000:+0x12,180000:-0x12,220000:+0x1C,225000:-0x1C,226000:+0x1C,300000:-0x1C,350000:+0x1F,400000:-0x1F,560000:+0x23,600000:-0x23 \
+      --srf-time-scale 0.05 --srf-host --poke "0x$sym=1@$kscan_p1" --poke "0x$sym=3@$kscan_p3" --poke "0x$sym=5@$kscan_p5" \
+      --kscan "$kscan_ev" \
       --trace b0800000-b0802000,b0730100-b07301b4,b0900000-b09000b4,b0910000-b09100b4,b0700010-b0700014,b06000e8-b06000ec,b020000c-b0200010 \
-      --log --max-insns 14000000 > "$out/emu-$app-kscan.txt"
+      --log --idle-blocks 20000000 --max-insns "$kscan_max" > "$out/emu-$app-kscan.txt"
     python3 - "$out/emu-$app-kscan.txt" <<'PY' || { echo "kscan check FAILED (see $out/emu-$app-kscan.txt)" >&2; exit 1; }
 import re
 import sys
@@ -459,27 +513,20 @@ PY
       "$root/work/venv/bin/python" "$root/tools/compare-kscan.py" "$out/emu-$app-kscan.txt" \
         "$root/work/emu-vendor/kbd-113-bankA.bin"
     fi
-    # A bounce whose last edge gives no event byte (0.38; M3 0.37 dropped a held Shift so, docs/analysis-log.md
-    # 2026-11-22): key 0x12 down, up 1 ms later, down again silently 1 ms after that (`!`), then key 0x1F down and up
-    # while 0x12 is held, row words every 10 ms as on silicon. M3 must report 0x12 down once and up only at its release.
     "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
       --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
       --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
       --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
       --no-answer b0200000-b0202000,b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0210000,b0700028-b0700030 \
       --read-seq b40400a0:9:0xda8 --read-seq b40400cc:3:0x8 --read-seq b4040264:5:0x3 --time-scale 1 \
-      --srf-time-scale 0.05 --srf-host --poke "0x$sym=1@2000000" --kscan-rows-period 10000 \
-      --kscan 120000:+0x12,121000:-0x12,122000:+0x12!,200000:+0x1F,250000:-0x1F,300000:-0x12 \
-      --log --max-insns 12000000 > "$out/emu-$app-kscan-bounce.txt"
+      --srf-time-scale 0.05 --srf-host --poke "0x$sym=1@$kscan_p1" --kscan-rows-period 10000 \
+      --kscan "$bounce_ev" \
+      --log --idle-blocks 20000000 --max-insns "$bounce_max" > "$out/emu-$app-kscan-bounce.txt"
     keys=$(grep -o "log: key ([0-9]*,[0-9]*) \(down\|up\)" "$out/emu-$app-kscan-bounce.txt" | tr '\n' ' ')
+    want="log: key (1,2) down log: key (1,2) up log: key (1,15) down log: key (1,15) up log: key (1,2) down log: key (1,15) down log: key (1,15) up log: key (1,2) up "
     want="log: key (1,2) down log: key (1,15) down log: key (1,15) up log: key (1,2) up "
     [[ "$keys" == "$want" ]] || { echo "kscan lost-edge check FAILED: $keys" >&2; exit 1; }
     echo "kscan: a held key whose bounce ends without an event byte stays down until its release"
-    # The switch to 160 MHz, now including clock ID 6 (the flash controller) and its timing (src/clock.rs,
-    # src/flash.rs set_input_clock): the clock and controller registers preset as the bootloader leaves them on the
-    # keyboard (+0x80 0xA0000000, SSIENR 1, BAUDR 2, RX_SAMPLE_DLY 1), the clock-ready bit and the PLL lock answered.
-    # The controller must be disabled while clock ID 6 changes, and end as fw 1.13 leaves it after `0x30003430`
-    # (emulated 2026-11-15): clock ID 6 0x90C0C001 (PLL, divider 1, gated on), RX_SAMPLE_DLY 2, BAUDR 2, enabled.
     "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
       --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
       --set 0xB0600080=0xA0000000 --set 0xA1000008=1 --set 0xA1000014=2 --set 0xA10000F0=1 \
@@ -507,17 +554,19 @@ if state != want or not log or "flash clock 160 MHz, rx delay 0x2" not in log.gr
 print("flash clock: clock ID 6 on the PLL (0x90c0c001) with the controller disabled, RX_SAMPLE_DLY 2, BAUDR 2, as fw 1.13")
 PY
     # The full-speed fallback (main.rs, `Request::FullSpeed`): with 160 MHz reached as above, the host resets the bus
-    # at full speed (GINTSTS USBRST|ENUMDNE every 3001st read, DSTS enumeration speed 3). M3 must rebuild the session
-    # for full speed once and keep running it through the later resets. M3 0.23 instead built the full-speed session a
-    # second time on a used driver state and panicked in `endpoint_in` (2026-11-17, at a PC restart).
-    "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
-      --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
+    # at full speed (GINTSTS USBRST|ENUMDNE every 3001st read, DSTS enumeration speed 3).
+    fullspeed() { "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" \
+      --jedec 856014 --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
       --set 0xB0600080=0xA0000000 --set 0xA1000008=1 --set 0xA1000014=2 --set 0xA10000F0=1 \
       --read-seq b0600008:0:0x7 --read-seq b0600014:0:0x80113014 \
       --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
       --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF \
-      --read-seq b2000014:3000:0x3000 --set 0xB2000808=0x6 \
-      --kscan "" --log --max-insns 40000000 > "$out/emu-$app-fullspeed.txt"
+      --read-seq b2000014:3000:0x3000 --set 0xB2000808=0x6 --kscan "" --log "$@"; }
+    if [[ "$app" == m3 ]]; then
+    # M3 must rebuild the session for full speed once and keep running it through the later resets. M3 0.23 instead
+    # built the full-speed session a second time on a used driver state and panicked in `endpoint_in` (2026-11-17, at
+    # a PC restart).
+    fullspeed --max-insns 40000000 > "$out/emu-$app-fullspeed.txt"
     python3 - "$out/emu-$app-fullspeed.txt" "$out/$name.nm" <<'PY' || { echo "full-speed check FAILED (see $out/emu-$app-fullspeed.txt)" >&2; exit 1; }
 import re
 import sys
@@ -537,6 +586,44 @@ if switch is None or not resets or in_reset:
 print(f"full speed: one switch to full-speed descriptors, then {len(resets)} more full-speed bus resets handled, no "
       "restart")
 PY
+    else
+    # M4 (RMK's USB stack is built once): run 1 must log the restart and end in `soc::system_reset`; run 2, with the
+    # request that run 1 leaves in `.noinit` (`usb::NEXT_START`: magic "FSLK" and its complement) preset, must offer
+    # full speed only and keep running through the full-speed resets.
+    fullspeed --idle-blocks 20000000 --max-insns 90000000 > "$out/emu-$app-fullspeed.txt"
+    slot=$(awk '$4 == "ctrl87_fw::usb::NEXT_START" { print $1 }' "$out/$name.nm")
+    fullspeed --idle-blocks 20000000 --max-insns 65000000 --set "0x$slot=0x46534C4B" \
+      --set "$(printf '0x%x' $((0x$slot + 4)))=0xB9ACB3B4" > "$out/emu-$app-fullspeed-2.txt"
+    python3 - "$out/emu-$app-fullspeed.txt" "$out/emu-$app-fullspeed-2.txt" "$out/$name.nm" <<'PY' || { echo "full-speed check FAILED (see $out/emu-$app-fullspeed*.txt)" >&2; exit 1; }
+import re
+import sys
+
+reset_fn = next((int(a, 16), int(n, 16)) for a, n, t, s in (l.split() for l in open(sys.argv[3]) if l.count(" ") == 3)
+                if s == "ctrl87_fw::soc::system_reset")
+
+
+def run(path):
+    text = open(path).read()
+    log = [l.strip()[5:] for l in text.splitlines() if l.startswith("  log: ")]
+    m = re.search(r"^stopped: .*last block (0x[0-9a-f]+)", text, re.M)
+    last = int(m.group(1), 16) if m else 0
+    resets = sum("usb: bus reset, full speed" in l for l in log)
+    return log, resets, reset_fn[0] <= last < reset_fn[0] + reset_fn[1]
+
+
+log1, resets1, in_reset1 = run(sys.argv[1])
+log2, resets2, in_reset2 = run(sys.argv[2])
+restart = any(l.startswith("full-speed link: restarting") for l in log1)
+taken = any(l.startswith("160 MHz:") and l.endswith("USB full speed (the previous run found a full-speed link)")
+            for l in log2)
+if not (resets1 and restart and in_reset1 and taken and resets2 >= 2 and not in_reset2):
+    sys.exit("\n".join(log1 + ["--"] + log2) + f"\nfull speed: run 1 resets {resets1}, restart logged {restart}, ended "
+             f"in system_reset {in_reset1}; run 2 request taken {taken}, resets {resets2}, ended in system_reset "
+             f"{in_reset2}")
+print(f"full speed: a restart after the first full-speed bus reset, then full speed only with the request kept in "
+      f".noinit: {resets2} full-speed bus resets handled, no restart")
+PY
+    fi
     # The LED chain (src/led.rs, docs/hardware.md "LED chain and IODMA"): LED_SELFTEST = 1 sets LED 5 to 0x10 0x20
     # 0x30 and LED 280 to 1 2 3 and sends the frame. The IODMA registers must end as fw 1.13's start (`0x13029A98`)
     # leaves them, with our frame's SRAM offset and 1686 words, after the block reset (`0x13026B30`); pins 4 and 17
@@ -547,8 +634,8 @@ PY
       --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
       --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
       --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
-      --poke "0x$sym=1@2000000" --trace b0d00000-b0d02000,b0200018-b020001c \
-      --kscan "" --dump "$frame:$(printf '%x' $((281 * 24)))" --log --max-insns 4000000 > "$out/emu-$app-led.txt"
+      --poke "0x$sym=1@$led_poke" --trace b0d00000-b0d02000,b0200018-b020001c \
+      --kscan "" --dump "$frame:$(printf '%x' $((281 * 24)))" --log --idle-blocks 20000000 --max-insns "$led_max" > "$out/emu-$app-led.txt"
     python3 - "$out/emu-$app-led.txt" "$frame" <<'PY' || { echo "LED check FAILED (see $out/emu-$app-led.txt)" >&2; exit 1; }
 import re
 import sys
@@ -581,20 +668,13 @@ if bad or not pins or len(data) != 281 * 24 or wrong:
 print("LED: IODMA start as fw 1.13 (1686 words from the frame; delay 3, as silicon needs), pins 4 and 17 high, frame G-R-B MSB first "
       "with 0x0F/0x03 per bit (LEDs 5 and 280 set, the rest dark)")
 PY
-    # The display's pictures (src/display.rs): LED_SELFTEST = 3 draws the text `M3` / `0.20` in 0x10 0 0, 5 fw 1.13's
-    # image 17 in 0 0x10 0, read from bank B of the emulated flash (flash-1.bin's 1.13), 7 the battery gauge (M3's
-    # gauge.rs) for a cell of 3990 mV on battery with the radio as the key output: 85 % by the Li-ion curve stretched
-    # to 4115 mV and rescaled to 4090 mV = 100 %, 6 of 7 columns filled, green. Each frame must hold the picture on LEDs 89-280 (pixel (r, c)
-    # = 89 + 16 r + c, bit c of the row word) and nothing else lit. 9 and 11 (0.35, dotmatrix.rs): display mode 2's
-    # frame (fw 1.13's B, G, R frames behind 0x13048EE4) and mode 4's custom picture (RGB565 at flash 0xFC000, the
-    # heart in flash-1.bin), at level 4: each channel c · 80 >> 8.
     for sel in 3 5 7 9 11; do
       "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
         --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
         --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
         --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
-        --poke "0x$sym=$sel@2000000" --kscan "" --dump "$frame:$(printf '%x' $((281 * 24)))" --log \
-        --max-insns 4000000 > "$out/emu-$app-display-$sel.txt"
+        --poke "0x$sym=$sel@$led_poke" --kscan "" --dump "$frame:$(printf '%x' $((281 * 24)))" --log \
+        --idle-blocks 20000000 --max-insns "$led_max" > "$out/emu-$app-display-$sel.txt"
     done
     python3 - "$out" "$app" "$root/work/fw/c87_keyboard_0113.bin" <<'PY' || { echo "display check FAILED (see $out/emu-$app-display-*.txt)" >&2; exit 1; }
 import re
@@ -677,45 +757,6 @@ def rgb565(raw):
     return [(v >> 8 & 0xF8, (v >> 5 << 2) & 0xFF, (v << 3) & 0xFF) for v in vs]
 check_rgb(11, [rgb565(flash[0xFC000:0xFC180])], "mode 4 (custom picture at 0xfc000)")
 PY
-  fi
-  if [[ "$app" == rmk ]]; then
-    emu=("$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")"
-      --log --max-insns 400000000)
-    crc() { grep -o "storage: .*" "$1" | grep -o "keymap crc [0-9a-f]*" | cut -d' ' -f3; }
-    fail() { tail -20 "$@"; echo "emulated storage test FAILED" >&2; exit 1; }
-    # The smoke test above started from an erased flash: RMK set up its storage there.
-    grep -q "log: storage: 8 sectors erased, [0-9]* writes, [0-9]* reads, 0 errors" "$out/emu-$app.txt" || fail "$out/emu-$app.txt"
-    defaults=$(crc "$out/emu-$app.txt")
-    # A second start reads the storage back: no erase, no write, the same keymap.
-    "${emu[@]}" --flash "$out/emu-flash.bin" > "$out/emu-$app-load.txt" &&
-      grep -q "log: storage: 0 sectors erased, 0 writes, [0-9]* reads, 0 errors.*keymap crc $defaults" "$out/emu-$app-load.txt" ||
-      fail "$out/emu-$app-load.txt"
-    # Migration: a keymap record of M4 0.2/0.3 (a test keymap, sequence 7), followed by a half-programmed header
-    # (magic intact, length too large), which must be skipped. RMK's new storage must hold the record's keymap.
-    legacy=$(python3 - "$out/emu-flash-legacy.bin" <<'PY'
-import struct, sys, zlib
-b = bytearray(b"\xff" * 0x100000)
-payload = bytearray()
-for layer in range(4):
-    for key in range(6 * 16):
-        payload += bytes([2, 1, 0, 0x04 + key % 0x60]) if layer == 0 else b"\x01"  # Single(Key(Hid)), Transparent
-h = struct.pack("<4sI4BHH", b"C87K", 7, 4, 6, 16, 1, len(payload), 0)
-rec = h + struct.pack("<I", zlib.crc32(h + payload)) + payload
-b[0x70000:0x70000 + len(rec)] = rec
-struct.pack_into("<4sI4BHH", b, 0x70000 + (len(rec) + 3) // 4 * 4, b"C87K", 8, 4, 6, 16, 1, 0xFE0, 0)
-open(sys.argv[1], "wb").write(b)
-print("%08x" % zlib.crc32(payload))
-PY
-)
-    "${emu[@]}" --flash "$out/emu-flash-legacy.bin" --flash-out "$out/emu-flash-migrated.bin" > "$out/emu-$app-migrate.txt" &&
-      grep -q "log: keymap: migrating record 7 " "$out/emu-$app-migrate.txt" &&
-      grep -q "log: storage: 8 sectors erased, [0-9]* writes, [0-9]* reads, 0 errors.*keymap crc $legacy" "$out/emu-$app-migrate.txt" &&
-      [[ "$legacy" != "$defaults" ]] || fail "$out/emu-$app-migrate.txt"
-    "${emu[@]}" --flash "$out/emu-flash-migrated.bin" > "$out/emu-$app-migrated.txt" &&
-      ! grep -q "migrating" "$out/emu-$app-migrated.txt" &&
-      grep -q "log: storage: 0 sectors erased, 0 writes, [0-9]* reads, 0 errors.*keymap crc $legacy" "$out/emu-$app-migrated.txt" ||
-      fail "$out/emu-$app-migrated.txt"
-    echo "emulated storage: set up and read back (keymap crc $defaults); migrated a legacy record (crc $legacy), skipped a bad header"
   fi
 fi
 sha256sum "$out/$name-abin.bin"

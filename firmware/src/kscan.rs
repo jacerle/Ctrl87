@@ -16,8 +16,13 @@
 //!   reported within one pass of the polling loop of landing in its buffer, and while `+0x18` bit 16 is on the row
 //!   words come once per `+0x38` period (10 ms).
 //! - Unlike fw 1.13 (0.38): row words read in the same pass as new events end the request only if no events came,
-//!   so the levels after the last event are always read (row words raised before it may predate it); `matrix` also
-//!   asks for row words before it reports a release (`request_rows`).
+//!   so the levels after the last event are always read; `matrix` also asks for row words before it reports a release
+//!   (`request_rows`).
+//! - Unlike fw 1.13: row words read in the same pass as new events are not reported (`Report::Rows`). The block may
+//!   have raised them before those events, and applied after the events they would undo them. Each pass acknowledges
+//!   the status it read (`+0x20`), so reported row words were raised after the previous pass read it, after every
+//!   event reported so far; `matrix` dates them by that pass. This assumes the words are no older than the status bit
+//!   that announces them (latched when it is raised, or live); which of the two is not known (docs/hardware.md).
 
 use core::cell::{RefCell, UnsafeCell};
 
@@ -56,7 +61,8 @@ pub enum Pads {
 pub enum Report {
     /// One event: the key changed (toggle). Key-index row and column.
     Toggle { row: u8, col: u8 },
-    /// The level of every key (bit = key-index column), from the row words.
+    /// The level of every key (bit = key-index column), from the row words: only from a pass without events, so
+    /// raised after the previous `poll` read the status and after every event reported until then.
     Rows([u16; ROWS]),
 }
 
@@ -82,6 +88,8 @@ struct State {
     saved: [u32; ROWS + COLS],
     /// Per buffer: the next byte to read (the vendor keeps the same right after each buffer, buffer + `0x20`).
     next: [u8; BUFFERS],
+    /// Oldest unread DMA buffer index (ring order `0..BUFFERS`).
+    cur: u8,
     stats: Stats,
 }
 
@@ -90,6 +98,7 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     pads: Pads::Vendor,
     saved: [0; ROWS + COLS],
     next: [0; BUFFERS],
+    cur: 0,
     stats: Stats {
         events: 0,
         bad: 0,
@@ -157,6 +166,7 @@ pub fn start(pads: Pads) {
         s.on = true;
         s.pads = pads;
         s.next = [0; BUFFERS];
+        s.cur = 0;
     });
     for pin in matrix_pins() {
         soc::pad_config(pin, match pads {
@@ -237,9 +247,9 @@ fn configure() {
 }
 
 /// Read what the block has reported since the last call and hand it to `f`, in fw 1.13's order (`0x3000B798`): the
-/// DMA status first (full buffers 0–3 from their read position to the end, then a partly filled one up to the
-/// position in `+0x1014`), then the block status. Buffers that filled up in one call are read in index order, not in
-/// the order they filled (only matters with more than 32 events between two calls).
+/// DMA status first (full buffers in ring FIFO order starting from `cur`, then a partly filled one up to the position
+/// in `+0x1014`), then the block status. Row words that come in the same pass as events are dropped (see the module
+/// notes); the request stays on for the next ones.
 pub fn poll(mut f: impl FnMut(Report)) {
     critical_section::with(|cs| {
         let mut s = STATE.borrow_ref_mut(cs);
@@ -250,10 +260,13 @@ pub fn poll(mut f: impl FnMut(Report)) {
         let mut events = 0;
         if dma != 0 {
             write(BASE + 0x1010, dma);
-            for i in 0..BUFFERS {
+            let start = s.cur as usize;
+            for step in 0..BUFFERS {
+                let i = (start + step) % BUFFERS;
                 if dma & 1 << i != 0 {
                     events += drain(&mut s, i, BUF_LEN, &mut f);
                     s.stats.full = s.stats.full.wrapping_add(1);
+                    s.cur = ((i + 1) % BUFFERS) as u8;
                 }
             }
             if dma & 0x10 != 0 {
@@ -261,6 +274,7 @@ pub fn poll(mut f: impl FnMut(Report)) {
                 let (i, end) = ((pos & 3) as usize, ((pos >> 16) as usize).min(BUF_LEN));
                 events += drain(&mut s, i, end, &mut f);
                 s.stats.partial = s.stats.partial.wrapping_add(1);
+                s.cur = i as u8;
             }
             if events != 0 {
                 // `0x3000B65E`: ask for the row words after the events.
@@ -277,17 +291,18 @@ pub fn poll(mut f: impl FnMut(Report)) {
                 }
                 s.stats.last_rows = words;
                 s.stats.rows = s.stats.rows.wrapping_add(1);
-                // Row words raised before this pass's events may predate them: keep asking then.
+                // Row words raised before this pass's events may predate them: fw 1.13 applies them; we drop them and
+                // keep asking, so the next ones (raised after this pass) give the levels after the events.
                 if events == 0 {
                     modify(BASE + 0x18, |v| v & !(1 << 16));
-                }
-                let mut rows = [0u16; ROWS];
-                for (r, w) in words.iter().enumerate() {
-                    for (k, &c) in KEY_COL.iter().enumerate() {
-                        rows[r] |= ((w >> k & 1) as u16) << c;
+                    let mut rows = [0u16; ROWS];
+                    for (r, w) in words.iter().enumerate() {
+                        for (k, &c) in KEY_COL.iter().enumerate() {
+                            rows[r] |= ((w >> k & 1) as u16) << c;
+                        }
                     }
+                    f(Report::Rows(rows));
                 }
-                f(Report::Rows(rows));
             }
             if status & !(1 << 16) != 0 {
                 s.stats.other = s.stats.other.wrapping_add(1);

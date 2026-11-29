@@ -165,7 +165,8 @@ const RX_LIMIT_US: u32 = 1_200;
 /// receive window ended with nothing received.
 const STATUS_CRC_BAD: u32 = 1 << 1;
 const STATUS_RX_TIMEOUT: u32 = 1 << 18;
-/// Reports waiting to go out. When full, the newest of the same kind is replaced, so the latest state still goes out.
+/// Reports waiting to go out. When full, the newest of the same kind is replaced, so the latest state still goes out;
+/// the newest keyboard and the newest consumer report are never dropped for other traffic (`Device::queue`).
 const QUEUE: usize = 8;
 /// How long `Device::close` waits for the queued reports and the disconnect request to be answered.
 const CLOSE_LIMIT_US: u32 = 300_000;
@@ -357,7 +358,7 @@ pub struct Stats {
     pub events_skipped: u32,
     pub reports_at_events: u32,
     pub reports_between: u32,
-    /// Reports replaced in a full queue.
+    /// Reports replaced, removed or dropped in a full queue (`Device::queue`).
     pub reports_replaced: u32,
     /// Data packets without an accepted answer (at and between events).
     pub retries: u32,
@@ -920,25 +921,38 @@ impl Device {
         }
     }
 
-    /// Queue a report. Dropped while off or closing (unless only softly switching channel maps). When the queue is full,
-    /// the newest entry of the same kind is replaced (never the head, which may be in flight), else the newest entry.
+    /// Queue a report. Dropped while off or closing (unless only softly switching channel maps). A report leaves the
+    /// queue only when the dongle has answered it (`send`), so the newest keyboard and consumer reports, which are
+    /// whole states, stay queued until delivered. When the queue is full, the entry behind the head (which may be in
+    /// flight and is never touched) that is the newest of the same kind is replaced, which keeps each kind's newest
+    /// state last. Without one: a vendor reply is dropped, and a keyboard or consumer report removes the oldest vendor
+    /// reply behind the head, else the entry right behind the head, which then has the other state kind and a newer
+    /// one of its kind behind it (the queue behind the head holds only that kind), so no kind's newest state is lost.
     pub fn queue(&mut self, report: Report) {
         if self.state == State::Off || (self.closing.is_some() && self.pending_map.is_none()) {
             return;
         }
         let entry = Queued { report, at: radio::timer() };
-        if self.len == QUEUE {
-            let slot = (1..QUEUE)
-                .rev()
-                .map(|k| (self.head + k) % QUEUE)
-                .find(|&i| self.queue[i].report.same_kind(&report))
-                .unwrap_or((self.head + QUEUE - 1) % QUEUE);
-            self.queue[slot] = entry;
-            self.stats.reports_replaced += 1;
-        } else {
+        if self.len < QUEUE {
             self.queue[(self.head + self.len) % QUEUE] = entry;
             self.len += 1;
+            return;
         }
+        self.stats.reports_replaced += 1;
+        let head = self.head;
+        let slot = |k: usize| (head + k) % QUEUE;
+        if let Some(i) = (1..QUEUE).rev().map(slot).find(|&i| self.queue[i].report.same_kind(&report)) {
+            self.queue[i] = entry;
+            return;
+        }
+        if matches!(report, Report::Vendor(_)) {
+            return;
+        }
+        let victim = (1..QUEUE).find(|&k| matches!(self.queue[slot(k)].report, Report::Vendor(_))).unwrap_or(1);
+        for k in victim..QUEUE - 1 {
+            self.queue[slot(k)] = self.queue[slot(k + 1)];
+        }
+        self.queue[slot(QUEUE - 1)] = entry;
     }
 
     /// Run the link layer: at most one exchange (about 0.3 ms). Call on every pass of the polling loop.

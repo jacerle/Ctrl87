@@ -20,13 +20,14 @@ use core::fmt::Write;
 use core::sync::atomic::Ordering;
 
 use critical_section::Mutex;
-use ctrl87_fw::battery::{self, Adc, Error, Reading};
-use ctrl87_fw::console::{self, Line};
-use ctrl87_fw::{flash, outln, radio, rt};
+use crate::battery::{self, Adc, Error, Reading};
+use crate::console::{self, Line};
+use crate::{flash, radio, rt};
 use embassy_futures::yield_now;
 
-use crate::backlight::crc32;
-use crate::{RADIO_ON, RADIO_OUTPUT, SUSPENDED, USB_RESET, power, with_link};
+use super::backlight::crc32;
+use super::link::{RADIO_ON, RADIO_OUTPUT, with_link};
+use super::{SUSPENDED, USB_RESET, power};
 
 /// Seconds between history entries.
 const PERIOD_S: u64 = 60;
