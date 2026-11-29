@@ -55,6 +55,8 @@ The keyboard is the user's daily driver, and recovery paths are not yet proven.
 ## Repo layout
 
 - `docs/` – everything we have learned. Start with [docs/README.md](docs/README.md).
+- `firmware/` – open-source firmware. **Active target is M4 (RMK)** (`tools/build-firmware.sh rmk`); do not build or
+  update M3 (`ctrl87-m3`) unless explicitly requested.
 - `tools/` – our scripts (fetch vendor files, Ghidra headless scripts). See [tools/README.md](tools/README.md).
 - `work/` – git-ignored scratch: vendor firmware, Ghidra project, script output.
 

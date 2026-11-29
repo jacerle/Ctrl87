@@ -23,6 +23,39 @@ pub const CONSUMER_REPORT_ID: u8 = 2;
 pub const NKRO_REPORT_LEN: usize = 2 + NKRO_BITMAP_BYTES;
 pub const CONSUMER_REPORT_LEN: usize = 3;
 
+/// Report descriptor of interface 0 (boot keyboard): standard 8-byte input report and 1-byte LED output report,
+/// advertising only Caps Lock (usage 0x02) at bit 1 with bit 0 and bits 2–7 as constant padding. Omitting Num Lock
+/// (0x01) keeps Linux's `usbhid` from exposing `LED_NUML`, which otherwise blocks USB autosuspend on a TKL without a
+/// Num Lock key while keeping Caps Lock at bit 1 for Boot Protocol compatibility.
+#[rustfmt::skip]
+pub const BOOT_REPORT_DESCRIPTOR: &[u8] = &[
+    0x05, 0x01,                     // Usage Page (Generic Desktop)
+    0x09, 0x06,                     // Usage (Keyboard)
+    0xA1, 0x01,                     // Collection (Application)
+    0x05, 0x07,                     //   Usage Page (Keyboard/Keypad)
+    0x19, 0xE0, 0x29, 0xE7,         //   Usage Minimum/Maximum (modifiers)
+    0x15, 0x00, 0x25, 0x01,         //   Logical Minimum 0, Maximum 1
+    0x75, 0x01, 0x95, 0x08,         //   Report Size 1, Count 8
+    0x81, 0x02,                     //   Input (Data, Variable, Absolute)
+    0x75, 0x08, 0x95, 0x01,         //   Report Size 8, Count 1
+    0x81, 0x01,                     //   Input (Constant, Array, Absolute) -- reserved byte
+    0x75, 0x01, 0x95, 0x01,         //   Report Size 1, Count 1
+    0x91, 0x03,                     //   Output (Constant, Variable, Absolute) -- bit 0 padding (no Num Lock)
+    0x05, 0x08,                     //   Usage Page (LEDs)
+    0x09, 0x02,                     //   Usage (Caps Lock)
+    0x15, 0x00, 0x25, 0x01,         //   Logical Minimum 0, Maximum 1
+    0x75, 0x01, 0x95, 0x01,         //   Report Size 1, Count 1
+    0x91, 0x02,                     //   Output (Data, Variable, Absolute) -- bit 1 Caps Lock
+    0x75, 0x06, 0x95, 0x01,         //   Report Size 6, Count 1
+    0x91, 0x03,                     //   Output (Constant, Variable, Absolute) -- bits 2–7 padding
+    0x05, 0x07,                     //   Usage Page (Keyboard/Keypad)
+    0x19, 0x00, 0x29, 0xDD,         //   Usage Minimum 0, Maximum 0xDD
+    0x15, 0x00, 0x26, 0xDD, 0x00,   //   Logical Minimum 0, Maximum 0xDD
+    0x75, 0x08, 0x95, 0x06,         //   Report Size 8, Count 6
+    0x81, 0x00,                     //   Input (Data, Array, Absolute)
+    0xC0,                           // End Collection
+];
+
 /// Report descriptor of interface 1.
 #[rustfmt::skip]
 pub const SHARED_REPORT_DESCRIPTOR: &[u8] = &[

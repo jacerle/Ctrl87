@@ -180,20 +180,53 @@ index 30051d8..7956ce6 100644
 +/// Producer: the `TriggerMacro` action. Consumer: the keyboard loop, one macro at a time.
  pub(crate) static MACRO_TRIGGER_CHANNEL: Channel<RawMutex, (u8, KeyboardEvent), 4> = Channel::new();
 diff --git a/src/hid.rs b/src/hid.rs
-index b217477..65ae254 100644
+index b217477..1d2ccd9 100644
 --- a/src/hid.rs
 +++ b/src/hid.rs
-@@ -15,6 +15,9 @@ use usbd_hid::descriptor::{AsInputReport, MediaKeyboardReport, MouseReport, Syst
+@@ -15,6 +15,42 @@ use usbd_hid::descriptor::{AsInputReport, MediaKeyboardReport, MouseReport, Syst
  use crate::event::{LedIndicatorEvent, publish_event};
  use crate::keyboard::LOCK_LED_STATES;
  
 +/// Most recent HID LED output report received over USB, updated regardless of active output transport.
 +pub static USB_LED_STATES: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 +
++/// Boot keyboard HID report descriptor (8-byte input report, 1-byte LED output report) advertising only
++/// Caps Lock (usage 0x02) at bit 1, with bit 0 and bits 2–7 as constant padding. Omitting Num Lock (0x01)
++/// keeps Linux's `usbhid` from exposing `LED_NUML`, which otherwise blocks USB autosuspend on a TKL without
++/// a Num Lock key while keeping Caps Lock at bit 1 for Boot Protocol compatibility.
++#[rustfmt::skip]
++pub const KEYBOARD_REPORT_DESCRIPTOR: &[u8] = &[
++    0x05, 0x01,                     // Usage Page (Generic Desktop)
++    0x09, 0x06,                     // Usage (Keyboard)
++    0xA1, 0x01,                     // Collection (Application)
++    0x05, 0x07,                     //   Usage Page (Keyboard/Keypad)
++    0x19, 0xE0, 0x29, 0xE7,         //   Usage Minimum/Maximum (modifiers)
++    0x15, 0x00, 0x25, 0x01,         //   Logical Minimum 0, Maximum 1
++    0x75, 0x01, 0x95, 0x08,         //   Report Size 1, Count 8
++    0x81, 0x02,                     //   Input (Data, Variable, Absolute)
++    0x75, 0x08, 0x95, 0x01,         //   Report Size 8, Count 1
++    0x81, 0x01,                     //   Input (Constant, Array, Absolute) -- reserved byte
++    0x75, 0x01, 0x95, 0x01,         //   Report Size 1, Count 1
++    0x91, 0x03,                     //   Output (Constant, Variable, Absolute) -- bit 0 padding (no Num Lock)
++    0x05, 0x08,                     //   Usage Page (LEDs)
++    0x09, 0x02,                     //   Usage (Caps Lock)
++    0x15, 0x00, 0x25, 0x01,         //   Logical Minimum 0, Maximum 1
++    0x75, 0x01, 0x95, 0x01,         //   Report Size 1, Count 1
++    0x91, 0x02,                     //   Output (Data, Variable, Absolute) -- bit 1 Caps Lock
++    0x75, 0x06, 0x95, 0x01,         //   Report Size 6, Count 1
++    0x91, 0x03,                     //   Output (Constant, Variable, Absolute) -- bits 2–7 padding
++    0x05, 0x07,                     //   Usage Page (Keyboard/Keypad)
++    0x19, 0x00, 0x29, 0xDD,         //   Usage Minimum 0, Maximum 0xDD
++    0x15, 0x00, 0x26, 0xDD, 0x00,   //   Logical Minimum 0, Maximum 0xDD
++    0x75, 0x08, 0x95, 0x06,         //   Report Size 8, Count 6
++    0x81, 0x00,                     //   Input (Data, Array, Absolute)
++    0xC0,                           // End Collection
++];
++
  /// KeyboardReport describes a report and its companion descriptor that can be
  /// used to send keyboard button presses to a host and receive the status of the
  /// keyboard LEDs.
-@@ -402,6 +405,9 @@ pub(crate) async fn run_led_reader<R: HidReaderTrait<ReportType = LedIndicator>>
+@@ -402,6 +438,9 @@ pub(crate) async fn run_led_reader<R: HidReaderTrait<ReportType = LedIndicator>>
          match reader.read_report().await {
              Ok(led_indicator) => {
                  info!("Got led indicator");
@@ -1343,7 +1376,7 @@ index 86250ad..3628976 100644
                      update_storage_field!(&mut self.flash, &mut self.buffer, LayoutConfig, layout_option)
                  }
 diff --git a/src/usb/mod.rs b/src/usb/mod.rs
-index eca884d..15399f8 100644
+index eca884d..c8a3b44 100644
 --- a/src/usb/mod.rs
 +++ b/src/usb/mod.rs
 @@ -74,8 +74,9 @@ impl<'d, D: Driver<'d>> UsbKeyboardWriter<'_, 'd, D> {
@@ -1410,7 +1443,7 @@ index eca884d..15399f8 100644
      async fn write_composite<R: AsInputReport>(
          &mut self,
          kind: CompositeReportType,
-@@ -553,7 +600,11 @@ macro_rules! usb_hid_state_and_config {
+@@ -553,10 +600,18 @@ macro_rules! usb_hid_state_and_config {
          }
  
          let state = paste::paste! { [<$descriptor:snake:upper _STATE>].init(::embassy_usb::class::hid::State::new()) };
@@ -1422,8 +1455,16 @@ index eca884d..15399f8 100644
 +        };
  
          let hid_config = ::embassy_usb::class::hid::Config {
-             report_descriptor: <$descriptor>::desc(),
-@@ -604,11 +655,26 @@ pub(crate) use add_usb_reader_writer;
+-            report_descriptor: <$descriptor>::desc(),
++            report_descriptor: if matches!($protocol, ::embassy_usb::class::hid::HidBootProtocol::Keyboard) {
++                $crate::hid::KEYBOARD_REPORT_DESCRIPTOR
++            } else {
++                <$descriptor>::desc()
++            },
+             request_handler: Some(request_handler),
+             poll_ms: 1,
+             max_packet_size: $max_packet,
+@@ -604,11 +659,26 @@ pub(crate) use add_usb_reader_writer;
  pub(crate) use add_usb_writer;
  pub(crate) use usb_hid_state_and_config;
  

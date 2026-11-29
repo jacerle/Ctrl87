@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build one of the open firmware applications and wrap it into an ABIN image for bank A (docs/firmware-plan.md).
-#   tools/build-firmware.sh [m3|rmk]     # default m3 -> work/fwbuild/ctrl87-<app>-abin.bin
+#   tools/build-firmware.sh [rmk|m3]     # default rmk -> work/fwbuild/ctrl87-<app>-abin.bin
 #   tools/build-firmware.sh probe        # the RAM probe -> work/fwbuild/ctrl87-probe.bin (raw, for
 #                                        # tools/xloader.py run; never written to flash)
 # Runs cargo and objcopy in the podman container of tools/rust-env.sh, then tools/check-xip.py (the code and data that
@@ -13,7 +13,7 @@
 # keyboard's vendor firmware if work/emu-vendor/kbd-113-bankA.bin exists.
 set -euo pipefail
 
-app="${1:-m3}"
+app="${1:-rmk}"
 case "$app" in
   m3) features=""; profile=release ;;
   rmk) features="--features rmk"; profile=release ;;
