@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-28 14:15 (M4 0.13 flashed & verified). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-11-29 14:26 (M4 0.14 flashed & verified; `m4-firmware` merged to `main`). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -10,18 +10,18 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 - **Firmware branch:** [`m4-firmware`](https://github.com/jacerle/Ctrl87/tree/m4-firmware) (local and GitHub,
   tracking `origin/m4-firmware`). Renamed from `m3-firmware` without changing commit history.
 
-- **State (2026-11-28 14:15): keyboard M4 0.13 (RMK 0.9) `93f49689…676e` in bank A, vendor 1.13 in bank B; cable in,
+- **State (2026-11-29 14:26): keyboard M4 0.14 (RMK 0.9) `7b88df05…08e6` in bank A, vendor 1.13 in bank B; cable in,
   key output radio (start-up; Fn+5 = USB, Fn+4 = radio), power switch on. Dongle 1.05 in the PC, paired.**
-  `keymap crc a48d9d1a`. M4 0.13 replaces M4 0.11's heavy `resync_xip` I-cache flush with fw 1.13's confirmed
-  `0xA1001084 & 8` disable handshake (`ver 0x30300` confirmed on silicon; `0x3000291C` → `0x300028F8`) plus
-  `read(SSIENR)` + `fence` on re-enable, and prints `ver`/`wrap` in `flash`. Way back:
-  `work/fwbuild/rmk-0.12/ctrl87-rmk-abin.bin` (`b323fc46…eecf`) or `work/xloader/flash-1.bin`. **Checked on silicon
-  2026-11-28** (analysis-log.md 13:30–14:15): `ver 0x30300`, `wrap 0x0`, 900/900 targeted cold-XIP / 32-byte-boundary
-  tests passed without faulting; final M4 0.13 boots cleanly and `flash` passes. **Next, when the user wants:**
-  daily use of M4 0.13; push local commits on `m4-firmware`; check lore for replies to driver v5.
-  (Earlier: M4 0.12 `b323fc46…eecf` verified 2026-11-27/28: storage kept, remote wake-up, Vial macros with delays,
-  held-key Vial edit, USB suspend flag cleared after remote wake-up, idle sleep 93 % `wfi`; M3 0.57 built offline in
-  `work/fwbuild/m3-0.57/`, `1e412790…a8f0`.)
+  `keymap crc a48d9d1a`. M4 0.14 replaces the 5-LED keyboard HID output descriptor with a Caps-Lock-only descriptor
+  (bit 0 const pad instead of Num Lock, bit 1 Caps Lock `0x02`, bits 2–7 const pad) so Linux `usbhid` exposes only
+  `input36::capslock` only, no `numlock`; user confirmed Caps Lock LED works in both 2.4 GHz and USB modes) and does
+  not block USB autosuspend when GNOME has NumLock on. `AGENTS.md` and `tools/build-firmware.sh` now default to M4
+  (`rmk`) only. Way back: `work/fwbuild/rmk-0.13/ctrl87-rmk-abin.bin` (`93f49689…676e`) or
+  `work/xloader/flash-1.bin`. **Next, when the user wants:** daily use of M4 0.14; check lore for replies to driver v5.
+  (Earlier: M4 0.13 `93f49689…676e` verified 2026-11-28: vendor `0xA1001084 & 8` SSI disable handshake, 900/900
+  cold-XIP runs passed, `resync_xip` dropped; M4 0.12 `b323fc46…eecf` verified 2026-11-27/28: storage kept, remote
+  wake-up, Vial macros with delays, held-key Vial edit, USB suspend flag cleared after remote wake-up, idle sleep
+  93 % `wfi`; M3 0.57 built offline in `work/fwbuild/m3-0.57/`, `1e412790…a8f0`.)
   Earlier: M3 0.54 built offline (`work/fwbuild/m3-0.54/`, `4ababe6f…907e`); optional Fn+F6 (`MediaSelect` / `0x183`) check after setting it in Vial, and daily-use monitoring (battery/sleep in static display modes, Vial bulk/macro writes).
   **Driver v5 sent 2026-11-24 ~17:05** via the b4 web endpoint (the user sent the v4 review reply first):
   Message-ID `<20261124-b4-rdmctmzt-v5-1-16dde7075ce5@pm.me>`

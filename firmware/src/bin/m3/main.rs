@@ -38,9 +38,8 @@ use embassy_usb::control::OutResponse;
 use embassy_usb::{Builder, Config as UsbConfig, Handler};
 use embassy_usb_synopsys_otg::StateStorage;
 use keyboard::Keyboard;
-use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 
-const VERSION: &str = "M3 0.57";
+const VERSION: &str = "M3 0.58";
 
 /// One driver state per USB session: the first one, and a full-speed one if the host turns out to be full speed only.
 static OTG_STATES: [StateStorage<USB_ENDPOINTS>; 2] = [StateStorage::new(), StateStorage::new()];
@@ -198,7 +197,7 @@ fn run_session(state: &'static StateStorage<USB_ENDPOINTS>, high_speed: bool) ->
     );
     builder.handler(&mut device_events);
     let boot_config = hid::Config {
-        report_descriptor: KeyboardReport::desc(),
+        report_descriptor: keyboard::BOOT_REPORT_DESCRIPTOR,
         request_handler: Some(&mut boot_requests),
         poll_ms: 1,
         max_packet_size: 8,

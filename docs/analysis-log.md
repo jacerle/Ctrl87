@@ -4619,6 +4619,38 @@ Checked M4 0.10's disassembly (`work/fwbuild/rmk-0.10/ctrl87-rmk.asm`) and fw 1.
     `work/xloader/20261128-141342-write.txt`). Start-up clean (`keymap crc a48d9d1a`, 155 ms, radio connected, USB
     high speed); `flash` reports JEDEC `85 60 14`, SR1/2/3 `00 02 00`, `ver 0x30300`, `wrap 0x0`, write-enable test ok.
 
+## 2026-11-29 14:20–14:26 – M4 0.14 flashed & verified: Caps-Lock-only keyboard HID report descriptor (no Num Lock)
+
+- **Why:** Linux's `usbhid` driver (`drivers/hid/usbhid/hid-core.c:hid_suspend`) refuses USB runtime autosuspend
+  whenever `hidinput_count_leds()` is non-zero (unless `usbhid.ignoreled=1`). Both M4 (`rmk::hid::KeyboardReport`)
+  and M3 (`usbd_hid::descriptor::KeyboardReport`) previously advertised the 5-LED output block (`Usage Min 0x01` Num
+  Lock through `Usage Max 0x05` Kana). Because the CTRL87 is an 87-key TKL with no Num Lock key and only a Caps Lock
+  indicator (`host_leds() & 2` in `firmware/src/app/backlight.rs`), GNOME's `numlock-state = true` turned on
+  `LED_NUML` and kept the keyboard from autosuspending over USB.
+- **Changes:**
+  - Replaced the keyboard USB HID report descriptor's 5-LED output block with: bit 0 = 1-bit `Output (Const, Var,
+    Abs)` padding (no Num Lock), bit 1 = `Usage Page (LEDs), Usage (0x02 Caps Lock)` `Output (Data, Var, Abs)`, bits
+    2–7 = 6-bit `Output (Const, Var, Abs)` padding. The output report remains 1 byte with Caps Lock at bit 1 (matching
+    Boot Protocol, RMK's `LedIndicator`, and `backlight.rs`).
+  - Applied to M4 0.14 (`firmware/patches/rmk-0.9.0.patch`: `KEYBOARD_REPORT_DESCRIPTOR` in `src/hid.rs`, selected by
+    `usb_hid_state_and_config!` in `src/usb/mod.rs` for `HidBootProtocol::Keyboard`) and M3 0.58
+    (`firmware/src/bin/m3/keyboard.rs`, `main.rs`).
+  - Updated `AGENTS.md` and `tools/build-firmware.sh` (default target `rmk`) so future builds target M4 (RMK) only
+    unless M3 is explicitly requested.
+- **Verification:**
+  - Offline (`tools/build-firmware.sh rmk`): `work/fwbuild/rmk-0.14/ctrl87-rmk-abin.bin`, SHA-256 `7b88df05…08e6`,
+    `0x50000` B, `.text 47856`, `check-xip` 49 functions / 13 roots all in SRAM, `42,308 B` emulated stack headroom,
+    all emulator checks passed (USB polling, storage, SAR ADC, crash, low battery, stored cell, backlight, tilt, radio
+    link + comparison, kscan + comparison, flash clock, full speed, LED, all 5 display modes).
+  - `cargo check --release --bin ctrl87-m3`: clean.
+  - **Flashed 14:25 with approval:** `verify OK` (`7b88df05…08e6`, CRC-32 `0x972A402E`,
+    `work/xloader/20261129-142524-write.txt`). Start-up clean (`M4 0.14 (RMK 0.9)`, `keymap crc a48d9d1a`, 155 ms,
+    USB high speed, radio connected).
+  - **Linux sysfs & silicon check (`3-3`, `1209:0001`):** `/sys/class/leds/` exposes **only `input36::capslock`**
+    (brightness 0); no `numlock`, `scrolllock`, `compose`, or `kana` LED. User confirmed Caps Lock LED works in both
+    2.4 GHz and USB modes. (Note: the 2.4 GHz dongle runs vendor fw 1.05 and still advertises Num Lock on its own USB
+    interface.)
+
 ## Open questions
 
 Highest priority first:
