@@ -4756,6 +4756,24 @@ Full end-to-end BLE 5.0 peripheral integration: RMK 0.9 `_ble` (`trouble-host 0.
   - Bond persisted in RMK's `sequential-storage` partition (`0x70000..0x78000`: `0 sectors erased, 14 writes, 0 errors`,
     `keymap crc a48d9d1a` untouched); `stack 10652/65788 free`.
 
+## 2026-12-01 20:05–20:20 – display dark after reassembly; M4 0.14 flashed back: hardware, not the BLE build
+
+- **Symptom:** after the keyboard was reassembled the 16 × 12 display stays dark on M4 0.20; the key lights work.
+  The screen button, Fn+screen button (labels), Fn+PgDn, Fn+Ins and Fn+B (gauge, independent of the display mode)
+  showed nothing.
+- **Static check:** `origin/main..M4-bluetooth` leaves `led.rs`, `display.rs`, `app/dotmatrix.rs` and
+  `app/backlight.rs` unchanged. `app/screen.rs` only gains the `BT1`–`BT3`/`PAIR` text, and the key routing to
+  `dotmatrix` is the same.
+- **M4 0.20 start-up log (console, approved):** `display: on, mode 4 level 1 speed 3 colour 0, labels on; custom
+  picture at 0xfc000`, backlight record 4 of 8 at `0x6f000`; the firmware was drawing.
+- **M4 0.14 flashed with approval** (`xloader.py write 0x2000 …rmk-0.14…`, verify OK `7b88df05…08e6`, 20:14): same
+  display settings loaded and the display still dark, key lights on. RMK storage `UNREADABLE, kept` under 0.14 (the BLE
+  build's records): 0.14 runs the default keymap and saves nothing; the partition is untouched.
+- **Conclusion (inference):** the key LEDs (chain 0–88) get the data, the display (chain 89–280, the tail of the same
+  chain) does not. Most likely the display's connection (data/power between the last key LED and the display module)
+  after the reassembly, or the display's first pixel. A firmware cause is unlikely: two builds behave the same, and
+  0.14 was verified with a working display on 2026-11-29. A definite check: boot vendor 1.13 (`write 0x2000 ff-4k.bin`).
+
 ## Open questions
 
 Highest priority first:
