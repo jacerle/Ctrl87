@@ -50,7 +50,7 @@ use rmk::usb::UsbTransport;
 use rmk::{KeymapData, initialize_keymap_and_storage, run_all};
 use static_cell::StaticCell;
 
-const VERSION: &str = "M4 0.15 (RMK 0.9)";
+const VERSION: &str = "M4 0.16 (RMK 0.9)";
 
 /// Row 6 of the matrix has no keys (docs/layout.md).
 const ROW: usize = 6;

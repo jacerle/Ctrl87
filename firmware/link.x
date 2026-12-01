@@ -55,7 +55,7 @@ SECTIONS
   } :data
   _image_end_load = ADDR(.data) + SIZEOF(.data) - ALIAS_DATA_TO_LOAD;
 
-  .bss ALIGN(ADDR(.data) + SIZEOF(.data), 16) (NOLOAD) :
+  .bss ALIGN(ADDR(.data) + SIZEOF(.data), 256) (NOLOAD) :
   {
     __bss_start = .;
     *(.sbss .sbss.*)

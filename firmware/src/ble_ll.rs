@@ -57,8 +57,8 @@ const EM_ADV_DATA_OFF: usize = 0x500; // Advertising payload buffer (up to 31 B)
 const EM_RXBUF_OFF: usize = 0x600; // 6 × 64 B RX data buffers (up to 0x780)
 const EM_RXBUF_STRIDE: usize = 0x40;
 
-/// Advertising interval in 625 µs slots (160 slots = 100 ms).
-const ADV_INTERVAL_SLOTS: u32 = 160;
+/// Advertising interval in 312.5 µs half-slots (320 half-slots = 100 ms; confirmed on silicon 2026-12-01).
+const ADV_INTERVAL_SLOTS: u32 = 320;
 /// Advertising event duration in half-µs (3 channels × ~815 µs + 50 µs = 4990 half-µs, as fw 1.13 `3 * 0x65E + 100`).
 const ADV_DURATION_HALF_US: u32 = 3 * 0x65E + 100;
 
@@ -380,8 +380,9 @@ impl BleLl {
                 let fifo = read(RWIP_ACTFIFOSTAT);
                 self.last_fifostat = fifo;
                 write(RWIP_INTACK1, 0x8000);
-                // Bit 3 = ENDACTINT, bit 4 = SKIPACTINT, bit 1 = RXINT.
-                if fifo & (0x08 | 0x10) != 0 {
+                // `ACTFIFOSTAT` bits (confirmed from fw 1.13 `0x13040838` + silicon `0x8002`):
+                // bit 1 (`0x02`) = ENDACTINT, bit 2 (`0x04`) = SKIPACTINT, bit 3 (`0x08`) = TXINT, bit 4 (`0x10`) = RXINT.
+                if fifo & (0x02 | 0x04) != 0 {
                     self.adv_events = self.adv_events.wrapping_add(1);
                     let (now_slot, _) = read_slot_clock();
                     self.next_slot = now_slot.wrapping_add(ADV_INTERVAL_SLOTS) & 0x0FFF_FFFF;
