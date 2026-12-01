@@ -4719,6 +4719,43 @@ untouched (`keymap crc a48d9d1a`).
   four fixed in `firmware/src/ble_ll/ll.rs`.
 - `ble off` → `radio on` restored 2.4 GHz SmartRF cleanly.
 
+## 2026-12-01 18:49–19:38 – BLE Phase 4 & 5 on silicon (M4 0.18–0.20): full RMK 0.9 BLE HOGP pairing, bonding & AES-CCM encryption!
+
+Full end-to-end BLE 5.0 peripheral integration: RMK 0.9 `_ble` (`trouble-host 0.8`) running over
+`ExternalController<RivieraTransport, 4>` and our clean-room Rust RivieraWaves link layer (`firmware/src/ble_ll/`).
+
+- **Flash & RAM fit (`673dc1d`, M4 0.18):**
+  - Stripped BLE `HostGattHandler` + `VialGattService` on `riscv32` (Vial stays USB-only), trimmed bring-up console
+    commands from `ctrl87-rmk`, shrunk `battery::ENTRIES` from 1024 to 16 on RMK (~12 KiB `.bss` freed), enabled
+    `opt-level = "z"`, placed `OUTLINED_FUNCTION_*` and `__ashldi3`/`__lshrdi3` in SRAM (`sram-common.x`), moved
+    `ble_transport.run()` out of `Join5` (freeing ~20 KiB of SRAM `.text` and ~10 KiB of stack frame), and started
+    `ble_transport` lazily on first BLE activation so non-BLE boots avoid synchronous P-256 keygen.
+  - Result: `0x6b000`–`0x6c000` bytes (8–12 KiB under bank A's `0x6e000` limit), `check-xip` passed (97 SRAM
+    functions), 22.6 KiB free stack before BLE / 10.6 KiB free stack after full SMP P-256 bonding + GATT discovery.
+- **Silicon bring-up & link-layer fixes (approved by user, cable secured):**
+  - **M4 0.18 (`e5746a11…7972`, 18:49):** booted cleanly (`storage: 0 erases, 0 writes, keymap crc a48d9d1a`), USB
+    auto-switch worked (`output: USB` on `Configured`), `ble pair 1` advertised `CTRL87` (`CF:57:CB:51:04:DA`,
+    Appearance `0x03c1`, HID + Battery Service) via `trouble-host`. Pairing timed out because `CONNECT_IND` arrived on
+    the same poll as the advertising event's `ENDACTINT`, causing `act_ended` to immediately double-schedule `CS1` and
+    advance `event_cnt` from 0 to 1 before event 0 ran.
+  - **M4 0.19 (`7d877b9`, `eaccd07b…2a79`, 19:30):** gated `act_ended` on `mode == mode_before` and dropped unused
+    `CS1 +0x2A/+0x2C` writes. Note: a first hand-wrapped build accidentally used `_start` (`0x10002052`) instead of
+    `_entry` (`0x10002040`), requiring a `JP1` (`BOOT`+`RST` to `GND`) ROM-loader recovery; re-wrapped with `_entry`
+    `0x10002040` and verified in `emu-firmware.py` before flashing. On silicon: connected immediately and exchanged
+    220 data-channel RX + 6 TX packets (`err=0x0`), reaching `LL_ENC_REQ`.
+  - **M4 0.20 (`6d88a3c`, `2d8cffbd…f604`, 19:34):** moved `TXCRYPT_EN` (`CS1 +0x02` bit 2, confirmed in fw 1.13
+    `0x1303f030`/`0x1303f09c`) from `LL_START_ENC_REQ` enqueue to `LL_START_ENC_RSP` RX so `LL_START_ENC_REQ` is sent
+    unencrypted per BLE 5.0 Vol 6 Part B §5.1.3.1.
+- **Verified on silicon (19:37):**
+  - Interactive `bluetoothctl` (`agent NoInputNoOutput`, `pair CF:57:CB:51:04:DA`, `trust`):
+    **`Pairing successful`**, `Paired: yes`, `Bonded: yes`, `Connected: yes`, `Modalias: usb:v1209p0001d0001`,
+    services `0x1800` GAP, `0x1801` GATT, `0x180a` Device Info, `0x180f` Battery, `0x1812` HID.
+  - Linux kernel created `uhid` BLE HID input devices (`Bus=0005 Vendor=1209 Product=0001`, `CTRL87 Keyboard` +
+    `CTRL87 Mouse`, `Uniq=cf:57:cb:51:04:da`).
+  - Sustained encrypted link: `ble: conn cf:57:cb:51:04:da adv=776 conn=3576 crx=3605 rx=3817 tx=65 err=0x0`.
+  - Bond persisted in RMK's `sequential-storage` partition (`0x70000..0x78000`: `0 sectors erased, 14 writes, 0 errors`,
+    `keymap crc a48d9d1a` untouched); `stack 10652/65788 free`.
+
 ## Open questions
 
 Highest priority first:
