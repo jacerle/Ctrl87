@@ -47,6 +47,7 @@ use rmk::host::HostService;
 use rmk::keyboard::Keyboard;
 use rmk::types::action::{Action, KeyAction};
 use rmk::types::battery::{BatteryStatus, ChargeState};
+use rmk::types::ble::BleState;
 use rmk::types::connection::{ConnectionType, UsbState};
 use rmk::types::keycode::{ConsumerKey, HidKeyCode, KeyCode};
 use rmk::usb::UsbTransport;
@@ -595,12 +596,16 @@ async fn run(high_speed: bool) -> Request {
         let mut next_beat = 0u64;
         let mut tilt_test = false;
         let mut last_batt: Option<(u8, u8)> = None;
+        let mut prev_ble_conn = false;
         loop {
             USB_CONFIGURED.store(rmk::state::current_usb_state() == UsbState::Configured, Ordering::Relaxed);
             USB_LEDS.store(USB_LED_STATES.load(Ordering::Relaxed), Ordering::Relaxed);
             BLE_LEDS.store(BLE_LED_STATES.load(Ordering::Relaxed), Ordering::Relaxed);
+            let ble_conn = rmk::state::current_ble_status().state == BleState::Connected;
+            let ble_just_connected = ble_conn && !prev_ble_conn;
+            prev_ble_conn = ble_conn;
             let cur_batt = battery::status();
-            if cur_batt != last_batt {
+            if cur_batt != last_batt || ble_just_connected {
                 last_batt = cur_batt;
                 if let Some((pct, state)) = cur_batt {
                     let charge_state = match state {
