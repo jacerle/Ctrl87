@@ -84,7 +84,10 @@ since M3 0.8 (2026-11-15; [analysis-log.md](analysis-log.md), [handover.md](hand
   Then only the `JP1` ROM loader helps.
 - Stage-2 `download` erases **whole 4 KiB sectors** before it programs, and it clears the flash's write-protect bits
   (non-volatile). `tools/xloader.py` therefore accepts only 4 KiB-aligned ranges, refuses `0x0`–`0x2000` unless
-  `--allow-boot-area` is given, and verifies by reading back.
+  `--allow-boot-area` is given, validates any `ABIN` image's header CRCs and entry point (`abin.check_entry()` —
+  refusing open-firmware images that skip the `_entry` `th.icache.iall` trampoline at `load + 0x40`, e.g. wrapping
+  with `_start` `0x10002052` instead of `_entry` `0x10002040`; covered by `tools/test-abin-entry.py`), and verifies by
+  reading back.
 - A cable drop during a download leaves the erased range empty or half-written. The ROM loader is unaffected, so the restore
   can simply be repeated. Writing `BINH`/`BENV` is never needed for a normal restore; leave them alone unless they differ.
 

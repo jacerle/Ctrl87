@@ -1,22 +1,28 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-01 19:38 (M4 0.20 flashed & verified: **full BLE 5.0 HOGP pairing, bonding, and hardware AES-CCM encryption working on silicon!** `CTRL87` paired/bonded/trusted in BlueZ, Linux `uhid` keyboard created, 3,576 conn events with 0 errors, bond saved in `0x70000..0x78000` with Vial keymap untouched, 10.4 KiB free stack). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-01 19:53 (branch `M4-bluetooth` pushed at `1d27220` above `origin/main`; M4 0.20 flashed & verified with full BLE 5.0 HOGP pairing, bonding & hardware AES-CCM encryption; entry-point guard `tools/test-abin-entry.py` + BLE Battery Service connect polish committed). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **Firmware branch:** [`m4-firmware`](https://github.com/jacerle/Ctrl87/tree/m4-firmware) (local and GitHub,
-  tracking `origin/m4-firmware`). Renamed from `m3-firmware` without changing commit history.
+- **Firmware branch:** [`M4-bluetooth`](https://github.com/jacerle/Ctrl87/tree/M4-bluetooth) (local and GitHub,
+  tracking `origin/M4-bluetooth`, 12 commits ahead of `origin/main` `0eddca3` / `origin/m4-firmware` `7410de5`).
 
-- **State (2026-12-01 19:38): keyboard M4 0.20 (RMK 0.9 + BLE) `2d8cffbd…f604` in bank A, vendor 1.13 in bank B;
-  cable in, key output currently `BT1` (paired, bonded & connected to Linux PC `CF:57:CB:51:04:DA`). Dongle 1.05 in
-  the PC, paired.** `keymap crc a48d9d1a` untouched (bond stored in `0x70000..0x78000`: 14 writes, 0 erases, 0 errors).
-  `stack 10652/65788 free`. Way back: `work/fwbuild/rmk-0.19/ctrl87-rmk-abin.bin` (`eaccd07b…2a79`),
-  `work/fwbuild/rmk-0.14/ctrl87-rmk-abin.bin` (`7b88df05…08e6`), or `work/xloader/flash-1.bin`. **Next:** user typing
-  test over BLE (keys, media keys, Caps Lock LED, `Fn+1/2/3/4/5` mode switching, unplug/replug auto-switch, reboot
-  reconnect, Battery Service initial percentage polish).
+- **State (2026-12-01 19:53): keyboard running M4 0.20 (RMK 0.9 + BLE) `2d8cffbd…f604` in bank A, vendor 1.13 in
+  bank B; disassembled (user assembling next); key output was `BT1` (paired, bonded & trusted on Linux PC
+  `CF:57:CB:51:04:DA`). Dongle 1.05 in the PC, paired.** `keymap crc a48d9d1a` untouched (bond stored in
+  `0x70000..0x78000`: 14 writes, 0 erases, 0 errors); `stack 10652/65788 free`. Commit `1d27220` adds the automated
+  `_entry` guard (`tools/abin.py`, `tools/xloader.py`, `tools/test-abin-entry.py`) and republishes `BatteryStatusEvent`
+  on BLE connect (built offline: `work/fwbuild/ctrl87-rmk-abin.bin`, `d8787c81…8c35`, `0x6c000` B, `entry 0x10002040`,
+  `test-abin-entry: OK`). Way back: `work/fwbuild/rmk-0.19/ctrl87-rmk-abin.bin` (`eaccd07b…2a79`),
+  `work/fwbuild/rmk-0.14/ctrl87-rmk-abin.bin` (`7b88df05…08e6`), or `work/xloader/flash-1.bin`. **Next:**
+  1. Reassemble the keyboard and test BLE typing, media keys, Caps Lock LED, `Fn+1/2/3/4/5` mode switching,
+     unplug/replug auto-switching (USB ↔ last wireless mode), and reboot auto-reconnect.
+  2. Optionally flash `1d27220` (`d8787c81…8c35`) to pick up the initial BLE Battery Service percentage on connect.
+  3. Run `/embedded-review /home/erlend/Projects/Ctrl87/ctrl87 origin/main..M4-bluetooth` (or open a PR on GitHub)
+     for an independent code review before merging `M4-bluetooth` into `main`.
   (Earlier: M4 0.13 `93f49689…676e` verified 2026-11-28: vendor `0xA1001084 & 8` SSI disable handshake, 900/900
   cold-XIP runs passed, `resync_xip` dropped; M4 0.12 `b323fc46…eecf` verified 2026-11-27/28: storage kept, remote
   wake-up, Vial macros with delays, held-key Vial edit, USB suspend flag cleared after remote wake-up, idle sleep
