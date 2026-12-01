@@ -4704,6 +4704,21 @@ storage untouched (`0 sectors erased, 0 writes, keymap crc a48d9d1a`).
     reply automatically at T_IFS = 150 µs.
   - `ble off` → `radio on` switched cleanly back to 2.4 GHz SmartRF (`connects 1, requests 4`) without a reboot.
 
+## 2026-12-01 17:33–17:35 – BLE Phase 3 on silicon (M4 0.17): `CTRL87-BLE` discovered, 43 `SCAN_REQ`/`SCAN_RSP`, `CONNECT_IND` received
+
+Approved by the user, cable secured. M4 0.17 (`111d56bc…1d2a`, `0x54000` bytes) flashed to bank A; RMK storage
+untouched (`keymap crc a48d9d1a`).
+
+- **`ble adv` + `bluetoothctl scan on`:** `[NEW] Device CF:57:CB:51:04:DA CTRL87-BLE` discovered immediately!
+  `216` consecutive advertising events, `43` `SCAN_REQ` packets answered by hardware `SCAN_RSP` at T_IFS = 150 µs,
+  **zero errors** (`int0 = 0x0`, `err = 0x0`).
+- **`bluetoothctl connect CF:57:CB:51:04:DA`:** keyboard received `CONNECT_IND` and entered `Connected` state (`conn_ev 5`,
+  `rx 50`), then timed out after 6 events (`0x3E`) because `RXWINSZDEF` was written to `CS1 + 0x1C` instead of `+0x1E`
+  (leaving RX window at 14 µs), `EVT_CNT` was at `+0x64` instead of `+0x5C`, CSA #1 unmapped channel was not updated in
+  `HOPCNTL`, and the initial anchor was at window start rather than window center (confirmed against `0x1303D504`). All
+  four fixed in `firmware/src/ble_ll/ll.rs`.
+- `ble off` → `radio on` restored 2.4 GHz SmartRF cleanly.
+
 ## Open questions
 
 Highest priority first:

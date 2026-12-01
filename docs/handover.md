@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-01 17:22 (M4 0.16 flashed & verified: BLE Phase 2 `ble probe` + on-air `ADV_IND` + `SCAN_REQ` RX confirmed on silicon). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-01 17:35 (M4 0.17 flashed & verified: `CTRL87-BLE` discovered in `bluetoothctl`, 43 `SCAN_REQ`/`SCAN_RSP` with 0 errors, `CONNECT_IND` received; CS1 window/EVT_CNT fixed; ready for Phase 4 RMK `_ble` + `trouble-host`). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -10,14 +10,14 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 - **Firmware branch:** [`m4-firmware`](https://github.com/jacerle/Ctrl87/tree/m4-firmware) (local and GitHub,
   tracking `origin/m4-firmware`). Renamed from `m3-firmware` without changing commit history.
 
-- **State (2026-12-01 17:22): keyboard M4 0.16 (RMK 0.9) `31dbf3b5…37ab` in bank A, vendor 1.13 in bank B; cable in,
+- **State (2026-12-01 17:35): keyboard M4 0.17 (RMK 0.9) `111d56bc…1d2a` in bank A, vendor 1.13 in bank B; cable in,
   key output radio (start-up; Fn+5 = USB, Fn+4 = radio), power switch on. Dongle 1.05 in the PC, paired.**
-  `keymap crc a48d9d1a`. M4 0.16 adds `firmware/src/ble_ll.rs` and `ble [probe|adv|off]` console commands; on silicon
-  `ble probe` confirmed `IP_VERSION 0x0a000700`, `BLE_VERSION 0x0a000900`, SRAM `EM_BASE 0x30011400`, and 312.5 µs
-  half-slot `SLOTCLK`, and `ble adv` transmitted `ADV_IND` on air and received a `SCAN_REQ` (`0x0cc3`) from the Linux
-  PC, then returned cleanly to 2.4 GHz SmartRF. Way back: `work/fwbuild/rmk-0.14/ctrl87-rmk-abin.bin` (`7b88df05…08e6`)
-  or `work/xloader/flash-1.bin`. **Next, when the user wants:** chain `SCAN_RSP` descriptor at `EM + 0x420` and start
-  BLE Phase 3 (Peripheral Link Layer + `bt-hci` `ExternalController` for RMK/`trouble-host`).
+  `keymap crc a48d9d1a`. M4 0.17 verified chained `ADV_IND` + `SCAN_RSP` (`[NEW] Device CF:57:CB:51:04:DA CTRL87-BLE`
+  in `bluetoothctl`, 216 adv events, 43 `SCAN_REQ`/`SCAN_RSP`, 0 errors) and `CONNECT_IND` RX (`conn_ev 5`); CS1
+  `RXWINSZDEF` (`+0x1E`), `EVT_CNT` (`+0x5C`), CSA #1 hop, and transmitWindow centering fixed in `ll.rs`. Way back:
+  `work/fwbuild/rmk-0.14/ctrl87-rmk-abin.bin` (`7b88df05…08e6`) or `work/xloader/flash-1.bin`. **Next, when the user
+  wants:** BLE Phase 4 (enable RMK 0.9 `_ble` + `trouble-host` over `ble_ll::HciBridge` + `ExternalController`, 3 BLE
+  slots on Fn+1/2/3, USB auto-switch, display indicators).
   (Earlier: M4 0.13 `93f49689…676e` verified 2026-11-28: vendor `0xA1001084 & 8` SSI disable handshake, 900/900
   cold-XIP runs passed, `resync_xip` dropped; M4 0.12 `b323fc46…eecf` verified 2026-11-27/28: storage kept, remote
   wake-up, Vial macros with delays, held-key Vial edit, USB suspend flag cleared after remote wake-up, idle sleep

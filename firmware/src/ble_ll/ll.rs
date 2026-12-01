@@ -142,6 +142,9 @@ struct ConnState {
     timeout_hs: u32,
     first_win_size_hs: u32,
     master_sca_ppm: u32,
+    ch_sel: u8,
+    hop: u8,
+    last_unmapped_ch: u8,
     event_cnt: u16,
     synced: bool,
     rx_in_event: bool,
@@ -541,12 +544,12 @@ impl BleLl {
             return;
         }
 
-        // Convert CONNECT_IND RX timestamp to packet-start time, then add transmitWindowOffset.
+        // Convert CONNECT_IND RX timestamp to packet-start time, then center on transmitWindow
+        // (`1.25 ms + win_offset + win_size / 2`, as fw 1.13 `0x1303E536` line 491).
         let rx_fine_hus = (0x270i32 - (rx_fcnt & 0x3FF) as i32) - 2 * RX_DELAY_1M_US;
         let (rx_slot, rx_fine) = normalize_time(rx_clk, rx_fine_hus);
-        // End of 1M CONNECT_IND is ~352 µs (704 half-µs) after AA, plus 1.25 ms (4 half-slots) + win_offset*4.
         let (base_slot, base_fine) = normalize_time(rx_slot, rx_fine as i32 + 704);
-        let anchor_slot = base_slot.wrapping_add(4 + (win_offset as u32) * 4) & SLOT_MASK;
+        let anchor_slot = base_slot.wrapping_add(4 + (win_offset as u32) * 4 + (win_size as u32) * 2) & SLOT_MASK;
 
         // Initialize 3 Connection TX descriptors ring at `EM_CONN_TXDESC_OFF` (`0x1303E536` line 444).
         for i in 0..EM_CONN_TXDESC_COUNT {
@@ -580,7 +583,7 @@ impl BleLl {
         em_write_u16(EM_CS1_OFF + 0x32, chm[4] as u16);
         em_write_u16(EM_CS1_OFF + 0x34, 251); // RXMAXBUF = 251
         em_write_u16(EM_CS1_OFF + 0x36, 0);
-        em_write_u16(EM_CS1_OFF + 0x64, 0); // EVT_CNT = 0
+        em_write_u16(EM_CS1_OFF + 0x5C, 0); // EVT_CNT (`0x1B4 - 0x158 = 0x5C`, fw 1.13 `0x1303D504`)
         em_clean();
 
         let interval_hs = (interval as u32) * 4;
@@ -596,6 +599,9 @@ impl BleLl {
             timeout_hs,
             first_win_size_hs,
             master_sca_ppm: SCA_PPM[sca as usize],
+            ch_sel,
+            hop,
+            last_unmapped_ch: 0,
             event_cnt: 0,
             synced: false,
             rx_in_event: false,
@@ -660,18 +666,25 @@ impl BleLl {
         // Start RX half of widen_hus before anchor.
         let (sched_slot, sched_fine) = normalize_time(c.anchor_slot, c.anchor_fine as i32 - (widen_hus as i32 / 2));
 
-        // Program CS1 RXWINSZDEF (`+0x1C`) and MAXEVTIME/MINEVTIME (`+0x2A/+0x2C`) + EVT_CNT (`+0x64`).
-        let rx_win_us = (widen_hus / 2 + 40).min(0x3FFF) as u16;
-        let rx_win_reg = if rx_win_us <= 0x3FFF {
-            rx_win_us
+        // Program CS1 RXWINSZDEF (`+0x1E`, fw 1.13 `0x1303D504`), MAXEVTIME/MINEVTIME (`+0x2A/+0x2C`),
+        // EVT_CNT (`+0x5C`), and CSA #1 unmapped channel index (`+0x18` bits 5:0).
+        let rx_win_us = widen_hus / 2 + 40;
+        let rx_win_reg = if rx_win_us < 0x4000 {
+            rx_win_us as u16
         } else {
-            ((rx_win_us / 625) & 0x3FFF) | 0x8000
+            (((rx_win_us + 624) / 625) as u16 & 0x3FFF) | 0x8000
         };
         let max_ev_slots = ((c.interval_hs / 2).saturating_sub(2)).clamp(2, 16) as u16;
-        em_write_u16(EM_CS1_OFF + 0x1C, rx_win_reg);
+        em_write_u16(EM_CS1_OFF + 0x1E, rx_win_reg);
         em_write_u16(EM_CS1_OFF + 0x2A, max_ev_slots);
         em_write_u16(EM_CS1_OFF + 0x2C, max_ev_slots);
-        em_write_u16(EM_CS1_OFF + 0x64, c.event_cnt);
+        em_write_u16(EM_CS1_OFF + 0x5C, c.event_cnt);
+        if c.ch_sel == 0 {
+            let unmapped = ((c.last_unmapped_ch as u16 + c.hop as u16) % 37) as u8;
+            c.last_unmapped_ch = unmapped;
+            let hopcntl = (em_read_u16(EM_CS1_OFF + 0x18) & 0xFFC0) | (unmapped as u16);
+            em_write_u16(EM_CS1_OFF + 0x18, hopcntl);
+        }
 
         c.rx_in_event = false;
         let dur_hus = widen_hus + 4000; // widen + 2 ms for packet exchange
