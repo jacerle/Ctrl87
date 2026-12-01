@@ -877,35 +877,44 @@ pub fn poll_step(test: &mut SelfTest) {
     }
 }
 
-/// Handle `ble [probe|adv [NAME]|off]` console commands (Phase 2 RivieraWaves bring-up).
+/// Handle `ble [probe|adv [NAME]|off]` console commands (RivieraWaves BLE bring-up).
 pub async fn ble_command(args: &str) {
     let mut parts = args.split_ascii_whitespace();
     match parts.next() {
         None => {
-            let (active, addr, sched, ev, rx, s1, s0, fifo, rx_hdr) = with_link(|l| {
+            let (mode, addr, sched, adv_ev, conn_ev, rx, tx, s1, s0, err, fifo, rx_hdr) = with_link(|l| {
                 (
-                    l.ble.active,
+                    l.ble.mode,
                     l.ble.addr,
                     l.ble.adv_scheduled,
                     l.ble.adv_events,
+                    l.ble.conn_events,
                     l.ble.rx_packets,
+                    l.ble.tx_packets,
                     l.ble.last_intstat1,
                     l.ble.last_intstat0,
+                    l.ble.last_errstat,
                     l.ble.last_fifostat,
                     l.ble.last_rx_hdr,
                 )
             });
-            if !active {
+            if mode == ble_ll::Mode::Off {
                 outln!("ble: off (em_base {:#010x})", ble_ll::em_base());
             } else {
+                let m = match mode {
+                    ble_ll::Mode::Idle => "idle",
+                    ble_ll::Mode::Advertising => "adv",
+                    ble_ll::Mode::Connected => "connected",
+                    ble_ll::Mode::Off => "off",
+                };
                 let (slot, fine) = ble_ll::read_slot_clock();
                 outln!(
-                    "ble: adv active, addr {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, slot {}+{}",
-                    addr[5], addr[4], addr[3], addr[2], addr[1], addr[0], slot, fine
+                    "ble: {}, addr {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, slot {}+{}",
+                    m, addr[5], addr[4], addr[3], addr[2], addr[1], addr[0], slot, fine
                 );
                 outln!(
-                    "ble: sched {}, events {}, rx {}, int1 {:#x}, int0 {:#x}, fifo {:#x}, last_rx {:#06x}",
-                    sched, ev, rx, s1, s0, fifo, rx_hdr
+                    "ble: sched {}, adv_ev {}, conn_ev {}, rx {}, tx {}, int1 {:#x}, int0 {:#x} (err {:#x}), fifo {:#x}, last_rx {:#06x}",
+                    sched, adv_ev, conn_ev, rx, tx, s1, s0, err, fifo, rx_hdr
                 );
             }
         }
@@ -939,7 +948,7 @@ pub async fn ble_command(args: &str) {
                     radio::early_setup(Board::Keyboard);
                     l.early_done = true;
                 }
-                l.ble.start_adv(&mut l.radio, name.as_bytes());
+                l.ble.start_console_adv(&mut l.radio, name.as_bytes());
                 (l.ble.addr, l.radio.synth.timeouts, l.radio.iq_timeouts, l.ble.next_slot)
             });
             BLE_ON.store(true, Ordering::Relaxed);
