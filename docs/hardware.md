@@ -2179,6 +2179,20 @@ Photos are in `work/photos/` (not committed). Some had to be rotated to read the
   There are **two battery packs**. The plugs sit very tightly; the user could not pull them without risking the
   board-side receptacles (2026-11-13). Use `JP1` `RST` to reboot instead.
 
+### Display module (user's photos, 2026-12-01)
+
+Photos `work/pictures/20261201_203402.jpg` and `20261201_203450.jpg` (not committed).
+
+- **`C87-LED-V02`:** a removable module holding the 16 × 12 LED matrix (chain LEDs 89–280), buttons `K1`, `K2`, `K3`
+  (the display button and, by position, probably the two tilt buttons; matrix `(3,12)`, `(3,14)`, `(3,15)`, inference),
+  the slide switch `S1` (the power switch under the magnetic cover), `DA5`, and `DA2`. On its underside, `P4` is a
+  2 × 5 contact-pad connector with a round magnet at each end. Its 10 pins are soldered through to the front, where the
+  joints are covered with a clear coating.
+- **`C87-LEDPOGO-V02`:** a small board in a cutout of the main PCB, under the module, with 2 × 5 spring-loaded pogo
+  pins and two magnets that meet `P4`. How it connects to the main PCB is not seen (inference: the 2 × 5 header in a
+  cutout from the third-party video above). Everything the module does (LED data and supply, buttons, power switch) has
+  to pass through these 10 pins and the magnets. The pinout is unknown.
+
 ### Battery
 
 - Two Li-po packs, each printed **4000 mAh** (2 × 4000 = the advertised 8000 mAh), date `202606`.

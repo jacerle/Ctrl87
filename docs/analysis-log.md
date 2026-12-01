@@ -4773,6 +4773,10 @@ Full end-to-end BLE 5.0 peripheral integration: RMK 0.9 `_ble` (`trouble-host 0.
   chain) does not. Most likely the display's connection (data/power between the last key LED and the display module)
   after the reassembly, or the display's first pixel. A firmware cause is unlikely: two builds behave the same, and
   0.14 was verified with a working display on 2026-11-29. A definite check: boot vendor 1.13 (`write 0x2000 ff-4k.bin`).
+- **Photos after reseating (20:34, still dark):** the module (`C87-LED-V02`) sits on a pogo board (`C87-LEDPOGO-V02`)
+  through a 2 × 5 pogo connector with magnets (hardware.md "Display module"). No visible damage, and all 10 pogo pins are
+  present. Next: check whether the module's buttons and the power switch still work (same connector), the pogo pins'
+  spring travel and cleanliness, then the LED supply/data pins with a multimeter.
 
 ## Open questions
 
