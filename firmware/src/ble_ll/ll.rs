@@ -799,13 +799,6 @@ impl BleLl {
             c.tx_in_flight_acl[idx] = item.is_acl;
             c.tx_head = (idx + 1) % EM_CONN_TXDESC_COUNT;
             c.tx_in_flight += 1;
-
-            // If we just queued LL_START_ENC_REQ, enable TX encryption right after it (`CS1 + 0x02` bit 2).
-            if item.llid == 3 && item.len >= 1 && item.data[0] == LL_START_ENC_REQ && !c.tx_enc {
-                let link = em_read_u16(EM_CS1_OFF + 0x02) | 0x0004;
-                em_write_u16(EM_CS1_OFF + 0x02, link);
-                c.tx_enc = true;
-            }
         }
         em_clean();
     }
@@ -882,6 +875,14 @@ impl BleLl {
                 if let Some(c) = &mut self.conn {
                     if c.enc_state == EncState::WaitPeerStartEncRsp {
                         c.enc_state = EncState::Active;
+                        // Enable TX encryption (`CS1 + 0x02` bit 2) now that LL_START_ENC_REQ has been sent
+                        // unencrypted and the central's encrypted LL_START_ENC_RSP was decrypted cleanly.
+                        if !c.tx_enc {
+                            let link = em_read_u16(EM_CS1_OFF + 0x02) | 0x0004;
+                            em_write_u16(EM_CS1_OFF + 0x02, link);
+                            em_clean();
+                            c.tx_enc = true;
+                        }
                         emit = true;
                     }
                 }
