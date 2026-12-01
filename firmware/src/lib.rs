@@ -11,6 +11,7 @@ pub mod console;
 pub mod afh;
 pub mod app;
 pub mod battery;
+pub mod ble_ll;
 pub mod clock;
 pub mod crash;
 pub mod display;

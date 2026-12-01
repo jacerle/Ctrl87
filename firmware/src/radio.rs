@@ -62,6 +62,20 @@ pub fn clock_on() {
     modify(B403 + 0x08, |v| v | 1);
 }
 
+/// BLE radio clock on, as the vendor's BLE baseband start (`0x13044598`) does it.
+pub fn ble_clock_on() {
+    // Wait for clock controller status bit 2 (as fw 1.13 `0x130445A4`), bounded so it never hangs.
+    for _ in 0..100_000 {
+        if read(0xB060_0008) & 4 != 0 {
+            break;
+        }
+    }
+    write(CLK_RADIO_EN, 1);
+    write(CLK_RADIO, 0xF960_00A1);
+    modify(B403 + 0x08, |v| v | 1);
+    write(B403 + 0x10, 0);
+}
+
 /// Radio clock off, as the vendor's PHY stop (`0x130125C0`) leaves it.
 pub fn clock_off() {
     write(CLK_RADIO_EN, 0);
@@ -796,6 +810,133 @@ impl Radio {
         modify(SRF + 0x0C, |v| v & 0xFF80_0000);
         write(SRF_DMA + 0x04, 0);
         clock_off();
+        self.gated.set(false);
+    }
+
+    /// Initialize the RF front-end and calibrations for the RivieraWaves BLE baseband (`0x13044F86` + `0x30004AA4`,
+    /// docs/hardware.md "RivieraWaves BLE bring-up"). Caller must have already enabled the BLE clock (`ble_clock_on`)
+    /// and written the Exchange Memory base (`0xB40002B4`) and frequency table (`EM + 0x100`).
+    pub fn ble_rf_init(&mut self, board: Board) {
+        const BLE: usize = 0xB400_0000;
+        // BLE modem constants (`0x13044F86`, traced in emu-vendor.py).
+        modify(B402 + 0x368, |v| v & !0x700 | 0x8000_0300);
+        write(B402 + 0x244, 0x1D55);
+        write(B402 + 0x20C, 0x0001_0000);
+        write(B402 + 0x210, 0x0001_0000);
+        write(B402 + 0x31C, 0x0004_0000);
+        write(B402 + 0x320, 0x0010_0001);
+        write(B402 + 0x344, 2);
+        write(B402 + 0x220, 0x0B17);
+        write(B402 + 0x380, 0x0631_0444);
+        write(B402 + 0x384, 0x7318_C529);
+        write(B402 + 0x388, 0x0E);
+        write(B402 + 0x390, 0x0380);
+        write(B402 + 0x394, 0xC20F_FBDB);
+        write(B402 + 0x398, 0xD626_2728);
+        write(B402 + 0x39C, 0x1C);
+        write(B402 + 0x3A4, 0x0380);
+        write(B402 + 0x36C, 0x0480_2000);
+        write(B402 + 0x3A8, 0x0842_1083);
+        write(B402 + 0x3AC, 0x5294_A521);
+        write(B402 + 0x3B0, 0x0A);
+        write(B402 + 0x3B8, 0x0380);
+        write(B402 + 0x3BC, 0x0621_0421);
+        write(B402 + 0x3C0, 0x839C_C629);
+        write(B402 + 0x3C4, 0x10);
+        write(B402 + 0x3CC, 0x0380);
+        write(B402 + 0x2C4, 0x0078_05DC);
+        write(B402 + 0x2C0, 0x0C07);
+        write(B402 + 0x29C, 0x0308_1F1F);
+        write(B402 + 0x0EC, 5);
+        write(B402 + 0x268, 0x000B_0176);
+
+        // RivieraWaves radio timing & interface registers (`0x13044F86`).
+        write(BLE + 0x338, 0x0F0F_0000);
+        write(BLE + 0x870, 0);
+        write(BLE + 0x874, 0x10);
+        write(BLE + 0x87C, 0xE400_E400);
+        write(BLE + 0x878, 0x00C0_0040);
+        write(BLE + 0x880, 0x0028_0328);
+        write(BLE + 0x884, 0x0040_0740);
+        write(BLE + 0x888, 0x0040_073C);
+        write(BLE + 0x88C, 0x0000_0740);
+        write(BLE + 0x890, 0x0605_0503);
+        write(BLE + 0x894, 0x0300_0304);
+        write(BLE + 0x898, 0x3100_0606);
+        write(BLE + 0x89C, 0x0E00_0006);
+        write(BLE + 0x070, 0x004A_0000);
+        write(BLE + 0x074, 0x8420_2010);
+        write(BLE + 0x2D8, 0);
+
+        // Shared RF calibration (`0x30004AA4` in BLE mode).
+        write(B403 + 0x130, 0);
+        self.seeds = SEEDS;
+        synth_setup();
+        self.synth = synth_calibrate();
+        self.iq_calibrate();
+
+        // Load hardware synth calibration LUT into B403 + 0x5C..0x6C (`0x3000475C`) for automatic BLE hopping.
+        modify(B404 + 0x10, |v| v | 0x100);
+        modify(B404 + 0x10, |v| v & !0xF0 | 0x40);
+        modify(B404 + 0x10, |v| v & !0x100);
+        modify(B404 + 0x80, |v| v & !1);
+        modify(B404 + 0x9C, |v| v | 1);
+        modify(B403 + 0x54, |v| v & !0xC | 8);
+        write(B403 + 0x5C, (read(B404 + 0x290) & 0xFF80) | 0xB423_0000);
+        for i in 0..4usize {
+            let base = 2 + i * 20;
+            let w = (self.synth.table[base] as u32)
+                | (self.synth.table[base + 5] as u32) << 8
+                | (self.synth.table[base + 10] as u32) << 16
+                | (self.synth.table[base + 15] as u32) << 24;
+            write(B403 + 0x60 + i * 4, w);
+        }
+
+        // Load I/Q table for setting 1 (`FUN_ram_300048d4(1)`) and BLE seed registers (`0xB4030104`–`0xB4030110`).
+        self.load_iq(1);
+        write(B403 + 0x104, self.seeds[2] as u32 | 0x00C0_0000);
+        write(
+            B403 + 0x108,
+            (((self.seeds[0] as u32) << 8 | self.seeds[1] as u32 | 0x8000) & 0xFFFF) | 0x00C4_0000,
+        );
+        write(B403 + 0x10C, self.seeds[5] as u32 | 0x00C0_0000);
+        write(
+            B403 + 0x110,
+            (((self.seeds[3] as u32) << 8 | self.seeds[4] as u32 | 0x8000) & 0xFFFF) | 0x00C4_0000,
+        );
+        modify(B403 + 0x54, |v| v & !0xC00 | 0x20);
+
+        write(BLE + 0x2E4, 0);
+        write(BLE + 0x2F0, 0x0084_07AA);
+        write(BLE + 0x300, 0x0084_0000);
+        write(BLE + 0x310, 0x0084_07AA);
+        write(BLE + 0x320, 0x0084_0000);
+
+        let aon = read(AON_RF_CFG);
+        write(B403 + 0x12C, 0x4210_2211 | if aon & 1 == 0 { 3 << 16 } else { 0 });
+        write(B404 + 0x260, 0x283);
+        modify(B404 + 0x264, |v| v & !0x7F00 | 0x4F00);
+        modify(B403 + 0x4C, |v| v & !4);
+
+        write(B406 + 0x04, 0x20);
+        write(B406 + 0x08, 0x0300_0708);
+        write(B406 + 0x0C, 0);
+        write(B406 + 0x10, 0x0C0F_080E);
+        write(B406 + 0x14, 0x040D_000C);
+        write(B406 + 0x18, 0x0109_0208);
+        write(B406 + 0x1C, 0x0304_0340);
+        write(B406 + 0x20, 0x0380_03C0);
+        write(B406 + 0x24, 0x1000_303F);
+        write(B406 + 0x30, 10);
+        write(B406 + 0x38, 0x7110);
+        write(B406 + 0x4C, 0x001A_013F);
+        write(B406 + 0x50, 0x001A_1A01);
+
+        match board {
+            Board::Dongle => self.set_tx_power(8),
+            Board::Keyboard => self.set_tx_power_keyboard(9),
+        }
+        self.saved_clock = read(CLK_RADIO);
         self.gated.set(false);
     }
 }

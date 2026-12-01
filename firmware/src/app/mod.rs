@@ -109,12 +109,15 @@ pub const HELP: &[u8] = b"\
   tilt [up|down [MS]]  the tilt motor: a run for MS ms or to the estimated end, never past its limit (the time to\r\n\
                    the end from the position estimate, plus 1 s); tilt stop; without an argument: state, estimate,\r\n\
                    limits, last run and PWM registers. The tilt buttons run it while held, within the same limit\r\n\
-  tilt travel UP_MS DOWN_MS  full travel times for the estimate (RAM only); tilt forget: position unknown\r\n";
+  tilt travel UP_MS DOWN_MS  full travel times for the estimate (RAM only); tilt forget: position unknown\r\n\
+  ble [probe|adv [NAME]|off]  RivieraWaves BLE baseband: probe (read-only versions & slot clock), adv (ADV_IND beacon),\r\n\
+                   off (stop BLE)\r\n";
 
-/// Handle shared application console commands (`radio`, `power`, `battery`, `led`, `backlight`, `display`, `tilt`).
+/// Handle shared application console commands (`radio`, `power`, `battery`, `led`, `backlight`, `display`, `tilt`, `ble`).
 pub async fn handle_command(cmd: &str, args: &str) -> bool {
     match cmd {
         "radio" => link::radio_command(args).await,
+        "ble" => xip::cold(link::ble_command(args)).await,
         "power" => xip::cold(power::command(args)).await,
         "battery" => xip::cold(battery::command(args)).await,
         "led" => xip::cold(led_command(args)).await,

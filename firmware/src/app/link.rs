@@ -11,11 +11,13 @@ use embassy_futures::yield_now;
 use super::{SRF_SELFTEST, battery, power};
 use crate::console::{self, Line};
 use crate::radio::{self, Board};
-use crate::{afh, rt, srf, xip};
+use crate::{afh, ble_ll, rt, srf, xip};
 
 /// The radio is running (engine on, link polled): from `radio_on` until `radio_off`, which may come after the output
 /// went back to USB (closing: the releases and the disconnect request still go out).
 pub static RADIO_ON: AtomicBool = AtomicBool::new(false);
+/// The BLE baseband is active (mutually exclusive with SmartRF `RADIO_ON`).
+pub static BLE_ON: AtomicBool = AtomicBool::new(false);
 /// The key output is the radio: key reports go there, USB HID reports stay empty.
 pub static RADIO_OUTPUT: AtomicBool = AtomicBool::new(false);
 /// At least one key or consumer button is currently held in radio mode (prevents AFH switching mid-hold).
@@ -40,6 +42,7 @@ const WHY: [&str; 5] = ["start-up", "Fn+4", "Fn+5", "console", "self-test"];
 pub(super) struct Link {
     pub(super) radio: radio::Radio,
     pub(super) device: srf::Device,
+    ble: ble_ll::BleLl,
     afh: afh::Controller,
     /// The vendor's early step (`radio::early_setup`) has run: once, before the first start.
     early_done: bool,
@@ -52,6 +55,7 @@ pub(super) struct Link {
 static LINK: Mutex<RefCell<Link>> = Mutex::new(RefCell::new(Link {
     radio: radio::Radio::new().with_gate(true),
     device: srf::Device::new(),
+    ble: ble_ll::BleLl::new(),
     afh: afh::Controller::new(srf::CHANNEL_MAP_VENDOR),
     early_done: false,
     vendor_session: false,
@@ -145,6 +149,9 @@ fn vendor_reply(l: &mut Link, request: [u8; srf::VENDOR_LEN], charge: Option<(u8
 /// started.
 #[inline(never)]
 fn radio_on() -> Result<srf::PairInfo, srf::KvError> {
+    if BLE_ON.load(Ordering::Relaxed) {
+        ble_off();
+    }
     let pair = srf::PairInfo::from_kv()?;
     with_link(|l| {
         if !l.early_done {
@@ -158,6 +165,12 @@ fn radio_on() -> Result<srf::PairInfo, srf::KvError> {
     power::radio_started();
     RADIO_ON.store(true, Ordering::Relaxed);
     Ok(pair)
+}
+
+#[inline(never)]
+pub fn ble_off() {
+    BLE_ON.store(false, Ordering::Relaxed);
+    with_link(|l| l.ble.stop());
 }
 
 #[inline(never)]
@@ -858,5 +871,92 @@ pub fn poll_step(test: &mut SelfTest) {
             write_stats(&mut l, &stats);
             console::log_line(&l);
         }
+    }
+    if BLE_ON.load(Ordering::Relaxed) {
+        with_link(|l| l.ble.poll());
+    }
+}
+
+/// Handle `ble [probe|adv [NAME]|off]` console commands (Phase 2 RivieraWaves bring-up).
+pub async fn ble_command(args: &str) {
+    let mut parts = args.split_ascii_whitespace();
+    match parts.next() {
+        None => {
+            let (active, addr, sched, ev, rx, s1, s0, fifo, rx_hdr) = with_link(|l| {
+                (
+                    l.ble.active,
+                    l.ble.addr,
+                    l.ble.adv_scheduled,
+                    l.ble.adv_events,
+                    l.ble.rx_packets,
+                    l.ble.last_intstat1,
+                    l.ble.last_intstat0,
+                    l.ble.last_fifostat,
+                    l.ble.last_rx_hdr,
+                )
+            });
+            if !active {
+                outln!("ble: off (em_base {:#010x})", ble_ll::em_base());
+            } else {
+                let (slot, fine) = ble_ll::read_slot_clock();
+                outln!(
+                    "ble: adv active, addr {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, slot {}+{}",
+                    addr[5], addr[4], addr[3], addr[2], addr[1], addr[0], slot, fine
+                );
+                outln!(
+                    "ble: sched {}, events {}, rx {}, int1 {:#x}, int0 {:#x}, fifo {:#x}, last_rx {:#06x}",
+                    sched, ev, rx, s1, s0, fifo, rx_hdr
+                );
+            }
+        }
+        Some("probe") => {
+            if RADIO_ON.load(Ordering::Relaxed) || BLE_ON.load(Ordering::Relaxed) {
+                outln!("ble probe: stop radio/ble first (radio off / ble off)");
+                return;
+            }
+            let r = ble_ll::probe();
+            outln!(
+                "ble probe: IP_VERSION {:#010x}, BLE_VERSION {:#010x}, RWBLECNTL {:#010x}",
+                r.ip_version, r.ble_version, r.rwblecntl
+            );
+            outln!(
+                "ble probe: EM_BASE wrote {:#010x} read {:#010x}, SLOTCLK {}+{} -> {}+{} (~2.5 ms)",
+                r.em_base_written, r.em_base_readback, r.slot0, r.fine0, r.slot1, r.fine1
+            );
+            outln!(
+                "ble probe: default static addr {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                r.addr[5], r.addr[4], r.addr[3], r.addr[2], r.addr[1], r.addr[0]
+            );
+        }
+        Some("adv") => {
+            if RADIO_ON.load(Ordering::Relaxed) || RADIO_OUTPUT.load(Ordering::Relaxed) {
+                RADIO_OUTPUT.store(false, Ordering::Relaxed);
+                radio_off();
+            }
+            let name = parts.next().unwrap_or("CTRL87-BLE");
+            let (addr, synth_to, iq_to, slot) = with_link(|l| {
+                if !l.early_done {
+                    radio::early_setup(Board::Keyboard);
+                    l.early_done = true;
+                }
+                l.ble.start_adv(&mut l.radio, name.as_bytes());
+                (l.ble.addr, l.radio.synth.timeouts, l.radio.iq_timeouts, l.ble.next_slot)
+            });
+            BLE_ON.store(true, Ordering::Relaxed);
+            outln!(
+                "ble: advertising \"{}\" addr {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} (em {:#010x}, synth_to {}, iq_to {}, slot {})",
+                name,
+                addr[5], addr[4], addr[3], addr[2], addr[1], addr[0],
+                ble_ll::em_base(),
+                synth_to,
+                iq_to,
+                slot
+            );
+        }
+        Some("off") => {
+            ble_off();
+            outln!("ble: off");
+        }
+        Some(_) => outln!("usage: ble [probe|adv [NAME]|off]"),
     }
 }
