@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-29 14:26 (M4 0.14 flashed & verified; `m4-firmware` merged to `main`). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-01 16:45 (BLE Phase 1 static/emulated analysis & RMK `_ble` size probe done; keyboard still on M4 0.14). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -17,7 +17,8 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   `input36::capslock` only, no `numlock`; user confirmed Caps Lock LED works in both 2.4 GHz and USB modes) and does
   not block USB autosuspend when GNOME has NumLock on. `AGENTS.md` and `tools/build-firmware.sh` now default to M4
   (`rmk`) only. Way back: `work/fwbuild/rmk-0.13/ctrl87-rmk-abin.bin` (`93f49689…676e`) or
-  `work/xloader/flash-1.bin`. **Next, when the user wants:** daily use of M4 0.14; check lore for replies to driver v5.
+  `work/xloader/flash-1.bin`. **Next, when the user wants:** BLE Phase 2 (offline build of `ble probe` + `ble adv`
+  beacon on RivieraWaves `0xB4000000`, then silicon check after approval); daily use of M4 0.14; check lore for replies to driver v5.
   (Earlier: M4 0.13 `93f49689…676e` verified 2026-11-28: vendor `0xA1001084 & 8` SSI disable handshake, 900/900
   cold-XIP runs passed, `resync_xip` dropped; M4 0.12 `b323fc46…eecf` verified 2026-11-27/28: storage kept, remote
   wake-up, Vial macros with delays, held-key Vial edit, USB suspend flag cleared after remote wake-up, idle sleep

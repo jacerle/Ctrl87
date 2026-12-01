@@ -4651,6 +4651,35 @@ Checked M4 0.10's disassembly (`work/fwbuild/rmk-0.10/ctrl87-rmk.asm`) and fw 1.
     2.4 GHz and USB modes. (Note: the 2.4 GHz dongle runs vendor fw 1.05 and still advertises Num Lock on its own USB
     interface.)
 
+## 2026-12-01 16:36–16:43 – BLE Phase 1: RivieraWaves bring-up decoded (static + emulated) & RMK `_ble` size probe
+
+Goal: clean-room open-source Rust BLE peripheral link layer (`bt-hci` / `ExternalController`) for the SoC's CEVA
+RivieraWaves BLE 5.x core (`0xB4000000`) feeding RMK 0.9 / `trouble-host`. Completely offline; no device writes.
+
+- **Ghidra (`work/ghidra`, `C87PeriphRefs` on `0xB4000000`–`0xB4070000`) + full emulated BLE boot** (`tools/emu-vendor.py`
+  on `work/emu-vendor/kbd-113-bankA.bin`, `0x2000E52C` poked to `2` at 231 120 insns):
+  - **Clock & EM base (`0x13044598`):** poll `0xB0600008 & 4`, `0xB0600104 = 1`, `0xB06000C0 = 0xF96000A1` (SmartRF uses
+    `0xFB6000A3`), `0xB4030008 |= 1`, `0xB4030010 = 0`, and **`0xB40002B4 = 0x30000000`** (`em_base` in SRAM!).
+  - **Major correction:** `0xB4020000` is modem/PHY registers (shared with SmartRF), **not** exchange memory. Exchange
+    memory is in SRAM, pointed to by `0xB40002B4`.
+  - **IRQ:** CLIC interrupt **53** (`0x35`), handler `0x130451FA` → `0x130444A8` (`INTSTAT1` `0xB400001C`, `ACTFIFOSTAT`
+    `0xB4000024`, AES bit 2) + `0x13032B7C` (`INTSTAT0` `0xB4000810`).
+  - **RF init (`0x13044F86`):** writes 40-byte frequency table `[2, 4, ..., 80]` to `EM + 0x100`, BLE modem constants to
+    `0xB4020xxx`, RivieraWaves timing registers to `0xB4000870`–`0xB400089C`, then calls the same `0x30004AA4`
+    synthesizer + I/Q calibration already ported to `firmware/src/radio.rs`.
+  - **Exchange Memory map** (`0x1303AD60`, `0x1303BEC6`, `0x1303E536`, `0x13044402`): ET at `0x000`, FT at `0x100`,
+    AES-128 in/out at `0x138`/`0x148`, CS (`0x74` B each) at `0x158`, WL at `0x240`, RAL at `0x270`, 6 RX descs at
+    `0x350`, TX descs at `0x410`, buffers at `0x500+`. Recorded in [hardware.md](hardware.md#rivierawaves-ble-bring-up-irq-and-exchange-memory-fw-113-static--emulated-2026-12-01).
+- **RMK `_ble` size probe (standalone scratch build on `riscv32imafc-unknown-none-elf`, `opt-level = "s"`, LTO):**
+  - `rmk` 0.9.0 (`_ble` + `trouble-host 0.8` + `p256 0.13` + `bt-hci 0.10` `ExternalController`) compiles cleanly for
+    our RISC-V target.
+  - Standalone probe: `.text 130,178 B`, `.rodata 4,023 B`, `.data 8,320 B` (`DEFAULT_POOL` = `0x1F84` for 32×251 B),
+    `.bss 2,952 B`.
+  - Current M4 0.14 has **114.3 KiB** flash XIP headroom before `0x6E000` (`325,344 / 442,368 B`) and ~45 KiB stack
+    headroom. Dropping BLE Vial host service (~15–20 KiB, USB-only per design) and shrinking `trouble-host`'s packet
+    pool from 32 to 8 (−6 KiB `.data`), plus overlap with already-linked RMK/embassy code, leaves ~20–30 KiB XIP and
+    ~40 KiB stack headroom for our RivieraWaves `ble_ll` driver.
+
 ## Open questions
 
 Highest priority first:
@@ -4696,10 +4725,10 @@ Highest priority first:
    - Tilt mechanism: answered 2026-11-17 by the user: one motor (left piston), no end stop, no sensor; the motor stalls
      at the end of travel. Open: which pin raises it, the travel times up and down, the current (stall included).
    - The display driver and bus, the per-key LED type, and how the Esc LED is driven.
-   - Radio: can BLE and 2.4 GHz be driven without the vendor's proprietary stacks? (2026-11-14: BLE is a RivieraWaves
-     core with the vendor's controller in the image; SmartRF is a BLE-like link of NationalChip's own. Next: the
-     RivieraWaves version registers (`0xB4000004`, `0xB4000804`; unclocked they read a constant `0x3130382A`, so first
-     find the block's clock ID) and the RF set-up sequence.)
+   - Radio: can BLE and 2.4 GHz be driven without the vendor's proprietary stacks? (2026-11-14: SmartRF 2.4 GHz is
+     working on silicon since M3 0.8/M4 0.7. 2026-12-01: RivieraWaves BLE clock `0xB06000C0 = 0xF96000A1`, IRQ 53,
+     SRAM exchange-memory base `0xB40002B4`, RF init, and EM layout decoded from fw 1.13. Next: Phase 2 silicon probe
+     of `IP_VERSION`/`BLE_VERSION` and minimal `ADV_IND` advertising beacon.)
 8. **Dongle:** answered on 2026-11-14: the installed firmware (`0x0102`, bank A) has the `0xF0` command; its ROM is
    `a700:0002` "Sagitta"; the flash is 256 KiB; a replug clears boot mode 3; `/srf/pair_info` is in the KV store at
    `0x3E000`; the part is P25Q21U or GT25Q20D; the read past the end is stage 2's doing; a sector write and restore work
