@@ -4680,6 +4680,30 @@ RivieraWaves BLE 5.x core (`0xB4000000`) feeding RMK 0.9 / `trouble-host`. Compl
     pool from 32 to 8 (−6 KiB `.data`), plus overlap with already-linked RMK/embassy code, leaves ~20–30 KiB XIP and
     ~40 KiB stack headroom for our RivieraWaves `ble_ll` driver.
 
+## 2026-12-01 17:17–17:21 – BLE Phase 2 on silicon (M4 0.15 & M4 0.16): `ble probe` & first on-air `ADV_IND` + `SCAN_REQ`!
+
+Approved by the user, cable secured. M4 0.15 (`80799499…d4afc`) and M4 0.16 (`31dbf3b5…37ab`) flashed to bank A; RMK
+storage untouched (`0 sectors erased, 0 writes, keymap crc a48d9d1a`).
+
+- **`ble probe` on silicon (M4 0.15, read-only RF):**
+  - `IP_VERSION = 0x0a000700`, `BLE_VERSION = 0x0a000900` (CEVA RivieraWaves BLE 5.0 v10.0, build 9.0; no longer
+    `0x3130382A` once `0xB06000C0 = 0xF96000A1` and `0xB0600104 = 1`).
+  - `EM_BASE` (`0xB40002B4`) accepts any aligned SRAM address (`0x30011300` / `0x30011400` in `.bss`, read back equal).
+  - **`SLOTCLK` ticks in 312.5 µs half-slots (confirmed on silicon):** `271+408` → `279+416` over `2500 µs` = 8
+    half-slots (`8 × 312.5 µs = 2500 µs`, fine `0..0x270` = 625 half-µs per half-slot).
+- **`ble adv` on silicon (M4 0.15 → M4 0.16):**
+  - Both RF calibrations passed (`synth_to 0`, `iq_to 0`).
+  - M4 0.15 completed its first event with `ACTFIFOSTAT = 0x8002`: cross-check with `0x13040838` / `0x13040754` confirmed
+    `ACTFIFOSTAT` bit 1 (`0x02`) = `ENDACTINT`, bit 2 (`0x04`) = `SKIPACTINT`, bit 3 (`0x08`) = `TXINT`, bit 4
+    (`0x10`) = `RXINT`.
+  - M4 0.16 fixed the `ENDACTINT` mask (`0x02 | 0x04`) and 100 ms interval (`320` half-slots): ran 15 consecutive
+    `ADV_IND` events on air and **received a real `SCAN_REQ` from the Linux PC** (`rx 1`, `last_rx = 0x0CC3`: PDU type
+    `3` = `SCAN_REQ`, `TxAdd=1`, `RxAdd=1`, length `12` bytes matching `ScanA + AdvA`).
+  - `int0 = 0x10000` (`ERRORINT`) fired on the `SCAN_REQ` because no `SCAN_RSP` TX descriptor was chained (`NEXTPTR = 0`
+    on `EM + 0x410`). Chaining a `SCAN_RSP` descriptor at `EM + 0x420` (as `0x1303BEC6` does) will let the hardware
+    reply automatically at T_IFS = 150 µs.
+  - `ble off` → `radio on` switched cleanly back to 2.4 GHz SmartRF (`connects 1, requests 4`) without a reboot.
+
 ## Open questions
 
 Highest priority first:

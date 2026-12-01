@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-01 16:45 (BLE Phase 1 static/emulated analysis & RMK `_ble` size probe done; keyboard still on M4 0.14). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-01 17:22 (M4 0.16 flashed & verified: BLE Phase 2 `ble probe` + on-air `ADV_IND` + `SCAN_REQ` RX confirmed on silicon). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -10,15 +10,14 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 - **Firmware branch:** [`m4-firmware`](https://github.com/jacerle/Ctrl87/tree/m4-firmware) (local and GitHub,
   tracking `origin/m4-firmware`). Renamed from `m3-firmware` without changing commit history.
 
-- **State (2026-11-29 14:26): keyboard M4 0.14 (RMK 0.9) `7b88df05…08e6` in bank A, vendor 1.13 in bank B; cable in,
+- **State (2026-12-01 17:22): keyboard M4 0.16 (RMK 0.9) `31dbf3b5…37ab` in bank A, vendor 1.13 in bank B; cable in,
   key output radio (start-up; Fn+5 = USB, Fn+4 = radio), power switch on. Dongle 1.05 in the PC, paired.**
-  `keymap crc a48d9d1a`. M4 0.14 replaces the 5-LED keyboard HID output descriptor with a Caps-Lock-only descriptor
-  (bit 0 const pad instead of Num Lock, bit 1 Caps Lock `0x02`, bits 2–7 const pad) so Linux `usbhid` exposes only
-  `input36::capslock` only, no `numlock`; user confirmed Caps Lock LED works in both 2.4 GHz and USB modes) and does
-  not block USB autosuspend when GNOME has NumLock on. `AGENTS.md` and `tools/build-firmware.sh` now default to M4
-  (`rmk`) only. Way back: `work/fwbuild/rmk-0.13/ctrl87-rmk-abin.bin` (`93f49689…676e`) or
-  `work/xloader/flash-1.bin`. **Next, when the user wants:** BLE Phase 2 (offline build of `ble probe` + `ble adv`
-  beacon on RivieraWaves `0xB4000000`, then silicon check after approval); daily use of M4 0.14; check lore for replies to driver v5.
+  `keymap crc a48d9d1a`. M4 0.16 adds `firmware/src/ble_ll.rs` and `ble [probe|adv|off]` console commands; on silicon
+  `ble probe` confirmed `IP_VERSION 0x0a000700`, `BLE_VERSION 0x0a000900`, SRAM `EM_BASE 0x30011400`, and 312.5 µs
+  half-slot `SLOTCLK`, and `ble adv` transmitted `ADV_IND` on air and received a `SCAN_REQ` (`0x0cc3`) from the Linux
+  PC, then returned cleanly to 2.4 GHz SmartRF. Way back: `work/fwbuild/rmk-0.14/ctrl87-rmk-abin.bin` (`7b88df05…08e6`)
+  or `work/xloader/flash-1.bin`. **Next, when the user wants:** chain `SCAN_RSP` descriptor at `EM + 0x420` and start
+  BLE Phase 3 (Peripheral Link Layer + `bt-hci` `ExternalController` for RMK/`trouble-host`).
   (Earlier: M4 0.13 `93f49689…676e` verified 2026-11-28: vendor `0xA1001084 & 8` SSI disable handshake, 900/900
   cold-XIP runs passed, `resync_xip` dropped; M4 0.12 `b323fc46…eecf` verified 2026-11-27/28: storage kept, remote
   wake-up, Vial macros with delays, held-key Vial edit, USB suspend flag cleared after remote wake-up, idle sleep
