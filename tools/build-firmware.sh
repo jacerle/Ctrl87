@@ -387,10 +387,10 @@ PY
       srf_off="2500000-4500000"; srf_d1=4800000; srf_d2=5000000; srf_d3=5150000; srf_d4=5300000
       srf_poke3=115000000; srf_max=120000000
       # The pokes count instructions (20 per us of the block's model), the key changes run from the block's enable
-      # (14.3 M instructions in M4 0.10): the log poke after the enable, `scan gpio` after key 0x1F's release
-      # (400 ms), `scan hw` before key 0x23 (560 ms).
-      kscan_p1=15000000; kscan_p3=23500000; kscan_p5=24500000; kscan_max=30000000; bounce_max=28000000
-      led_poke=17500000; led_max=20000000
+      # (14.3 M instructions in M4 0.10; 16.6 M in M4 0.18 under opt-level = "z"): the log poke after the enable,
+      # `scan gpio` after key 0x1F's release (400 ms), `scan hw` before key 0x23 (560 ms).
+      kscan_p1=18000000; kscan_p3=26500000; kscan_p5=27500000; kscan_max=33000000; bounce_max=31000000
+      led_poke=20500000; led_max=23000000
     else
       srf_off="1500000-3500000"; srf_d1=3800000; srf_d2=4000000; srf_d3=4150000; srf_d4=4300000
       srf_poke3=95000000; srf_max=100000000

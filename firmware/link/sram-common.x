@@ -8,6 +8,8 @@
 *(.text.*9ctrl87_fw3wdt*)
 
 /* Flash commands & helpers (not flash::report, which stays in XIP). */
+*(.text.*9ctrl87_fw5flash13command_write*)
+*(.text.*9ctrl87_fw5flash12command_read*)
 *(.text.*9ctrl87_fw5flash11read_status*)
 *(.text.*9ctrl87_fw5flash12write_enable*)
 *(.text.*9ctrl87_fw5flash10wait_ready*)
@@ -98,10 +100,16 @@
 *(.text.*9ctrl87_fw3app5power*8snapshot*)
 
 /* Core/compiler helpers reachable from SRAM roots and hot paths. */
+*(.text.OUTLINED_FUNCTION_*)
 *(.text.*4core9panicking*)
 *(.text.*4core5slice5index*)
+*(.text.*4core5slice*copy_from_slice*)
 *(.text.*4core4cell*panic*)
 *(.text.*4core5slice*15len_mismatch_fail*)
+*(.text.*9ctrl87_fw5flash*6settle*)
+*(.text.*RangeInclusive*contains*)
+*(.text.*PolymorphicIter*next*)
+*(.text.*IndexMut*RangeTo*9index_mut*)
 *(.text.memset .text.memcpy .text.memmove .text.memcmp)
-*(.text.__udivdi3 .text.__umoddi3 .text.__divdi3 .text.__moddi3)
+*(.text.__udivdi3 .text.__umoddi3 .text.__divdi3 .text.__moddi3 .text.__ashldi3 .text.__lshrdi3 .text.__ashrdi3)
 *(.text.*17compiler_builtins*)

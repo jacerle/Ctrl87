@@ -30,7 +30,10 @@
     { "name": "Display Slower", "title": "Display animation slower", "shortName": "Disp\nSlow" },
     { "name": "Display Labels", "title": "Display key labels on/off", "shortName": "Disp\nLbl" },
     { "name": "Tilt Up", "title": "Raise tilt piston while held", "shortName": "Tilt\nUp" },
-    { "name": "Tilt Down", "title": "Lower tilt piston while held", "shortName": "Tilt\nDn" }
+    { "name": "Tilt Down", "title": "Lower tilt piston while held", "shortName": "Tilt\nDn" },
+    { "name": "Output BT1", "title": "Switch to Bluetooth slot 1 (hold 3 s: pair)", "shortName": "BT1" },
+    { "name": "Output BT2", "title": "Switch to Bluetooth slot 2 (hold 3 s: pair)", "shortName": "BT2" },
+    { "name": "Output BT3", "title": "Switch to Bluetooth slot 3 (hold 3 s: pair)", "shortName": "BT3" }
   ],
   "matrix": {
     "rows": 6,

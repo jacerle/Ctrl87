@@ -43,6 +43,7 @@ pub(super) struct Link {
     pub(super) radio: radio::Radio,
     pub(super) device: srf::Device,
     ble: ble_ll::BleLl,
+    hci: ble_ll::HciBridge,
     afh: afh::Controller,
     /// The vendor's early step (`radio::early_setup`) has run: once, before the first start.
     early_done: bool,
@@ -56,6 +57,7 @@ static LINK: Mutex<RefCell<Link>> = Mutex::new(RefCell::new(Link {
     radio: radio::Radio::new().with_gate(true),
     device: srf::Device::new(),
     ble: ble_ll::BleLl::new(),
+    hci: ble_ll::HciBridge::new(),
     afh: afh::Controller::new(srf::CHANNEL_MAP_VENDOR),
     early_done: false,
     vendor_session: false,
@@ -168,9 +170,38 @@ fn radio_on() -> Result<srf::PairInfo, srf::KvError> {
 }
 
 #[inline(never)]
+pub fn ble_on() {
+    if BLE_ON.load(Ordering::Relaxed) {
+        return;
+    }
+    if RADIO_ON.load(Ordering::Relaxed) || RADIO_OUTPUT.load(Ordering::Relaxed) {
+        RADIO_OUTPUT.store(false, Ordering::Relaxed);
+        radio_off();
+    }
+    with_link(|l| {
+        if !l.early_done {
+            radio::early_setup(Board::Keyboard);
+            l.early_done = true;
+        }
+        l.ble.start_baseband(&mut l.radio);
+        l.hci.drain_ll_events(&mut l.ble);
+    });
+    BLE_ON.store(true, Ordering::Relaxed);
+}
+
+#[inline(never)]
 pub fn ble_off() {
-    BLE_ON.store(false, Ordering::Relaxed);
-    with_link(|l| l.ble.stop());
+    if !BLE_ON.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    with_link(|l| {
+        l.ble.stop();
+        l.hci.drain_ll_events(&mut l.ble);
+    });
+}
+
+pub fn ble_on_flag() -> bool {
+    BLE_ON.load(Ordering::Relaxed)
 }
 
 #[inline(never)]
@@ -768,6 +799,38 @@ pub async fn radio_command(args: &str) {
     xip::cold(radio_status()).await;
 }
 
+/// Compact radio status for `ctrl87-rmk`.
+pub async fn radio_status_rmk() {
+    let out = if RADIO_OUTPUT.load(Ordering::Relaxed) {
+        "2.4G"
+    } else if BLE_ON.load(Ordering::Relaxed) {
+        "BLE"
+    } else {
+        "USB"
+    };
+    if RADIO_ON.load(Ordering::Relaxed) {
+        let (st, ch) = with_link(|l| (l.device.state(), l.device.channel()));
+        outln!("output: {out}; radio: {st:?} ch {ch}");
+    } else {
+        outln!("output: {out}; radio: off");
+    }
+}
+
+/// Compact `radio [on|off]` handler for `ctrl87-rmk` (leaves out bring-up/AFH subcommands to save flash).
+pub async fn radio_command_rmk(args: &str) {
+    let mut words = args.split_ascii_whitespace();
+    match (words.next(), words.next()) {
+        (Some(w @ ("on" | "off")), None) => {
+            if let Some(l) = switch_output(w == "on", Why::Console) {
+                console::out_line(&l).await;
+            }
+        }
+        (None, _) => {}
+        _ => return outln!("usage: radio [on|off]"),
+    }
+    radio_status_rmk().await;
+}
+
 /// The emulator's self-test (`SRF_SELFTEST`): test reports on a fixed schedule from each connection.
 pub struct SelfTest {
     pub active: bool,
@@ -873,7 +936,107 @@ pub fn poll_step(test: &mut SelfTest) {
         }
     }
     if BLE_ON.load(Ordering::Relaxed) {
-        with_link(|l| l.ble.poll());
+        with_link(|l| {
+            l.ble.poll();
+            l.hci.drain_ll_events(&mut l.ble);
+        });
+    }
+}
+
+/// `bt-hci` `Transport` bridging `trouble-host` / `ExternalController` to `ble_ll::HciBridge` + `ble_ll::BleLl`.
+#[cfg(feature = "rmk")]
+pub struct RivieraTransport;
+
+#[cfg(feature = "rmk")]
+#[derive(Debug)]
+pub struct RivieraHciError;
+
+#[cfg(feature = "rmk")]
+impl core::fmt::Display for RivieraHciError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("riviera-hci")
+    }
+}
+
+#[cfg(feature = "rmk")]
+impl core::error::Error for RivieraHciError {}
+
+#[cfg(feature = "rmk")]
+impl embedded_io::Error for RivieraHciError {
+    fn kind(&self) -> embedded_io::ErrorKind {
+        embedded_io::ErrorKind::Other
+    }
+}
+
+#[cfg(feature = "rmk")]
+impl From<bt_hci::ReadHciError<core::convert::Infallible>> for RivieraHciError {
+    fn from(_: bt_hci::ReadHciError<core::convert::Infallible>) -> Self {
+        RivieraHciError
+    }
+}
+
+#[cfg(feature = "rmk")]
+impl embedded_io::ErrorType for RivieraTransport {
+    type Error = RivieraHciError;
+}
+
+#[cfg(feature = "rmk")]
+impl bt_hci::transport::Transport for RivieraTransport {
+    async fn read<'a, P: bt_hci::transport::PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> Result<P, Self::Error> {
+        let mut pkt = [0u8; 260];
+        let n = loop {
+            if let Some(n) = with_link(|l| {
+                l.hci.drain_ll_events(&mut l.ble);
+                l.hci.pop_c2h(&mut pkt)
+            }) {
+                break n;
+            }
+            yield_now().await;
+        };
+        let kind = match pkt[0] {
+            1 => bt_hci::transport::PacketKind::Cmd,
+            2 => bt_hci::transport::PacketKind::AclData,
+            3 => bt_hci::transport::PacketKind::SyncData,
+            4 => bt_hci::transport::PacketKind::Event,
+            5 => bt_hci::transport::PacketKind::IsoData,
+            _ => return Err(RivieraHciError),
+        };
+        let mut slice = &pkt[1..n];
+        P::read_hci(kind, &mut slice, rx).map_err(|_| RivieraHciError)
+    }
+
+    async fn write<P: bt_hci::transport::PacketToController>(&self, tx: &P) -> Result<(), Self::Error> {
+        struct BufWriter<'a> {
+            buf: &'a mut [u8],
+            pos: usize,
+        }
+        impl embedded_io::ErrorType for BufWriter<'_> {
+            type Error = RivieraHciError;
+        }
+        impl embedded_io::Write for BufWriter<'_> {
+            fn write(&mut self, data: &[u8]) -> Result<usize, Self::Error> {
+                let avail = self.buf.len().saturating_sub(self.pos);
+                let n = data.len().min(avail);
+                self.buf[self.pos..self.pos + n].copy_from_slice(&data[..n]);
+                self.pos += n;
+                Ok(n)
+            }
+            fn flush(&mut self) -> Result<(), Self::Error> {
+                Ok(())
+            }
+        }
+        let mut pkt = [0u8; 260];
+        pkt[0] = P::KIND as u8;
+        let written = {
+            let mut w = BufWriter { buf: &mut pkt[1..], pos: 0 };
+            tx.write_hci(&mut w)?;
+            w.pos
+        };
+        with_link(|l| {
+            l.hci.handle_h2c(&mut l.ble, &pkt[..1 + written]);
+            l.hci.drain_ll_events(&mut l.ble);
+        });
+        Ok(())
     }
 }
 
@@ -967,5 +1130,31 @@ pub async fn ble_command(args: &str) {
             outln!("ble: off");
         }
         Some(_) => outln!("usage: ble [probe|adv [NAME]|off]"),
+    }
+}
+
+/// Compact `ble [off]` status/control handler for `ctrl87-rmk` (`on|slot|pair` handled in `rmk/main.rs`).
+pub async fn ble_command_rmk(args: &str) {
+    match args.split_ascii_whitespace().next() {
+        None => {
+            let (mode, addr, adv_ev, conn_ev, rx, tx, err) = with_link(|l| {
+                (l.ble.mode, l.ble.addr, l.ble.adv_events, l.ble.conn_events, l.ble.rx_packets, l.ble.tx_packets, l.ble.last_errstat)
+            });
+            let m = match mode {
+                ble_ll::Mode::Off => "off",
+                ble_ll::Mode::Idle => "idle",
+                ble_ll::Mode::Advertising => "adv",
+                ble_ll::Mode::Connected => "conn",
+            };
+            outln!(
+                "ble: {m} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} adv={adv_ev} conn={conn_ev} rx={rx} tx={tx} err={err:#x}",
+                addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]
+            );
+        }
+        Some("off") => {
+            ble_off();
+            outln!("ble: off");
+        }
+        Some(_) => outln!("usage: ble [on|off|slot 1-3|pair [1-3]]"),
     }
 }

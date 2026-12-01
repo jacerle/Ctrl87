@@ -46,7 +46,8 @@ import sys
 from unicorn import (UC_ARCH_RISCV, UC_HOOK_CODE, UC_HOOK_INTR, UC_HOOK_MEM_READ, UC_HOOK_MEM_UNMAPPED,
                      UC_HOOK_MEM_WRITE, UC_MODE_RISCV32, UC_PROT_ALL, Uc, UcError)
 from unicorn.riscv_const import (UC_RISCV_REG_MCAUSE, UC_RISCV_REG_MCYCLE, UC_RISCV_REG_MEPC, UC_RISCV_REG_MTVAL,
-                                 UC_RISCV_REG_MTVEC, UC_RISCV_REG_PC, UC_RISCV_REG_SP)
+                                 UC_RISCV_REG_MTVEC, UC_RISCV_REG_PC, UC_RISCV_REG_RA, UC_RISCV_REG_SP,
+                                 UC_RISCV_REG_T0)
 
 SRAM_SIZE = 0x40000
 PERIPH = [(0xA0000000, 0x01000000), (0xB0000000, 0x06000000), (0xE0000000, 0x01000000)]
@@ -211,7 +212,10 @@ def main():
                         uc.mem_write(poke[0], bytes([poke[1]]))
 
     def on_unmapped(uc, access, addr, size, value, _):
-        print(f"UNMAPPED access {addr:#010x} at pc {uc.reg_read(UC_RISCV_REG_PC):#010x}")
+        print(
+            f"UNMAPPED access {addr:#010x} at pc {uc.reg_read(UC_RISCV_REG_PC):#010x} "
+            f"(ra {uc.reg_read(UC_RISCV_REG_RA):#010x} sp {uc.reg_read(UC_RISCV_REG_SP):#010x} t0 {uc.reg_read(UC_RISCV_REG_T0):#010x})"
+        )
         return False
 
     def on_intr(uc, intno, _):

@@ -120,8 +120,8 @@ struct TxItem {
     data: [u8; 251],
 }
 
-const TX_QUEUE_CAP: usize = 8;
-const EV_QUEUE_CAP: usize = 8;
+const TX_QUEUE_CAP: usize = 4;
+const EV_QUEUE_CAP: usize = 4;
 
 /// Encryption handshake state.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -171,6 +171,7 @@ pub enum Mode {
 
 pub struct BleLl {
     pub mode: Mode,
+    pub want_adv: bool,
     pub addr: [u8; 6],
     pub adv_data: [u8; 31],
     pub adv_data_len: usize,
@@ -207,6 +208,7 @@ impl BleLl {
     pub const fn new() -> Self {
         Self {
             mode: Mode::Off,
+            want_adv: false,
             addr: [0; 6],
             adv_data: [0; 31],
             adv_data_len: 0,
@@ -263,6 +265,9 @@ impl BleLl {
 
         hw::init_baseband(radio);
         self.mode = Mode::Idle;
+        if self.want_adv {
+            self.set_adv_enable(true);
+        }
     }
 
     /// Stop all BLE activity and gate off the radio clock.
@@ -270,10 +275,14 @@ impl BleLl {
         if self.mode == Mode::Off {
             return;
         }
+        let was_conn = self.mode == Mode::Connected;
         self.mode = Mode::Off;
         self.conn = None;
         self.clear_tx_queue();
         hw::deinit_baseband();
+        if was_conn {
+            self.push_event(LlEvent::Disconnected { handle: CONN_HANDLE, reason: 0x16 });
+        }
     }
 
     pub fn set_random_addr(&mut self, addr: [u8; 6]) {
@@ -327,6 +336,7 @@ impl BleLl {
 
     /// Enable or disable `ADV_IND` advertising (called by HCI `LE_Set_Advertising_Enable` or console).
     pub fn set_adv_enable(&mut self, enable: bool) {
+        self.want_adv = enable;
         if self.mode == Mode::Off {
             return;
         }

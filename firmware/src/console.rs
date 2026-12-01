@@ -12,7 +12,9 @@ use embassy_futures::yield_now;
 use embassy_usb::class::cdc_acm::CdcAcmClass;
 use embassy_usb::driver::Driver;
 
-use crate::{kscan, matrix, rt, soc};
+#[cfg(not(feature = "rmk"))]
+use crate::soc;
+use crate::{kscan, matrix, rt};
 
 /// What a firmware application adds to the console.
 #[allow(async_fn_in_trait)]
@@ -230,6 +232,7 @@ pub async fn finish_and_request(r: Request) {
     REQUEST.store(r as u8, Ordering::SeqCst);
 }
 
+#[cfg(not(feature = "rmk"))]
 fn parse_num(s: &str) -> Option<usize> {
     let s = s.trim();
     if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
@@ -239,6 +242,7 @@ fn parse_num(s: &str) -> Option<usize> {
     }
 }
 
+#[cfg(not(feature = "rmk"))]
 pub async fn hexdump(addr: usize, len: usize) {
     let mut a = addr & !3;
     let end = addr.saturating_add(len);
@@ -261,74 +265,83 @@ pub async fn hexdump(addr: usize, len: usize) {
 }
 
 async fn cmd_info(app: &impl App) {
-    use soc::{AON_BASE, CLOCK_BASE, SYS_BASE, USB_OTG, read};
-    let (dt, dc, measured_hz) = rt::measure_mtime();
-    outln!(
-        "{}; sysclk {} Hz; mtime {dt} per {dc} cycles -> {measured_hz} Hz (boot {} Hz); {} OUT packets",
-        app.version(),
-        rt::sysclk_hz(),
-        rt::mtime_hz(),
-        crate::usb::RX_PACKETS.load(Ordering::Relaxed)
-    );
-    let (unused, stack) = rt::stack_unused();
-    outln!("stack: {unused} of {stack} bytes never used");
-    // Passes through the polling loop in 100 ms, while this task waits in it.
-    let (l0, t0) = (LOOPS.load(Ordering::Relaxed), rt::mtime());
-    while rt::mtime().wrapping_sub(t0) < rt::mtime_hz() as u64 / 10 {
-        yield_now().await;
+    #[cfg(feature = "rmk")]
+    {
+        let (unused, stack) = rt::stack_unused();
+        outln!("{}; stack {unused}/{stack} free", app.version());
+        app.info().await;
     }
-    let loops = LOOPS.load(Ordering::Relaxed).wrapping_sub(l0);
-    outln!("polling loop: {} passes/s, {} cycles per pass", loops * 10, rt::sysclk_hz() / 10 / loops.max(1));
-    let dsts = read(USB_OTG + 0x808);
-    let speed = match dsts >> 1 & 3 {
-        0 => "high",
-        1 | 3 => "full",
-        _ => "low",
-    };
-    outln!(
-        "usb: {speed} speed (dsts {dsts:#x}), gsnpsid {:#x}, ghwcfg1-4 {:#x} {:#x} {:#x} {:#x}",
-        read(USB_OTG + 0x40),
-        read(USB_OTG + 0x44),
-        read(USB_OTG + 0x48),
-        read(USB_OTG + 0x4C),
-        read(USB_OTG + 0x50)
-    );
-    app.info().await;
-    outln!("boot: b0700004 {:#010x} b0700008 {:#010x}", read(SYS_BASE + 4), read(SYS_BASE + 8));
-    outln!(
-        "sys: +14 {:#010x} +18 {:#010x} +20 {:#010x} +24 {:#010x}",
-        read(SYS_BASE + 0x14),
-        read(SYS_BASE + 0x18),
-        read(SYS_BASE + 0x20),
-        read(SYS_BASE + 0x24)
-    );
-    outln!(
-        "aon: +04 {:#x} +08 {:#x} +0c {:#x} +2c {:#x} +78 {:#x} +88 {:#x} +b8 {:#x}",
-        read(AON_BASE + 0x04),
-        read(AON_BASE + 0x08),
-        read(AON_BASE + 0x0C),
-        read(AON_BASE + 0x2C),
-        read(AON_BASE + 0x78),
-        read(AON_BASE + 0x88),
-        read(AON_BASE + 0xB8)
-    );
-    let mut l = Line::new();
-    let _ = write!(l, "clk:");
-    for off in [0x08, 0x0C, 0x10, 0x14, 0x1C, 0x80, 0x84, 0xA8, 0xAC, 0xC4, 0xCC] {
-        let _ = write!(l, " +{off:02x} {:#x}", read(CLOCK_BASE + off));
+    #[cfg(not(feature = "rmk"))]
+    {
+        use soc::{AON_BASE, CLOCK_BASE, SYS_BASE, USB_OTG, read};
+        let (dt, dc, measured_hz) = rt::measure_mtime();
+        outln!(
+            "{}; sysclk {} Hz; mtime {dt} per {dc} cycles -> {measured_hz} Hz (boot {} Hz); {} OUT packets",
+            app.version(),
+            rt::sysclk_hz(),
+            rt::mtime_hz(),
+            crate::usb::RX_PACKETS.load(Ordering::Relaxed)
+        );
+        let (unused, stack) = rt::stack_unused();
+        outln!("stack: {unused} of {stack} bytes never used");
+        // Passes through the polling loop in 100 ms, while this task waits in it.
+        let (l0, t0) = (LOOPS.load(Ordering::Relaxed), rt::mtime());
+        while rt::mtime().wrapping_sub(t0) < rt::mtime_hz() as u64 / 10 {
+            yield_now().await;
+        }
+        let loops = LOOPS.load(Ordering::Relaxed).wrapping_sub(l0);
+        outln!("polling loop: {} passes/s, {} cycles per pass", loops * 10, rt::sysclk_hz() / 10 / loops.max(1));
+        let dsts = read(USB_OTG + 0x808);
+        let speed = match dsts >> 1 & 3 {
+            0 => "high",
+            1 | 3 => "full",
+            _ => "low",
+        };
+        outln!(
+            "usb: {speed} speed (dsts {dsts:#x}), gsnpsid {:#x}, ghwcfg1-4 {:#x} {:#x} {:#x} {:#x}",
+            read(USB_OTG + 0x40),
+            read(USB_OTG + 0x44),
+            read(USB_OTG + 0x48),
+            read(USB_OTG + 0x4C),
+            read(USB_OTG + 0x50)
+        );
+        app.info().await;
+        outln!("boot: b0700004 {:#010x} b0700008 {:#010x}", read(SYS_BASE + 4), read(SYS_BASE + 8));
+        outln!(
+            "sys: +14 {:#010x} +18 {:#010x} +20 {:#010x} +24 {:#010x}",
+            read(SYS_BASE + 0x14),
+            read(SYS_BASE + 0x18),
+            read(SYS_BASE + 0x20),
+            read(SYS_BASE + 0x24)
+        );
+        outln!(
+            "aon: +04 {:#x} +08 {:#x} +0c {:#x} +2c {:#x} +78 {:#x} +88 {:#x} +b8 {:#x}",
+            read(AON_BASE + 0x04),
+            read(AON_BASE + 0x08),
+            read(AON_BASE + 0x0C),
+            read(AON_BASE + 0x2C),
+            read(AON_BASE + 0x78),
+            read(AON_BASE + 0x88),
+            read(AON_BASE + 0xB8)
+        );
+        let mut l = Line::new();
+        let _ = write!(l, "clk:");
+        for off in [0x08, 0x0C, 0x10, 0x14, 0x1C, 0x80, 0x84, 0xA8, 0xAC, 0xC4, 0xCC] {
+            let _ = write!(l, " +{off:02x} {:#x}", read(CLOCK_BASE + off));
+        }
+        out_line(&l).await;
+        let mut l = Line::new();
+        let _ = write!(l, "csr 0x7e1 ");
+        let v: u32;
+        // SAFETY: reading a T-Head extension CSR.
+        unsafe { core::arch::asm!("csrr {}, 0x7e1", out(reg) v) };
+        let _ = write!(l, "{v:#x}; mtvec {:#x}", {
+            let t: u32;
+            unsafe { core::arch::asm!("csrr {}, mtvec", out(reg) t) };
+            t
+        });
+        out_line(&l).await;
     }
-    out_line(&l).await;
-    let mut l = Line::new();
-    let _ = write!(l, "csr 0x7e1 ");
-    let v: u32;
-    // SAFETY: reading a T-Head extension CSR.
-    unsafe { core::arch::asm!("csrr {}, 0x7e1", out(reg) v) };
-    let _ = write!(l, "{v:#x}; mtvec {:#x}", {
-        let t: u32;
-        unsafe { core::arch::asm!("csrr {}, mtvec", out(reg) t) };
-        t
-    });
-    out_line(&l).await;
 }
 
 async fn cmd_xip() {
@@ -353,6 +366,7 @@ async fn cmd_xip() {
     }
 }
 
+#[cfg(not(feature = "rmk"))]
 async fn cmd_efuse() {
     let mut e = [0u8; 32];
     match soc::efuse_read(0, &mut e) {
@@ -454,41 +468,44 @@ async fn cmd_scan(args: [Option<&str>; 3]) {
 
 /// The help text stays in XIP `.rodata` by default (`link.x`).
 async fn cmd_help<A: App>(app: &A) {
-    out(b"commands:\r\n\
+    #[cfg(not(feature = "rmk"))]
+    {
+        out(b"commands:\r\n\
   info             clocks, PMU, boot-mode and USB registers, stack watermark, loop rate; measures mtime\r\n\
   efuse            the 32 eFuse bytes (read only)\r\n")
-    .await;
-    if A::KEYBOARD_IMAGE {
-        out(b"\
+        .await;
+        if A::KEYBOARD_IMAGE {
+            out(b"\
   flash            SPI flash ID, status registers, controller set-up, storage partition\r\n\
   xip              code in the flash XIP window; cache-miss cost of code and data in XIP and SRAM\r\n")
-        .await;
-    }
-    out(b"\
+            .await;
+        }
+        out(b"\
   peek ADDR [LEN]  hex dump of memory below 0x40000000 (faults show as --------)\r\n\
   reg ADDR         read one 32-bit register at any address\r\n\
   rom              peek 0 10000 (the mask ROM)\r\n")
-    .await;
-    if A::KEYBOARD_IMAGE {
-        out(b"\
+        .await;
+        if A::KEYBOARD_IMAGE {
+            out(b"\
   scan [gpio|hw [vendor|up|none] [S]] the scan mode, RAM only: hw = the kscan block (pad pulls as the vendor's or all\r\n\
                    up/none; starts once no key is down; with S, back to gpio after S seconds), gpio = back at once;\r\n\
                    after a reset the keyboard firmware asks for hw; matrix statistics and keys down\r\n\
   log on|off       key event log (default off)\r\n")
-        .await;
+            .await;
+        }
     }
+    #[cfg(feature = "rmk")]
+    out(b"commands:\r\n  info             system, USB, radio and power status\r\n").await;
     out(app.help()).await;
     out(app.help_extra()).await;
     if A::KEYBOARD_IMAGE {
         out(b"\
-  crash [clear]    the crash record: how the previous run ended, the latest automatic restart (trap, panic, or no\r\n\
-                   recorded end: the watchdog), the alert (clear: dismiss it), the watchdog's state\r\n\
-  crash test trap|panic|hang  crash on purpose (hang: interrupts off for ever; only with the watchdog running)\r\n")
+  crash [clear]    the crash record and watchdog state\r\n")
         .await;
     }
     out(b"\
-  reboot           soft reset (CSR 0x7e1), boot-mode register unchanged\r\n\
-  loader           boot-mode register = 3, then soft reset: the ROM USB loader\r\n")
+  reboot           soft reset\r\n\
+  loader           enter ROM USB loader\r\n")
     .await;
 }
 
@@ -545,6 +562,11 @@ async fn cmd_crash(a1: Option<&str>, a2: Option<&str>) {
     }
 }
 
+/// `crash [clear | test trap|panic|hang]`: the crash record (`crash.rs`) and the watchdog (`wdt.rs`).
+pub async fn crash_command(a1: Option<&str>, a2: Option<&str>) {
+    cmd_crash(a1, a2).await;
+}
+
 /// The default `App::keyboard_command`.
 pub async fn keyboard_command(cmd: &str, [a1, a2, a3]: [Option<&str>; 3]) -> bool {
     match cmd {
@@ -573,17 +595,21 @@ pub async fn run_command<A: App>(line: &str, app: &A) {
     match cmd {
         "help" | "?" => cmd_help(app).await,
         "info" => cmd_info(app).await,
+        #[cfg(not(feature = "rmk"))]
         "efuse" => cmd_efuse().await,
         "flash" | "xip" | "scan" | "log" | "crash" => {
             if !crate::xip::cold(app.keyboard_command(cmd, [a1, a2, words.next()])).await {
-                outln!("{cmd}: not available in the RAM probe");
+                outln!("{cmd}: not available");
             }
         }
+        #[cfg(not(feature = "rmk"))]
         "rom" => hexdump(0, 0x10000).await,
+        #[cfg(not(feature = "rmk"))]
         "peek" => match (a1.and_then(parse_num), a2.map(parse_num).unwrap_or(Some(0x40))) {
             (Some(a), Some(n)) if a < 0x4000_0000 && n <= 0x10_0000 => hexdump(a, n).await,
             _ => outln!("usage: peek ADDR [LEN] (hex, ADDR below 40000000)"),
         },
+        #[cfg(not(feature = "rmk"))]
         "reg" => match a1.and_then(parse_num) {
             Some(a) if a & 3 == 0 => match rt::probe_read(a) {
                 Some(v) => outln!("{a:08x}: {v:08x}"),

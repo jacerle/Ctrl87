@@ -33,8 +33,12 @@ use super::{SUSPENDED, USB_RESET, power};
 const PERIOD_S: u64 = 60;
 /// Readings averaged per entry (each three conversions).
 const READINGS: u32 = 4;
-/// History depth: 1024 entries of 12 bytes, about 17 hours at one a minute.
+/// History depth: 1024 entries of 12 bytes (~17 hours) on M3; 16 entries on RMK (enough for the 10-minute rest window,
+/// freeing ~12 KiB of SRAM for the BLE stack).
+#[cfg(not(feature = "rmk"))]
 const ENTRIES: usize = 1024;
+#[cfg(feature = "rmk")]
+const ENTRIES: usize = 16;
 /// Read only when the radio's next deadline is at least this far away (µs). One reading takes well under 1 ms; the
 /// first one (with the set-up and the calibration) a few.
 const RADIO_GUARD_US: i32 = 5000;
@@ -597,6 +601,18 @@ async fn history() {
         );
     }
     outln!("battery history: end");
+}
+
+/// Compact `battery` status for `ctrl87-rmk` (omits the 1024-entry history dumper to save flash).
+pub async fn command_rmk() {
+    let mv = with_state(|s| s.cell_now).unwrap_or(0);
+    let (pct, state) = status().unwrap_or((0, 0));
+    let state_s = match state {
+        1 => "charging",
+        2 => "full",
+        _ => "discharging",
+    };
+    outln!("battery: {mv} mV, {pct}%, {state_s}");
 }
 
 /// `battery [history [clear]]`.

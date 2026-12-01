@@ -8,7 +8,7 @@ use crate::matrix::now_us;
 use super::hw;
 use super::ll::{BleLl, CONN_HANDLE, LOCAL_LE_FEATURES, LlEvent};
 
-const C2H_CAP: usize = 8;
+const C2H_CAP: usize = 4;
 const C2H_MAX_LEN: usize = 260; // 1 (H4) + 4 (ACL hdr) + 255
 
 struct C2hPacket {

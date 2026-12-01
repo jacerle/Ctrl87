@@ -1,3 +1,20 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 2f3b048..40e63c9 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -422,11 +422,10 @@ version = "2"
+ version = "0.8"
+ features = [
+     "gatt",
+-    "scan",
+     "derive",
+     "security",
+     "serde",
+-    "default-packet-pool-size-32",
++    "default-packet-pool-size-8",
+ ]
+ optional = true
+ 
 diff --git a/build.rs b/build.rs
 index f887a3f..4c9717e 100644
 --- a/build.rs
@@ -49,6 +66,144 @@ index f887a3f..4c9717e 100644
 +    let hex = value.trim().trim_start_matches("0x");
 +    u32::from_str_radix(hex, 16).unwrap_or_else(|_| panic!("RMK_BUILD_HASH is not a 32-bit hex number: {value}"))
  }
+diff --git a/src/ble/ble_server.rs b/src/ble/ble_server.rs
+index 1077c0a..ea54ff3 100644
+--- a/src/ble/ble_server.rs
++++ b/src/ble/ble_server.rs
+@@ -9,7 +9,7 @@ use super::device_info::DeviceConfigurationService;
+ use crate::dongle::event::{DONGLE_EVENT_CHAR_UUID, DONGLE_EVENT_MAX, DONGLE_EVENT_SERVICE_UUID};
+ #[cfg(feature = "rynk")]
+ use crate::hid::RynkHidReport;
+-#[cfg(feature = "vial")]
++#[cfg(all(feature = "vial", not(target_arch = "riscv32")))]
+ use crate::hid::ViaReport;
+ use crate::hid::{BleCompositeReport, CompositeReportType, HidError, HidWriterTrait, Report};
+ 
+@@ -30,7 +30,7 @@ pub(crate) struct Server {
+     #[cfg(feature = "split")]
+     pub(crate) peripheral_battery_services: PeripheralBatteryServices,
+     pub(crate) hid_service: HidService,
+-    #[cfg(feature = "vial")]
++    #[cfg(all(feature = "vial", not(target_arch = "riscv32")))]
+     pub(crate) vial_service: VialGattService,
+     #[cfg(feature = "rynk")]
+     pub(crate) rynk_service: RynkGattService,
+@@ -95,7 +95,7 @@ pub(crate) struct RynkHidService {
+ /// `input_data` notify; hosts push requests through `output_data`. `gatt_events_task`
+ /// forwards `output_data` writes into [`crate::channel::VIAL_BLE_RX_CHANNEL`] for
+ /// [`crate::ble::host::HostGattHandler::run`] to drain.
+-#[cfg(feature = "vial")]
++#[cfg(all(feature = "vial", not(target_arch = "riscv32")))]
+ #[gatt_service(uuid = service::HUMAN_INTERFACE_DEVICE)]
+ pub(crate) struct VialGattService {
+     #[characteristic(uuid = "2a4a", read, value = [0x01, 0x01, 0x00, 0x03])]
+diff --git a/src/ble/mod.rs b/src/ble/mod.rs
+index be2bd1f..3557538 100644
+--- a/src/ble/mod.rs
++++ b/src/ble/mod.rs
+@@ -22,7 +22,7 @@ use crate::ble::battery_service::BleBatteryServer;
+ use crate::ble::battery_service::BlePeripheralBatteryServer;
+ use crate::ble::ble_server::{BleHidServer, Server};
+ use crate::ble::device_info::{PnPID, VidSource};
+-#[cfg(feature = "host")]
++#[cfg(all(feature = "host", not(target_arch = "riscv32")))]
+ use crate::ble::host::{HOST_WRITE_BUFFER_SIZE, HostGattHandler, HostWriteOutcome};
+ use crate::ble::led::BleLedReader;
+ #[cfg(feature = "passkey_entry")]
+@@ -44,7 +44,7 @@ pub(crate) mod adv;
+ pub(crate) mod battery_service;
+ pub(crate) mod ble_server;
+ pub(crate) mod device_info;
+-#[cfg(feature = "host")]
++#[cfg(all(feature = "host", not(target_arch = "riscv32")))]
+ pub(crate) mod host;
+ pub(crate) mod led;
+ #[cfg(feature = "_nrf_ble")]
+@@ -58,6 +58,9 @@ pub(crate) mod sleep;
+ #[cfg(all(feature = "subrating", feature = "_no_subrating"))]
+ compile_error!("You may not enable feature `subrating` on unsupported platforms!");
+ 
++/// Current keyboard LED state received over BLE HOGP (bit 1 = Caps Lock).
++pub static BLE_LED_STATES: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
++
+ /// Max number of connections of a keyboard's BLE stack; a dongle sizes its
+ /// own — see [`crate::dongle::Dongle`].
+ const CONNECTIONS_MAX: usize = crate::SPLIT_PERIPHERALS_NUM + 1;
+@@ -439,7 +442,7 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
+     #[cfg(feature = "passkey_entry")]
+     let mut passkey_state = PasskeyInputState::new();
+ 
+-    #[cfg(feature = "host")]
++    #[cfg(all(feature = "host", not(target_arch = "riscv32")))]
+     let mut host_gatt_handler = HostGattHandler::new(server);
+ 
+     loop {
+@@ -518,9 +521,9 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
+                         // trouble-host 0.7 exposes written bytes via a closure; copy them out
+                         // once so the dispatch below (which awaits) can use them freely.
+                         // Sized for the active host protocol's largest BLE write.
+-                        #[cfg(feature = "host")]
++                        #[cfg(all(feature = "host", not(target_arch = "riscv32")))]
+                         let mut data_buf = [0u8; HOST_WRITE_BUFFER_SIZE];
+-                        #[cfg(not(feature = "host"))]
++                        #[cfg(not(all(feature = "host", not(target_arch = "riscv32"))))]
+                         let mut data_buf = [0u8; 32];
+                         let data_len = event.with_data(|_, data| {
+                             let n = data.len().min(data_buf.len());
+@@ -532,6 +535,7 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
+ 
+                         if event.handle() == output_keyboard.handle {
+                             if data_len == 1 {
++                                BLE_LED_STATES.store(data[0], core::sync::atomic::Ordering::Relaxed);
+                                 let led_indicator = LedIndicator::from_bits(data[0]);
+                                 debug!("Got keyboard state: {:?}", led_indicator);
+                                 LED_SIGNAL.signal(led_indicator);
+@@ -561,7 +565,7 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
+                         } else if event.handle() == hid_control_point.handle {
+                             control_point_write = true;
+                         } else {
+-                            #[cfg(feature = "host")]
++                            #[cfg(all(feature = "host", not(target_arch = "riscv32")))]
+                             match host_gatt_handler.handle_write(event.handle(), data, encrypted).await {
+                                 HostWriteOutcome::Handled => {}
+                                 HostWriteOutcome::CccdUpdated => cccd_updated = true,
+@@ -570,7 +574,7 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
+                                     debug!("Write GATT Event to Unknown: {:?}", event.handle())
+                                 }
+                             }
+-                            #[cfg(not(feature = "host"))]
++                            #[cfg(not(all(feature = "host", not(target_arch = "riscv32"))))]
+                             debug!("Write GATT Event to Unknown: {:?}", event.handle());
+                         }
+ 
+@@ -784,7 +788,8 @@ async fn serve_keyboard_connection<
+     stack: &Stack<'_, C, DefaultPacketPool>,
+     active_bond_info: Option<crate::ble::profile::ProfileInfo>,
+     config: &BleBatteryConfig<'a>,
+-    #[cfg(feature = "host")] host_service: Option<&'r crate::host::HostService<'r>>,
++    #[cfg(all(feature = "host", not(target_arch = "riscv32")))] host_service: Option<&'r crate::host::HostService<'r>>,
++    #[cfg(all(feature = "host", target_arch = "riscv32"))] _host_service: Option<&'r crate::host::HostService<'r>>,
+ ) {
+     let mut ble_hid_server = BleHidServer::new(server, conn);
+     let mut ble_led_reader = BleLedReader;
+@@ -847,7 +852,7 @@ async fn serve_keyboard_connection<
+ 
+     let led_task = run_led_reader(&mut ble_led_reader, ConnectionType::Ble);
+ 
+-    #[cfg(feature = "host")]
++    #[cfg(all(feature = "host", not(target_arch = "riscv32")))]
+     let host_task = async {
+         if let Some(service) = host_service {
+             // Restart after a session-fatal TX error so Rynk survives the rest
+@@ -859,7 +864,7 @@ async fn serve_keyboard_connection<
+             core::future::pending::<()>().await;
+         }
+     };
+-    #[cfg(not(feature = "host"))]
++    #[cfg(not(all(feature = "host", not(target_arch = "riscv32"))))]
+     let host_task = core::future::pending::<()>();
+ 
+     // When dongle feature is enabled, send `DongleEvent` to the dongle.
 diff --git a/src/boot.rs b/src/boot.rs
 index 717f86e..fb13beb 100644
 --- a/src/boot.rs
@@ -1176,7 +1331,7 @@ index 1c9d56a..a5e1177 100644
 +    }
  }
 diff --git a/src/state.rs b/src/state.rs
-index c25340a..c7f30d2 100644
+index c25340a..26975d2 100644
 --- a/src/state.rs
 +++ b/src/state.rs
 @@ -23,7 +23,7 @@ pub(crate) fn current_connection_status() -> ConnectionStatus {
@@ -1186,6 +1341,37 @@ index c25340a..c7f30d2 100644
 -pub(crate) fn current_usb_state() -> UsbState {
 +pub fn current_usb_state() -> UsbState {
      CONNECTION_STATUS.lock(|c| c.get().usb)
+ }
+ 
+@@ -41,10 +41,20 @@ pub(crate) fn current_sleep_state() -> bool {
+ }
+ 
+ #[cfg(feature = "_ble")]
+-pub(crate) fn current_ble_status() -> BleStatus {
++pub fn current_ble_status() -> BleStatus {
+     CONNECTION_STATUS.lock(|c| c.get().ble)
+ }
+ 
++#[cfg(feature = "_ble")]
++pub fn switch_ble_profile(profile: u8) {
++    let _ = crate::channel::BLE_PROFILE_CHANNEL.try_send(crate::ble::profile::BleProfileAction::Switch(profile));
++}
++
++#[cfg(feature = "_ble")]
++pub fn clear_ble_bond() {
++    let _ = crate::channel::BLE_PROFILE_CHANNEL.try_send(crate::ble::profile::BleProfileAction::ClearBond);
++}
++
+ /// Read-modify-write the connection status atomically.
+ pub(crate) fn update_status(f: impl FnOnce(&mut ConnectionStatus)) {
+     let Some((prev, new)) = CONNECTION_STATUS.lock(|c| {
+@@ -94,7 +104,7 @@ pub(crate) fn set_ble_profile(profile: u8) {
+ 
+ /// Persistence is the caller's responsibility — enqueue
+ /// `FlashOperationMessage::ConnectionType` on `FLASH_CHANNEL`.
+-pub(crate) fn set_preferred_connection(t: ConnectionType) {
++pub fn set_preferred_connection(t: ConnectionType) {
+     update_status(|c| c.preferred = t);
  }
  
 diff --git a/src/storage/mod.rs b/src/storage/mod.rs

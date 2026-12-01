@@ -27,12 +27,19 @@ pub const BEAT_MS: u64 = 250;
 pub static USB_CONFIGURED: AtomicBool = AtomicBool::new(false);
 /// The host's keyboard LED state from the boot keyboard's output report on USB (bit 1 = Caps Lock).
 pub static USB_LEDS: AtomicU8 = AtomicU8::new(0);
+/// The host's keyboard LED state from BLE HOGP output report (bit 1 = Caps Lock).
+pub static BLE_LEDS: AtomicU8 = AtomicU8::new(0);
+/// Active BLE host slot (`0..=2` for `BT1..=BT3`).
+pub static BLE_SLOT: AtomicU8 = AtomicU8::new(0);
+/// True briefly when a BLE slot entered pairing (bond cleared) for display feedback.
+pub static BLE_PAIRING: AtomicBool = AtomicBool::new(false);
 
-/// The host's keyboard LED state for the key output in effect: over the radio as the dongle forwards it (0 until it
-/// has), else from USB.
+/// The host's keyboard LED state for the key output in effect: over 2.4 GHz radio, BLE HOGP, or USB.
 pub fn host_leds() -> u8 {
     if link::radio_output() {
         link::host_leds().unwrap_or(0)
+    } else if link::ble_on_flag() {
+        BLE_LEDS.load(Ordering::Relaxed)
     } else {
         USB_LEDS.load(Ordering::Relaxed)
     }
@@ -113,6 +120,12 @@ pub const HELP: &[u8] = b"\
   ble [probe|adv [NAME]|off]  RivieraWaves BLE baseband: probe (read-only versions & slot clock), adv (ADV_IND beacon),\r\n\
                    off (stop BLE)\r\n";
 
+/// Compact help lines for `ctrl87-rmk` (diagnostic bring-up commands live in `ctrl87-m3`).
+pub const HELP_RMK: &[u8] = b"\
+  radio [on|off]   2.4 GHz dongle output on/off or status\r\n\
+  ble [on|off|slot 1-3|pair [1-3]|probe]  BLE output, slot switch, bond clear & pair, status\r\n\
+  battery          current battery voltage, % and charge state\r\n";
+
 /// Handle shared application console commands (`radio`, `power`, `battery`, `led`, `backlight`, `display`, `tilt`, `ble`).
 pub async fn handle_command(cmd: &str, args: &str) -> bool {
     match cmd {
@@ -124,6 +137,17 @@ pub async fn handle_command(cmd: &str, args: &str) -> bool {
         "backlight" => xip::cold(backlight::command(args)).await,
         "display" => xip::cold(dotmatrix::command(args)).await,
         "tilt" => xip::cold(tilt::command(args)).await,
+        _ => return false,
+    }
+    true
+}
+
+/// Compact console command dispatcher for `ctrl87-rmk`.
+pub async fn handle_command_rmk(cmd: &str, args: &str) -> bool {
+    match cmd {
+        "radio" => link::radio_command_rmk(args).await,
+        "ble" => xip::cold(link::ble_command_rmk(args)).await,
+        "battery" => xip::cold(battery::command_rmk()).await,
         _ => return false,
     }
     true
