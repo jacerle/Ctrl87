@@ -93,6 +93,32 @@ def build(src, boot_ver, replacements, pad):
 
 
 SRAM_END = 0x10028000  # instruction-alias view of the end of SRAM (vendor sp = 0x20027F00)
+TH_ICACHE_IALL = 0x0100000B  # first instruction of our SRAM `_entry` trampoline (switches 0x1000 -> 0x3000 view)
+
+
+def check_entry(img):
+    """Return a list of entry-point problems for an ABIN image (empty = OK).
+
+    Our open firmware places `_entry` at `load + 0x40` (`0x10002040`), starting with `th.icache.iall` (`0x0100000B`),
+    to jump from the bootloader's `0x1000` view into the linked `0x3000` view before `_start` computes `sp` via
+    `auipc`. Wrapping with `_start` (`0x10002052`) instead of `_entry` traps on boot before Esc recovery can run.
+    """
+    errors = []
+    if len(img) < HDR + 4:
+        return ["image shorter than header + entry instruction"]
+    entry = word(img, 0x14)
+    copy = word(img, 0x1C)
+    load = word(img, 0x20)
+    if not (load + HDR <= entry < load + copy):
+        errors.append(f"entry {entry:#x} is outside copied payload {load + HDR:#x}..{load + copy:#x}")
+        return errors
+    first_word = word(img, HDR)
+    if first_word == TH_ICACHE_IALL and entry != load + HDR:
+        errors.append(
+            f"entry {entry:#x} skips the _entry trampoline at {load + HDR:#x} (th.icache.iall); "
+            f"wrapping with _start instead of _entry traps before early_start"
+        )
+    return errors
 
 
 def wrap(payload, entry, load, boot_ver, pad, copy_end=None):
@@ -116,6 +142,9 @@ def wrap(payload, entry, load, boot_ver, pad, copy_end=None):
     if pad:
         img += b"\xff" * (-len(img) % pad)
     assert not check_abin(img)
+    entry_errors = check_entry(img)
+    if entry_errors:
+        raise ValueError("invalid entry point: " + "; ".join(entry_errors))
     return img
 
 

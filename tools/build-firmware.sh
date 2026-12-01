@@ -115,6 +115,7 @@ require=(--require "<ctrl87_fw::xip::Hot<.*> as core::future::future::Future>::p
 python3 "$root/tools/check-xip.py" "$out/$name.asm" "$out/$name.nm" "${require[@]}"
 python3 "$root/tools/abin.py" wrap "$out/$name.bin" "$out/$name-abin.bin" --entry "$entry" --boot-ver 2 \
   --copy-end "0x$(cat "$out/$name.copy_end")"
+python3 "$root/tools/test-abin-entry.py"
 if [[ -f "$root/work/xloader/flash-1.bin" ]]; then
   python3 "$root/tools/abin.py" select "$root/work/xloader/flash-1.bin" --bank-a "$out/$name-abin.bin"
 fi

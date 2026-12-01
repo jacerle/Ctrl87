@@ -521,6 +521,11 @@ def verify(u, log, offset, expected):
 
 
 def write_session(u, log, offset, data, confirm, flash_size=FLASH_SIZE):
+    if data[:4] == b"ABIN":
+        import abin
+        errs = abin.check_abin(data) + abin.check_entry(data)
+        if errs:
+            raise ProtocolError("refusing to flash invalid ABIN image: " + "; ".join(errs))
     span = regions(offset, offset + len(data), flash_size)
     log(f"plan: erase and program {offset:#x}..{offset + len(data):#x} ({span}; flash size {flash_size:#x})")
     if not confirm():
