@@ -10,11 +10,10 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 - **Firmware branch:** [`M4-bluetooth`](https://github.com/jacerle/Ctrl87/tree/M4-bluetooth) (local and GitHub,
   tracking `origin/M4-bluetooth`, 12 commits ahead of `origin/main` `0eddca3` / `origin/m4-firmware` `7410de5`).
 
-- **State (2026-12-01 20:50): display dark after reassembly under M4 0.20, M4 0.14 and vendor 1.13 alike, key lights
-  fine, module buttons and power switch fine: hardware (analysis-log.md 2026-12-01 20:05). Keyboard now boots vendor
-  1.13 from bank B (bank A's first sector erased with `ff-4k.bin`; the rest of bank A is M4 0.14; RMK storage kept). Back
-  to ours: Fn+5, the user runs `sudo tools/vendor-loader.py`, then `tools/xloader.py write 0x2000
-  work/fwbuild/ctrl87-rmk-abin.bin --yes --reboot` (`1d27220`, BLE) or `…/rmk-0.20/…`. Before:
+- **State (2026-12-01 20:52): display dark after reassembly under M4 0.20, M4 0.14 and vendor 1.13 alike, key lights
+  fine, module buttons and power switch fine: hardware (analysis-log.md 2026-12-01 20:05); the user asks Swagkeys for
+  a replacement display module. Keyboard back on the BLE build `1d27220` (`d8787c81…8c35`, verify OK 20:51; storage
+  read, `keymap crc a48d9d1a`), vendor 1.13 in bank B. Before:
   M4 0.20 (RMK 0.9 + BLE) `2d8cffbd…f604` in bank A, vendor 1.13 in bank B; key output was `BT1` (paired, bonded &
   trusted on Linux PC `CF:57:CB:51:04:DA`). Dongle 1.05 in the PC, paired.** `keymap crc a48d9d1a` untouched (bond stored in
   `0x70000..0x78000`: 14 writes, 0 erases, 0 errors); `stack 10652/65788 free`. Commit `1d27220` adds the automated
