@@ -1137,8 +1137,8 @@ pub async fn ble_command(args: &str) {
 pub async fn ble_command_rmk(args: &str) {
     match args.split_ascii_whitespace().next() {
         None => {
-            let (mode, addr, adv_ev, conn_ev, rx, tx, err) = with_link(|l| {
-                (l.ble.mode, l.ble.addr, l.ble.adv_events, l.ble.conn_events, l.ble.rx_packets, l.ble.tx_packets, l.ble.last_errstat)
+            let (mode, addr, adv_ev, conn_ev, crx, rx, tx, err) = with_link(|l| {
+                (l.ble.mode, l.ble.addr, l.ble.adv_events, l.ble.conn_events, l.ble.conn_rx_packets, l.ble.rx_packets, l.ble.tx_packets, l.ble.last_errstat)
             });
             let m = match mode {
                 ble_ll::Mode::Off => "off",
@@ -1147,7 +1147,7 @@ pub async fn ble_command_rmk(args: &str) {
                 ble_ll::Mode::Connected => "conn",
             };
             outln!(
-                "ble: {m} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} adv={adv_ev} conn={conn_ev} rx={rx} tx={tx} err={err:#x}",
+                "ble: {m} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} adv={adv_ev} conn={conn_ev} crx={crx} rx={rx} tx={tx} err={err:#x}",
                 addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]
             );
         }

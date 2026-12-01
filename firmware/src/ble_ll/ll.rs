@@ -185,6 +185,7 @@ pub struct BleLl {
     pub adv_scheduled: u32,
     pub adv_events: u32,
     pub conn_events: u32,
+    pub conn_rx_packets: u32,
     pub rx_packets: u32,
     pub tx_packets: u32,
     pub last_intstat1: u32,
@@ -221,6 +222,7 @@ impl BleLl {
             adv_scheduled: 0,
             adv_events: 0,
             conn_events: 0,
+            conn_rx_packets: 0,
             rx_packets: 0,
             tx_packets: 0,
             last_intstat1: 0,
@@ -676,18 +678,15 @@ impl BleLl {
         // Start RX half of widen_hus before anchor.
         let (sched_slot, sched_fine) = normalize_time(c.anchor_slot, c.anchor_fine as i32 - (widen_hus as i32 / 2));
 
-        // Program CS1 RXWINSZDEF (`+0x1E`, fw 1.13 `0x1303D504`), MAXEVTIME/MINEVTIME (`+0x2A/+0x2C`),
-        // EVT_CNT (`+0x5C`), and CSA #1 unmapped channel index (`+0x18` bits 5:0).
+        // Program CS1 RXWINSZDEF (`+0x1E`, fw 1.13 `0x1303D504`), EVT_CNT (`+0x5C`),
+        // and CSA #1 unmapped channel index (`+0x18` bits 5:0).
         let rx_win_us = widen_hus / 2 + 40;
         let rx_win_reg = if rx_win_us < 0x4000 {
             rx_win_us as u16
         } else {
             (((rx_win_us + 624) / 625) as u16 & 0x3FFF) | 0x8000
         };
-        let max_ev_slots = ((c.interval_hs / 2).saturating_sub(2)).clamp(2, 16) as u16;
         em_write_u16(EM_CS1_OFF + 0x1E, rx_win_reg);
-        em_write_u16(EM_CS1_OFF + 0x2A, max_ev_slots);
-        em_write_u16(EM_CS1_OFF + 0x2C, max_ev_slots);
         em_write_u16(EM_CS1_OFF + 0x5C, c.event_cnt);
         if c.ch_sel == 0 {
             let unmapped = ((c.last_unmapped_ch as u16 + c.hop as u16) % 37) as u8;
@@ -965,6 +964,7 @@ impl BleLl {
                     }
                 }
                 Mode::Connected => {
+                    self.conn_rx_packets = self.conn_rx_packets.wrapping_add(1);
                     // Resync anchor on first valid SYNC/CRC packet in this event (`0x1303DF84`).
                     if rxstat & 0x01 == 0 {
                         if let Some(c) = &mut self.conn {
@@ -1056,14 +1056,16 @@ impl BleLl {
             write(RWBLE_INTACK0, s0);
         }
 
-        // Always drain RX descriptors before rescheduling (so CONNECT_IND transitions before adv reschedules).
+        // Remember mode before draining RX: if CONNECT_IND transitions Advertising -> Connected, `act_ended` belongs
+        // to the finished advertising event and must NOT also advance & double-schedule CS1.
+        let mode_before = self.mode;
         self.drain_rx();
 
         if self.mode == Mode::Connected {
             self.pump_conn_tx();
         }
 
-        if act_ended {
+        if act_ended && self.mode == mode_before {
             match self.mode {
                 Mode::Advertising => {
                     self.adv_events = self.adv_events.wrapping_add(1);
