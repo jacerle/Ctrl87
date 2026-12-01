@@ -4777,6 +4777,14 @@ Full end-to-end BLE 5.0 peripheral integration: RMK 0.9 `_ble` (`trouble-host 0.
   through a 2 × 5 pogo connector with magnets (hardware.md "Display module"). No visible damage, and all 10 pogo pins are
   present. Next: check whether the module's buttons and the power switch still work (same connector), the pogo pins'
   spring travel and cleanliness, then the LED supply/data pins with a multimeter.
+- **Module buttons and switch (user, ~20:40):** the tilt buttons and the power switch `S1` on the module work; the pogo
+  pins look and feel fine. So the connector carries signals, and only the display's LEDs are out.
+- **Vendor 1.13 booted with approval (20:47):** `c87-console.py loader`, then `xloader.py write 0x2000
+  work/xloader/ff-4k.bin --yes --reboot` (verify OK), `36b0:2009 Ctrl 87` enumerated. **The display is still dark under
+  stock firmware; key lights on.** Firmware is ruled out (confirmed): a hardware fault on the display's LED supply or
+  data path, or its first LED. Candidates on the module: `DA5` (SOD-123, by its shape a diode, maybe in the LED
+  supply, hypothesis) and `DA2` (SOT-23, marking partly read as `KA3…`). Next: a multimeter on the matrix LEDs' supply
+  pads and across `DA5`.
 
 ## Open questions
 
