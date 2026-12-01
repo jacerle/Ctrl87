@@ -4786,6 +4786,23 @@ Full end-to-end BLE 5.0 peripheral integration: RMK 0.9 `_ble` (`trouble-host 0.
   supply, hypothesis) and `DA2` (SOT-23, marking partly read as `KA3…`). Next: a multimeter on the matrix LEDs' supply
   pads and across `DA5`.
 
+## 2026-12-01 21:30–22:05 – BLE re-pairing on `1d27220` fails: CONNECT_IND mostly missed, one SMP failure
+
+- **Context:** the user removed the PC's bond. Around 21:30 the keyboard had been connected (`crx=3824`) and bluetoothd
+  logged HOGP `Request attribute has encountered an unlikely error` (stale keys, inference).
+- **`ble pair 1` (approved), then `bluetoothctl` with `agent NoInputNoOutput`:** 6+ attempts. Discovery is slow and
+  intermittent: plain `scan le` for 20–60 s often did not see `CTRL87`, while `menu scan` → `transport le` +
+  `duplicate-data on` found it within seconds. Pair attempts end in `AuthenticationTimeout` with the keyboard still
+  advertising, `conn=0 crx=0`. So the PC's CONNECT_IND was never accepted: either not received, or rejected in
+  `drain_rx` (`rxstat & 0x3D`, header type/length) or `enter_connection` (inference). After one attempt the keyboard
+  was `idle` (advertising ended). Same after `ble off`/`ble pair 1` and after a full `reboot`.
+- **Last attempt (~22:03):** connected (`conn=85 crx=94 tx=5`) but `AuthenticationFailed`, so SMP failed this time
+  (cause unknown). The script then removed the device on the PC.
+- **Next:** add LL diagnostics in advertising (per-RX `rxstat`/`rxhdr`/channel ring, CONNECT_IND seen/rejected
+  counters with reason, `enter_connection` reject reason, adv end reason) and an SMP/HCI event log. Then reproduce with
+  `transport le` + `duplicate-data on` scans. The milestone at 19:37 paired at once, so compare its conditions:
+  M4 0.20 `2d8cffbd`, keyboard open on the desk.
+
 ## Open questions
 
 Highest priority first:
