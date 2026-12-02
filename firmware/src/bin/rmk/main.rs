@@ -54,7 +54,7 @@ use rmk::usb::UsbTransport;
 use rmk::{KeymapData, initialize_keymap_and_storage, run_all};
 use static_cell::StaticCell;
 
-const VERSION: &str = "M4 0.24 (RMK 0.9 + BLE)";
+const VERSION: &str = "M4 0.28 (RMK 0.9 + BLE)";
 
 /// Row 6 of the matrix has no keys (docs/layout.md).
 const ROW: usize = 6;
@@ -324,6 +324,7 @@ impl Runnable for Scanner<'_> {
                 backlight::key_event(&e);
                 power::key_event();
                 dotmatrix::key_event(&e);
+                ble_ll::hw::mix_entropy(((e.row as u32) << 8) | (e.col as u32) | ((e.down as u32) << 16));
                 if backlight::paint_key(&e) {
                     return;
                 }
@@ -483,6 +484,8 @@ async fn run(high_speed: bool) -> Request {
         let mut prev_output = link::radio_output();
         let mut last_wireless = Wireless::SmartRf;
         let mut prev_usb_cfg = false;
+        let mut prev_vbus: Option<bool> = None;
+        let mut pending_ble_start: Option<(u8, bool)> = None;
         let mut last_kbd = [0u8; 8];
         let mut last_consumer = 0u16;
         loop {
@@ -496,23 +499,31 @@ async fn run(high_speed: bool) -> Request {
                 }
             }
 
-            // Auto-switch to USB on USB configured, and back to last wireless mode on unplug (when not in selftest).
+            // Auto-switch to USB on newly Configured enumeration, and back to last wireless mode ONLY on physical
+            // VBUS unplug (charger pin 2 high -> low), NOT on USB bus suspend (`PC sleep`), so USB remote wake-up works!
             let usb_cfg = USB_CONFIGURED.load(Ordering::Relaxed);
-            if usb_cfg != prev_usb_cfg && SRF_SELFTEST.load(Ordering::Relaxed) == 0 {
-                prev_usb_cfg = usb_cfg;
-                if usb_cfg {
+            if SRF_SELFTEST.load(Ordering::Relaxed) == 0 {
+                if usb_cfg && !prev_usb_cfg {
                     PENDING_OUTPUT.store(1, Ordering::Relaxed);
-                } else {
-                    match last_wireless {
-                        Wireless::SmartRf => PENDING_OUTPUT.store(2, Ordering::Relaxed),
-                        Wireless::Ble(slot) => PENDING_OUTPUT.store(3 + slot, Ordering::Relaxed),
+                }
+                prev_usb_cfg = usb_cfg;
+                if let Some((vbus, _)) = battery::pins() {
+                    if prev_vbus == Some(true) && !vbus {
+                        match last_wireless {
+                            Wireless::SmartRf => PENDING_OUTPUT.store(2, Ordering::Relaxed),
+                            Wireless::Ble(slot) => PENDING_OUTPUT.store(3 + slot, Ordering::Relaxed),
+                        }
                     }
+                    prev_vbus = Some(vbus);
                 }
             }
 
             match PENDING_OUTPUT.swap(0, Ordering::Relaxed) {
                 2 => {
+                    pending_ble_start = None;
                     last_wireless = Wireless::SmartRf;
+                    BLE_LEDS.store(0, Ordering::Relaxed);
+                    BLE_LED_STATES.store(0, Ordering::Relaxed);
                     link::ble_off();
                     if let Some(l) = link::switch_output(true, Why::Fn4) {
                         console::log_line(&l);
@@ -521,7 +532,10 @@ async fn run(high_speed: bool) -> Request {
                     screen::output();
                 }
                 1 => {
-                    link::ble_off();
+                    pending_ble_start = None;
+                    BLE_LEDS.store(0, Ordering::Relaxed);
+                    BLE_LED_STATES.store(0, Ordering::Relaxed);
+                    link::ble_close();
                     if let Some(l) = link::switch_output(false, Why::Fn5) {
                         console::log_line(&l);
                     }
@@ -535,17 +549,24 @@ async fn run(high_speed: bool) -> Request {
                     last_wireless = Wireless::Ble(slot);
                     BLE_SLOT.store(slot, Ordering::Relaxed);
                     BLE_PAIRING.store(pair, Ordering::Relaxed);
+                    BLE_LEDS.store(0, Ordering::Relaxed);
+                    BLE_LED_STATES.store(0, Ordering::Relaxed);
                     if let Some(l) = link::switch_output(false, Why::Console) {
                         console::log_line(&l);
                     }
                     rmk::channel::set_ext_output(false);
-                    // Switch BLE profile / clear bond atomically.
-                    link::ble_on();
                     rmk::state::set_preferred_connection(ConnectionType::Ble);
-                    if pair {
-                        rmk::state::clear_and_switch_ble_profile(slot);
+                    if link::radio_on_flag() {
+                        // Wait until SmartRF finishes sending key-release + disconnect packets before starting BLE.
+                        pending_ble_start = Some((slot, pair));
                     } else {
-                        rmk::state::switch_ble_profile(slot);
+                        pending_ble_start = None;
+                        link::ble_on();
+                        if pair {
+                            rmk::state::clear_and_switch_ble_profile(slot);
+                        } else {
+                            rmk::state::switch_ble_profile(slot);
+                        }
                     }
                     let mut l = Line::new();
                     let _ = write!(l, "output: BT{}{}", slot + 1, if pair { " (pairing)" } else { "" });
@@ -553,6 +574,18 @@ async fn run(high_speed: bool) -> Request {
                     screen::output();
                 }
                 _ => {}
+            }
+            if let Some((slot, pair)) = pending_ble_start {
+                if !link::radio_on_flag() {
+                    pending_ble_start = None;
+                    link::ble_on();
+                    rmk::state::set_preferred_connection(ConnectionType::Ble);
+                    if pair {
+                        rmk::state::clear_and_switch_ble_profile(slot);
+                    } else {
+                        rmk::state::switch_ble_profile(slot);
+                    }
+                }
             }
             link::poll_step(&mut test);
             let cur_output = link::radio_output();
@@ -661,6 +694,12 @@ extern "C" fn main() -> ! {
 fn ctrl87_rmk_reboot() -> ! {
     soc::usb_disconnect();
     soc::system_reset(None)
+}
+
+/// Per-slot BLE Static Random Address callback invoked by RMK's `ProfileManager::sync_slot_address`.
+#[unsafe(no_mangle)]
+fn ctrl87_ble_slot_addr(slot: u8) -> [u8; 6] {
+    link::set_ble_slot_addr(slot)
 }
 
 /// Everything after the SRAM-only start-up; it runs from XIP by default (`link.x`).

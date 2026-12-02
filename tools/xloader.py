@@ -539,6 +539,13 @@ def restore_session(u, log, image, start, end, confirm, allow_boot_area=False, f
     if len(image) != flash_size:
         raise ValueError(f"the image is {len(image):#x} bytes, not the {flash_size:#x}-byte flash (see --flash-size)")
     check_write_range(start, end - start, flash_size=flash_size)
+    if flash_size == FLASH_SIZE:
+        for bank in (0x2000, 0x78000):
+            if start < bank + 0x40 and end > bank and image[bank:bank + 4] == b"ABIN":
+                import abin
+                errs = abin.check_abin(image[bank:]) + abin.check_entry(image[bank:])
+                if errs:
+                    raise ProtocolError(f"refusing to restore invalid ABIN at {bank:#x}: " + "; ".join(errs))
     want = image[start:end]
     current = read_flash(u, log, start, end - start)
     runs = differing_runs(current, want, start)

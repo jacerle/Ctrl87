@@ -8,10 +8,12 @@
 //! - `ACTFIFOSTAT` (`0xB400_0024`): bit 1 = `ENDACTINT`, bit 2 = `SKIPACTINT`, bit 3 = `TXINT`, bit 4 = `RXINT`,
 //!   bits 31:28 = current ET index, bits 27:24 = skip ET index.
 
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
 use crate::matrix::now_us;
 use crate::radio::{self, Board, Radio};
+use crate::rt;
 use crate::soc::{self, modify, read, write};
-
 pub const BLE: usize = 0xB400_0000;
 pub const RWIP_CNTL: usize = BLE + 0x000;
 pub const RWIP_VERSION: usize = BLE + 0x004;
@@ -84,6 +86,7 @@ pub const RX_DELAY_1M_US: i32 = 45;
 #[repr(C, align(256))]
 struct EmStorage([u8; EM_SIZE]);
 
+#[unsafe(link_section = ".lowram.em")]
 static mut EM_STORAGE: EmStorage = EmStorage([0; EM_SIZE]);
 
 /// Cached SRAM address (`0x200x_xxxx`) of `EM_STORAGE`.
@@ -135,32 +138,131 @@ pub fn em_read_bytes(off: usize, out: &mut [u8]) {
     }
 }
 
+/// Memory barrier before handing Exchange Memory (`0x300x_xxxx` uncached SRAM alias) to RivieraWaves DMA,
+/// or before reading DMA-written status/buffers from `0x300x_xxxx` (`soc::dcache_clean_invalidate` runs once on
+/// `em_cached_addr()` at `init_baseband` so no `0x200x_xxxx` lines stay dirty or cached).
 #[inline]
 pub fn em_clean() {
-    soc::dcache_clean(em_base(), EM_SIZE);
+    // SAFETY: pure RISC-V read/write ordering fence.
+    unsafe { core::arch::asm!("fence rw, rw") };
 }
 
 #[inline]
 pub fn em_invalidate() {
-    // SAFETY: `EM_STORAGE` is exclusively owned by `ble_ll` and 256-byte aligned.
-    unsafe { soc::dcache_invalidate(em_base(), EM_SIZE) };
+    // SAFETY: pure RISC-V read/write ordering fence.
+    unsafe { core::arch::asm!("fence rw, rw") };
+}
+
+// Persistent CSPRNG pool mixed from eFuse unique ID, SAR ADC noise, crystal/PLL jitter, and key timestamps,
+// whitened through AES-128 (`aes128_encrypt` when BLE clock is on, else software SipHash-like ARX rounds + AES).
+static RNG_INIT: AtomicBool = AtomicBool::new(false);
+static RNG_KEY: [AtomicU32; 4] = [
+    AtomicU32::new(0x243F_6A88),
+    AtomicU32::new(0x85A3_08D3),
+    AtomicU32::new(0x1319_8A2E),
+    AtomicU32::new(0x0370_7344),
+];
+static RNG_CTR: AtomicU32 = AtomicU32::new(1);
+
+/// Mix external hardware entropy (SAR ADC raw samples, key press timestamps, radio IQ/clock jitter) into the CSPRNG pool.
+pub fn mix_entropy(sample: u32) {
+    let cyc = rt::mcycle();
+    let mt = rt::mtime() as u32;
+    let x = sample.rotate_left(13) ^ cyc ^ mt.rotate_left(7);
+    let i = (RNG_CTR.fetch_add(1, Ordering::Relaxed) as usize) & 3;
+    let prev = RNG_KEY[i].load(Ordering::Relaxed);
+    RNG_KEY[i].store(prev.wrapping_mul(0x9E37_79B1).rotate_left(11) ^ x, Ordering::Relaxed);
+}
+
+fn ensure_rng_seeded() {
+    if RNG_INIT.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let mut ef = [0u8; 32];
+    let _ = soc::efuse_read(0, &mut ef);
+    for (i, chunk) in ef.chunks_exact(4).enumerate() {
+        let w = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let idx = i & 3;
+        let prev = RNG_KEY[idx].load(Ordering::Relaxed);
+        RNG_KEY[idx].store(prev.rotate_left(7).wrapping_add(w ^ 0xA5A5_5A5A), Ordering::Relaxed);
+    }
+    // Mix oscillator phase jitter between mcycle and mtime across brief spins.
+    for k in 0..8u32 {
+        mix_entropy(k.wrapping_mul(0x45D9_F3B) ^ (now_us() as u32));
+    }
+}
+
+/// Generate 16 cryptographically whitened random bytes using hardware AES-128 (`RWIP_AES`) + forward-secure key ratcheting.
+/// Requires BLE clock enabled (always true when `BleLl` / `HciBridge` is active).
+pub fn csprng_bytes16() -> [u8; 16] {
+    ensure_rng_seeded();
+    // Stir live hardware timers + RivieraWaves PRNG + fine slot counter.
+    let hw_noise = read(RWBLE_PRNG0) ^ read(RWIP_FINETIMECNT).rotate_left(17) ^ rt::mcycle();
+    mix_entropy(hw_noise);
+
+    let mut key = [0u8; 16];
+    for i in 0..4 {
+        key[i * 4..i * 4 + 4].copy_from_slice(&RNG_KEY[i].load(Ordering::Relaxed).to_le_bytes());
+    }
+    let ctr = RNG_CTR.fetch_add(2, Ordering::Relaxed);
+    let mut pt0 = [0u8; 16];
+    pt0[0..4].copy_from_slice(&ctr.to_le_bytes());
+    pt0[4..8].copy_from_slice(&rt::mcycle().to_le_bytes());
+    pt0[8..16].copy_from_slice(&now_us().to_le_bytes());
+    let out = aes128_encrypt(&key, &pt0);
+
+    // Ratchet key with second AES block so past outputs cannot be recovered from state and vice versa.
+    let mut pt1 = out;
+    pt1[0] ^= 0xFF;
+    pt1[15] ^= 0x5A;
+    let next_key = aes128_encrypt(&key, &pt1);
+    for (i, chunk) in next_key.chunks_exact(4).enumerate() {
+        RNG_KEY[i].store(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]), Ordering::Relaxed);
+    }
+    out
+}
+
+/// Abort any active RivieraWaves advertising event (`RWBLE_CNTL` bit 25 `ADVERT_ABORT`, fw 1.13 `0x1303BD70`)
+/// and mark `ET[idx]` idle.
+pub fn abort_adv_et(idx: Option<u8>) {
+    if let Some(i) = idx {
+        let et = EM_ET_OFF + (i as usize & 0x0F) * 0x10;
+        em_write_u16(et, 0);
+        em_clean();
+    }
+    modify(RWBLE_CNTL, |v| (v & !0x0200_0000) | 0x0200_0000);
+}
+
+/// Clear a scheduled Exchange Table entry (`ET[idx]`) and soft-abort active link event if needed.
+pub fn abort_conn_et(idx: Option<u8>) {
+    if let Some(i) = idx {
+        let et = EM_ET_OFF + (i as usize & 0x0F) * 0x10;
+        em_write_u16(et, 0);
+        em_clean();
+    }
+    // `RWBLE_CNTL` bit 26 (`RWBLECTL` master/slave event abort, fw 1.13 `0x1303C7DC` line 56426).
+    modify(RWBLE_CNTL, |v| v | 0x0400_0000);
 }
 
 /// Derive a deterministic BLE Static Random Address for `slot` (`0..=2` for `BT1..=BT3`) from chip eFuse,
-/// distinct from fw 1.13's address and per-slot (like fw 1.13's distinct BT1/BT2/BT3 identities).
+/// distinct from fw 1.13's address and guaranteed distinct across slots without violating BLE Vol 6 Part B §1.3.2.1
+/// (the 46 random bits must be neither all `0`s nor all `1`s).
 pub fn addr_for_slot(slot: u8) -> [u8; 6] {
     let mut ef = [0u8; 8];
     let _ = soc::efuse_read(0, &mut ef);
     let mut addr = [
         (ef[0] ^ 0xC8).wrapping_add(slot),
-        ef[1] ^ 0x87,
+        (ef[1] ^ 0x87).wrapping_add(slot.wrapping_mul(0x3D)),
         ef[2] ^ 0x42,
         ef[3] ^ 0x19,
         ef[4] ^ 0x5A,
         (ef[5] ^ 0xA5) | 0xC0, // Top two bits = 0b11: BLE Static Random Address
     ];
-    if addr[0..5] == [0; 5] {
-        addr[0] = 1;
+    let rand_zero = addr[0..5] == [0; 5] && (addr[5] & 0x3F) == 0;
+    let rand_ones = addr[0..5] == [0xFF; 5] && (addr[5] & 0x3F) == 0x3F;
+    if rand_zero || rand_ones {
+        addr[0] = slot.wrapping_add(1);
+        addr[2] ^= 0x55;
     }
     addr
 }
@@ -296,6 +398,7 @@ pub fn init_baseband(radio: &mut Radio) {
 
     // RF front-end init + synth/IQ calibration + hardware synth LUT (`0x13044F86` + `0x30004AA4`).
     radio.ble_rf_init(Board::Keyboard);
+    mix_entropy((radio.synth.table[2] as u32) << 8 | radio.synth.table[22] as u32);
 
     // RivieraWaves BLE core init (`0x1303AD60`).
     modify(RWBLE_CNTL, |v| (v & !0x100) | 0x8000_0000);
@@ -330,10 +433,12 @@ pub fn init_baseband(radio: &mut Radio) {
     write(RWBLE_CURRENTRXDESCPTR, (EM_RXDESC_OFF >> 2) as u32);
     write(RWBLE_ETPTR, (EM_ET_OFF >> 2) as u32);
 
-    // Seed hardware PRNG and enable BLE core (bit 8).
-    let seed = (now_us() as u32) ^ 0x0016_8646;
-    write(RWBLE_PRNG0, (seed & 0x003F_FFFF) | 0x8000_0000);
-    write(RWBLE_PRNG1, (seed.rotate_left(11) & 0x003F_FFFF) | 0x8000_0000);
+    // Seed hardware PRNG from our entropy pool and enable BLE core (bit 8).
+    ensure_rng_seeded();
+    let seed0 = RNG_KEY[0].load(Ordering::Relaxed) ^ (rt::mcycle() as u32);
+    let seed1 = RNG_KEY[1].load(Ordering::Relaxed) ^ (now_us() as u32).rotate_left(11);
+    write(RWBLE_PRNG0, (seed0 & 0x003F_FFFF) | 0x8000_0000);
+    write(RWBLE_PRNG1, (seed1 & 0x003F_FFFF) | 0x8000_0000);
     modify(RWBLE_CNTL, |v| v | 0x100);
 
     // Common IP soft reset + interrupt enable (`0x13043F8A`).

@@ -158,8 +158,10 @@ fn radio_clear() -> bool {
 /// The radio is off, has nothing timed, or its next deadline is at least `guard_us` away: work that blocks the polling
 /// loop for up to about that long (a reading, a flash write) fits in before it.
 pub fn radio_clear_for(guard_us: i32) -> bool {
-    !RADIO_ON.load(Ordering::Relaxed)
-        || with_link(|l| l.device.next_deadline().is_none_or(|t| t.wrapping_sub(radio::timer()) as i32 >= guard_us))
+    let srf_ok = !RADIO_ON.load(Ordering::Relaxed)
+        || with_link(|l| l.device.next_deadline().is_none_or(|t| t.wrapping_sub(radio::timer()) as i32 >= guard_us));
+    let ble_ok = super::link::ble_next_deadline_us().is_none_or(|us| us >= guard_us);
+    srf_ok && ble_ok
 }
 
 fn usb_state() -> u8 {
@@ -187,6 +189,9 @@ impl State {
             Ok(r) => {
                 self.last_us = r.us;
                 self.max_us = self.max_us.max(r.us);
+                crate::ble_ll::hw::mix_entropy(
+                    (r.samples[0] as u32) ^ ((r.samples[1] as u32) << 12) ^ ((r.samples[2] as u32) << 20),
+                );
             }
             Err(e) => {
                 self.failed = self.failed.wrapping_add(1);

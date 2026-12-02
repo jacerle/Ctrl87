@@ -53,6 +53,16 @@ def main():
     else:
         raise AssertionError("xloader.write_session unexpectedly accepted bad entry point!")
 
+
+    # 3b. `restore_session` on a 1 MiB image containing a bad ABIN in bank A must reject before touching USB.
+    full = bytearray(b"\xff" * 0x100000)
+    full[0x2000:0x2000 + len(bad)] = bad
+    try:
+        xloader.restore_session(None, lambda *_: None, bytes(full), 0x2000, 0x70000, lambda: True)
+    except xloader.ProtocolError as e:
+        assert "refusing to restore invalid ABIN" in str(e), f"unexpected error: {e}"
+    else:
+        raise AssertionError("xloader.restore_session unexpectedly accepted bad entry point!")
     # 4. Vendor-style image (does not start with th.icache.iall; entry 0x10002180) must still pass.
     vendor_payload = bytearray(0x300)
     struct.pack_into("<I", vendor_payload, 0x140, 0x1000C197)

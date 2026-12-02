@@ -163,7 +163,7 @@ index 1077c0a..ea54ff3 100644
  pub(crate) struct VialGattService {
      #[characteristic(uuid = "2a4a", read, value = [0x01, 0x01, 0x00, 0x03])]
 diff --git a/src/ble/mod.rs b/src/ble/mod.rs
-index be2bd1f..c67c9e6 100644
+index be2bd1f..33aa36d 100644
 --- a/src/ble/mod.rs
 +++ b/src/ble/mod.rs
 @@ -22,7 +22,7 @@ use crate::ble::battery_service::BleBatteryServer;
@@ -197,7 +197,31 @@ index be2bd1f..c67c9e6 100644
  /// Max number of connections of a keyboard's BLE stack; a dongle sizes its
  /// own — see [`crate::dongle::Dongle`].
  const CONNECTIONS_MAX: usize = crate::SPLIT_PERIPHERALS_NUM + 1;
-@@ -439,7 +445,7 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
+@@ -131,10 +137,12 @@ where
+     C: Controller + ControllerCmdAsync<LeSetPhy> + ControllerCmdSync<LeReadLocalSupportedFeatures>,
+ {
+     async fn run(&mut self) -> ! {
+-        // Load the preferred connection from storage
++        // Load the preferred connection from storage, unless the application already switched to `Ble` before
++        // lazily starting `BleTransport::run`.
+         let preferred = crate::state::load_preferred_connection().await;
+-        crate::state::set_preferred_connection(preferred);
+-
++        if crate::state::current_connection_status().preferred != ConnectionType::Ble {
++            crate::state::set_preferred_connection(preferred);
++        }
+         let controller = self.controller.take().expect("BleTransport::run called twice");
+         // Exactly one link — the host.
+         let mut resources: HostResources<DefaultPacketPool, CONNECTIONS_MAX, L2CAP_CHANNELS_MAX> = HostResources::new();
+@@ -162,7 +170,6 @@ impl<
+     #[cfg(feature = "subrating")] C: Controller
+         + ControllerCmdAsync<LeSetPhy>
+         + ControllerCmdSync<LeReadLocalSupportedFeatures>
+-        + ControllerCmdSync<bt_hci::cmd::le::LeSetScanParams>
+         + ControllerCmdAsync<LeSubrateRequest>,
+ > Runnable for BleTransport<'a, C>
+ {
+@@ -439,7 +446,7 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
      #[cfg(feature = "passkey_entry")]
      let mut passkey_state = PasskeyInputState::new();
  
@@ -206,10 +230,11 @@ index be2bd1f..c67c9e6 100644
      let mut host_gatt_handler = HostGattHandler::new(server);
  
      loop {
-@@ -454,12 +460,14 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
+@@ -454,12 +461,15 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
              GattConnectionEvent::Disconnected { reason } => {
                  #[cfg(feature = "passkey_entry")]
                  passkey_state.clear();
++                BLE_LED_STATES.store(0, core::sync::atomic::Ordering::Relaxed);
 +                BLE_LAST_DISC_REASON.store(reason.into_inner(), core::sync::atomic::Ordering::Relaxed);
                  info!("[gatt] disconnected: {:?}", reason);
                  break;
@@ -221,7 +246,7 @@ index be2bd1f..c67c9e6 100644
                  info!("[gatt] pairing complete: {:?}", security_level);
                  let profile = crate::state::current_profile();
                  if let Some(bond_info) = bond {
-@@ -479,6 +487,12 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
+@@ -479,6 +489,12 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
              GattConnectionEvent::PairingFailed(err) => {
                  #[cfg(feature = "passkey_entry")]
                  passkey_state.clear();
@@ -234,7 +259,7 @@ index be2bd1f..c67c9e6 100644
                  error!("[gatt] pairing error: {:?}", err);
              }
              GattConnectionEvent::Encrypted { security_level, .. } => {
-@@ -518,9 +532,9 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
+@@ -518,9 +534,9 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
                          // trouble-host 0.7 exposes written bytes via a closure; copy them out
                          // once so the dispatch below (which awaits) can use them freely.
                          // Sized for the active host protocol's largest BLE write.
@@ -246,7 +271,7 @@ index be2bd1f..c67c9e6 100644
                          let mut data_buf = [0u8; 32];
                          let data_len = event.with_data(|_, data| {
                              let n = data.len().min(data_buf.len());
-@@ -532,6 +546,7 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
+@@ -532,6 +548,7 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
  
                          if event.handle() == output_keyboard.handle {
                              if data_len == 1 {
@@ -254,7 +279,7 @@ index be2bd1f..c67c9e6 100644
                                  let led_indicator = LedIndicator::from_bits(data[0]);
                                  debug!("Got keyboard state: {:?}", led_indicator);
                                  LED_SIGNAL.signal(led_indicator);
-@@ -561,7 +576,7 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
+@@ -561,7 +578,7 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
                          } else if event.handle() == hid_control_point.handle {
                              control_point_write = true;
                          } else {
@@ -263,7 +288,7 @@ index be2bd1f..c67c9e6 100644
                              match host_gatt_handler.handle_write(event.handle(), data, encrypted).await {
                                  HostWriteOutcome::Handled => {}
                                  HostWriteOutcome::CccdUpdated => cccd_updated = true,
-@@ -570,7 +585,7 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
+@@ -570,7 +587,7 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
                                      debug!("Write GATT Event to Unknown: {:?}", event.handle())
                                  }
                              }
@@ -272,7 +297,7 @@ index be2bd1f..c67c9e6 100644
                              debug!("Write GATT Event to Unknown: {:?}", event.handle());
                          }
  
-@@ -784,7 +799,8 @@ async fn serve_keyboard_connection<
+@@ -784,7 +801,8 @@ async fn serve_keyboard_connection<
      stack: &Stack<'_, C, DefaultPacketPool>,
      active_bond_info: Option<crate::ble::profile::ProfileInfo>,
      config: &BleBatteryConfig<'a>,
@@ -282,7 +307,7 @@ index be2bd1f..c67c9e6 100644
  ) {
      let mut ble_hid_server = BleHidServer::new(server, conn);
      let mut ble_led_reader = BleLedReader;
-@@ -811,13 +827,16 @@ async fn serve_keyboard_connection<
+@@ -811,13 +829,16 @@ async fn serve_keyboard_connection<
      #[cfg(feature = "dongle")]
      let dongle_link = crate::state::current_profile() == crate::ble::profile::DONGLE_PROFILE;
      #[cfg(not(feature = "dongle"))]
@@ -306,7 +331,7 @@ index be2bd1f..c67c9e6 100644
  
      #[cfg(not(feature = "split"))]
      let battery_task = ble_battery_server.run();
-@@ -847,7 +866,7 @@ async fn serve_keyboard_connection<
+@@ -847,7 +868,7 @@ async fn serve_keyboard_connection<
  
      let led_task = run_led_reader(&mut ble_led_reader, ConnectionType::Ble);
  
@@ -315,7 +340,7 @@ index be2bd1f..c67c9e6 100644
      let host_task = async {
          if let Some(service) = host_service {
              // Restart after a session-fatal TX error so Rynk survives the rest
-@@ -859,7 +878,7 @@ async fn serve_keyboard_connection<
+@@ -859,7 +880,7 @@ async fn serve_keyboard_connection<
              core::future::pending::<()>().await;
          }
      };
@@ -325,7 +350,7 @@ index be2bd1f..c67c9e6 100644
  
      // When dongle feature is enabled, send `DongleEvent` to the dongle.
 diff --git a/src/ble/profile.rs b/src/ble/profile.rs
-index 7f3667d..0897934 100644
+index 7f3667d..0137635 100644
 --- a/src/ble/profile.rs
 +++ b/src/ble/profile.rs
 @@ -90,6 +90,7 @@ pub(crate) enum BleProfileAction {
@@ -336,20 +361,57 @@ index 7f3667d..0897934 100644
  }
  
  /// Manage BLE profiles and bonding information
-@@ -356,6 +357,17 @@ where
+@@ -156,6 +157,24 @@ where
+             0
+         };
+         set_ble_profile(profile);
++        Self::sync_slot_address(profile);
++    }
++
++    /// Synchronously update the controller's Static Random Address for `profile` (`0..=2` -> `BT1..=BT3`).
++    /// Combined with `LE Enhanced Connection Complete` (`Local_Resolvable_Private_Address`), both `BleLl` and
++    /// `trouble-host`'s LESC `f6` / legacy `c1` pairing use this per-slot address without issuing HCI commands
++    /// before `ble_task` starts pumping `Runner`!
++    fn sync_slot_address(profile: u8) {
++        #[cfg(target_arch = "riscv32")]
++        {
++            unsafe extern "Rust" {
++                fn ctrl87_ble_slot_addr(slot: u8) -> [u8; 6];
++            }
++            // SAFETY: defined by `ctrl87-rmk` with exact signature `fn(u8) -> [u8; 6]`.
++            let _ = unsafe { ctrl87_ble_slot_addr(profile) };
++        }
++        #[cfg(not(target_arch = "riscv32"))]
++        let _ = profile;
+     }
+ 
+     /// Cached bond info for the currently active profile, cloned to free the
+@@ -293,10 +312,9 @@ where
+         }
+ 
+         set_ble_profile(profile);
+-
++        Self::sync_slot_address(profile);
+         // Update the active bonding information in the stack
+         self.update_stack_bonds();
+-
+         #[cfg(feature = "storage")]
+         FLASH_CHANNEL
+             .send(crate::storage::FlashOperationMessage::ActiveBleProfile(profile))
+@@ -356,6 +374,17 @@ where
                          BleProfileAction::ClearSlot(slot) => {
                              self.clear_bond(slot).await;
                          }
 +                        BleProfileAction::ClearAndSwitch(slot) => {
-+                            self.clear_bond(slot).await;
 +                            if slot != current_profile() {
++                                self.switch_profile(slot).await;
 +                                #[cfg(feature = "storage")]
 +                                {
 +                                    FLASH_OPERATION_FINISHED.wait().await;
 +                                    FLASH_OPERATION_FINISHED.reset();
 +                                }
-+                                self.switch_profile(slot).await;
 +                            }
++                            self.clear_bond(slot).await;
 +                        }
                      }
                      #[cfg(feature = "storage")]

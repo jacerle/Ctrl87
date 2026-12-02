@@ -18,6 +18,8 @@ use crate::{afh, ble_ll, rt, srf, xip};
 pub static RADIO_ON: AtomicBool = AtomicBool::new(false);
 /// The BLE baseband is active (mutually exclusive with SmartRF `RADIO_ON`).
 pub static BLE_ON: AtomicBool = AtomicBool::new(false);
+/// A graceful BLE terminate (`LL_TERMINATE_IND`) is draining before `ble_off()` stops the baseband.
+pub static BLE_CLOSING: AtomicBool = AtomicBool::new(false);
 /// The key output is the radio: key reports go there, USB HID reports stay empty.
 pub static RADIO_OUTPUT: AtomicBool = AtomicBool::new(false);
 /// At least one key or consumer button is currently held in radio mode (prevents AFH switching mid-hold).
@@ -42,8 +44,6 @@ const WHY: [&str; 5] = ["start-up", "Fn+4", "Fn+5", "console", "self-test"];
 pub(super) struct Link {
     pub(super) radio: radio::Radio,
     pub(super) device: srf::Device,
-    ble: ble_ll::BleLl,
-    hci: ble_ll::HciBridge,
     afh: afh::Controller,
     /// The vendor's early step (`radio::early_setup`) has run: once, before the first start.
     early_done: bool,
@@ -53,11 +53,21 @@ pub(super) struct Link {
     vendor_last: [u8; srf::VENDOR_LEN],
 }
 
+struct BlePair {
+    ble: ble_ll::BleLl,
+    hci: ble_ll::HciBridge,
+}
+
+// Placed in `.bss` (zeroed by `_start` before `main`, `RefCell` borrow flag `0` = unused, `Mode::Off` = `0`,
+// `Option` discriminant `0` = `None`), saving 9.6 KiB of flash LMA in bank A!
+static BLE: Mutex<RefCell<BlePair>> = Mutex::new(RefCell::new(BlePair {
+    ble: ble_ll::BleLl::new(),
+    hci: ble_ll::HciBridge::new(),
+}));
+
 static LINK: Mutex<RefCell<Link>> = Mutex::new(RefCell::new(Link {
     radio: radio::Radio::new().with_gate(true),
     device: srf::Device::new(),
-    ble: ble_ll::BleLl::new(),
-    hci: ble_ll::HciBridge::new(),
     afh: afh::Controller::new(srf::CHANNEL_MAP_VENDOR),
     early_done: false,
     vendor_session: false,
@@ -69,6 +79,9 @@ pub(super) fn with_link<R>(f: impl FnOnce(&mut Link) -> R) -> R {
     critical_section::with(|cs| f(&mut LINK.borrow_ref_mut(cs)))
 }
 
+fn with_ble<R>(f: impl FnOnce(&mut BlePair) -> R) -> R {
+    critical_section::with(|cs| f(&mut BLE.borrow_ref_mut(cs)))
+}
 pub fn radio_output() -> bool {
     RADIO_OUTPUT.load(Ordering::Relaxed)
 }
@@ -171,6 +184,7 @@ fn radio_on() -> Result<srf::PairInfo, srf::KvError> {
 
 #[inline(never)]
 pub fn ble_on() {
+    BLE_CLOSING.store(false, Ordering::Relaxed);
     if BLE_ON.load(Ordering::Relaxed) {
         return;
     }
@@ -178,25 +192,48 @@ pub fn ble_on() {
         RADIO_OUTPUT.store(false, Ordering::Relaxed);
         radio_off();
     }
-    with_link(|l| {
+    critical_section::with(|cs| {
+        let mut l = LINK.borrow_ref_mut(cs);
+        let b = &mut *BLE.borrow_ref_mut(cs);
         if !l.early_done {
             radio::early_setup(Board::Keyboard);
             l.early_done = true;
         }
-        l.ble.start_baseband(&mut l.radio);
-        l.hci.drain_ll_events(&mut l.ble);
+        b.ble.start_baseband(&mut l.radio);
+        b.hci.drain_ll_events(&mut b.ble);
     });
     BLE_ON.store(true, Ordering::Relaxed);
 }
 
+/// Request a graceful BLE shutdown: if connected, queue `LL_TERMINATE_IND(0x13)` so the host sees an immediate
+/// clean disconnect on the next connection event (`poll_step` finishes `ble_off()` once `Mode::Connected` exits).
+#[inline(never)]
+pub fn ble_close() {
+    if !BLE_ON.load(Ordering::Relaxed) {
+        return;
+    }
+    let closing = with_ble(|b| {
+        b.ble.set_adv_enable(false);
+        let conn = b.ble.disconnect(0x13);
+        b.hci.drain_ll_events(&mut b.ble);
+        conn
+    });
+    if closing {
+        BLE_CLOSING.store(true, Ordering::Relaxed);
+    } else {
+        ble_off();
+    }
+}
+
 #[inline(never)]
 pub fn ble_off() {
+    BLE_CLOSING.store(false, Ordering::Relaxed);
     if !BLE_ON.swap(false, Ordering::Relaxed) {
         return;
     }
-    with_link(|l| {
-        l.ble.stop();
-        l.hci.drain_ll_events(&mut l.ble);
+    with_ble(|b| {
+        b.ble.stop();
+        b.hci.drain_ll_events(&mut b.ble);
     });
 }
 
@@ -204,6 +241,22 @@ pub fn ble_on_flag() -> bool {
     BLE_ON.load(Ordering::Relaxed)
 }
 
+pub fn set_ble_slot_addr(slot: u8) -> [u8; 6] {
+    let addr = ble_ll::addr_for_slot(slot.min(2));
+    with_ble(|b| b.ble.set_random_addr(addr));
+    addr
+}
+
+pub fn ble_next_deadline_us() -> Option<i32> {
+    if !BLE_ON.load(Ordering::Relaxed) {
+        return None;
+    }
+    with_ble(|b| b.ble.next_deadline_us())
+}
+
+pub fn ble_is_idle() -> bool {
+    !BLE_ON.load(Ordering::Relaxed) || with_ble(|b| b.ble.mode == ble_ll::Mode::Idle)
+}
 #[inline(never)]
 fn radio_off() {
     RADIO_ON.store(false, Ordering::Relaxed);
@@ -936,10 +989,15 @@ pub fn poll_step(test: &mut SelfTest) {
         }
     }
     if BLE_ON.load(Ordering::Relaxed) {
-        with_link(|l| {
-            l.ble.poll();
-            l.hci.drain_ll_events(&mut l.ble);
+        let done_closing = with_ble(|b| {
+            let c2h_busy = b.hci.is_nearly_full();
+            b.ble.poll(c2h_busy);
+            b.hci.drain_ll_events(&mut b.ble);
+            BLE_CLOSING.load(Ordering::Relaxed) && b.ble.mode != ble_ll::Mode::Connected
         });
+        if done_closing {
+            ble_off();
+        }
     }
 }
 
@@ -985,9 +1043,9 @@ impl bt_hci::transport::Transport for RivieraTransport {
     async fn read<'a, P: bt_hci::transport::PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> Result<P, Self::Error> {
         let mut pkt = [0u8; 260];
         let n = loop {
-            if let Some(n) = with_link(|l| {
-                l.hci.drain_ll_events(&mut l.ble);
-                l.hci.pop_c2h(&mut pkt)
+            if let Some(n) = with_ble(|b| {
+                b.hci.drain_ll_events(&mut b.ble);
+                b.hci.pop_c2h(&mut pkt)
             }) {
                 break n;
             }
@@ -1032,9 +1090,9 @@ impl bt_hci::transport::Transport for RivieraTransport {
             tx.write_hci(&mut w)?;
             w.pos
         };
-        with_link(|l| {
-            l.hci.handle_h2c(&mut l.ble, &pkt[..1 + written]);
-            l.hci.drain_ll_events(&mut l.ble);
+        with_ble(|b| {
+            b.hci.handle_h2c(&mut b.ble, &pkt[..1 + written]);
+            b.hci.drain_ll_events(&mut b.ble);
         });
         Ok(())
     }
@@ -1045,20 +1103,20 @@ pub async fn ble_command(args: &str) {
     let mut parts = args.split_ascii_whitespace();
     match parts.next() {
         None => {
-            let (mode, addr, sched, adv_ev, conn_ev, rx, tx, s1, s0, err, fifo, rx_hdr) = with_link(|l| {
+            let (mode, addr, sched, adv_ev, conn_ev, rx, tx, s1, s0, err, fifo, rx_hdr) = with_ble(|b| {
                 (
-                    l.ble.mode,
-                    l.ble.addr,
-                    l.ble.adv_scheduled,
-                    l.ble.adv_events,
-                    l.ble.conn_events,
-                    l.ble.rx_packets,
-                    l.ble.tx_packets,
-                    l.ble.last_intstat1,
-                    l.ble.last_intstat0,
-                    l.ble.last_errstat,
-                    l.ble.last_fifostat,
-                    l.ble.last_rx_hdr,
+                    b.ble.mode,
+                    b.ble.addr,
+                    b.ble.adv_scheduled,
+                    b.ble.adv_events,
+                    b.ble.conn_events,
+                    b.ble.rx_packets,
+                    b.ble.tx_packets,
+                    b.ble.last_intstat1,
+                    b.ble.last_intstat0,
+                    b.ble.last_errstat,
+                    b.ble.last_fifostat,
+                    b.ble.last_rx_hdr,
                 )
             });
             if mode == ble_ll::Mode::Off {
@@ -1106,13 +1164,15 @@ pub async fn ble_command(args: &str) {
                 radio_off();
             }
             let name = parts.next().unwrap_or("CTRL87-BLE");
-            let (addr, synth_to, iq_to, slot) = with_link(|l| {
+            let (addr, synth_to, iq_to, slot) = critical_section::with(|cs| {
+                let mut l = LINK.borrow_ref_mut(cs);
+                let mut b = BLE.borrow_ref_mut(cs);
                 if !l.early_done {
                     radio::early_setup(Board::Keyboard);
                     l.early_done = true;
                 }
-                l.ble.start_console_adv(&mut l.radio, name.as_bytes());
-                (l.ble.addr, l.radio.synth.timeouts, l.radio.iq_timeouts, l.ble.next_slot)
+                b.ble.start_console_adv(&mut l.radio, name.as_bytes());
+                (b.ble.addr, l.radio.synth.timeouts, l.radio.iq_timeouts, b.ble.next_slot)
             });
             BLE_ON.store(true, Ordering::Relaxed);
             outln!(
@@ -1137,24 +1197,24 @@ pub async fn ble_command(args: &str) {
 pub async fn ble_command_rmk(args: &str) {
     match args.split_ascii_whitespace().next() {
         None => {
-            let (mode, addr, adv_ev, conn_ev, crx, rx, tx, err, ci_seen, ci_ok, ci_rej, disc, ll_op, rx_stat, rx_hdr, drops) = with_link(|l| {
+            let (mode, addr, adv_ev, conn_ev, crx, rx, tx, err, ci_seen, ci_ok, ci_rej, disc, ll_op, rx_stat, rx_hdr, drops) = with_ble(|b| {
                 (
-                    l.ble.mode,
-                    l.ble.addr,
-                    l.ble.adv_events,
-                    l.ble.conn_events,
-                    l.ble.conn_rx_packets,
-                    l.ble.rx_packets,
-                    l.ble.tx_packets,
-                    l.ble.last_errstat,
-                    l.ble.connect_ind_seen,
-                    l.ble.connect_ind_ok,
-                    l.ble.connect_ind_rej,
-                    l.ble.last_disc_reason,
-                    l.ble.last_ll_op,
-                    l.ble.last_rx_stat,
-                    l.ble.last_rx_hdr,
-                    l.hci.c2h_drops,
+                    b.ble.mode,
+                    b.ble.addr,
+                    b.ble.adv_events,
+                    b.ble.conn_events,
+                    b.ble.conn_rx_packets,
+                    b.ble.rx_packets,
+                    b.ble.tx_packets,
+                    b.ble.last_errstat,
+                    b.ble.connect_ind_seen,
+                    b.ble.connect_ind_ok,
+                    b.ble.connect_ind_rej,
+                    b.ble.last_disc_reason,
+                    b.ble.last_ll_op,
+                    b.ble.last_rx_stat,
+                    b.ble.last_rx_hdr,
+                    b.hci.c2h_drops,
                 )
             });
             let m = match mode {
@@ -1175,7 +1235,7 @@ pub async fn ble_command_rmk(args: &str) {
             );
         }
         Some("rx") => {
-            let (ring, pos) = with_link(|l| (l.ble.rx_ring, l.ble.rx_ring_pos));
+            let (ring, pos) = with_ble(|b| (b.ble.rx_ring, b.ble.rx_ring_pos));
             let mut line = Line::new();
             let _ = write!(line, "ble rx ({pos}):");
             for i in 0..8usize {

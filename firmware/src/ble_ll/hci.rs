@@ -3,14 +3,11 @@
 //! Bridges standard HCI packets (`0x01` Command, `0x02` ACL Data, `0x04` Event) between a BLE host
 //! (`trouble-host` via `bt_hci::controller::ExternalController`) and `BleLl`.
 
-use crate::matrix::now_us;
-
 use super::hw;
 use super::ll::{BleLl, CONN_HANDLE, LOCAL_LE_FEATURES, LlEvent};
 
-const C2H_CAP: usize = 8;
+const C2H_CAP: usize = 12;
 const C2H_MAX_LEN: usize = 260; // 1 (H4) + 4 (ACL hdr) + 255
-
 #[derive(Clone, Copy)]
 struct C2hPacket {
     len: u16,
@@ -21,8 +18,9 @@ impl C2hPacket {
     const ZERO: Self = Self { len: 0, buf: [0; C2H_MAX_LEN] };
 }
 
+static mut C2H_POOL: [C2hPacket; C2H_CAP] = [C2hPacket::ZERO; C2H_CAP];
+
 pub struct HciBridge {
-    q: [C2hPacket; C2H_CAP],
     head: usize,
     len: usize,
     pub cmds_rx: u32,
@@ -33,7 +31,6 @@ pub struct HciBridge {
 impl HciBridge {
     pub const fn new() -> Self {
         Self {
-            q: [C2hPacket::ZERO; C2H_CAP],
             head: 0,
             len: 0,
             cmds_rx: 0,
@@ -46,11 +43,17 @@ impl HciBridge {
         self.len > 0
     }
 
+    /// True when the C2H queue has fewer than 3 free slots (reserving headroom for HCI Command Complete / Status
+    /// and Disconnection Complete so `drain_rx` applies natural hardware backpressure instead of dropping packets).
+    pub fn is_nearly_full(&self) -> bool {
+        self.len + 3 > C2H_CAP
+    }
     pub fn pop_c2h(&mut self, out: &mut [u8]) -> Option<usize> {
         if self.len == 0 {
             return None;
         }
-        let pkt = &self.q[self.head];
+        // SAFETY: accessed solely inside `with_ble` (`critical_section`) via single `HciBridge` instance.
+        let pkt = unsafe { &(*(&raw const C2H_POOL))[self.head] };
         let n = (pkt.len as usize).min(out.len());
         out[..n].copy_from_slice(&pkt.buf[..n]);
         self.head = (self.head + 1) % C2H_CAP;
@@ -59,12 +62,33 @@ impl HciBridge {
     }
 
     fn push_c2h(&mut self, h4_type: u8, payload: &[u8]) {
-        if self.len >= C2H_CAP || 1 + payload.len() > C2H_MAX_LEN {
+        if 1 + payload.len() > C2H_MAX_LEN {
+            self.c2h_drops = self.c2h_drops.wrapping_add(1);
+            return;
+        }
+        // SAFETY: accessed solely inside `with_ble` (`critical_section`) via single `HciBridge` instance.
+        let q = unsafe { &mut *(&raw mut C2H_POOL) };
+        if self.len >= C2H_CAP {
+            // If full and an urgent HCI Event (`0x04`) arrives, overwrite the oldest queued ACL RX (`0x02`)
+            // rather than ever dropping a Command Complete / Status / Disconnection Complete event.
+            if h4_type == 0x04 {
+                for off in 0..self.len {
+                    let idx = (self.head + off) % C2H_CAP;
+                    if q[idx].buf[0] == 0x02 {
+                        let slot = &mut q[idx];
+                        slot.buf[0] = h4_type;
+                        slot.buf[1..1 + payload.len()].copy_from_slice(payload);
+                        slot.len = (1 + payload.len()) as u16;
+                        self.c2h_drops = self.c2h_drops.wrapping_add(1);
+                        return;
+                    }
+                }
+            }
             self.c2h_drops = self.c2h_drops.wrapping_add(1);
             return;
         }
         let idx = (self.head + self.len) % C2H_CAP;
-        let slot = &mut self.q[idx];
+        let slot = &mut q[idx];
         slot.buf[0] = h4_type;
         slot.buf[1..1 + payload.len()].copy_from_slice(payload);
         slot.len = (1 + payload.len()) as u16;
@@ -105,26 +129,61 @@ impl HciBridge {
         self.push_event(0x0F, &params);
     }
 
-    /// Drain Link Layer events and convert them into HCI Event / ACL packets.
+    /// Drain Link Layer events and convert them into HCI Event / ACL packets, leaving 2 slots free for
+    /// synchronous HCI command responses (`Command Complete` / `Command Status`).
     pub fn drain_ll_events(&mut self, ll: &mut BleLl) {
-        while let Some(ev) = ll.pop_event() {
+        if self.len + 2 <= C2H_CAP && ll.pending_completed_acl > 0 {
+            let count = ll.take_completed_acl();
+            let mut p = [0u8; 5];
+            p[0] = 1; // Num_Handles
+            p[1..3].copy_from_slice(&CONN_HANDLE.to_le_bytes());
+            p[3..5].copy_from_slice(&count.to_le_bytes());
+            self.push_event(0x13, &p);
+        }
+
+        while self.len + 2 <= C2H_CAP {
+            let Some(ev) = ll.pop_event() else {
+                break;
+            };
             match ev {
-                LlEvent::Connected { handle, peer_addr_type, peer_addr, interval, latency, timeout } => {
-                    // LE Connection Complete (LE Meta 0x3E, subevent 0x01, 19 bytes).
-                    let mut p = [0u8; 19];
-                    p[0] = 0x01; // Subevent
+                LlEvent::None => {}
+                LlEvent::Connected {
+                    handle,
+                    local_addr,
+                    peer_addr_type,
+                    peer_addr,
+                    interval,
+                    latency,
+                    timeout,
+                } => {
+                    // LE Enhanced Connection Complete (LE Meta 0x3E, subevent 0x0A, 31 bytes):
+                    // supplies `Local_Resolvable_Private_Address = local_addr` so `trouble-host` uses the exact
+                    // active per-slot (`BT1`/`BT2`/`BT3`) Static Random Address in LESC `f6` / legacy `c1` pairing!
+                    let mut p = [0u8; 31];
+                    p[0] = 0x0A; // Subevent = LE Enhanced Connection Complete
                     p[1] = 0x00; // Status = Success
                     p[2..4].copy_from_slice(&handle.to_le_bytes());
                     p[4] = 0x01; // Role = Peripheral
                     p[5] = peer_addr_type;
                     p[6..12].copy_from_slice(&peer_addr);
-                    p[12..14].copy_from_slice(&interval.to_le_bytes());
-                    p[14..16].copy_from_slice(&latency.to_le_bytes());
-                    p[16..18].copy_from_slice(&timeout.to_le_bytes());
-                    p[18] = 0x00; // Central Clock Accuracy
+                    p[12..18].copy_from_slice(&local_addr);
+                    // p[18..24] = [0; 6] (Peer RPA = none)
+                    p[24..26].copy_from_slice(&interval.to_le_bytes());
+                    p[26..28].copy_from_slice(&latency.to_le_bytes());
+                    p[28..30].copy_from_slice(&timeout.to_le_bytes());
+                    p[30] = 0x00; // Central Clock Accuracy
                     self.push_event(0x3E, &p);
                 }
                 LlEvent::Disconnected { handle, reason } => {
+                    // Flush any reclaimed ACL credits ahead of Disconnection Complete so host credits stay exact.
+                    if ll.pending_completed_acl > 0 && self.len + 2 <= C2H_CAP {
+                        let count = ll.take_completed_acl();
+                        let mut cp = [0u8; 5];
+                        cp[0] = 1;
+                        cp[1..3].copy_from_slice(&CONN_HANDLE.to_le_bytes());
+                        cp[3..5].copy_from_slice(&count.to_le_bytes());
+                        self.push_event(0x13, &cp);
+                    }
                     let mut p = [0u8; 4];
                     p[0] = 0x00; // Status
                     p[1..3].copy_from_slice(&handle.to_le_bytes());
@@ -159,13 +218,6 @@ impl HciBridge {
                     pkt[4..4 + plen].copy_from_slice(&data[..plen]);
                     self.push_c2h(0x02, &pkt[..4 + plen]);
                 }
-                LlEvent::NumCompletedPackets { handle, count } => {
-                    let mut p = [0u8; 5];
-                    p[0] = 1; // Num_Handles
-                    p[1..3].copy_from_slice(&handle.to_le_bytes());
-                    p[3..5].copy_from_slice(&count.to_le_bytes());
-                    self.push_event(0x13, &p);
-                }
             }
         }
     }
@@ -199,14 +251,18 @@ impl HciBridge {
         match opcode {
             // Link Control
             0x0406 => {
-                // Disconnect
+                // Disconnect: if not connected, return Unknown Connection Identifier (`0x02`) so host never hangs
+                // waiting for `Disconnection Complete`.
                 let reason = p.get(2).copied().unwrap_or(0x13);
-                self.push_cmd_status(opcode, 0x00);
-                ll.disconnect(reason);
+                if ll.disconnect(reason) {
+                    self.push_cmd_status(opcode, 0x00);
+                } else {
+                    self.push_cmd_status(opcode, 0x02);
+                }
             }
             0x041D => {
-                // Read Remote Version Information
-                self.push_cmd_status(opcode, 0x00);
+                // Read Remote Version Information -> Unsupported (`0x01`) via Command Status so async callers resolve cleanly.
+                self.push_cmd_status(opcode, 0x01);
             }
 
             // Controller & Baseband
@@ -215,30 +271,34 @@ impl HciBridge {
                 self.push_cmd_complete(opcode, 0x00, &[]);
             }
             0x0C03 => {
-                // Reset
-                ll.set_adv_enable(false);
+                // Reset: abort any active advertising or connection and clear queues cleanly.
+                ll.hci_reset();
                 self.push_cmd_complete(opcode, 0x00, &[]);
             }
 
             // Informational Parameters
             0x1001 => {
-                // Read Local Version Information (HCI 5.0 = 0x09, LMP 5.0 = 0x09)
-                self.push_cmd_complete(opcode, 0x00, &[0x09, 0x01, 0x00, 0x09, 0xFF, 0xFF, 0x01, 0x00]);
+                // Read Local Version Information (HCI 5.0 = 0x09, LMP 5.0 = 0x09, CEVA 0x000E)
+                self.push_cmd_complete(opcode, 0x00, &[0x09, 0x01, 0x00, 0x09, 0x0E, 0x00, 0x01, 0x00]);
             }
             0x1002 => {
-                // Read Local Supported Commands (64 bytes, all-ones for LE peripheral essentials)
+                // Read Local Supported Commands (64 bytes, only commands implemented by `handle_cmd`!)
+                // BLE Core Spec Vol 4 Part E §6.27:
                 let mut cmds = [0u8; 64];
-                cmds[0] = 0x20; // Disconnect
-                cmds[5] = 0xC0; // Set Event Mask, Reset
-                cmds[14] = 0xFF; // Read Local Version/Cmds/Features/BufferSize
-                cmds[15] = 0x02; // Read BD_ADDR
-                cmds[25] = 0xF7; // LE Set Event Mask..LE Set Adv Enable
-                cmds[26] = 0xFF; // LE Scan/CreateConn/WhiteList
-                cmds[27] = 0xFF; // LE ConnUpdate/Features/Encrypt/Rand/LTK
-                cmds[28] = 0xFF; // LE LTK Reply/Neg/SupportedStates
-                cmds[33] = 0xFF; // LE Set Data Length / Default Data Length
-                cmds[34] = 0xFF; // LE Resolving List / Max Data Length
-                cmds[35] = 0xFF; // LE PHY / Privacy
+                cmds[0] = 0x20;  // bit 5: Disconnect (0x0406)
+                cmds[5] = 0xC0;  // bit 6: Set Event Mask (0x0C01), bit 7: Reset (0x0C03)
+                cmds[14] = 0xB8; // bits 3,4,5,7: 0x1001, 0x1002, 0x1003, 0x1005
+                cmds[15] = 0x02; // bit 1: Read BD_ADDR (0x1009)
+                cmds[22] = 0x04; // bit 2: Set Event Mask Page 2 (0x0C63)
+                cmds[25] = 0xF7; // bits 0,1,2,4,5,6,7: 0x2001, 0x2002, 0x2003, 0x2005, 0x2006, 0x2007, 0x2008
+                cmds[26] = 0xC3; // bits 0,1: 0x2009, 0x200A; bits 6,7: 0x200F, 0x2010
+                cmds[27] = 0xC7; // bits 0,1,2: 0x2011..0x2013; bits 6,7: LE Encrypt (0x2017), LE Rand (0x2018)
+                cmds[28] = 0x0E; // bits 1,2,3: LE LTK Reply (0x201A), Neg Reply (0x201B), Supported States (0x201C)
+                cmds[33] = 0xF0; // bits 4,5,6,7: Data Length (0x2022..0x2024), Add Resolving (0x2027)
+                cmds[34] = 0xE7; // bits 0,1,2,5,6,7: 0x2028..0x202A, 0x202D..0x202F (P-256 bits 3,4 = 0)
+                cmds[35] = 0x04; // bit 2: LE Set PHY (0x2032)
+                cmds[38] = 0x80; // bit 7: LE Read Transmit Power (0x204B)
+                cmds[39] = 0x04; // bit 2: LE Set Privacy Mode (0x204E)
                 self.push_cmd_complete(opcode, 0x00, &cmds);
             }
             0x1003 => {
@@ -269,21 +329,30 @@ impl HciBridge {
                 self.push_cmd_complete(opcode, 0x00, &LOCAL_LE_FEATURES);
             }
             0x2005 => {
-                // LE Set Random Address
+                // LE Set Random Address: during initialization `trouble-host` passes the initial slot 0 address;
+                // keep `ll.addr` if `set_ble_slot_addr` already selected a specific slot (`BT1`/`BT2`/`BT3`).
                 if p.len() >= 6 {
-                    let mut addr = [0u8; 6];
-                    addr.copy_from_slice(&p[..6]);
-                    ll.set_random_addr(addr);
+                    if ll.addr == [0; 6] {
+                        let mut addr = [0u8; 6];
+                        addr.copy_from_slice(&p[..6]);
+                        ll.set_random_addr(addr);
+                    }
                     self.push_cmd_complete(opcode, 0x00, &[]);
                 } else {
                     self.push_cmd_complete(opcode, 0x12, &[]);
                 }
             }
             0x2006 => {
-                // LE Set Advertising Parameters
-                if p.len() >= 2 {
+                // LE Set Advertising Parameters (`interval_min(2)`, `interval_max(2)`, `adv_type(1)`,
+                // `own_addr_type(1)`, `peer_addr_type(1)`, `peer_addr(6)`, `channel_map(1)`, `filter_policy(1)`)
+                if p.len() >= 14 {
                     let interval_min = u16::from_le_bytes([p[0], p[1]]);
-                    ll.set_adv_interval_slots625(interval_min);
+                    let own_random = (p[4] & 0x01) != 0;
+                    let ch_map = p[13];
+                    ll.set_adv_params(interval_min, own_random, ch_map);
+                } else if p.len() >= 2 {
+                    let interval_min = u16::from_le_bytes([p[0], p[1]]);
+                    ll.set_adv_params(interval_min, true, 0x07);
                 }
                 self.push_cmd_complete(opcode, 0x00, &[]);
             }
@@ -321,6 +390,12 @@ impl HciBridge {
                 // Filter Accept List Clear/Add/Remove
                 self.push_cmd_complete(opcode, 0x00, &[]);
             }
+            0x2013 => {
+                // LE Connection Update (async command): Peripheral cannot directly send `LL_CONNECTION_UPDATE_IND`;
+                // return Command Status `0x1A` (`Unsupported Remote Feature`) so `trouble-host` falls back cleanly
+                // to L2CAP Connection Parameter Update Request!
+                self.push_cmd_status(opcode, 0x1A);
+            }
             0x2017 => {
                 // LE Encrypt (16 B key + 16 B plaintext -> 16 B ciphertext via hardware AES)
                 if p.len() >= 32 {
@@ -335,13 +410,9 @@ impl HciBridge {
                 }
             }
             0x2018 => {
-                // LE Rand (8 bytes)
-                let t = now_us();
-                let mut r = t.to_le_bytes();
-                for (i, b) in r.iter_mut().enumerate() {
-                    *b ^= 0x5Au8.wrapping_mul(i as u8 + 1);
-                }
-                self.push_cmd_complete(opcode, 0x00, &r);
+                // LE Rand (8 bytes from hardware AES-whitened CSPRNG pool)
+                let rnd = hw::csprng_bytes16();
+                self.push_cmd_complete(opcode, 0x00, &rnd[0..8]);
             }
             0x201A => {
                 // LE Long Term Key Request Reply: handle(2) + LTK(16)
