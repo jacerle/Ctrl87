@@ -8,30 +8,37 @@ use crate::matrix::now_us;
 use super::hw;
 use super::ll::{BleLl, CONN_HANDLE, LOCAL_LE_FEATURES, LlEvent};
 
-const C2H_CAP: usize = 4;
+const C2H_CAP: usize = 8;
 const C2H_MAX_LEN: usize = 260; // 1 (H4) + 4 (ACL hdr) + 255
 
+#[derive(Clone, Copy)]
 struct C2hPacket {
     len: u16,
     buf: [u8; C2H_MAX_LEN],
 }
 
+impl C2hPacket {
+    const ZERO: Self = Self { len: 0, buf: [0; C2H_MAX_LEN] };
+}
+
 pub struct HciBridge {
-    q: [Option<C2hPacket>; C2H_CAP],
+    q: [C2hPacket; C2H_CAP],
     head: usize,
     len: usize,
     pub cmds_rx: u32,
     pub evts_tx: u32,
+    pub c2h_drops: u32,
 }
 
 impl HciBridge {
     pub const fn new() -> Self {
         Self {
-            q: [const { None }; C2H_CAP],
+            q: [C2hPacket::ZERO; C2H_CAP],
             head: 0,
             len: 0,
             cmds_rx: 0,
             evts_tx: 0,
+            c2h_drops: 0,
         }
     }
 
@@ -43,30 +50,32 @@ impl HciBridge {
         if self.len == 0 {
             return None;
         }
-        let pkt = self.q[self.head].take()?;
-        self.head = (self.head + 1) % C2H_CAP;
-        self.len -= 1;
+        let pkt = &self.q[self.head];
         let n = (pkt.len as usize).min(out.len());
         out[..n].copy_from_slice(&pkt.buf[..n]);
+        self.head = (self.head + 1) % C2H_CAP;
+        self.len -= 1;
         Some(n)
     }
 
     fn push_c2h(&mut self, h4_type: u8, payload: &[u8]) {
         if self.len >= C2H_CAP || 1 + payload.len() > C2H_MAX_LEN {
+            self.c2h_drops = self.c2h_drops.wrapping_add(1);
             return;
         }
-        let mut buf = [0u8; C2H_MAX_LEN];
-        buf[0] = h4_type;
-        buf[1..1 + payload.len()].copy_from_slice(payload);
         let idx = (self.head + self.len) % C2H_CAP;
-        self.q[idx] = Some(C2hPacket { len: (1 + payload.len()) as u16, buf });
+        let slot = &mut self.q[idx];
+        slot.buf[0] = h4_type;
+        slot.buf[1..1 + payload.len()].copy_from_slice(payload);
+        slot.len = (1 + payload.len()) as u16;
         self.len += 1;
         self.evts_tx = self.evts_tx.wrapping_add(1);
     }
 
     fn push_event(&mut self, event_code: u8, params: &[u8]) {
-        let mut tmp = [0u8; 64];
+        let mut tmp = [0u8; 76];
         if 2 + params.len() > tmp.len() {
+            self.c2h_drops = self.c2h_drops.wrapping_add(1);
             return;
         }
         tmp[0] = event_code;
@@ -76,8 +85,9 @@ impl HciBridge {
     }
 
     fn push_cmd_complete(&mut self, opcode: u16, status: u8, extra: &[u8]) {
-        let mut params = [0u8; 60];
+        let mut params = [0u8; 72];
         if 4 + extra.len() > params.len() {
+            self.c2h_drops = self.c2h_drops.wrapping_add(1);
             return;
         }
         params[0] = 1; // Num_HCI_Command_Packets

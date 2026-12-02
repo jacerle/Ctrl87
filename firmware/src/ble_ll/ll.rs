@@ -113,6 +113,7 @@ struct PendingChMap {
 }
 
 /// Software TX queue entry (LL Control or ACL fragment).
+#[derive(Clone, Copy)]
 struct TxItem {
     llid: u8,
     len: u8,
@@ -120,9 +121,12 @@ struct TxItem {
     data: [u8; 251],
 }
 
-const TX_QUEUE_CAP: usize = 4;
-const EV_QUEUE_CAP: usize = 4;
+impl TxItem {
+    const ZERO: Self = Self { llid: 0, len: 0, is_acl: false, data: [0; 251] };
+}
 
+const TX_QUEUE_CAP: usize = 8;
+const EV_QUEUE_CAP: usize = 8;
 /// Encryption handshake state.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EncState {
@@ -193,10 +197,18 @@ pub struct BleLl {
     pub last_fifostat: u32,
     pub last_errstat: u32,
     pub last_rx_hdr: u16,
+    pub last_rx_stat: u16,
+    pub connect_ind_seen: u32,
+    pub connect_ind_ok: u32,
+    pub connect_ind_rej: u8,
+    pub last_disc_reason: u8,
+    pub last_ll_op: u8,
+    pub rx_ring: [(u16, u16); 8],
+    pub rx_ring_pos: u8,
     // Active connection state
     conn: Option<ConnState>,
     // Software TX queue (LL control + ACL)
-    tx_q: [Option<TxItem>; TX_QUEUE_CAP],
+    tx_q: [TxItem; TX_QUEUE_CAP],
     tx_q_head: usize,
     tx_q_len: usize,
     // Event queue to HCI
@@ -230,8 +242,16 @@ impl BleLl {
             last_fifostat: 0,
             last_errstat: 0,
             last_rx_hdr: 0,
+            last_rx_stat: 0,
+            connect_ind_seen: 0,
+            connect_ind_ok: 0,
+            connect_ind_rej: 0,
+            last_disc_reason: 0,
+            last_ll_op: 0,
+            rx_ring: [(0, 0); 8],
+            rx_ring_pos: 0,
             conn: None,
-            tx_q: [const { None }; TX_QUEUE_CAP],
+            tx_q: [TxItem::ZERO; TX_QUEUE_CAP],
             tx_q_head: 0,
             tx_q_len: 0,
             ev_q: [const { None }; EV_QUEUE_CAP],
@@ -254,6 +274,7 @@ impl BleLl {
         self.adv_scheduled = 0;
         self.adv_events = 0;
         self.conn_events = 0;
+        self.conn_rx_packets = 0;
         self.rx_packets = 0;
         self.tx_packets = 0;
         self.last_intstat1 = 0;
@@ -261,6 +282,7 @@ impl BleLl {
         self.last_fifostat = 0;
         self.last_errstat = 0;
         self.last_rx_hdr = 0;
+        self.last_rx_stat = 0;
         self.conn = None;
         self.clear_tx_queue();
         self.clear_ev_queue();
@@ -283,12 +305,16 @@ impl BleLl {
         self.clear_tx_queue();
         hw::deinit_baseband();
         if was_conn {
+            self.last_disc_reason = 0x16;
             self.push_event(LlEvent::Disconnected { handle: CONN_HANDLE, reason: 0x16 });
         }
     }
 
     pub fn set_random_addr(&mut self, addr: [u8; 6]) {
         self.addr = addr;
+        if self.mode == Mode::Advertising {
+            self.program_adv_cs();
+        }
     }
 
     pub fn set_adv_interval_slots625(&mut self, interval_625: u16) {
@@ -348,7 +374,7 @@ impl BleLl {
             }
             return;
         }
-        if self.mode == Mode::Connected {
+        if self.mode == Mode::Connected || self.mode == Mode::Advertising {
             return;
         }
         self.program_adv_descriptors();
@@ -388,9 +414,6 @@ impl BleLl {
     }
 
     fn clear_tx_queue(&mut self) {
-        for slot in &mut self.tx_q {
-            *slot = None;
-        }
         self.tx_q_head = 0;
         self.tx_q_len = 0;
     }
@@ -399,10 +422,12 @@ impl BleLl {
         if self.tx_q_len >= TX_QUEUE_CAP || data.len() > 251 {
             return false;
         }
-        let mut buf = [0u8; 251];
-        buf[..data.len()].copy_from_slice(data);
         let idx = (self.tx_q_head + self.tx_q_len) % TX_QUEUE_CAP;
-        self.tx_q[idx] = Some(TxItem { llid, len: data.len() as u8, is_acl, data: buf });
+        let slot = &mut self.tx_q[idx];
+        slot.llid = llid;
+        slot.len = data.len() as u8;
+        slot.is_acl = is_acl;
+        slot.data[..data.len()].copy_from_slice(data);
         self.tx_q_len += 1;
         true
     }
@@ -411,10 +436,10 @@ impl BleLl {
         if self.tx_q_len == 0 {
             return None;
         }
-        let item = self.tx_q[self.tx_q_head].take();
+        let item = self.tx_q[self.tx_q_head];
         self.tx_q_head = (self.tx_q_head + 1) % TX_QUEUE_CAP;
         self.tx_q_len -= 1;
-        item
+        Some(item)
     }
 
     /// Queue an HCI ACL TX packet (`pb`: 0 or 2 = start -> LLID 2; 1 = continuation -> LLID 1).
@@ -487,17 +512,17 @@ impl BleLl {
         em_write_bytes(EM_ADV_DATA_OFF, &self.adv_data[..self.adv_data_len]);
         em_write_bytes(EM_SCANRSP_DATA_OFF, &self.scan_rsp_data[..self.scan_rsp_len]);
 
-        // ADV_IND descriptor -> NEXTPTR points to SCAN_RSP descriptor.
+        // ADV_IND (`ADV_IND` is scannable: bit 5 = 1) MUST always chain a `SCAN_RSP` descriptor (`0x1303BEC6` lines
+        // 129–155): otherwise RivieraWaves raises `ERRORINT` `0x4` (`UNDERRUN`) on `SCAN_REQ` and halts the event.
         let adv_hdr: u16 = (((self.adv_data_len + 6) as u16) << 8) | (1 << 6) | (1 << 5) | 0x00;
         em_write_u16(EM_ADV_TXDESC_OFF, (EM_SCANRSP_TXDESC_OFF >> 2) as u16);
         em_write_u16(EM_ADV_TXDESC_OFF + 2, adv_hdr);
         em_write_u16(EM_ADV_TXDESC_OFF + 4, EM_ADV_DATA_OFF as u16);
 
-        // SCAN_RSP descriptor -> NEXTPTR points back to ADV_IND descriptor (`0x1303BEC6` line 139).
         let rsp_hdr: u16 = (((self.scan_rsp_len + 6) as u16) << 8) | (1 << 6) | 0x04;
         em_write_u16(EM_SCANRSP_TXDESC_OFF, (EM_ADV_TXDESC_OFF >> 2) as u16);
         em_write_u16(EM_SCANRSP_TXDESC_OFF + 2, rsp_hdr);
-        em_write_u16(EM_SCANRSP_TXDESC_OFF + 4, EM_SCANRSP_DATA_OFF as u16);
+        em_write_u16(EM_SCANRSP_TXDESC_OFF + 4, if self.scan_rsp_len > 0 { EM_SCANRSP_DATA_OFF as u16 } else { 0 });
         em_clean();
     }
 
@@ -536,6 +561,12 @@ impl BleLl {
     fn enter_connection(&mut self, rx_hdr: u16, rx_clk: u32, rx_fcnt: u16, pdu: &[u8; 34]) {
         let peer_addr_type = ((rx_hdr >> 6) & 1) as u8;
         let ch_sel = ((rx_hdr >> 5) & 1) as u8;
+        // Verify AdvA (`pdu[6..12]`) matches our own address (`BLE 5.0 Vol 6 Part B §4.4.2.3`);
+        // otherwise ignore CONNECT_IND targeted at a neighboring BLE device.
+        if pdu[6..12] != self.addr {
+            self.connect_ind_rej = 1;
+            return;
+        }
         let mut peer_addr = [0u8; 6];
         peer_addr.copy_from_slice(&pdu[0..6]);
         let aa_lo = u16::from_le_bytes([pdu[12], pdu[13]]);
@@ -551,11 +582,12 @@ impl BleLl {
         let hop = pdu[33] & 0x1F;
         let sca = (pdu[33] >> 5) & 0x07;
 
-        // Validate basic BLE spec bounds.
-        if interval < 6 || timeout < 10 || win_size == 0 {
+        // Validate BLE spec bounds (`0x1303BC5E` lines 120–122).
+        if interval < 6 || timeout < 10 || win_size == 0 || (latency as u32 + 1) * (interval as u32) >= (timeout as u32) * 4 {
+            self.connect_ind_rej = 2;
             return;
         }
-
+        self.connect_ind_ok = self.connect_ind_ok.wrapping_add(1);
         // Convert CONNECT_IND RX timestamp to packet-start time, then center on transmitWindow
         // (`1.25 ms + win_offset + win_size / 2`, as fw 1.13 `0x1303E536` line 491).
         let rx_fine_hus = (0x270i32 - (rx_fcnt & 0x3FF) as i32) - 2 * RX_DELAY_1M_US;
@@ -629,6 +661,7 @@ impl BleLl {
             pending_chm: None,
             disconnect_after_tx: None,
         });
+        self.want_adv = false;
         self.mode = Mode::Connected;
         self.push_event(LlEvent::Connected {
             handle: CONN_HANDLE,
@@ -661,6 +694,7 @@ impl BleLl {
         let limit_hs = if c.synced { c.timeout_hs } else { c.interval_hs * 6 };
         if elapsed_hs >= limit_hs {
             let reason = if c.synced { 0x08 } else { 0x3E };
+            self.last_disc_reason = reason;
             self.conn = None;
             self.mode = Mode::Idle;
             self.clear_tx_queue();
@@ -760,6 +794,7 @@ impl BleLl {
             self.push_event(LlEvent::NumCompletedPackets { handle: CONN_HANDLE, count: completed_acl });
         }
         if let Some(reason) = finish_disconnect {
+            self.last_disc_reason = reason;
             self.conn = None;
             self.mode = Mode::Idle;
             self.clear_tx_queue();
@@ -809,6 +844,7 @@ impl BleLl {
             return;
         }
         let op = pdu[0];
+        self.last_ll_op = op;
         match op {
             LL_CONNECTION_UPDATE_IND if pdu.len() >= 12 => {
                 let win_size = pdu[1] as u32;
@@ -837,6 +873,7 @@ impl BleLl {
             }
             LL_TERMINATE_IND => {
                 let reason = pdu.get(1).copied().unwrap_or(0x13);
+                self.last_disc_reason = reason;
                 self.conn = None;
                 self.mode = Mode::Idle;
                 self.clear_tx_queue();
@@ -947,20 +984,30 @@ impl BleLl {
 
             self.rx_packets = self.rx_packets.wrapping_add(1);
             self.last_rx_hdr = rxhdr;
+            self.last_rx_stat = rxstat;
+            self.rx_ring[(self.rx_ring_pos as usize) & 7] = (rxstat, rxhdr);
+            self.rx_ring_pos = self.rx_ring_pos.wrapping_add(1);
 
             match self.mode {
                 Mode::Advertising => {
-                    // Valid CONNECT_IND (`rxstat & 0x3D == 0`, PDU type 5, length 34).
-                    if rxstat & 0x3D == 0 && (rxhdr & 0x0F) == 5 && (rxhdr >> 8) == 34 {
-                        let mut pdu = [0u8; 34];
-                        if dataptr + 34 <= hw::EM_SIZE {
+                    if (rxhdr & 0x0F) == 5 {
+                        self.connect_ind_seen = self.connect_ind_seen.wrapping_add(1);
+                        if rxstat & 0x3D != 0 {
+                            self.connect_ind_rej = 0x80 | (rxstat as u8 & 0x3F);
+                        } else if (rxhdr >> 8) != 34 {
+                            self.connect_ind_rej = 3;
+                        } else if dataptr + 34 <= hw::EM_SIZE {
+                            let mut pdu = [0u8; 34];
                             em_read_bytes(dataptr, &mut pdu);
-                            // Release descriptor before entering connection.
+                            // Release descriptor before entering connection (`enter_connection` may reject if AdvA != ours).
                             em_write_u16(desc, ptr_word & 0x7FFF);
                             self.rx_idx = (self.rx_idx + 1) % EM_RXDESC_COUNT;
                             em_clean();
                             self.enter_connection(rxhdr, rxclk, rxfcnt, &pdu);
-                            return;
+                            if self.mode == Mode::Connected {
+                                return;
+                            }
+                            continue;
                         }
                     }
                 }
@@ -1006,6 +1053,7 @@ impl BleLl {
                             }
                         } else if rxstat & 0x10 != 0 {
                             // MIC failure -> terminate immediately (BLE spec 0x3D).
+                            self.last_disc_reason = 0x3D;
                             self.conn = None;
                             self.mode = Mode::Idle;
                             self.clear_tx_queue();
@@ -1070,8 +1118,11 @@ impl BleLl {
             match self.mode {
                 Mode::Advertising => {
                     self.adv_events = self.adv_events.wrapping_add(1);
+                    // Add 0..16 half-slots (0..5 ms) pseudo-random advDelay per BLE 5.0 Vol 6 Part B §4.4.2.2
+                    // (`0x1303BC5E` line 279) so advertisements do not lockstep-collide with a scanner window.
                     let (now_slot, _) = read_slot_clock();
-                    self.next_slot = now_slot.wrapping_add(self.adv_interval_hs) & SLOT_MASK;
+                    let jitter = ((now_us() as u32 >> 3) ^ self.adv_events.wrapping_mul(7)) % 17;
+                    self.next_slot = now_slot.wrapping_add(self.adv_interval_hs + jitter) & SLOT_MASK;
                     self.schedule_adv(self.next_slot);
                 }
                 Mode::Connected => {
@@ -1084,6 +1135,14 @@ impl BleLl {
                     self.schedule_conn_event();
                 }
                 _ => {}
+            }
+        } else if self.mode == Mode::Advertising {
+            // Safety recovery: if a baseband error or missed FIFO entry left `next_slot` >100 ms in the past
+            // without an `ENDACTINT`, reschedule advertising cleanly.
+            let (now_slot, _) = read_slot_clock();
+            if slot_diff(now_slot, self.next_slot) > 320 {
+                self.next_slot = now_slot.wrapping_add(16) & SLOT_MASK;
+                self.schedule_adv(self.next_slot);
             }
         }
     }

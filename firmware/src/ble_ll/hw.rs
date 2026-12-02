@@ -146,12 +146,13 @@ pub fn em_invalidate() {
     unsafe { soc::dcache_invalidate(em_base(), EM_SIZE) };
 }
 
-/// Derive a deterministic BLE Static Random Address from chip eFuse, distinct from fw 1.13's address.
-pub fn default_addr() -> [u8; 6] {
+/// Derive a deterministic BLE Static Random Address for `slot` (`0..=2` for `BT1..=BT3`) from chip eFuse,
+/// distinct from fw 1.13's address and per-slot (like fw 1.13's distinct BT1/BT2/BT3 identities).
+pub fn addr_for_slot(slot: u8) -> [u8; 6] {
     let mut ef = [0u8; 8];
     let _ = soc::efuse_read(0, &mut ef);
     let mut addr = [
-        ef[0] ^ 0xC8,
+        (ef[0] ^ 0xC8).wrapping_add(slot),
         ef[1] ^ 0x87,
         ef[2] ^ 0x42,
         ef[3] ^ 0x19,
@@ -162,6 +163,10 @@ pub fn default_addr() -> [u8; 6] {
         addr[0] = 1;
     }
     addr
+}
+
+pub fn default_addr() -> [u8; 6] {
+    addr_for_slot(0)
 }
 
 /// Latch and read the 28-bit RivieraWaves half-slot clock (312.5 µs ticks) and fine half-µs counter (`0x130438E4`).

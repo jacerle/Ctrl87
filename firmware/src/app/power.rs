@@ -37,7 +37,7 @@ use crate::console::{self, Line};
 use crate::clock::{self, Slow};
 use crate::{kscan, radio, rt};
 
-use super::link::{RADIO_ON, RADIO_OUTPUT, with_link};
+use super::link::{BLE_ON, RADIO_ON, RADIO_OUTPUT, with_link};
 use super::{SCAN_SELFTEST, SRF_SELFTEST, SUSPENDED, USB_CONFIGURED, USB_RESET};
 
 /// `auto` waits this long after start-up before the first sleep (µs).
@@ -316,8 +316,10 @@ impl Power {
             }
         }
         let mut at = next_scan.min(now + MAX_SLEEP_US * ticks_per_us());
+        if BLE_ON.load(Ordering::Relaxed) {
+            return Err(Why::Radio);
+        }
         if RADIO_ON.load(Ordering::Relaxed) {
-            // µs until the radio's deadline, if it has one.
             if let Some(us) = with_link(|l| l.device.next_deadline().map(|t| t.wrapping_sub(radio::timer()) as i32)) {
                 if us <= 0 || self.ticks_per_ms == 0 {
                     return Err(Why::Radio);

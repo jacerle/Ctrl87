@@ -1137,8 +1137,25 @@ pub async fn ble_command(args: &str) {
 pub async fn ble_command_rmk(args: &str) {
     match args.split_ascii_whitespace().next() {
         None => {
-            let (mode, addr, adv_ev, conn_ev, crx, rx, tx, err) = with_link(|l| {
-                (l.ble.mode, l.ble.addr, l.ble.adv_events, l.ble.conn_events, l.ble.conn_rx_packets, l.ble.rx_packets, l.ble.tx_packets, l.ble.last_errstat)
+            let (mode, addr, adv_ev, conn_ev, crx, rx, tx, err, ci_seen, ci_ok, ci_rej, disc, ll_op, rx_stat, rx_hdr, drops) = with_link(|l| {
+                (
+                    l.ble.mode,
+                    l.ble.addr,
+                    l.ble.adv_events,
+                    l.ble.conn_events,
+                    l.ble.conn_rx_packets,
+                    l.ble.rx_packets,
+                    l.ble.tx_packets,
+                    l.ble.last_errstat,
+                    l.ble.connect_ind_seen,
+                    l.ble.connect_ind_ok,
+                    l.ble.connect_ind_rej,
+                    l.ble.last_disc_reason,
+                    l.ble.last_ll_op,
+                    l.ble.last_rx_stat,
+                    l.ble.last_rx_hdr,
+                    l.hci.c2h_drops,
+                )
             });
             let m = match mode {
                 ble_ll::Mode::Off => "off",
@@ -1146,15 +1163,31 @@ pub async fn ble_command_rmk(args: &str) {
                 ble_ll::Mode::Advertising => "adv",
                 ble_ll::Mode::Connected => "conn",
             };
+            let ble_st = rmk::state::current_ble_status();
+            let smp_err = rmk::ble::BLE_LAST_PAIR_ERR.load(Ordering::Relaxed);
+            let gatt_disc = rmk::ble::BLE_LAST_DISC_REASON.load(Ordering::Relaxed);
             outln!(
-                "ble: {m} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} adv={adv_ev} conn={conn_ev} crx={crx} rx={rx} tx={tx} err={err:#x}",
-                addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]
+                "ble: {m} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} rmk=p{}/{:?} adv={adv_ev} conn={conn_ev} crx={crx} rx={rx} tx={tx}",
+                addr[5], addr[4], addr[3], addr[2], addr[1], addr[0], ble_st.profile, ble_st.state
             );
+            outln!(
+                "ble: ci={ci_seen}/{ci_ok} rej={ci_rej:#x} disc={disc:#x}/{gatt_disc:#x} ll={ll_op:#x} rx={rx_stat:#x}:{rx_hdr:#06x} err={err:#x} drop={drops} smp={smp_err:#x}"
+            );
+        }
+        Some("rx") => {
+            let (ring, pos) = with_link(|l| (l.ble.rx_ring, l.ble.rx_ring_pos));
+            let mut line = Line::new();
+            let _ = write!(line, "ble rx ({pos}):");
+            for i in 0..8usize {
+                let (st, hdr) = ring[(pos.wrapping_sub(8) as usize + i) & 7];
+                let _ = write!(line, " {st:x}:{hdr:04x}");
+            }
+            console::out_line(&line).await;
         }
         Some("off") => {
             ble_off();
             outln!("ble: off");
         }
-        Some(_) => outln!("usage: ble [on|off|slot 1-3|pair [1-3]]"),
+        Some(_) => outln!("usage: ble [on|off|rx|slot 1-3|pair [1-3]]"),
     }
 }

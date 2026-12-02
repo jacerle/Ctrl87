@@ -40,7 +40,7 @@ use embassy_usb_synopsys_otg::StateStorage;
 use rmk::ble::{BLE_LED_STATES, BleTransport};
 use rmk::config::{BehaviorConfig, BleBatteryConfig, DeviceConfig, PositionalConfig, RmkConfig, StorageConfig, VialConfig};
 use rmk::core_traits::Runnable;
-use rmk::event::{BatteryStatusEvent, KeyboardEvent, publish_event, publish_event_async};
+use rmk::event::{KeyboardEvent, publish_event_async};
 use rmk::heapless::Vec;
 use rmk::hid::{Report, USB_LED_STATES};
 use rmk::host::HostService;
@@ -54,7 +54,7 @@ use rmk::usb::UsbTransport;
 use rmk::{KeymapData, initialize_keymap_and_storage, run_all};
 use static_cell::StaticCell;
 
-const VERSION: &str = "M4 0.20 (RMK 0.9 + BLE)";
+const VERSION: &str = "M4 0.23 (RMK 0.9 + BLE)";
 
 /// Row 6 of the matrix has no keys (docs/layout.md).
 const ROW: usize = 6;
@@ -463,7 +463,7 @@ async fn run(high_speed: bool) -> Request {
         ble_ll::default_addr(),
         RmkConfig {
             device_config: rmk_config.device_config,
-            ble_battery_config: BleBatteryConfig::default(),
+            ble_battery_config: BleBatteryConfig { enabled: true, ..Default::default() },
             ..Default::default()
         },
     );
@@ -539,11 +539,13 @@ async fn run(high_speed: bool) -> Request {
                         console::log_line(&l);
                     }
                     rmk::channel::set_ext_output(false);
+                    // Switch BLE profile / clear bond atomically.
                     link::ble_on();
                     rmk::state::set_preferred_connection(ConnectionType::Ble);
-                    rmk::state::switch_ble_profile(slot);
                     if pair {
-                        rmk::state::clear_ble_bond();
+                        rmk::state::clear_and_switch_ble_profile(slot);
+                    } else {
+                        rmk::state::switch_ble_profile(slot);
                     }
                     let mut l = Line::new();
                     let _ = write!(l, "output: BT{}{}", slot + 1, if pair { " (pairing)" } else { "" });
@@ -612,10 +614,10 @@ async fn run(high_speed: bool) -> Request {
                         1 | 2 => ChargeState::Charging,
                         _ => ChargeState::Discharging,
                     };
-                    publish_event(BatteryStatusEvent(BatteryStatus::Available {
+                    rmk::input_device::battery::set_battery_status(BatteryStatus::Available {
                         charge_state,
                         level: Some(pct),
-                    }));
+                    });
                 }
             }
             app::poll_idle(next_scan.get(), rt::take_embassy_wake(), &mut next_beat, &mut tilt_test);
