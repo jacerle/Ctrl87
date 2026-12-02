@@ -54,7 +54,7 @@ const LL_PHY_RSP: u8 = 0x17;
 
 /// Local LE supported features (8 bytes, little-endian):
 /// bit 0: LE Encryption, bit 3: Slave-Initiated Features Exchange, bit 4: LE Ping,
-/// bit 5: LE Data Packet Length Extension, bit 14: Channel Selection Algorithm #2.
+/// bit 5: LE Data Packet Length Extension, bit 14: CSA #2.
 pub const LOCAL_LE_FEATURES: [u8; 8] = [0x39, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
 
 /// Events emitted from the Link Layer to the HCI layer (`hci.rs`).
@@ -679,61 +679,78 @@ impl BleLl {
         let Some(c) = &mut self.conn else {
             return;
         };
-        let (now_slot, _) = read_slot_clock();
+        loop {
+            let (now_slot, _) = read_slot_clock();
 
-        // Advance anchor if we fell behind current clock.
-        while slot_diff(c.anchor_slot, now_slot.wrapping_add(2) & SLOT_MASK) < 0 {
-            c.anchor_slot = c.anchor_slot.wrapping_add(c.interval_hs) & SLOT_MASK;
-            c.event_cnt = c.event_cnt.wrapping_add(1);
-            // Apply pending instant updates if reached.
-            Self::apply_instants(c);
-        }
+            // Advance anchor if we fell behind current clock.
+            while slot_diff(c.anchor_slot, now_slot.wrapping_add(4) & SLOT_MASK) < 0 {
+                c.anchor_slot = c.anchor_slot.wrapping_add(c.interval_hs) & SLOT_MASK;
+                c.event_cnt = c.event_cnt.wrapping_add(1);
+                if c.ch_sel == 0 {
+                    c.last_unmapped_ch = ((c.last_unmapped_ch as u16 + c.hop as u16) % 37) as u8;
+                }
+                Self::apply_instants(c);
+            }
 
-        // Supervision timeout check (6 × interval before first sync, else supervision timeout).
-        let elapsed_hs = slot_diff(c.anchor_slot, c.last_rx_slot).max(0) as u32;
-        let limit_hs = if c.synced { c.timeout_hs } else { c.interval_hs * 6 };
-        if elapsed_hs >= limit_hs {
-            let reason = if c.synced { 0x08 } else { 0x3E };
-            self.last_disc_reason = reason;
-            self.conn = None;
-            self.mode = Mode::Idle;
-            self.clear_tx_queue();
-            self.push_event(LlEvent::Disconnected { handle: CONN_HANDLE, reason });
+            // Supervision timeout check (6 × interval before first sync, else supervision timeout).
+            let elapsed_hs = slot_diff(c.anchor_slot, c.last_rx_slot).max(0) as u32;
+            let limit_hs = if c.synced { c.timeout_hs } else { c.interval_hs * 6 };
+            if elapsed_hs >= limit_hs {
+                let reason = if c.synced { 0x08 } else { 0x3E };
+                self.last_disc_reason = reason;
+                self.conn = None;
+                self.mode = Mode::Idle;
+                self.clear_tx_queue();
+                self.push_event(LlEvent::Disconnected { handle: CONN_HANDLE, reason });
+                return;
+            }
+
+            // Window widening in half-µs: ((master_sca + 250) * elapsed_hs * 312.5 / 1e6 + 32 µs) * 2.
+            let mut widen_hus = (((c.master_sca_ppm + 250) * elapsed_hs) / 1600 + 32) * 2;
+            if !c.synced {
+                widen_hus += c.first_win_size_hs * (HALF_SLOT_HUS as u32);
+            }
+            widen_hus = widen_hus.min(c.interval_hs * (HALF_SLOT_HUS as u32) / 2);
+
+            // Start RX half of widen_hus before anchor. If window widening pushed `sched_slot` into the past
+            // (or within 2 half-slots of `now_slot`), RWIP_ACTSCHCNTL would treat it as wrapped 23 h into the future
+            // and freeze `Mode::Connected` without `ENDACTINT`! Skip to the next connection event instead.
+            let (sched_slot, sched_fine) = normalize_time(c.anchor_slot, c.anchor_fine as i32 - (widen_hus as i32 / 2));
+            let (now_after, _) = read_slot_clock();
+            if slot_diff(sched_slot, now_after.wrapping_add(2) & SLOT_MASK) < 0 {
+                c.anchor_slot = c.anchor_slot.wrapping_add(c.interval_hs) & SLOT_MASK;
+                c.event_cnt = c.event_cnt.wrapping_add(1);
+                if c.ch_sel == 0 {
+                    c.last_unmapped_ch = ((c.last_unmapped_ch as u16 + c.hop as u16) % 37) as u8;
+                }
+                Self::apply_instants(c);
+                continue;
+            }
+
+            // Program CS1 RXWINSZDEF (`+0x1E`, fw 1.13 `0x1303D504`), EVT_CNT (`+0x5C`),
+            // and CSA #1 unmapped channel index (`+0x18` bits 5:0).
+            let rx_win_us = widen_hus / 2 + 40;
+            let rx_win_reg = if rx_win_us < 0x4000 {
+                rx_win_us as u16
+            } else {
+                (((rx_win_us + 624) / 625) as u16 & 0x3FFF) | 0x8000
+            };
+            em_write_u16(EM_CS1_OFF + 0x1E, rx_win_reg);
+            em_write_u16(EM_CS1_OFF + 0x5C, c.event_cnt);
+            if c.ch_sel == 0 {
+                let unmapped = ((c.last_unmapped_ch as u16 + c.hop as u16) % 37) as u8;
+                c.last_unmapped_ch = unmapped;
+                let hopcntl = (em_read_u16(EM_CS1_OFF + 0x18) & 0xFFC0) | (unmapped as u16);
+                em_write_u16(EM_CS1_OFF + 0x18, hopcntl);
+            }
+
+            c.rx_in_event = false;
+            let dur_hus = widen_hus + 4000; // widen + 2 ms for packet exchange
+            schedule_et(self.et_idx, EM_CS1_OFF, sched_slot, sched_fine, dur_hus, 0x0F00);
+            self.et_idx = (self.et_idx + 1) & 0x0F;
+            self.next_slot = sched_slot;
             return;
         }
-
-        // Window widening in half-µs: ((master_sca + 250) * elapsed_hs * 312.5 / 1e6 + 32 µs) * 2.
-        let mut widen_hus = (((c.master_sca_ppm + 250) * elapsed_hs) / 1600 + 32) * 2;
-        if !c.synced {
-            widen_hus += c.first_win_size_hs * (HALF_SLOT_HUS as u32);
-        }
-        widen_hus = widen_hus.min(c.interval_hs * (HALF_SLOT_HUS as u32) / 2);
-
-        // Start RX half of widen_hus before anchor.
-        let (sched_slot, sched_fine) = normalize_time(c.anchor_slot, c.anchor_fine as i32 - (widen_hus as i32 / 2));
-
-        // Program CS1 RXWINSZDEF (`+0x1E`, fw 1.13 `0x1303D504`), EVT_CNT (`+0x5C`),
-        // and CSA #1 unmapped channel index (`+0x18` bits 5:0).
-        let rx_win_us = widen_hus / 2 + 40;
-        let rx_win_reg = if rx_win_us < 0x4000 {
-            rx_win_us as u16
-        } else {
-            (((rx_win_us + 624) / 625) as u16 & 0x3FFF) | 0x8000
-        };
-        em_write_u16(EM_CS1_OFF + 0x1E, rx_win_reg);
-        em_write_u16(EM_CS1_OFF + 0x5C, c.event_cnt);
-        if c.ch_sel == 0 {
-            let unmapped = ((c.last_unmapped_ch as u16 + c.hop as u16) % 37) as u8;
-            c.last_unmapped_ch = unmapped;
-            let hopcntl = (em_read_u16(EM_CS1_OFF + 0x18) & 0xFFC0) | (unmapped as u16);
-            em_write_u16(EM_CS1_OFF + 0x18, hopcntl);
-        }
-
-        c.rx_in_event = false;
-        let dur_hus = widen_hus + 4000; // widen + 2 ms for packet exchange
-        schedule_et(self.et_idx, EM_CS1_OFF, sched_slot, sched_fine, dur_hus, 0x0F00);
-        self.et_idx = (self.et_idx + 1) & 0x0F;
-        self.next_slot = sched_slot;
     }
 
     fn apply_instants(c: &mut ConnState) {
@@ -1136,13 +1153,21 @@ impl BleLl {
                 }
                 _ => {}
             }
-        } else if self.mode == Mode::Advertising {
-            // Safety recovery: if a baseband error or missed FIFO entry left `next_slot` >100 ms in the past
-            // without an `ENDACTINT`, reschedule advertising cleanly.
+        } else {
+            // Safety recovery: if a baseband error, flash stall, or missed FIFO entry left `next_slot` >100 ms
+            // in the past without an `ENDACTINT`, reschedule cleanly so neither Advertising nor Connected ever stalls.
             let (now_slot, _) = read_slot_clock();
             if slot_diff(now_slot, self.next_slot) > 320 {
-                self.next_slot = now_slot.wrapping_add(16) & SLOT_MASK;
-                self.schedule_adv(self.next_slot);
+                match self.mode {
+                    Mode::Advertising => {
+                        self.next_slot = now_slot.wrapping_add(16) & SLOT_MASK;
+                        self.schedule_adv(self.next_slot);
+                    }
+                    Mode::Connected => {
+                        self.schedule_conn_event();
+                    }
+                    _ => {}
+                }
             }
         }
     }
