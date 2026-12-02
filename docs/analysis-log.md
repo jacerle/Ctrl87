@@ -4851,9 +4851,10 @@ After reassembling the keyboard following the 2026-12-01 `JP1` recovery (needed 
      `set_adv_enable(true)` so stale PDUs never corrupt the next state.
   3. **Hardware `SCAN_RSP` populated (`rmk/src/ble/adv.rs`):** put `CompleteLocalName` (`CTRL87`) in `SCAN_RSP` too so
      active scanners get a non-empty `SCAN_RSP` at `T_IFS = 150 µs`.
-  4. **`CONNECT_IND` clock capture (`ll.rs`):** masked 28-bit `rx_clk` from `(rxhdr3 << 16) | rxclkn1` (`SLOT_MASK`)
-     and read `rx_fcnt` (`rxfcnt & 0x3FF`) at descriptor `+0x06`, matching `0x1303E536`.
-  5. **`TX_QUEUE_CAP` / `EV_QUEUE_CAP` / `C2H_CAP` raised from `4` to `12`** (`drop` counter added) so SMP Public Key +
+  4. **`CONNECT_IND` clock capture (`ll.rs`):** masked 28-bit `rx_clk` (`SLOT_MASK`) and read `rx_fcnt` (`rxfcnt &
+     0x3FF`) at descriptor `+0x0C` (`u16` index 6), matching `0x1303E536`.
+  5. **`TX_QUEUE_CAP` / `EV_QUEUE_CAP` / `C2H_CAP` raised from `4` to `8`** (`drop` counter added; raised further to
+     `16` / `8` / `12` with backpressure in M4 0.25) so SMP Public Key +
      GATT service discovery bursts never silently drop HCI/ACL packets; freed 5.5 KiB SRAM for the queues by moving
      `link.rs` (`ble_command`) and `ble_ll/hci.rs` out of `.sram.text` into XIP (`stack 18,268/61,692 free` idle,
      `3,740` min free after P-256 keygen + full BLE HOGP session).
@@ -4879,7 +4880,7 @@ After reassembling the keyboard following the 2026-12-01 `JP1` recovery (needed 
      `LE_Set_Advertising_Enable(true)` even if already advertising; `set_adv_enable(true)` re-ran `schedule_adv()` on
      the live Exchange Table slot (`ET[et_idx]`) mid-activity, corrupting the active event (`ERRORINT = 0x4`). Added an
      early return in `set_adv_enable(true)` when already `Mode::Advertising`, plus an advertising watchdog in `poll()`
-     that acks `RWBLE_INTACK0` and reschedules `CS0` if `SLOTCLK` passes `next_slot + 64` without `ENDACTINT`/`SKIPACTINT`.
+     that acks `RWBLE_INTACK0` and reschedules `CS0` if `SLOTCLK` passes `next_slot + 320` (100 ms) without `ENDACTINT`/`SKIPACTINT`.
 - **M4 0.22 (`7bd32c5b…47da`) & M4 0.23 (`772c374c…5fb6`) verified on silicon (`19:01–19:12`):**
   - M4 0.22 flashed at `19:00:33`: `err=0x0` across hundreds of active `SCAN_REQ`s; discovered in **3 s**, paired &
     bonded in **5 s** (`ci=1/1 rej=0x0 err=0x0 drop=0 smp=0x0`), Linux `uhid` BLE HID keyboard & mouse registered.
@@ -4911,6 +4912,59 @@ After reassembling the keyboard following the 2026-12-01 `JP1` recovery (needed 
     `Mode::Connected` as well as `Mode::Advertising`. Flashed M4 0.24 at `19:43:05` (`verify OK`): reconnected in **4
     advertising events** (`adv=4 ci=1/1 err=0x0 drop=0 smp=0x0`), `Battery Percentage: 0x64 (100)`, disconnect/reconnect
     and BLE typing confirmed working by the user.
+
+## 2026-12-02 20:00–21:55 – Dual-model embedded & security review of `origin/main..M4-bluetooth` and M4 0.25–0.28 fixes
+
+- **Dual-model cross-review (`anthropic/claude-opus-5-5` + `gemini-4-carbon` security specialist) on `origin/main..252b777`:**
+  found 20 items (**2 P0, 7 P1, 6 P2, 5 P3**). All 20 implemented across `firmware/` and `tools/`:
+  1. **P0 SweynTooth OTA DoS & BLE parameter bounds (`ll.rs`):** validated `LL_CONNECTION_UPDATE_IND` (`interval 6..=3200`,
+     `latency <= 499`, `timeout 10..=3200`, `win_size 1..=8.min(interval)`, `win_offset <= interval`, supervision inequality,
+     and past-instant `0x28`), `LL_CHANNEL_MAP_IND` (`chm[4] & 0x1F`, popcount `>= 1`, past-instant `0x28`, preserving
+     `CS1 + 0x32` upper bits), and `CONNECT_IND` (`valid_access_address`, `hop 5..=16`, `chm` popcount `>= 2`, full bounds).
+  2. **P0 Hardware-seeded AES-128 CSPRNG (`hw.rs`, `hci.rs`, `ll.rs`, `app/battery.rs`, `rmk/main.rs`):** seeded persistent
+     `RNG_KEY` pool from 32-byte chip eFuse (`soc::efuse_read`), SAR ADC raw conversion samples, radio synth calibration,
+     `RWBLE_PRNG0`, `FINETIMECNT` / `mcycle` oscillator jitter, and key timestamps, whitening outputs via hardware
+     `aes128_encrypt` with forward-secure key ratcheting for `HCI_LE_Rand` (`0x2018`), `SKDs`/`IVs`, and `RWBLE_PRNG`.
+  3. **P1 USB suspend vs cable unplug (`rmk/main.rs`):** physical VBUS on charger pin 2 (`battery::pins()`) now triggers
+     unplug auto-switch to wireless instead of `UsbState != Configured`, preserving USB remote wake-up during PC sleep.
+  4. **P1 Exchange Table slot matching & abort (`hw.rs`, `ll.rs`):** matched `ACTFIFOSTAT` slot index (`bits 27:24` on
+     `ENDACTINT`, `bits 31:28` on `SKIPACTINT`) against `active_et` and aborted active `CS0`/`CS1` via `RWBLE_CNTL` bit
+     25 (`ADVERT_ABORT`, `0x1303BD70`) / bit 26 (`0x1303C7DC`) + `flush_rx_ring()`.
+  5. **P1 Connection update supervision & window centering (`ll.rs`):** split `established` (`6 × interval` `0x3E` vs
+     `timeout_hs` `0x08`) from `win_widen_hs` and centered `apply_instants` anchor at `win_offset_hs + win_size_hs / 2`.
+  6. **P1 Encryption-handshake ACL pause, short-PDU check & `LL_PAUSE_ENC_REQ` (`ll.rs`):** paused ACL TX/RX while
+     `enc_state` is mid-handshake, rejected encrypted `raw_len` in `1..=4` with `0x3D`, rejected `LL_ENC_REQ` when already
+     encrypted (`0x24`), and implemented `LL_PAUSE_ENC_REQ`/`RSP` (`0x0A`/`0x0B`).
+  7. **P1 Zero-loss ACL credit accounting & backpressure (`ll.rs`, `hci.rs`):** tracked `pending_completed_acl` across
+     disconnects/drops, paused `drain_rx` when `ev_q` / `HciBridge` (`C2H_CAP = 12`, `TX_QUEUE_CAP = 16` in `.bss`) are
+     nearly full so hardware NACKs instead of dropping L2CAP fragments, and placed `EM_STORAGE` in `.lowram.em`
+     (`stack 17,020/60,476 free` idle, `4,780` free with BLE active).
+  8. **P1 Distinct per-slot BLE identities (`BT1`/`BT2`/`BT3`) & first-switch race (`hw.rs`, `hci.rs`, `rmk` patch):**
+     `ProfileManager::sync_slot_address` sets per-slot Static Random Addresses (`BT1 cf:57:cb:51:04:da`,
+     `BT2 cf:57:cb:51:41:db`, `BT3 cf:57:cb:51:7e:dc`) and `LE_Enhanced_Connection_Complete` (`0x0A`) supplies
+     `local_addr` to `trouble-host` for LESC `f6` confirmation; `BleTransport::run` no longer overwrites an active `Ble`
+     preference with `Usb`.
+  9. **P2/P3 DLE fragmentation, BLE `wfi`/`slow_sleep`, `radio_clear_for`, fence hygiene & `xloader.py restore` guard:**
+     fragmented ACL TX to peer `MaxRxOctets` (`27` default -> `251` on `LL_LENGTH_REQ`/`RSP`), enabled 160 MHz `wfi`
+     between BLE events + full `slow_sleep` in `Mode::Idle`, guarded battery ADC/flash writes around BLE deadlines,
+     replaced 128-line per-poll D-cache loops on uncached `0x300x_xxxx` with `fence rw,rw`, trimmed `0x1002` supported
+     commands (`0x2013` returns `CommandStatus(0x1A)` for L2CAP param-update fallback), single-send `LL_VERSION_IND`,
+     graceful `ble_close()` / SmartRF drain, cleared `BLE_LED_STATES` on disconnect, and added `check_entry` to
+     `xloader.py restore`.
+- **Silicon verification & M4 0.28 bug catch (`21:21–21:52`):**
+  - Full `tools/build-firmware.sh rmk` + `test-abin-entry.py` suite passed on M4 0.25 (`d6077a9b…1571`).
+  - M4 0.25 caught a pre-runner `stack.command(LeSetRandomAddr)` await in `load_bonded_devices()` -> fixed synchronously
+    in **M4 0.26** (`1df5e183…9b42`), which reconnected & encrypted on `BT1` in 18 adv events (`Battery Percentage: 100%`)
+    and confirmed distinct `BT1`/`BT2`/`BT3` addresses on silicon.
+  - **M4 0.27** (`a3c2a853…8787`, currently flashed in bank A) fixed `disconnect_after_tx` ordering in `BleLl::disconnect()`.
+    During the `BT2` (`CF:57:CB:51:41:DB`) scan test on M4 0.27, `BT1` reconnected cleanly (`Connected: yes`), while
+    unbonded `BT2` was invisible to scanners because of an off-by-one byte index in `0x2006` (`LE_Set_Advertising_Parameters`
+    read `p[5]` = `Peer_Address_Type = 0` instead of `p[4]` = `Own_Address_Type = 1`, clearing `TxAdd` so scanners saw
+    `CF:57:…` advertised as a Public IEEE address instead of Static Random) plus `ClearAndSwitch` calling
+    `sync_slot_address` before `disconnect(&conn)` finished on the old slot!
+  - **M4 0.28 built & offline-verified (`work/fwbuild/rmk-0.28/ctrl87-rmk-abin.bin`, SHA-256 `176962f2…4c7b`, `0x6b000` B,
+    `entry 0x10002040`, `check-xip` / `test-abin-entry` / `emu-firmware` passed):** fixes `p[4]` (`Own_Address_Type`) in
+    `hci.rs` and switches profile before clearing bond in `ClearAndSwitch`. Ready to flash first thing tomorrow.
 
 ## Open questions
 
