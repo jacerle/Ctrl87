@@ -4803,6 +4803,66 @@ Full end-to-end BLE 5.0 peripheral integration: RMK 0.9 `_ble` (`trouble-host 0.
   `transport le` + `duplicate-data on` scans. The milestone at 19:37 paired at once, so compare its conditions:
   M4 0.20 `2d8cffbd`, keyboard open on the desk.
 
+## 2026-12-02 18:10–19:15 – BLE re-pairing & reconnect root-caused and fixed on silicon (M4 0.21–0.23)
+
+- **M4 0.21 diagnostics (`work/fwbuild/rmk-0.21/ctrl87-rmk-abin.bin`, `b7ec5b17…825c5d`):** added compact `ble` /
+  `ble rx` telemetry (`ci=seen/acc`, `rej`, `disc`, `ll`, `rx=stat:hdr`, `err=RWBLE_INTSTAT0`, `drop`, `smp` SMP
+  `PairingFailed` reason, plus 8-entry RX ring), plus seven static fixes across `ble_ll` and `rmk`:
+  1. **HCI `LE Read Local Supported Commands` (`0x1002`):** returned real 64-byte supported-commands mask (`0x1B`/`0x1C`
+     LE Encrypt, LE Rand, LE Start Encryption, LE LTK Request Reply / Negative Reply) instead of 64 zero bytes so
+     `trouble-host` enables LE Secure Connections (`SC=1`) and controller-assisted crypto.
+  2. **Stale RX descriptor flush (`flush_rx_ring`):** drained leftover `RXDONE` entries in `enter_connection` and
+     `set_adv_enable(true)` so stale PDUs never corrupt the next state.
+  3. **Hardware `SCAN_RSP` populated (`rmk/src/ble/adv.rs`):** put `CompleteLocalName` (`CTRL87`) in `SCAN_RSP` too so
+     active scanners get a non-empty `SCAN_RSP` at `T_IFS = 150 µs`.
+  4. **`CONNECT_IND` clock capture (`ll.rs`):** masked 28-bit `rx_clk` from `(rxhdr3 << 16) | rxclkn1` (`SLOT_MASK`)
+     and read `rx_fcnt` (`rxfcnt & 0x3FF`) at descriptor `+0x06`, matching `0x1303E536`.
+  5. **`TX_QUEUE_CAP` / `EV_QUEUE_CAP` / `C2H_CAP` raised from `4` to `12`** (`drop` counter added) so SMP Public Key +
+     GATT service discovery bursts never silently drop HCI/ACL packets; freed 5.5 KiB SRAM for the queues by moving
+     `link.rs` (`ble_command`) and `ble_ll/hci.rs` out of `.sram.text` into XIP (`stack 18,268/61,692 free` idle,
+     `3,740` min free after P-256 keygen + full BLE HOGP session).
+  6. **Unencrypted `LL_ENC_REQ` missing-LTK path (`hci.rs`):** `LE LTK Request Negative Reply` (`0x201B`) now calls
+     `ll.ltk_negative_reply()` (`LL_REJECT_IND 0x06`, `PIN or Key Missing`) instead of hanging encryption setup when
+     only one side's bond was deleted.
+  7. **BlueZ scan filter note:** default `bluetoothctl scan le` enables Controller duplicate filtering (`Filter_Duplicates
+     = 1`), so if BlueZ saw one advertisement before `scan on`, subsequent advertisements are filtered unless
+     `menu scan` → `transport le` + `duplicate-data on` is used.
+- **Silicon catch on M4 0.21 (`19:00`):** immediately after flashing M4 0.21 and running `ble pair 1`, `ble` reported:
+  `ble: adv cf:57:cb:51:04:da rmk=p0/Advertising adv=6 conn=0 crx=0 rx=1 tx=0` /
+  `ble: ci=0/0 rej=0x0 disc=0x0/0x0 ll=0x0 rx=0x40:0x0c83 err=0x4 drop=0 smp=0x0`.
+  After 6 advertising events, a nearby active scanner sent `SCAN_REQ` (`rx=0x40:0x0c83`), and RivieraWaves raised
+  `RWBLE_INTSTAT0 = 0x4` (`ERRORINT`: `UNDERRUN`) and halted the advertising machine permanently (`adv` froze at 6 while
+  `mode` stayed `Advertising`). Two causes, both confirmed against vendor 1.13 (`0x1303BEC6`):
+  1. **Unchained `SCAN_RSP` on `ADV_IND`:** `ADV_IND` (`0x00`) is scannable (`CS0` format `0x12`), so RivieraWaves
+     unconditionally transmits `SCAN_RSP` 150 µs after any `SCAN_REQ`. When `scan_rsp_len == 0` (e.g. RMK's internal
+     initial setup before `set_scan_data`, or `Adv::Dangling`), our `program_adv_descriptors()` wrote `next_ptr = 0` on
+     `EM_ADV_TXDESC_OFF`, causing `ERRORINT = 0x4` (`UNDERRUN`) on the first `SCAN_REQ` in range! Confirmed in fw 1.13
+     `0x1303BEC6`: `EM_ADV_TXDESC_OFF` ALWAYS chains `(EM_SCANRSP_TXDESC_OFF >> 2)` even when `scan_rsp_len == 0`
+     (empty 2-byte `SCAN_RSP` header `(6 << 8) | (1 << 6) | 0x04`).
+  2. **Overwriting active `ET[self.et_idx]` while `Mode::Advertising`:** `trouble-host`'s `advertise()` calls
+     `LE_Set_Advertising_Enable(true)` even if already advertising; `set_adv_enable(true)` re-ran `schedule_adv()` on
+     the live Exchange Table slot (`ET[et_idx]`) mid-activity, corrupting the active event (`ERRORINT = 0x4`). Added an
+     early return in `set_adv_enable(true)` when already `Mode::Advertising`, plus an advertising watchdog in `poll()`
+     that acks `RWBLE_INTACK0` and reschedules `CS0` if `SLOTCLK` passes `next_slot + 64` without `ENDACTINT`/`SKIPACTINT`.
+- **M4 0.22 (`7bd32c5b…47da`) & M4 0.23 (`772c374c…5fb6`) verified on silicon (`19:01–19:12`):**
+  - M4 0.22 flashed at `19:00:33`: `err=0x0` across hundreds of active `SCAN_REQ`s; discovered in **3 s**, paired &
+    bonded in **5 s** (`ci=1/1 rej=0x0 err=0x0 drop=0 smp=0x0`), Linux `uhid` BLE HID keyboard & mouse registered.
+  - Two polish fixes added in **M4 0.23** (`work/fwbuild/rmk-0.23/ctrl87-rmk-abin.bin`, SHA-256 `772c374c…5fb6`,
+    `0x6b000` B, `entry 0x10002040`):
+    1. **BLE Battery Service percentage (`0x64 = 100%`):** RMK's `BleBatteryConfig::default()` sets `enabled: false`
+       when `_nrf_ble` is off, so `BleBatteryServer` was never spawned (`Battery Percentage: 0x00 (0)`). Enabled
+       `BleBatteryConfig { enabled: true, .. }` and added `rmk::input_device::battery::set_battery_status(...)` so
+       `BATTERY_STATUS` and `BatteryStatusEvent` both carry our ADC percentage (`4064 mV, 100%`).
+    2. **Clear `want_adv` in `enter_connection`:** matches BLE HCI spec (controller auto-disables advertising on
+       peripheral connection establishment) so `want_adv` tracks host state cleanly across disconnect/reconnect.
+  - Verified on M4 0.23 (`19:08–19:12`):
+    - **Reboot bonded auto-reconnect:** after flashing M4 0.23 and switching output with `ble on`, BlueZ reconnected
+      and encrypted automatically within **6 advertising events** (`adv=6 ci=1/1 err=0x0 drop=0 smp=0x0`) and reported
+      `Battery Percentage: 0x64 (100)`.
+    - **Clean bond delete + fresh re-pair:** `bluetoothctl remove CF:57:CB:51:04:DA` + `ble pair 1` → discovered in
+      **2 s**, `Bonded: yes` + `Paired: yes` + `Pairing successful` in **3 s**, `Trusted: yes`, `Connected: yes`,
+      `Battery Percentage: 0x64 (100)`, `err=0x0 drop=0 smp=0x0`, `keymap crc 6aee5372` untouched (`0` flash errors).
+
 ## Open questions
 
 Highest priority first:

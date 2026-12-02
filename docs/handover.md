@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-01 19:53 (branch `M4-bluetooth` pushed at `1d27220` above `origin/main`; M4 0.20 flashed & verified with full BLE 5.0 HOGP pairing, bonding & hardware AES-CCM encryption; entry-point guard `tools/test-abin-entry.py` + BLE Battery Service connect polish committed). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-02 19:15 (branch `M4-bluetooth`; **M4 0.23** flashed & verified on silicon: BLE re-pairing `SCAN_RSP` underrun (`err=0x4`) & SMP `0x1002` / queue drops fixed, 2 s discovery, 3 s LE Secure Connections pairing & bonding, 6-adv reboot auto-reconnect, and live `100 %` BLE Battery Service). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -10,25 +10,25 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 - **Firmware branch:** [`M4-bluetooth`](https://github.com/jacerle/Ctrl87/tree/M4-bluetooth) (local and GitHub,
   tracking `origin/M4-bluetooth`, 12 commits ahead of `origin/main` `0eddca3` / `origin/m4-firmware` `7410de5`).
 
-- **State (2026-12-01 22:05): BLE re-pairing broken, display hardware fault.** Keyboard runs the BLE build `1d27220`
-  (`d8787c81…8c35`) in bank A, vendor 1.13 in bank B; USB cable in. The last output switch was `ble pair 1`, so the
-  key output is BT1 (advertising/unpaired). **For typing over USB, press Fn+5 or replug the cable.** The PC has no
-  bond (`CF:57:CB:51:04:DA` removed); the keyboard's BT1 bond is cleared. **Next:** debug why CONNECT_IND is missed and
-  why SMP failed once (analysis-log.md 2026-12-01 21:30–22:05, "Next"). Display: dark under every firmware, module
-  buttons and power switch fine, a hardware fault (analysis-log.md 2026-12-01 20:05); the user asks Swagkeys for a
-  replacement module. Before:
-  M4 0.20 (RMK 0.9 + BLE) `2d8cffbd…f604` in bank A, vendor 1.13 in bank B; key output was `BT1` (paired, bonded &
-  trusted on Linux PC `CF:57:CB:51:04:DA`). Dongle 1.05 in the PC, paired.** `keymap crc a48d9d1a` untouched (bond stored in
-  `0x70000..0x78000`: 14 writes, 0 erases, 0 errors); `stack 10652/65788 free`. Commit `1d27220` adds the automated
-  `_entry` guard (`tools/abin.py`, `tools/xloader.py`, `tools/test-abin-entry.py`) and republishes `BatteryStatusEvent`
-  on BLE connect (built offline: `work/fwbuild/ctrl87-rmk-abin.bin`, `d8787c81…8c35`, `0x6c000` B, `entry 0x10002040`,
-  `test-abin-entry: OK`). Way back: `work/fwbuild/rmk-0.19/ctrl87-rmk-abin.bin` (`eaccd07b…2a79`),
-  `work/fwbuild/rmk-0.14/ctrl87-rmk-abin.bin` (`7b88df05…08e6`), or `work/xloader/flash-1.bin`. **Next:**
-  1. Reassemble the keyboard and test BLE typing, media keys, Caps Lock LED, `Fn+1/2/3/4/5` mode switching,
-     unplug/replug auto-switching (USB ↔ last wireless mode), and reboot auto-reconnect.
-  2. Optionally flash `1d27220` (`d8787c81…8c35`) to pick up the initial BLE Battery Service percentage on connect.
-  3. Run `/embedded-review /home/erlend/Projects/Ctrl87/ctrl87 origin/main..M4-bluetooth` (or open a PR on GitHub)
-     for an independent code review before merging `M4-bluetooth` into `main`.
+- **State (2026-12-02 19:15): M4 0.23 BLE pairing, bonding, auto-reconnect & Battery Service verified; display hardware fault.**
+  Keyboard runs **M4 0.23 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.23/ctrl87-rmk-abin.bin`, SHA-256 `772c374c…5fb6`,
+  `0x6b000` B, `entry 0x10002040`, `bin_boot_ver 2`) in bank A, vendor 1.13 in bank B; USB cable in. Key output is
+  currently **BLE (`BT1`)**, paired, bonded, trusted, and connected to the Linux PC (`CF:57:CB:51:04:DA`,
+  `Battery Percentage: 0x64 (100)`, `err=0x0 drop=0 smp=0x0`). **Press `Fn+5` for USB output or `Fn+4` for 2.4 GHz
+  dongle output** (or unplug USB to stay on `BT1`, replug to switch to USB). Dongle 1.05 in the PC, paired. `keymap crc
+  6aee5372` untouched (`0x70000..0x78000`: 0 erases, 0 flash errors); `stack 18268/61692 free` idle (`3740` min free
+  after P-256 keygen + BLE session). Display: dark under every firmware (including stock 1.13), module buttons and power
+  switch fine — confirmed hardware fault on the display module (analysis-log.md 2026-12-01 20:05).
+  - **Way back:** `work/fwbuild/rmk-0.22/ctrl87-rmk-abin.bin` (`7bd32c5b…47da`),
+    `work/fwbuild/rmk-0.14/ctrl87-rmk-abin.bin` (`7b88df05…08e6`), or `work/xloader/flash-1.bin`.
+  - **Note for manual `bluetoothctl` scans on Linux:** BlueZ's default `scan le` sets `Filter_Duplicates=1` in the host
+    controller, which suppresses advertisements already seen before `scan on`; use `menu scan` → `transport le` →
+    `duplicate-data on` → `back` → `scan on` (GUI Bluetooth settings do this automatically).
+  - **Next:**
+    1. Daily-driver test over BLE (`BT1`), 2.4 GHz (`Fn+4`), and USB (`Fn+5`): typing, media keys, Caps Lock LED,
+       unplug/replug auto-switching, and reboot reconnect.
+    2. Run `/embedded-review /var/home/erlend/Projects/Ctrl87/ctrl87 origin/main..M4-bluetooth` (or open a PR on GitHub)
+       before merging `M4-bluetooth` into `main`.
   (Earlier: M4 0.13 `93f49689…676e` verified 2026-11-28: vendor `0xA1001084 & 8` SSI disable handshake, 900/900
   cold-XIP runs passed, `resync_xip` dropped; M4 0.12 `b323fc46…eecf` verified 2026-11-27/28: storage kept, remote
   wake-up, Vial macros with delays, held-key Vial edit, USB suspend flag cleared after remote wake-up, idle sleep
