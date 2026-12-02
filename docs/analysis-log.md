@@ -4803,7 +4803,7 @@ Full end-to-end BLE 5.0 peripheral integration: RMK 0.9 `_ble` (`trouble-host 0.
   `transport le` + `duplicate-data on` scans. The milestone at 19:37 paired at once, so compare its conditions:
   M4 0.20 `2d8cffbd`, keyboard open on the desk.
 
-## 2026-12-02 18:10–19:15 – BLE re-pairing & reconnect root-caused and fixed on silicon (M4 0.21–0.23)
+## 2026-12-02 18:10–19:45 – BLE re-pairing, reconnect & long-idle slot-wrap fixed on silicon (M4 0.21–0.24)
 
 - **M4 0.21 diagnostics (`work/fwbuild/rmk-0.21/ctrl87-rmk-abin.bin`, `b7ec5b17…825c5d`):** added compact `ble` /
   `ble rx` telemetry (`ci=seen/acc`, `rej`, `disc`, `ll`, `rx=stat:hdr`, `err=RWBLE_INTSTAT0`, `drop`, `smp` SMP
@@ -4862,6 +4862,19 @@ Full end-to-end BLE 5.0 peripheral integration: RMK 0.9 `_ble` (`trouble-host 0.
     - **Clean bond delete + fresh re-pair:** `bluetoothctl remove CF:57:CB:51:04:DA` + `ble pair 1` → discovered in
       **2 s**, `Bonded: yes` + `Paired: yes` + `Pairing successful` in **3 s**, `Trusted: yes`, `Connected: yes`,
       `Battery Percentage: 0x64 (100)`, `err=0x0 drop=0 smp=0x0`, `keymap crc 6aee5372` untouched (`0` flash errors).
+- **M4 0.24 long-idle `schedule_conn_event()` slot-wrap fix (`19:40–19:45`, `work/fwbuild/rmk-0.24/ctrl87-rmk-abin.bin`,
+  SHA-256 `7881c05b…b881`, `0x6b000` B, `entry 0x10002040`):**
+  - After ~17 min sitting idle while the emulator suite ran, BlueZ disconnected on idle timeout while the keyboard's
+    `conn` counter froze at `41986` in `Mode::Connected`.
+  - **Root cause:** `schedule_conn_event()` checked `anchor_slot >= now_slot + 2` and *then* subtracted RX window
+    widening (`widen_hus / 2`) to compute `sched_slot`. When widening pushed `sched_slot` 1–2 half-slots behind
+    `SLOTCLK`, RivieraWaves' unsigned 28-bit `ACTSCHCNTL` comparator treated `sched_slot` as 23 hours in the future, so
+    `ENDACTINT` never fired and the supervision timeout was never evaluated.
+  - **Fix:** `schedule_conn_event()` now verifies `sched_slot >= now_after + 2` *after* subtracting `widen_hus / 2`
+    (advancing to the next anchor and CSA #1 hop if needed), and the 100 ms `poll()` watchdog now covers
+    `Mode::Connected` as well as `Mode::Advertising`. Flashed M4 0.24 at `19:43:05` (`verify OK`): reconnected in **4
+    advertising events** (`adv=4 ci=1/1 err=0x0 drop=0 smp=0x0`), `Battery Percentage: 0x64 (100)`, disconnect/reconnect
+    clean.
 
 ## Open questions
 

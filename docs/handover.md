@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-02 19:15 (branch `M4-bluetooth`; **M4 0.23** flashed & verified on silicon: BLE re-pairing `SCAN_RSP` underrun (`err=0x4`) & SMP `0x1002` / queue drops fixed, 2 s discovery, 3 s LE Secure Connections pairing & bonding, 6-adv reboot auto-reconnect, and live `100 %` BLE Battery Service). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-02 19:45 (branch `M4-bluetooth`; **M4 0.24** flashed & verified on silicon: BLE re-pairing `SCAN_RSP` underrun (`err=0x4`), SMP `0x1002` / queue drops, long-idle `schedule_conn_event` slot-wrap, 2 s discovery, 3 s LE Secure Connections pairing & bonding, 4-adv reboot auto-reconnect, and live `100 %` BLE Battery Service). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -10,16 +10,17 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 - **Firmware branch:** [`M4-bluetooth`](https://github.com/jacerle/Ctrl87/tree/M4-bluetooth) (local and GitHub,
   tracking `origin/M4-bluetooth`, 12 commits ahead of `origin/main` `0eddca3` / `origin/m4-firmware` `7410de5`).
 
-- **State (2026-12-02 19:15): M4 0.23 BLE pairing, bonding, auto-reconnect & Battery Service verified; display hardware fault.**
-  Keyboard runs **M4 0.23 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.23/ctrl87-rmk-abin.bin`, SHA-256 `772c374c…5fb6`,
+- **State (2026-12-02 19:45): M4 0.24 BLE pairing, bonding, auto-reconnect, long-idle guard & Battery Service verified; display hardware fault.**
+  Keyboard runs **M4 0.24 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.24/ctrl87-rmk-abin.bin`, SHA-256 `7881c05b…b881`,
   `0x6b000` B, `entry 0x10002040`, `bin_boot_ver 2`) in bank A, vendor 1.13 in bank B; USB cable in. Key output is
   currently **BLE (`BT1`)**, paired, bonded, trusted, and connected to the Linux PC (`CF:57:CB:51:04:DA`,
   `Battery Percentage: 0x64 (100)`, `err=0x0 drop=0 smp=0x0`). **Press `Fn+5` for USB output or `Fn+4` for 2.4 GHz
   dongle output** (or unplug USB to stay on `BT1`, replug to switch to USB). Dongle 1.05 in the PC, paired. `keymap crc
-  6aee5372` untouched (`0x70000..0x78000`: 0 erases, 0 flash errors); `stack 18268/61692 free` idle (`3740` min free
-  after P-256 keygen + BLE session). Display: dark under every firmware (including stock 1.13), module buttons and power
-  switch fine — confirmed hardware fault on the display module (analysis-log.md 2026-12-01 20:05).
-  - **Way back:** `work/fwbuild/rmk-0.22/ctrl87-rmk-abin.bin` (`7bd32c5b…47da`),
+  6aee5372` untouched (`0x70000..0x78000`: 0 erases, 0 flash errors); `stack 18268/61692 free` idle (`6028` free on
+  bonded reconnect, `3740` min free after fresh P-256 keygen). Display: dark under every firmware (including stock
+  1.13), module buttons and power switch fine — confirmed hardware fault on the display module (analysis-log.md
+  2026-12-01 20:05).
+  - **Way back:** `work/fwbuild/rmk-0.23/ctrl87-rmk-abin.bin` (`772c374c…5fb6`),
     `work/fwbuild/rmk-0.14/ctrl87-rmk-abin.bin` (`7b88df05…08e6`), or `work/xloader/flash-1.bin`.
   - **Note for manual `bluetoothctl` scans on Linux:** BlueZ's default `scan le` sets `Filter_Duplicates=1` in the host
     controller, which suppresses advertisements already seen before `scan on`; use `menu scan` → `transport le` →
