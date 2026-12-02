@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-01 19:53 (branch `M4-bluetooth` pushed at `1d27220` above `origin/main`; M4 0.20 flashed & verified with full BLE 5.0 HOGP pairing, bonding & hardware AES-CCM encryption; entry-point guard `tools/test-abin-entry.py` + BLE Battery Service connect polish committed). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-02 16:05 UTC (branch `M4-bluetooth` above `origin/main`; post-`JP1` display/LED chain break localized to Spacebar `LED82` / `JP1` `3V3`/`GND` scratch; keyboard currently on vendor 1.13, case open awaiting multimeter & soldering supplies). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -8,21 +8,33 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 ## Where things are now
 
 - **Firmware branch:** [`M4-bluetooth`](https://github.com/jacerle/Ctrl87/tree/M4-bluetooth) (local and GitHub,
-  tracking `origin/M4-bluetooth`, 12 commits ahead of `origin/main` `0eddca3` / `origin/m4-firmware` `7410de5`).
+  tracking `origin/M4-bluetooth`, 13 commits ahead of `origin/main` `0eddca3` / `origin/m4-firmware` `7410de5`).
 
-- **State (2026-12-01 19:53): keyboard running M4 0.20 (RMK 0.9 + BLE) `2d8cffbd…f604` in bank A, vendor 1.13 in
-  bank B; disassembled (user assembling next); key output was `BT1` (paired, bonded & trusted on Linux PC
-  `CF:57:CB:51:04:DA`). Dongle 1.05 in the PC, paired.** `keymap crc a48d9d1a` untouched (bond stored in
-  `0x70000..0x78000`: 14 writes, 0 erases, 0 errors); `stack 10652/65788 free`. Commit `1d27220` adds the automated
-  `_entry` guard (`tools/abin.py`, `tools/xloader.py`, `tools/test-abin-entry.py`) and republishes `BatteryStatusEvent`
-  on BLE connect (built offline: `work/fwbuild/ctrl87-rmk-abin.bin`, `d8787c81…8c35`, `0x6c000` B, `entry 0x10002040`,
-  `test-abin-entry: OK`). Way back: `work/fwbuild/rmk-0.19/ctrl87-rmk-abin.bin` (`eaccd07b…2a79`),
+- **State (2026-12-02 16:05 UTC): keyboard currently running vendor 1.13, case open for PCB inspection/repair;
+  dongle 1.05 in the PC.** After reassembling the keyboard on 2026-12-01 (following `JP1` recovery for a mis-wrapped
+  M4 0.19 image), the 16 × 12 display and bottom-row key LEDs from Spacebar (`LED82`, firmware index 81) rightward were
+  dark under both M4 0.20 and vendor 1.13, while LAlt (`LED81`, index 80) and earlier LEDs, all key presses, and the tilt
+  motor still worked. Visual inspection revealed a deep scratch into copper through `JP1` `3V3`/`GND` right beside
+  `LED82`'s right-hand pads (from clamping the pogo clip upside-down before removing the Spacebar switch). The `C11`
+  scratch is in the ground pour outside the intact RF matching network (`C10`/`L2`/`C11`/`L3`/`C12`) and `RF1` antenna.
+  (Earlier on 2026-12-01: M4 0.20 `2d8cffbd…f604` verified full BLE 5.0 HOGP pairing, bonding & AES-CCM encryption with
+  `CF:57:CB:51:04:DA`, `keymap crc a48d9d1a` untouched, bond stored in `0x70000..0x78000`, `stack 10652/65788 free`;
+  commit `1d27220` added the automated `_entry` guard `tools/test-abin-entry.py` + `BatteryStatusEvent` republish on BLE
+  connect, built offline as `d8787c81…8c35`.) Way back: `work/fwbuild/rmk-0.19/ctrl87-rmk-abin.bin` (`eaccd07b…2a79`),
   `work/fwbuild/rmk-0.14/ctrl87-rmk-abin.bin` (`7b88df05…08e6`), or `work/xloader/flash-1.bin`. **Next:**
-  1. Reassemble the keyboard and test BLE typing, media keys, Caps Lock LED, `Fn+1/2/3/4/5` mode switching,
-     unplug/replug auto-switching (USB ↔ last wireless mode), and reboot auto-reconnect.
-  2. Optionally flash `1d27220` (`d8787c81…8c35`) to pick up the initial BLE Battery Service percentage on connect.
-  3. Run `/embedded-review /home/erlend/Projects/Ctrl87/ctrl87 origin/main..M4-bluetooth` (or open a PR on GitHub)
-     for an independent code review before merging `M4-bluetooth` into `main`.
+  1. **Repair the `LED81`→`LED82` chain break** once the multimeter and soldering supplies arrive (USB unplugged, power
+     switch off, main-to-daughterboard FPC `CON1` disconnected so the main PCB is unpowered):
+     - Confirm the `DOUT`→`DIN` pad pair on working neighbours (`LED70`→`LED71`), then continuity-test
+       `LED81 DOUT → LED82 DIN`, `LED82` power/ground pads vs `LED81`, and `LED82 DIN` to `GND` (`JP1` pin 2).
+     - Clean loose copper shavings from the `3V3`/`GND` gouge. If a trace is cut, solder a thin jumper wire across the
+       open pads; if traces/power are intact, replace `LED82` (or `LED81`) with a matching 4-pad reverse-mount RGB LED
+       (do not permanently bridge `DIN`→`DOUT` across a missing LED, which shifts LEDs 82–280 including the screen by 1).
+     - Seal exposed copper at `3V3` and `C11` with clear nail polish / UV solder mask after verifying all 281 LEDs work.
+  2. **Re-flash `M4-bluetooth` (`1d27220`, `d8787c81…8c35`)** and debug the post-reassembly BLE reconnect issue separately
+     (verify 2.4 GHz dongle range first as a shared-`RF1` hardware check; then test BLE typing, media keys, Caps Lock
+     LED, `Fn+1/2/3/4/5` mode switching, unplug/replug auto-switching, and reboot auto-reconnect).
+  3. Run `/embedded-review /home/erlend/Projects/Ctrl87/ctrl87 origin/main..M4-bluetooth` (or review PR #8 on GitHub)
+     before merging `M4-bluetooth` into `main`.
   (Earlier: M4 0.13 `93f49689…676e` verified 2026-11-28: vendor `0xA1001084 & 8` SSI disable handshake, 900/900
   cold-XIP runs passed, `resync_xip` dropped; M4 0.12 `b323fc46…eecf` verified 2026-11-27/28: storage kept, remote
   wake-up, Vial macros with delays, held-key Vial edit, USB suspend flag cleared after remote wake-up, idle sleep

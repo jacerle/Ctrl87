@@ -4756,6 +4756,42 @@ Full end-to-end BLE 5.0 peripheral integration: RMK 0.9 `_ble` (`trouble-host 0.
   - Bond persisted in RMK's `sequential-storage` partition (`0x70000..0x78000`: `0 sectors erased, 14 writes, 0 errors`,
     `keymap crc a48d9d1a` untouched); `stack 10652/65788 free`.
 
+## 2026-12-02 – Post-`JP1` display & bottom-row LED failure diagnosis (hardware break at Spacebar `LED82`)
+
+After reassembling the keyboard following the 2026-12-01 `JP1` recovery (needed for the mis-wrapped M4 0.19 image), the
+16 × 12 dot-matrix display stayed dark even after flashing back to vendor fw 1.13.
+
+- **Ruled out firmware / wrong-flash damage (confirmed):**
+  - The mis-wrapped M4 0.19 image jumped to `_start` (`0x10002052`) instead of `_entry` (`0x10002040`), trapping within
+    the first ~15 instructions of `firmware/src/rt.rs` before `main`, GPIO, pinmux or IODMA ran.
+  - The 16 × 12 display is LEDs 89–280 at the end of the single-wire WS2812-style chain (`firmware/src/led.rs`,
+    [hardware.md](hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15)); it has no separate controller or firmware
+    to brick, and it remained dark under vendor fw 1.13.
+- **Fault localized on the daisy chain (confirmed by user):**
+  - All keys type normally and the tilt motor buttons work.
+  - Per-key backlights work up through **LAlt** (firmware index 80, silkscreen `LED81`), while **Spacebar** (firmware
+    index 81, silkscreen `LED82`) and everything downstream — RAlt–Right Arrow (indices 82–88) and the entire 16 × 12
+    display (indices 89–280) — are dark.
+- **PCB inspection (2026-12-02, user photos, not committed):**
+  - `JP1` sits directly beside the Spacebar hot-swap socket and `LED82`; during the 2026-12-01 recovery the pogo clip
+    was clamped several times upside-down before removing the Spacebar switch.
+  - `LED81` and `LED82` housings and solder joints look physically intact.
+  - **Deep gouge into copper at `JP1` `3V3`/`GND` silkscreen**, directly beside `LED82`'s right-hand pads (with
+    silkscreen upright below `LED82`, where `LED82` `DIN` appears to sit based on `LED70`→`LED71` traces).
+  - **Scratch over `C11` silkscreen** sits in the solid ground pour outside the RF matching network
+    (`C10`/`L2`/`C11`/`L3`/`C12`, all five components intact); faint scuffs on the solder mask over `RF1` do not cut the
+    wide PCB trace antenna.
+- **Hypotheses & planned repair (awaiting multimeter & soldering supplies):**
+  1. **Severed trace or smeared copper burr inside the `3V3`/`GND` gouge** breaking `LED81 DOUT → LED82 DIN` (or
+     `LED82`'s power/ground) — fixable by cleaning loose copper shavings (power off, `CON1` unplugged) and running one
+     thin jumper wire between the open pads.
+  2. **Electrically damaged `LED82` (or `LED81` `DOUT`)** from a brief live short to `3V3`/`GND` — fixable by replacing
+     that single 4-pad reverse-mount RGB LED (do not permanently bridge `DIN`→`DOUT` across a missing LED, as skipping
+     one LED shifts LEDs 82–280 including every pixel of the 16 × 12 display by 1 position).
+- **Bluetooth reconnect issue after reassembly:** visual inspection shows the RF matching network and `RF1` antenna are
+  intact (and 2.4 GHz SmartRF shares `RF1`, providing a direct hardware sanity check); BLE reconnect on M4 0.20 had not
+  been tested prior to reassembly and should be debugged separately as a software issue once the LED chain is repaired.
+
 ## Open questions
 
 Highest priority first:

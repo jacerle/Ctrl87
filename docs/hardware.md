@@ -2076,8 +2076,8 @@ Photos are in `work/photos/` (not committed). Some had to be rotated to read the
 - PCB marking: `C87-SMARGBKC-8K-RDR-XDW-20260513-V02`, partly readable.
 - **SoC `U2` = `RDM8312B4`**, near the top edge (see [SoC](#soc)).
 - **Crystal `Y1`: 24.000 MHz** (marked `RJH 24.000M`), next to the SoC. Load capacitors `C13`/`C14`.
-- **`RF1`** label at the board edge next to the SoC. Probably the antenna feed or matching network (hypothesis).
-- **Programming header `JP1` (1×6 plated through-holes, unpopulated). Labels confirmed:**
+- **`RF1`** label at the board edge next to the SoC and `JP1`: an inverted-F PCB trace antenna fed from `U2` through matching network `C10`, `L2`, `C11`, `L3`, `C12` behind a ground-stitching via fence (confirmed from 2026-12-02 PCB photos; shared by 2.4 GHz SmartRF and BLE).
+- **Programming header `JP1` (1×6 plated through-holes, unpopulated),** located directly beside the Spacebar hot-swap socket (`K1` nearby) and the Spacebar LED (`LED82` on silkscreen = firmware chain index 81; `LED81` = LAlt = index 80; `LED80` = LGui = index 79). Remove the Spacebar switch before clamping a pogo clip onto `JP1`. Labels confirmed:
 
   | Pin | Label |
   |---|---|
@@ -2088,11 +2088,10 @@ Photos are in `work/photos/` (not committed). Some had to be rotated to read the
   | 5 | `RX` |
   | 6 | `TX` |
 
-- **Unpopulated push-button footprint labelled `BOOT`**, a 2-pad SMD switch next to `JP1`, with
-  resistors `R13`–`R15` nearby. So the board was designed for a "hold BOOT at reset" entry. It starts a USB loader
-  (see [`JP1` behaviour](#jp1-behaviour-confirmed-2026-11-13)).
+- **Unpopulated push-button footprints:** `BOOT` (2-pad SMD switch next to `JP1`, with resistors `R13`–`R15` nearby) and `RST` (`K2`, 2-pad SMD switch between `U2` and `LED81`/LAlt, confirmed from 2026-12-02 photos). So the board was designed for a "hold BOOT at reset" entry. It starts a USB loader (see [`JP1` behaviour](#jp1-behaviour-confirmed-2026-11-13)).
 - Together, this is an **in-system-programming interface**: hold `BOOT` while toggling `RST`. It is
   **not** SWD/JTAG. The loader it starts talks **USB**, not UART (see below).
+- **Per-key LEDs (`LEDxx` on silkscreen, 1-indexed relative to firmware key indices; e.g. `LED81` = LAlt, `LED82` = Spacebar):** 4-pad reverse-mount addressable RGB LEDs (SK6812MINI-E-style, GRB order; confirmed from photos). With the bottom-side silkscreen upright below each LED, visible traces on `LED70`→`LED71` suggest top-right (`\` tick mark) and bottom-left are the two power rails (vias nearby), top-left is `DOUT`, and bottom-right is `DIN` (hypothesis until verified with a multimeter).
 
 - **SOP-8 `U4`:** **not flash.** It sits with a 3.3 µH inductor (`L5`, marked `3R3`), a feedback
   divider (`RA7`–`RA10`), `CA1`/`CA2` and a diode, so it is a **DC-DC converter**, e.g. a boost for the LEDs (hypothesis).
