@@ -37,7 +37,7 @@ use crate::console::{self, Line};
 use crate::clock::{self, Slow};
 use crate::{kscan, radio, rt};
 
-use super::link::{RADIO_ON, RADIO_OUTPUT, with_link};
+use super::link::{BLE_ON, RADIO_ON, RADIO_OUTPUT, ble_is_idle, ble_next_deadline_us, with_link};
 use super::{SCAN_SELFTEST, SRF_SELFTEST, SUSPENDED, USB_CONFIGURED, USB_RESET};
 
 /// `auto` waits this long after start-up before the first sleep (µs).
@@ -217,9 +217,12 @@ impl Power {
                 let before = rt::mtime();
                 let wake = keys.then_some(kscan::IRQ);
                 let long = at - before >= SLOW_MIN_US * ticks_per_us();
+                let ble_active = BLE_ON.load(Ordering::Relaxed) && !ble_is_idle();
                 match self.slow.filter(|_| long) {
-                    Some(_) if usb_active() => {
-                        self.slow_stats.usb = self.slow_stats.usb.wrapping_add(1);
+                    Some(_) if usb_active() || ble_active => {
+                        if usb_active() {
+                            self.slow_stats.usb = self.slow_stats.usb.wrapping_add(1);
+                        }
                         rt::sleep_until(at, wake);
                     }
                     Some(how) => {
@@ -316,8 +319,16 @@ impl Power {
             }
         }
         let mut at = next_scan.min(now + MAX_SLEEP_US * ticks_per_us());
+        if BLE_ON.load(Ordering::Relaxed) {
+            if let Some(us) = ble_next_deadline_us() {
+                let guard_us = 1_500;
+                if us <= guard_us {
+                    return Err(Why::Radio);
+                }
+                at = at.min(now + (us - guard_us) as u64 * ticks_per_us());
+            }
+        }
         if RADIO_ON.load(Ordering::Relaxed) {
-            // µs until the radio's deadline, if it has one.
             if let Some(us) = with_link(|l| l.device.next_deadline().map(|t| t.wrapping_sub(radio::timer()) as i32)) {
                 if us <= 0 || self.ticks_per_ms == 0 {
                     return Err(Why::Radio);

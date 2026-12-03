@@ -278,7 +278,24 @@ fn picture(p: Picture) -> Option<(Image, [u8; 3])> {
             }
         }
         Picture::Gauge => battery::sample().map(|s| gauge_picture(&s, RADIO_OUTPUT.load(Ordering::Relaxed))),
-        Picture::Output => text(&[if RADIO_OUTPUT.load(Ordering::Relaxed) { "2.4G" } else { "USB" }], BLUE),
+        Picture::Output => {
+            if super::link::ble_on_flag() {
+                let slot = match super::BLE_SLOT.load(Ordering::Relaxed) {
+                    1 => "BT2",
+                    2 => "BT3",
+                    _ => "BT1",
+                };
+                if super::BLE_PAIRING.swap(false, Ordering::Relaxed) {
+                    text(&[slot, "PAIR"], BLUE)
+                } else {
+                    text(&[slot], BLUE)
+                }
+            } else if RADIO_OUTPUT.load(Ordering::Relaxed) {
+                text(&["2.4G"], BLUE)
+            } else {
+                text(&["USB"], BLUE)
+            }
+        }
         Picture::Restart => text(&["RST", crash::info().last.label()], RED),
     }
 }

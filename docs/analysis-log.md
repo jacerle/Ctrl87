@@ -4651,6 +4651,343 @@ Checked M4 0.10's disassembly (`work/fwbuild/rmk-0.10/ctrl87-rmk.asm`) and fw 1.
     2.4 GHz and USB modes. (Note: the 2.4 GHz dongle runs vendor fw 1.05 and still advertises Num Lock on its own USB
     interface.)
 
+## 2026-12-01 16:36–16:43 – BLE Phase 1: RivieraWaves bring-up decoded (static + emulated) & RMK `_ble` size probe
+
+Goal: clean-room open-source Rust BLE peripheral link layer (`bt-hci` / `ExternalController`) for the SoC's CEVA
+RivieraWaves BLE 5.x core (`0xB4000000`) feeding RMK 0.9 / `trouble-host`. Completely offline; no device writes.
+
+- **Ghidra (`work/ghidra`, `C87PeriphRefs` on `0xB4000000`–`0xB4070000`) + full emulated BLE boot** (`tools/emu-vendor.py`
+  on `work/emu-vendor/kbd-113-bankA.bin`, `0x2000E52C` poked to `2` at 231 120 insns):
+  - **Clock & EM base (`0x13044598`):** poll `0xB0600008 & 4`, `0xB0600104 = 1`, `0xB06000C0 = 0xF96000A1` (SmartRF uses
+    `0xFB6000A3`), `0xB4030008 |= 1`, `0xB4030010 = 0`, and **`0xB40002B4 = 0x30000000`** (`em_base` in SRAM!).
+  - **Major correction:** `0xB4020000` is modem/PHY registers (shared with SmartRF), **not** exchange memory. Exchange
+    memory is in SRAM, pointed to by `0xB40002B4`.
+  - **IRQ:** CLIC interrupt **53** (`0x35`), handler `0x130451FA` → `0x130444A8` (`INTSTAT1` `0xB400001C`, `ACTFIFOSTAT`
+    `0xB4000024`, AES bit 2) + `0x13032B7C` (`INTSTAT0` `0xB4000810`).
+  - **RF init (`0x13044F86`):** writes 40-byte frequency table `[2, 4, ..., 80]` to `EM + 0x100`, BLE modem constants to
+    `0xB4020xxx`, RivieraWaves timing registers to `0xB4000870`–`0xB400089C`, then calls the same `0x30004AA4`
+    synthesizer + I/Q calibration already ported to `firmware/src/radio.rs`.
+  - **Exchange Memory map** (`0x1303AD60`, `0x1303BEC6`, `0x1303E536`, `0x13044402`): ET at `0x000`, FT at `0x100`,
+    AES-128 in/out at `0x138`/`0x148`, CS (`0x74` B each) at `0x158`, WL at `0x240`, RAL at `0x270`, 6 RX descs at
+    `0x350`, TX descs at `0x410`, buffers at `0x500+`. Recorded in [hardware.md](hardware.md#rivierawaves-ble-bring-up-irq-and-exchange-memory-fw-113-static--emulated-2026-12-01).
+- **RMK `_ble` size probe (standalone scratch build on `riscv32imafc-unknown-none-elf`, `opt-level = "s"`, LTO):**
+  - `rmk` 0.9.0 (`_ble` + `trouble-host 0.8` + `p256 0.13` + `bt-hci 0.10` `ExternalController`) compiles cleanly for
+    our RISC-V target.
+  - Standalone probe: `.text 130,178 B`, `.rodata 4,023 B`, `.data 8,320 B` (`DEFAULT_POOL` = `0x1F84` for 32×251 B),
+    `.bss 2,952 B`.
+  - Current M4 0.14 has **114.3 KiB** flash XIP headroom before `0x6E000` (`325,344 / 442,368 B`) and ~45 KiB stack
+    headroom. Dropping BLE Vial host service (~15–20 KiB, USB-only per design) and shrinking `trouble-host`'s packet
+    pool from 32 to 8 (−6 KiB `.data`), plus overlap with already-linked RMK/embassy code, leaves ~20–30 KiB XIP and
+    ~40 KiB stack headroom for our RivieraWaves `ble_ll` driver.
+
+## 2026-12-01 17:17–17:21 – BLE Phase 2 on silicon (M4 0.15 & M4 0.16): `ble probe` & first on-air `ADV_IND` + `SCAN_REQ`!
+
+Approved by the user, cable secured. M4 0.15 (`80799499…d4afc`) and M4 0.16 (`31dbf3b5…37ab`) flashed to bank A; RMK
+storage untouched (`0 sectors erased, 0 writes, keymap crc a48d9d1a`).
+
+- **`ble probe` on silicon (M4 0.15, read-only RF):**
+  - `IP_VERSION = 0x0a000700`, `BLE_VERSION = 0x0a000900` (CEVA RivieraWaves BLE 5.0 v10.0, build 9.0; no longer
+    `0x3130382A` once `0xB06000C0 = 0xF96000A1` and `0xB0600104 = 1`).
+  - `EM_BASE` (`0xB40002B4`) accepts any aligned SRAM address (`0x30011300` / `0x30011400` in `.bss`, read back equal).
+  - **`SLOTCLK` ticks in 312.5 µs half-slots (confirmed on silicon):** `271+408` → `279+416` over `2500 µs` = 8
+    half-slots (`8 × 312.5 µs = 2500 µs`, fine `0..0x270` = 625 half-µs per half-slot).
+- **`ble adv` on silicon (M4 0.15 → M4 0.16):**
+  - Both RF calibrations passed (`synth_to 0`, `iq_to 0`).
+  - M4 0.15 completed its first event with `ACTFIFOSTAT = 0x8002`: cross-check with `0x13040838` / `0x13040754` confirmed
+    `ACTFIFOSTAT` bit 1 (`0x02`) = `ENDACTINT`, bit 2 (`0x04`) = `SKIPACTINT`, bit 3 (`0x08`) = `TXINT`, bit 4
+    (`0x10`) = `RXINT`.
+  - M4 0.16 fixed the `ENDACTINT` mask (`0x02 | 0x04`) and 100 ms interval (`320` half-slots): ran 15 consecutive
+    `ADV_IND` events on air and **received a real `SCAN_REQ` from the Linux PC** (`rx 1`, `last_rx = 0x0CC3`: PDU type
+    `3` = `SCAN_REQ`, `TxAdd=1`, `RxAdd=1`, length `12` bytes matching `ScanA + AdvA`).
+  - `int0 = 0x10000` (`ERRORINT`) fired on the `SCAN_REQ` because no `SCAN_RSP` TX descriptor was chained (`NEXTPTR = 0`
+    on `EM + 0x410`). Chaining a `SCAN_RSP` descriptor at `EM + 0x420` (as `0x1303BEC6` does) will let the hardware
+    reply automatically at T_IFS = 150 µs.
+  - `ble off` → `radio on` switched cleanly back to 2.4 GHz SmartRF (`connects 1, requests 4`) without a reboot.
+
+## 2026-12-01 17:33–17:35 – BLE Phase 3 on silicon (M4 0.17): `CTRL87-BLE` discovered, 43 `SCAN_REQ`/`SCAN_RSP`, `CONNECT_IND` received
+
+Approved by the user, cable secured. M4 0.17 (`111d56bc…1d2a`, `0x54000` bytes) flashed to bank A; RMK storage
+untouched (`keymap crc a48d9d1a`).
+
+- **`ble adv` + `bluetoothctl scan on`:** `[NEW] Device CF:57:CB:51:04:DA CTRL87-BLE` discovered immediately!
+  `216` consecutive advertising events, `43` `SCAN_REQ` packets answered by hardware `SCAN_RSP` at T_IFS = 150 µs,
+  **zero errors** (`int0 = 0x0`, `err = 0x0`).
+- **`bluetoothctl connect CF:57:CB:51:04:DA`:** keyboard received `CONNECT_IND` and entered `Connected` state (`conn_ev 5`,
+  `rx 50`), then timed out after 6 events (`0x3E`) because `RXWINSZDEF` was written to `CS1 + 0x1C` instead of `+0x1E`
+  (leaving RX window at 14 µs), `EVT_CNT` was at `+0x64` instead of `+0x5C`, CSA #1 unmapped channel was not updated in
+  `HOPCNTL`, and the initial anchor was at window start rather than window center (confirmed against `0x1303D504`). All
+  four fixed in `firmware/src/ble_ll/ll.rs`.
+- `ble off` → `radio on` restored 2.4 GHz SmartRF cleanly.
+
+## 2026-12-01 18:49–19:38 – BLE Phase 4 & 5 on silicon (M4 0.18–0.20): full RMK 0.9 BLE HOGP pairing, bonding & AES-CCM encryption!
+
+Full end-to-end BLE 5.0 peripheral integration: RMK 0.9 `_ble` (`trouble-host 0.8`) running over
+`ExternalController<RivieraTransport, 4>` and our clean-room Rust RivieraWaves link layer (`firmware/src/ble_ll/`).
+
+- **Flash & RAM fit (`673dc1d`, M4 0.18):**
+  - Stripped BLE `HostGattHandler` + `VialGattService` on `riscv32` (Vial stays USB-only), trimmed bring-up console
+    commands from `ctrl87-rmk`, shrunk `battery::ENTRIES` from 1024 to 16 on RMK (~12 KiB `.bss` freed), enabled
+    `opt-level = "z"`, placed `OUTLINED_FUNCTION_*` and `__ashldi3`/`__lshrdi3` in SRAM (`sram-common.x`), moved
+    `ble_transport.run()` out of `Join5` (freeing ~20 KiB of SRAM `.text` and ~10 KiB of stack frame), and started
+    `ble_transport` lazily on first BLE activation so non-BLE boots avoid synchronous P-256 keygen.
+  - Result: `0x6b000`–`0x6c000` bytes (8–12 KiB under bank A's `0x6e000` limit), `check-xip` passed (97 SRAM
+    functions), 22.6 KiB free stack before BLE / 10.6 KiB free stack after full SMP P-256 bonding + GATT discovery.
+- **Silicon bring-up & link-layer fixes (approved by user, cable secured):**
+  - **M4 0.18 (`e5746a11…7972`, 18:49):** booted cleanly (`storage: 0 erases, 0 writes, keymap crc a48d9d1a`), USB
+    auto-switch worked (`output: USB` on `Configured`), `ble pair 1` advertised `CTRL87` (`CF:57:CB:51:04:DA`,
+    Appearance `0x03c1`, HID + Battery Service) via `trouble-host`. Pairing timed out because `CONNECT_IND` arrived on
+    the same poll as the advertising event's `ENDACTINT`, causing `act_ended` to immediately double-schedule `CS1` and
+    advance `event_cnt` from 0 to 1 before event 0 ran.
+  - **M4 0.19 (`7d877b9`, `eaccd07b…2a79`, 19:30):** gated `act_ended` on `mode == mode_before` and dropped unused
+    `CS1 +0x2A/+0x2C` writes. Note: a first hand-wrapped build accidentally used `_start` (`0x10002052`) instead of
+    `_entry` (`0x10002040`), requiring a `JP1` (`BOOT`+`RST` to `GND`) ROM-loader recovery; re-wrapped with `_entry`
+    `0x10002040` and verified in `emu-firmware.py` before flashing. On silicon: connected immediately and exchanged
+    220 data-channel RX + 6 TX packets (`err=0x0`), reaching `LL_ENC_REQ`.
+  - **M4 0.20 (`6d88a3c`, `2d8cffbd…f604`, 19:34):** moved `TXCRYPT_EN` (`CS1 +0x02` bit 2, confirmed in fw 1.13
+    `0x1303f030`/`0x1303f09c`) from `LL_START_ENC_REQ` enqueue to `LL_START_ENC_RSP` RX so `LL_START_ENC_REQ` is sent
+    unencrypted per BLE 5.0 Vol 6 Part B §5.1.3.1.
+- **Verified on silicon (19:37):**
+  - Interactive `bluetoothctl` (`agent NoInputNoOutput`, `pair CF:57:CB:51:04:DA`, `trust`):
+    **`Pairing successful`**, `Paired: yes`, `Bonded: yes`, `Connected: yes`, `Modalias: usb:v1209p0001d0001`,
+    services `0x1800` GAP, `0x1801` GATT, `0x180a` Device Info, `0x180f` Battery, `0x1812` HID.
+  - Linux kernel created `uhid` BLE HID input devices (`Bus=0005 Vendor=1209 Product=0001`, `CTRL87 Keyboard` +
+    `CTRL87 Mouse`, `Uniq=cf:57:cb:51:04:da`).
+  - Sustained encrypted link: `ble: conn cf:57:cb:51:04:da adv=776 conn=3576 crx=3605 rx=3817 tx=65 err=0x0`.
+  - Bond persisted in RMK's `sequential-storage` partition (`0x70000..0x78000`: `0 sectors erased, 14 writes, 0 errors`,
+    `keymap crc a48d9d1a` untouched); `stack 10652/65788 free`.
+
+## 2026-12-01 20:05–20:20 – display dark after reassembly; M4 0.14 flashed back: hardware, not the BLE build
+
+- **Symptom:** after the keyboard was reassembled the 16 × 12 display stays dark on M4 0.20; the key lights work.
+  The screen button, Fn+screen button (labels), Fn+PgDn, Fn+Ins and Fn+B (gauge, independent of the display mode)
+  showed nothing.
+- **Static check:** `origin/main..M4-bluetooth` leaves `led.rs`, `display.rs`, `app/dotmatrix.rs` and
+  `app/backlight.rs` unchanged. `app/screen.rs` only gains the `BT1`–`BT3`/`PAIR` text, and the key routing to
+  `dotmatrix` is the same.
+- **M4 0.20 start-up log (console, approved):** `display: on, mode 4 level 1 speed 3 colour 0, labels on; custom
+  picture at 0xfc000`, backlight record 4 of 8 at `0x6f000`; the firmware was drawing.
+- **M4 0.14 flashed with approval** (`xloader.py write 0x2000 …rmk-0.14…`, verify OK `7b88df05…08e6`, 20:14): same
+  display settings loaded and the display still dark, key lights on. RMK storage `UNREADABLE, kept` under 0.14 (the BLE
+  build's records): 0.14 runs the default keymap and saves nothing; the partition is untouched.
+- **Conclusion (inference):** the key LEDs (chain 0–88) get the data, the display (chain 89–280, the tail of the same
+  chain) does not. Most likely the display's connection (data/power between the last key LED and the display module)
+  after the reassembly, or the display's first pixel. A firmware cause is unlikely: two builds behave the same, and
+  0.14 was verified with a working display on 2026-11-29. A definite check: boot vendor 1.13 (`write 0x2000 ff-4k.bin`).
+- **Photos after reseating (20:34, still dark):** the module (`C87-LED-V02`) sits on a pogo board (`C87-LEDPOGO-V02`)
+  through a 2 × 5 pogo connector with magnets (hardware.md "Display module"). No visible damage, and all 10 pogo pins are
+  present. Next: check whether the module's buttons and the power switch still work (same connector), the pogo pins'
+  spring travel and cleanliness, then the LED supply/data pins with a multimeter.
+- **Module buttons and switch (user, ~20:40):** the tilt buttons and the power switch `S1` on the module work; the pogo
+  pins look and feel fine. So the connector carries signals, and only the display's LEDs are out.
+- **Vendor 1.13 booted with approval (20:47):** `c87-console.py loader`, then `xloader.py write 0x2000
+  work/xloader/ff-4k.bin --yes --reboot` (verify OK), `36b0:2009 Ctrl 87` enumerated. **The display is still dark under
+  stock firmware; key lights on.** Firmware is ruled out (confirmed): a hardware fault on the display's LED supply or
+  data path, or its first LED. Candidates on the module: `DA5` (SOD-123, by its shape a diode, maybe in the LED
+  supply, hypothesis) and `DA2` (SOT-23, marking partly read as `KA3…`). Next: a multimeter on the matrix LEDs' supply
+  pads and across `DA5`.
+
+## 2026-12-01 21:30–22:05 – BLE re-pairing on `1d27220` fails: CONNECT_IND mostly missed, one SMP failure
+
+- **Context:** the user removed the PC's bond. Around 21:30 the keyboard had been connected (`crx=3824`) and bluetoothd
+  logged HOGP `Request attribute has encountered an unlikely error` (stale keys, inference).
+- **`ble pair 1` (approved), then `bluetoothctl` with `agent NoInputNoOutput`:** 6+ attempts. Discovery is slow and
+  intermittent: plain `scan le` for 20–60 s often did not see `CTRL87`, while `menu scan` → `transport le` +
+  `duplicate-data on` found it within seconds. Pair attempts end in `AuthenticationTimeout` with the keyboard still
+  advertising, `conn=0 crx=0`. So the PC's CONNECT_IND was never accepted: either not received, or rejected in
+  `drain_rx` (`rxstat & 0x3D`, header type/length) or `enter_connection` (inference). After one attempt the keyboard
+  was `idle` (advertising ended). Same after `ble off`/`ble pair 1` and after a full `reboot`.
+- **Last attempt (~22:03):** connected (`conn=85 crx=94 tx=5`) but `AuthenticationFailed`, so SMP failed this time
+  (cause unknown). The script then removed the device on the PC.
+- **Next:** add LL diagnostics in advertising (per-RX `rxstat`/`rxhdr`/channel ring, CONNECT_IND seen/rejected
+  counters with reason, `enter_connection` reject reason, adv end reason) and an SMP/HCI event log. Then reproduce with
+  `transport le` + `duplicate-data on` scans. The milestone at 19:37 paired at once, so compare its conditions:
+  M4 0.20 `2d8cffbd`, keyboard open on the desk.
+
+## 2026-12-02 – Post-`JP1` display & bottom-row LED failure diagnosis (hardware break at Spacebar `LED82`)
+
+After reassembling the keyboard following the 2026-12-01 `JP1` recovery (needed for the mis-wrapped M4 0.19 image), the
+16 × 12 dot-matrix display stayed dark even after flashing back to vendor fw 1.13.
+
+- **Ruled out firmware / wrong-flash damage (confirmed):**
+  - The mis-wrapped M4 0.19 image jumped to `_start` (`0x10002052`) instead of `_entry` (`0x10002040`), trapping within
+    the first ~15 instructions of `firmware/src/rt.rs` before `main`, GPIO, pinmux or IODMA ran.
+  - The 16 × 12 display is LEDs 89–280 at the end of the single-wire WS2812-style chain (`firmware/src/led.rs`,
+    [hardware.md](hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15)); it has no separate controller or firmware
+    to brick, and it remained dark under vendor fw 1.13.
+- **Fault localized on the daisy chain (confirmed by user):**
+  - All keys type normally and the tilt motor buttons work.
+  - Per-key backlights work up through **LAlt** (firmware index 80, silkscreen `LED81`), while **Spacebar** (firmware
+    index 81, silkscreen `LED82`) and everything downstream — RAlt–Right Arrow (indices 82–88) and the entire 16 × 12
+    display (indices 89–280) — are dark.
+- **PCB inspection (2026-12-02, user photos, not committed):**
+  - `JP1` sits directly beside the Spacebar hot-swap socket and `LED82`; during the 2026-12-01 recovery the pogo clip
+    was clamped several times upside-down before removing the Spacebar switch.
+  - `LED81` and `LED82` housings and solder joints look physically intact.
+  - **Deep gouge into copper at `JP1` `3V3`/`GND` silkscreen**, directly beside `LED82`'s right-hand pads (with
+    silkscreen upright below `LED82`, where `LED82` `DIN` appears to sit based on `LED70`→`LED71` traces).
+  - **Scratch over `C11` silkscreen** sits in the solid ground pour outside the RF matching network
+    (`C10`/`L2`/`C11`/`L3`/`C12`, all five components intact); faint scuffs on the solder mask over `RF1` do not cut the
+    wide PCB trace antenna.
+- **Hypotheses & planned repair (awaiting multimeter & soldering supplies):**
+  1. **Severed trace or smeared copper burr inside the `3V3`/`GND` gouge** breaking `LED81 DOUT → LED82 DIN` (or
+     `LED82`'s power/ground) — fixable by cleaning loose copper shavings (power off, `CON1` unplugged) and running one
+     thin jumper wire between the open pads.
+  2. **Electrically damaged `LED82` (or `LED81` `DOUT`)** from a brief live short to `3V3`/`GND` — fixable by replacing
+     that single 4-pad reverse-mount RGB LED (do not permanently bridge `DIN`→`DOUT` across a missing LED, as skipping
+     one LED shifts LEDs 82–280 including every pixel of the 16 × 12 display by 1 position).
+- **Bluetooth reconnect issue after reassembly:** visual inspection shows the RF matching network and `RF1` antenna are
+  intact (and 2.4 GHz SmartRF shares `RF1`, providing a direct hardware sanity check); BLE reconnect on M4 0.20 had not
+  been tested prior to reassembly and should be debugged separately as a software issue once the LED chain is repaired.
+
+## 2026-12-02 18:10–19:45 – BLE re-pairing, reconnect & long-idle slot-wrap fixed on silicon (M4 0.21–0.24)
+
+- **M4 0.21 diagnostics (`work/fwbuild/rmk-0.21/ctrl87-rmk-abin.bin`, `b7ec5b17…825c5d`):** added compact `ble` /
+  `ble rx` telemetry (`ci=seen/acc`, `rej`, `disc`, `ll`, `rx=stat:hdr`, `err=RWBLE_INTSTAT0`, `drop`, `smp` SMP
+  `PairingFailed` reason, plus 8-entry RX ring), plus seven static fixes across `ble_ll` and `rmk`:
+  1. **HCI `LE Read Local Supported Commands` (`0x1002`):** returned real 64-byte supported-commands mask (`0x1B`/`0x1C`
+     LE Encrypt, LE Rand, LE Start Encryption, LE LTK Request Reply / Negative Reply) instead of 64 zero bytes so
+     `trouble-host` enables LE Secure Connections (`SC=1`) and controller-assisted crypto.
+  2. **Stale RX descriptor flush (`flush_rx_ring`):** drained leftover `RXDONE` entries in `enter_connection` and
+     `set_adv_enable(true)` so stale PDUs never corrupt the next state.
+  3. **Hardware `SCAN_RSP` populated (`rmk/src/ble/adv.rs`):** put `CompleteLocalName` (`CTRL87`) in `SCAN_RSP` too so
+     active scanners get a non-empty `SCAN_RSP` at `T_IFS = 150 µs`.
+  4. **`CONNECT_IND` clock capture (`ll.rs`):** masked 28-bit `rx_clk` (`SLOT_MASK`) and read `rx_fcnt` (`rxfcnt &
+     0x3FF`) at descriptor `+0x0C` (`u16` index 6), matching `0x1303E536`.
+  5. **`TX_QUEUE_CAP` / `EV_QUEUE_CAP` / `C2H_CAP` raised from `4` to `8`** (`drop` counter added; raised further to
+     `16` / `8` / `12` with backpressure in M4 0.25) so SMP Public Key +
+     GATT service discovery bursts never silently drop HCI/ACL packets; freed 5.5 KiB SRAM for the queues by moving
+     `link.rs` (`ble_command`) and `ble_ll/hci.rs` out of `.sram.text` into XIP (`stack 18,268/61,692 free` idle,
+     `3,740` min free after P-256 keygen + full BLE HOGP session).
+  6. **Unencrypted `LL_ENC_REQ` missing-LTK path (`hci.rs`):** `LE LTK Request Negative Reply` (`0x201B`) now calls
+     `ll.ltk_negative_reply()` (`LL_REJECT_IND 0x06`, `PIN or Key Missing`) instead of hanging encryption setup when
+     only one side's bond was deleted.
+  7. **BlueZ scan filter note:** default `bluetoothctl scan le` enables Controller duplicate filtering (`Filter_Duplicates
+     = 1`), so if BlueZ saw one advertisement before `scan on`, subsequent advertisements are filtered unless
+     `menu scan` → `transport le` + `duplicate-data on` is used.
+- **Silicon catch on M4 0.21 (`19:00`):** immediately after flashing M4 0.21 and running `ble pair 1`, `ble` reported:
+  `ble: adv cf:57:cb:51:04:da rmk=p0/Advertising adv=6 conn=0 crx=0 rx=1 tx=0` /
+  `ble: ci=0/0 rej=0x0 disc=0x0/0x0 ll=0x0 rx=0x40:0x0c83 err=0x4 drop=0 smp=0x0`.
+  After 6 advertising events, a nearby active scanner sent `SCAN_REQ` (`rx=0x40:0x0c83`), and RivieraWaves raised
+  `RWBLE_INTSTAT0 = 0x4` (`ERRORINT`: `UNDERRUN`) and halted the advertising machine permanently (`adv` froze at 6 while
+  `mode` stayed `Advertising`). Two causes, both confirmed against vendor 1.13 (`0x1303BEC6`):
+  1. **Unchained `SCAN_RSP` on `ADV_IND`:** `ADV_IND` (`0x00`) is scannable (`CS0` format `0x12`), so RivieraWaves
+     unconditionally transmits `SCAN_RSP` 150 µs after any `SCAN_REQ`. When `scan_rsp_len == 0` (e.g. RMK's internal
+     initial setup before `set_scan_data`, or `Adv::Dangling`), our `program_adv_descriptors()` wrote `next_ptr = 0` on
+     `EM_ADV_TXDESC_OFF`, causing `ERRORINT = 0x4` (`UNDERRUN`) on the first `SCAN_REQ` in range! Confirmed in fw 1.13
+     `0x1303BEC6`: `EM_ADV_TXDESC_OFF` ALWAYS chains `(EM_SCANRSP_TXDESC_OFF >> 2)` even when `scan_rsp_len == 0`
+     (empty 2-byte `SCAN_RSP` header `(6 << 8) | (1 << 6) | 0x04`).
+  2. **Overwriting active `ET[self.et_idx]` while `Mode::Advertising`:** `trouble-host`'s `advertise()` calls
+     `LE_Set_Advertising_Enable(true)` even if already advertising; `set_adv_enable(true)` re-ran `schedule_adv()` on
+     the live Exchange Table slot (`ET[et_idx]`) mid-activity, corrupting the active event (`ERRORINT = 0x4`). Added an
+     early return in `set_adv_enable(true)` when already `Mode::Advertising`, plus an advertising watchdog in `poll()`
+     that acks `RWBLE_INTACK0` and reschedules `CS0` if `SLOTCLK` passes `next_slot + 320` (100 ms) without `ENDACTINT`/`SKIPACTINT`.
+- **M4 0.22 (`7bd32c5b…47da`) & M4 0.23 (`772c374c…5fb6`) verified on silicon (`19:01–19:12`):**
+  - M4 0.22 flashed at `19:00:33`: `err=0x0` across hundreds of active `SCAN_REQ`s; discovered in **3 s**, paired &
+    bonded in **5 s** (`ci=1/1 rej=0x0 err=0x0 drop=0 smp=0x0`), Linux `uhid` BLE HID keyboard & mouse registered.
+  - Two polish fixes added in **M4 0.23** (`work/fwbuild/rmk-0.23/ctrl87-rmk-abin.bin`, SHA-256 `772c374c…5fb6`,
+    `0x6b000` B, `entry 0x10002040`):
+    1. **BLE Battery Service percentage (`0x64 = 100%`):** RMK's `BleBatteryConfig::default()` sets `enabled: false`
+       when `_nrf_ble` is off, so `BleBatteryServer` was never spawned (`Battery Percentage: 0x00 (0)`). Enabled
+       `BleBatteryConfig { enabled: true, .. }` and added `rmk::input_device::battery::set_battery_status(...)` so
+       `BATTERY_STATUS` and `BatteryStatusEvent` both carry our ADC percentage (`4064 mV, 100%`).
+    2. **Clear `want_adv` in `enter_connection`:** matches BLE HCI spec (controller auto-disables advertising on
+       peripheral connection establishment) so `want_adv` tracks host state cleanly across disconnect/reconnect.
+  - Verified on M4 0.23 (`19:08–19:12`):
+    - **Reboot bonded auto-reconnect:** after flashing M4 0.23 and switching output with `ble on`, BlueZ reconnected
+      and encrypted automatically within **6 advertising events** (`adv=6 ci=1/1 err=0x0 drop=0 smp=0x0`) and reported
+      `Battery Percentage: 0x64 (100)`.
+    - **Clean bond delete + fresh re-pair:** `bluetoothctl remove CF:57:CB:51:04:DA` + `ble pair 1` → discovered in
+      **2 s**, `Bonded: yes` + `Paired: yes` + `Pairing successful` in **3 s**, `Trusted: yes`, `Connected: yes`,
+      `Battery Percentage: 0x64 (100)`, `err=0x0 drop=0 smp=0x0`, `keymap crc 6aee5372` untouched (`0` flash errors).
+- **M4 0.24 long-idle `schedule_conn_event()` slot-wrap fix (`19:40–19:45`, `work/fwbuild/rmk-0.24/ctrl87-rmk-abin.bin`,
+  SHA-256 `7881c05b…b881`, `0x6b000` B, `entry 0x10002040`):**
+  - After ~17 min sitting idle while the emulator suite ran, BlueZ disconnected on idle timeout while the keyboard's
+    `conn` counter froze at `41986` in `Mode::Connected`.
+  - **Root cause:** `schedule_conn_event()` checked `anchor_slot >= now_slot + 2` and *then* subtracted RX window
+    widening (`widen_hus / 2`) to compute `sched_slot`. When widening pushed `sched_slot` 1–2 half-slots behind
+    `SLOTCLK`, RivieraWaves' unsigned 28-bit `ACTSCHCNTL` comparator treated `sched_slot` as 23 hours in the future, so
+    `ENDACTINT` never fired and the supervision timeout was never evaluated.
+  - **Fix:** `schedule_conn_event()` now verifies `sched_slot >= now_after + 2` *after* subtracting `widen_hus / 2`
+    (advancing to the next anchor and CSA #1 hop if needed), and the 100 ms `poll()` watchdog now covers
+    `Mode::Connected` as well as `Mode::Advertising`. Flashed M4 0.24 at `19:43:05` (`verify OK`): reconnected in **4
+    advertising events** (`adv=4 ci=1/1 err=0x0 drop=0 smp=0x0`), `Battery Percentage: 0x64 (100)`, disconnect/reconnect
+    and BLE typing confirmed working by the user.
+
+## 2026-12-02 20:00–21:55 – Dual-model embedded & security review of `origin/main..M4-bluetooth` and M4 0.25–0.28 fixes
+
+- **Dual-model cross-review (`anthropic/claude-opus-5-5` + `gemini-4-carbon` security specialist) on `origin/main..252b777`:**
+  found 20 items (**2 P0, 7 P1, 6 P2, 5 P3**). All 20 implemented across `firmware/` and `tools/`:
+  1. **P0 SweynTooth OTA DoS & BLE parameter bounds (`ll.rs`):** validated `LL_CONNECTION_UPDATE_IND` (`interval 6..=3200`,
+     `latency <= 499`, `timeout 10..=3200`, `win_size 1..=8.min(interval)`, `win_offset <= interval`, supervision inequality,
+     and past-instant `0x28`), `LL_CHANNEL_MAP_IND` (`chm[4] & 0x1F`, popcount `>= 1`, past-instant `0x28`, preserving
+     `CS1 + 0x32` upper bits), and `CONNECT_IND` (`valid_access_address`, `hop 5..=16`, `chm` popcount `>= 2`, full bounds).
+  2. **P0 Hardware-seeded AES-128 CSPRNG (`hw.rs`, `hci.rs`, `ll.rs`, `app/battery.rs`, `rmk/main.rs`):** seeded persistent
+     `RNG_KEY` pool from 32-byte chip eFuse (`soc::efuse_read`), SAR ADC raw conversion samples, radio synth calibration,
+     `RWBLE_PRNG0`, `FINETIMECNT` / `mcycle` oscillator jitter, and key timestamps, whitening outputs via hardware
+     `aes128_encrypt` with forward-secure key ratcheting for `HCI_LE_Rand` (`0x2018`), `SKDs`/`IVs`, and `RWBLE_PRNG`.
+  3. **P1 USB suspend vs cable unplug (`rmk/main.rs`):** physical VBUS on charger pin 2 (`battery::pins()`) now triggers
+     unplug auto-switch to wireless instead of `UsbState != Configured`, preserving USB remote wake-up during PC sleep.
+  4. **P1 Exchange Table slot matching & abort (`hw.rs`, `ll.rs`):** matched `ACTFIFOSTAT` slot index (`bits 27:24` on
+     `ENDACTINT`, `bits 31:28` on `SKIPACTINT`) against `active_et` and aborted active `CS0`/`CS1` via `RWBLE_CNTL` bit
+     25 (`ADVERT_ABORT`, `0x1303BD70`) / bit 26 (`0x1303C7DC`) + `flush_rx_ring()`.
+  5. **P1 Connection update supervision & window centering (`ll.rs`):** split `established` (`6 × interval` `0x3E` vs
+     `timeout_hs` `0x08`) from `win_widen_hs` and centered `apply_instants` anchor at `win_offset_hs + win_size_hs / 2`.
+  6. **P1 Encryption-handshake ACL pause, short-PDU check & `LL_PAUSE_ENC_REQ` (`ll.rs`):** paused ACL TX/RX while
+     `enc_state` is mid-handshake, rejected encrypted `raw_len` in `1..=4` with `0x3D`, rejected `LL_ENC_REQ` when already
+     encrypted (`0x24`), and implemented `LL_PAUSE_ENC_REQ`/`RSP` (`0x0A`/`0x0B`).
+  7. **P1 Zero-loss ACL credit accounting & backpressure (`ll.rs`, `hci.rs`):** tracked `pending_completed_acl` across
+     disconnects/drops, paused `drain_rx` when `ev_q` / `HciBridge` (`C2H_CAP = 12`, `TX_QUEUE_CAP = 16` in `.bss`) are
+     nearly full so hardware NACKs instead of dropping L2CAP fragments, and placed `EM_STORAGE` in `.lowram.em`
+     (`stack 17,020/60,476 free` idle, `4,780` free with BLE active).
+  8. **P1 Distinct per-slot BLE identities (`BT1`/`BT2`/`BT3`) & first-switch race (`hw.rs`, `hci.rs`, `rmk` patch):**
+     `ProfileManager::sync_slot_address` sets per-slot Static Random Addresses (`BT1 cf:57:cb:51:04:da`,
+     `BT2 cf:57:cb:51:41:db`, `BT3 cf:57:cb:51:7e:dc`) and `LE_Enhanced_Connection_Complete` (`0x0A`) supplies
+     `local_addr` to `trouble-host` for LESC `f6` confirmation; `BleTransport::run` no longer overwrites an active `Ble`
+     preference with `Usb`.
+  9. **P2/P3 DLE fragmentation, BLE `wfi`/`slow_sleep`, `radio_clear_for`, fence hygiene & `xloader.py restore` guard:**
+     fragmented ACL TX to peer `MaxRxOctets` (`27` default -> `251` on `LL_LENGTH_REQ`/`RSP`), enabled 160 MHz `wfi`
+     between BLE events + full `slow_sleep` in `Mode::Idle`, guarded battery ADC/flash writes around BLE deadlines,
+     replaced 128-line per-poll D-cache loops on uncached `0x300x_xxxx` with `fence rw,rw`, trimmed `0x1002` supported
+     commands (`0x2013` returns `CommandStatus(0x1A)` for L2CAP param-update fallback), single-send `LL_VERSION_IND`,
+     graceful `ble_close()` / SmartRF drain, cleared `BLE_LED_STATES` on disconnect, and added `check_entry` to
+     `xloader.py restore`.
+- **Silicon verification & M4 0.28 bug catch (`21:21–21:52`):**
+  - Full `tools/build-firmware.sh rmk` + `test-abin-entry.py` suite passed on M4 0.25 (`d6077a9b…1571`).
+  - M4 0.25 caught a pre-runner `stack.command(LeSetRandomAddr)` await in `load_bonded_devices()` -> fixed synchronously
+    in **M4 0.26** (`1df5e183…9b42`), which reconnected & encrypted on `BT1` in 18 adv events (`Battery Percentage: 100%`)
+    and confirmed distinct `BT1`/`BT2`/`BT3` addresses on silicon.
+  - **M4 0.27** (`a3c2a853…8787`, currently flashed in bank A) fixed `disconnect_after_tx` ordering in `BleLl::disconnect()`.
+    During the `BT2` (`CF:57:CB:51:41:DB`) scan test on M4 0.27, `BT1` reconnected cleanly (`Connected: yes`), while
+    unbonded `BT2` was invisible to scanners because of an off-by-one byte index in `0x2006` (`LE_Set_Advertising_Parameters`
+    read `p[5]` = `Peer_Address_Type = 0` instead of `p[4]` = `Own_Address_Type = 1`, clearing `TxAdd` so scanners saw
+    `CF:57:…` advertised as a Public IEEE address instead of Static Random) plus `ClearAndSwitch` calling
+    `sync_slot_address` before `disconnect(&conn)` finished on the old slot!
+  - **M4 0.28 built & offline-verified (`work/fwbuild/rmk-0.28/ctrl87-rmk-abin.bin`, SHA-256 `176962f2…4c7b`, `0x6b000` B,
+    `entry 0x10002040`, `check-xip` / `test-abin-entry` / `emu-firmware` passed):** fixes `p[4]` (`Own_Address_Type`) in
+    `hci.rs` and switches profile before clearing bond in `ClearAndSwitch`. Ready to flash first thing tomorrow.
+
+## 2026-12-03 16:00–16:25 – M4 0.29 silicon verification (`0x2006` `p[5]` fix, `BT2` LESC pairing + `BT1` reconnect)
+
+- **Flashed M4 0.28 (`176962f2…4c7b`) and caught `0x2006` byte-offset regression (`16:02–16:05`):**
+  - `BT2` (`CF:57:CB:51:41:DB`) was discoverable and connected on M4 0.28, confirming M4 0.27's visibility issue was
+    actually `ClearAndSwitch` switching addresses before disconnecting.
+  - However, BlueZ saw `Device CF:57:CB:51:41:DB (public)` and LESC pairing failed at DHKey Check (`smp=0xc`) because in
+    `LE_Set_Advertising_Parameters` (`0x2006`), bytes `[0..2]` are `interval_min`, `[2..4]` `interval_max`, `[4]`
+    `Advertising_Type` (`0x00` = `ADV_IND`), and **`[5]` is `Own_Address_Type`** (`0x01` = Static Random). Reading
+    `p[4]` in M4 0.28 cleared `TxAdd` (Public), mismatching `trouble-host`'s Static Random address in LESC `f6`.
+- **M4 0.29 (`work/fwbuild/rmk-0.29/ctrl87-rmk-abin.bin`, SHA-256 `d1d46ab37f3a6cbd118ea621369cc52d2a8c6a52d00c7330875bacc19ad4c8cb`, `0x6b000` B, `entry 0x10002040`, `bin_boot_ver 2`):**
+  - Fixed `firmware/src/ble_ll/hci.rs` `0x2006` to check `p.len() >= 15` and read `own_random = (p[5] & 0x01) != 0`.
+  - Flashed to bank A (`16:08`, verify OK) and verified end-to-end on silicon (`16:08–16:21`):
+    - `BT2` (`CF:57:CB:51:41:DB`) advertised as `(random)` Static Random, paired and bonded via LESC (`Paired: yes`,
+      `Bonded: yes`, `ServicesResolved: yes`, `smp=0x0`), exposed full HOGP + Device Info (`usb:v1209p0001d0001`) +
+      Battery Service (`Battery Percentage: 0x64 (100)`).
+    - Removed the temporary `BT2` bond from BlueZ and switched back to `BT1` (`ble slot 1`): `BT1`
+      (`CF:57:CB:51:04:DA`) reconnected and encrypted cleanly (`rmk=p0/Connected`, `Paired: yes`, `Bonded: yes`,
+      `Connected: yes`, `keymap crc 6aee5372`, `0` erases, `0` flash errors, `stack 17020/60476` idle / `2492/60476`
+      with BLE active).
+    - Note: pairing via non-interactive `bluetoothctl` requires an active `NoInputNoOutput` agent (`device_confirm_passkey`
+      rejects without an agent, and occasional initial RF timeouts clear cleanly on retry).
+
 ## Open questions
 
 Highest priority first:
@@ -4696,10 +5033,10 @@ Highest priority first:
    - Tilt mechanism: answered 2026-11-17 by the user: one motor (left piston), no end stop, no sensor; the motor stalls
      at the end of travel. Open: which pin raises it, the travel times up and down, the current (stall included).
    - The display driver and bus, the per-key LED type, and how the Esc LED is driven.
-   - Radio: can BLE and 2.4 GHz be driven without the vendor's proprietary stacks? (2026-11-14: BLE is a RivieraWaves
-     core with the vendor's controller in the image; SmartRF is a BLE-like link of NationalChip's own. Next: the
-     RivieraWaves version registers (`0xB4000004`, `0xB4000804`; unclocked they read a constant `0x3130382A`, so first
-     find the block's clock ID) and the RF set-up sequence.)
+   - Radio: can BLE and 2.4 GHz be driven without the vendor's proprietary stacks? (2026-11-14: SmartRF 2.4 GHz is
+     working on silicon since M3 0.8/M4 0.7. 2026-12-01: RivieraWaves BLE clock `0xB06000C0 = 0xF96000A1`, IRQ 53,
+     SRAM exchange-memory base `0xB40002B4`, RF init, and EM layout decoded from fw 1.13. Next: Phase 2 silicon probe
+     of `IP_VERSION`/`BLE_VERSION` and minimal `ADV_IND` advertising beacon.)
 8. **Dongle:** answered on 2026-11-14: the installed firmware (`0x0102`, bank A) has the `0xF0` command; its ROM is
    `a700:0002` "Sagitta"; the flash is 256 KiB; a replug clears boot mode 3; `/srf/pair_info` is in the KV store at
    `0x3E000`; the part is P25Q21U or GT25Q20D; the read past the end is stage 2's doing; a sector write and restore work

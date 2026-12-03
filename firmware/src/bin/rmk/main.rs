@@ -22,21 +22,23 @@ use core::cell::Cell;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU8, Ordering};
 
+use bt_hci::controller::ExternalController;
 use ctrl87_fw::app::link::{self, SelfTest, Why};
 use ctrl87_fw::app::{
-    self, SRF_SELFTEST, USB_CONFIGURED, USB_LEDS, WATCHDOG_MS, alert, backlight, battery, dotmatrix, power, screen,
-    tilt,
+    self, BLE_LEDS, BLE_PAIRING, BLE_SLOT, SRF_SELFTEST, USB_CONFIGURED, USB_LEDS, WATCHDOG_MS, alert, backlight,
+    battery, dotmatrix, power, screen, tilt,
 };
 use ctrl87_fw::console::{self, App, Line, Request};
 use ctrl87_fw::keymap::{self as vendor, Action as VendorAction};
-use ctrl87_fw::{USB_ENDPOINTS, clock, crash, kscan, matrix, outln, rt, soc, srf, usb, wdt, xip};
+use ctrl87_fw::{USB_ENDPOINTS, ble_ll, clock, crash, kscan, matrix, outln, rt, soc, srf, usb, wdt, xip};
 use embassy_futures::block_on;
 use embassy_futures::join::join5;
 use embassy_futures::select::{Either, select};
 use embassy_futures::yield_now;
 use embassy_usb::class::cdc_acm::{self, CdcAcmClass};
 use embassy_usb_synopsys_otg::StateStorage;
-use rmk::config::{BehaviorConfig, DeviceConfig, PositionalConfig, RmkConfig, StorageConfig, VialConfig};
+use rmk::ble::{BLE_LED_STATES, BleTransport};
+use rmk::config::{BehaviorConfig, BleBatteryConfig, DeviceConfig, PositionalConfig, RmkConfig, StorageConfig, VialConfig};
 use rmk::core_traits::Runnable;
 use rmk::event::{KeyboardEvent, publish_event_async};
 use rmk::heapless::Vec;
@@ -44,13 +46,15 @@ use rmk::hid::{Report, USB_LED_STATES};
 use rmk::host::HostService;
 use rmk::keyboard::Keyboard;
 use rmk::types::action::{Action, KeyAction};
-use rmk::types::connection::UsbState;
+use rmk::types::battery::{BatteryStatus, ChargeState};
+use rmk::types::ble::BleState;
+use rmk::types::connection::{ConnectionType, UsbState};
 use rmk::types::keycode::{ConsumerKey, HidKeyCode, KeyCode};
 use rmk::usb::UsbTransport;
 use rmk::{KeymapData, initialize_keymap_and_storage, run_all};
 use static_cell::StaticCell;
 
-const VERSION: &str = "M4 0.14 (RMK 0.9)";
+const VERSION: &str = "M4 0.29 (RMK 0.9 + BLE)";
 
 /// Row 6 of the matrix has no keys (docs/layout.md).
 const ROW: usize = 6;
@@ -64,8 +68,8 @@ const VIAL_KEYBOARD_DEF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vial.
 /// Hold Esc and Enter to unlock Vial's protected functions.
 const VIAL_UNLOCK_KEYS: &[(u8, u8)] = &[(0, 0), (3, 13)];
 
-/// Maps Vial custom keycode index `USER00..=USER26` (`vial.json`) to the corresponding vendor function ID (0 = `Batt`).
-const USER_VENDOR_FUNCS: [u8; 27] = [
+/// Maps Vial custom keycode index `USER00..=USER29` (`vial.json`) to the corresponding vendor function ID (0 = `Batt`).
+const USER_VENDOR_FUNCS: [u8; 30] = [
     vendor::VENDOR_OUTPUT_RADIO,   // 0: Output 2.4G
     vendor::VENDOR_OUTPUT_USB,     // 1: Output USB
     0,                             // 2: Battery gauge
@@ -93,10 +97,17 @@ const USER_VENDOR_FUNCS: [u8; 27] = [
     vendor::VENDOR_DISPLAY_LABELS, // 24: Display key labels
     vendor::VENDOR_TILT_UP,        // 25: Tilt up
     vendor::VENDOR_TILT_DOWN,      // 26: Tilt down
+    vendor::VENDOR_OUTPUT_BLE1,    // 27: Output BT1 (hold 3 s: pair)
+    vendor::VENDOR_OUTPUT_BLE2,    // 28: Output BT2 (hold 3 s: pair)
+    vendor::VENDOR_OUTPUT_BLE3,    // 29: Output BT3 (hold 3 s: pair)
 ];
 
-/// Output switch requested by a custom key (`0` = none, `1` = USB, `2` = radio).
+/// Output switch requested by a custom key or console:
+/// `0` = none, `1` = USB, `2` = 2.4G radio, `3..=5` = BLE slot 0..=2, `6..=8` = BLE slot 0..=2 + clear bond & pair.
 static PENDING_OUTPUT: AtomicU8 = AtomicU8::new(0);
+/// Currently held BLE slot key (`0` = none, `1..=3` = BT1..=BT3) for 3-second hold-to-pair detection.
+static HELD_BT_SLOT: AtomicU8 = AtomicU8::new(0);
+static HELD_BT_SINCE_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// Called from RMK's `Keyboard::process_user` (firmware/patches/rmk-0.9.0.patch) on `Action::User(id)`.
 #[unsafe(no_mangle)]
@@ -115,6 +126,16 @@ fn ctrl87_rmk_user_key(id: u8, pressed: bool) {
         4..=16 => backlight::vendor_key(f, pressed),
         17..=24 => dotmatrix::vendor_key(f, pressed),
         25..=26 => tilt::key(f, pressed),
+        27..=29 => {
+            let slot = id - 27; // 0..=2
+            if pressed {
+                PENDING_OUTPUT.store(3 + slot, Ordering::Relaxed);
+                HELD_BT_SINCE_MS.store((matrix::now_us() / 1000) as u32, Ordering::Relaxed);
+                HELD_BT_SLOT.store(slot + 1, Ordering::Relaxed);
+            } else if HELD_BT_SLOT.load(Ordering::Relaxed) == slot + 1 {
+                HELD_BT_SLOT.store(0, Ordering::Relaxed);
+            }
+        }
         _ => {}
     }
 }
@@ -127,18 +148,54 @@ impl App for M4 {
     }
 
     async fn info(&self) {
-        let state = rmk::state::current_usb_state();
-        outln!(
-            "usb state: {:?}{}",
-            state,
-            if state == UsbState::Suspended { " (suspended)" } else { "" }
-        );
-        xip::cold(link::radio_status()).await;
-        xip::cold(power::status()).await;
+        outln!("usb: {:?}", rmk::state::current_usb_state());
+        link::radio_status_rmk().await;
+    }
+
+    async fn keyboard_command(&self, cmd: &str, [a1, a2, _]: [Option<&str>; 3]) -> bool {
+        if cmd == "crash" {
+            xip::cold(console::crash_command(a1, a2)).await;
+            return true;
+        }
+        false
     }
 
     async fn command_args(&self, cmd: &str, args: &str) -> bool {
-        if app::handle_command(cmd, args).await {
+        if cmd == "ble" {
+            let mut parts = args.split_ascii_whitespace();
+            match parts.next() {
+                Some("on") => {
+                    let slot = BLE_SLOT.load(Ordering::Relaxed).min(2);
+                    PENDING_OUTPUT.store(3 + slot, Ordering::Relaxed);
+                    outln!("ble: switching output to BT{}", slot + 1);
+                    return true;
+                }
+                Some("slot") => {
+                    if let Some(n) = parts.next().and_then(|s| s.parse::<u8>().ok()) {
+                        if (1..=3).contains(&n) {
+                            PENDING_OUTPUT.store(3 + (n - 1), Ordering::Relaxed);
+                            outln!("ble: switching output to BT{n}");
+                            return true;
+                        }
+                    }
+                    outln!("usage: ble slot 1|2|3");
+                    return true;
+                }
+                Some("pair") => {
+                    let slot = parts
+                        .next()
+                        .and_then(|s| s.parse::<u8>().ok())
+                        .filter(|n| (1..=3).contains(n))
+                        .map(|n| n - 1)
+                        .unwrap_or_else(|| BLE_SLOT.load(Ordering::Relaxed).min(2));
+                    PENDING_OUTPUT.store(6 + slot, Ordering::Relaxed);
+                    outln!("ble: clearing bond & pairing on BT{}", slot + 1);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if app::handle_command_rmk(cmd, args).await {
             return true;
         }
         self.command(cmd, args.split_ascii_whitespace().next()).await
@@ -154,12 +211,11 @@ impl App for M4 {
     }
 
     fn help(&self) -> &'static [u8] {
-        b"  keymap           the storage partition, flash writes since start-up, the keymap's CRC\r\n\
-  keymap reset     erase the storage (keymap and Vial settings), then soft reset: the defaults\r\n"
+        b"  keymap [reset]   storage status, or erase keymap/Vial settings and reboot\r\n"
     }
 
     fn help_extra(&self) -> &'static [u8] {
-        app::HELP
+        app::HELP_RMK
     }
 }
 
@@ -268,6 +324,7 @@ impl Runnable for Scanner<'_> {
                 backlight::key_event(&e);
                 power::key_event();
                 dotmatrix::key_event(&e);
+                ble_ll::hw::mix_entropy(((e.row as u32) << 8) | (e.col as u32) | ((e.down as u32) << 16));
                 if backlight::paint_key(&e) {
                     return;
                 }
@@ -339,12 +396,13 @@ async fn run(high_speed: bool) -> Request {
             vid: 0x1209,
             pid: 0x0001,
             manufacturer: "ctrl87 open firmware",
-            product_name: "CTRL87 RMK (test)",
+            product_name: "CTRL87",
             ..Default::default()
         },
         vial_config: VialConfig::new(VIAL_KEYBOARD_ID, VIAL_KEYBOARD_DEF, VIAL_UNLOCK_KEYS),
         // The whole partition (flash::PARTITION_SIZE): start address 0 means "the last num_sectors sectors".
         storage_config: StorageConfig { start_addr: 0, num_sectors: 8, clear_storage: false, clear_layout: false },
+        ble_battery_config: BleBatteryConfig::default(),
     });
 
     // The defaults for a new storage: the vendor keymap.
@@ -400,6 +458,16 @@ async fn run(high_speed: bool) -> Request {
     let cdc = CdcAcmClass::new(builder.usb_builder(), CDC_STATE.init(cdc_acm::State::new()), if high_speed { 512 } else { 64 });
     let host_service = HostService::new(&keymap, rmk_config);
     let mut usb_transport = builder.build().with_host_service(&host_service);
+    let ble_ctrl: ExternalController<link::RivieraTransport, 4> = ExternalController::new(link::RivieraTransport);
+    let mut ble_transport = BleTransport::new(
+        ble_ctrl,
+        ble_ll::default_addr(),
+        RmkConfig {
+            device_config: rmk_config.device_config,
+            ble_battery_config: BleBatteryConfig { enabled: true, ..Default::default() },
+            ..Default::default()
+        },
+    );
 
     let next_scan = Cell::new(0u64);
     let mut scanner = Scanner { next_scan: &next_scan };
@@ -407,25 +475,117 @@ async fn run(high_speed: bool) -> Request {
     let mut storage = store::Task(&mut storage);
 
     let radio_link = async {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Wireless {
+            SmartRf,
+            Ble(u8),
+        }
         let mut test = SelfTest::new();
         let mut prev_output = link::radio_output();
+        let mut last_wireless = Wireless::SmartRf;
+        let mut prev_usb_cfg = false;
+        let mut prev_vbus: Option<bool> = None;
+        let mut pending_ble_start: Option<(u8, bool)> = None;
         let mut last_kbd = [0u8; 8];
         let mut last_consumer = 0u16;
         loop {
+            // Check 3-second hold on Fn+1/2/3 for clear-bond & pair.
+            let held_bt = HELD_BT_SLOT.load(Ordering::Relaxed);
+            if held_bt != 0 {
+                let now_ms = (matrix::now_us() / 1000) as u32;
+                if now_ms.wrapping_sub(HELD_BT_SINCE_MS.load(Ordering::Relaxed)) >= 3000 {
+                    HELD_BT_SLOT.store(0, Ordering::Relaxed);
+                    PENDING_OUTPUT.store(6 + (held_bt - 1), Ordering::Relaxed);
+                }
+            }
+
+            // Auto-switch to USB on newly Configured enumeration, and back to last wireless mode ONLY on physical
+            // VBUS unplug (charger pin 2 high -> low), NOT on USB bus suspend (`PC sleep`), so USB remote wake-up works!
+            let usb_cfg = USB_CONFIGURED.load(Ordering::Relaxed);
+            if SRF_SELFTEST.load(Ordering::Relaxed) == 0 {
+                if usb_cfg && !prev_usb_cfg {
+                    PENDING_OUTPUT.store(1, Ordering::Relaxed);
+                }
+                prev_usb_cfg = usb_cfg;
+                if let Some((vbus, _)) = battery::pins() {
+                    if prev_vbus == Some(true) && !vbus {
+                        match last_wireless {
+                            Wireless::SmartRf => PENDING_OUTPUT.store(2, Ordering::Relaxed),
+                            Wireless::Ble(slot) => PENDING_OUTPUT.store(3 + slot, Ordering::Relaxed),
+                        }
+                    }
+                    prev_vbus = Some(vbus);
+                }
+            }
+
             match PENDING_OUTPUT.swap(0, Ordering::Relaxed) {
                 2 => {
+                    pending_ble_start = None;
+                    last_wireless = Wireless::SmartRf;
+                    BLE_LEDS.store(0, Ordering::Relaxed);
+                    BLE_LED_STATES.store(0, Ordering::Relaxed);
+                    link::ble_off();
                     if let Some(l) = link::switch_output(true, Why::Fn4) {
                         console::log_line(&l);
                     }
+                    rmk::channel::set_ext_output(link::radio_output());
                     screen::output();
                 }
                 1 => {
+                    pending_ble_start = None;
+                    BLE_LEDS.store(0, Ordering::Relaxed);
+                    BLE_LED_STATES.store(0, Ordering::Relaxed);
+                    link::ble_close();
                     if let Some(l) = link::switch_output(false, Why::Fn5) {
                         console::log_line(&l);
                     }
+                    rmk::channel::set_ext_output(false);
+                    rmk::state::set_preferred_connection(ConnectionType::Usb);
+                    screen::output();
+                }
+                req @ 3..=8 => {
+                    let pair = req >= 6;
+                    let slot = if pair { req - 6 } else { req - 3 };
+                    last_wireless = Wireless::Ble(slot);
+                    BLE_SLOT.store(slot, Ordering::Relaxed);
+                    BLE_PAIRING.store(pair, Ordering::Relaxed);
+                    BLE_LEDS.store(0, Ordering::Relaxed);
+                    BLE_LED_STATES.store(0, Ordering::Relaxed);
+                    if let Some(l) = link::switch_output(false, Why::Console) {
+                        console::log_line(&l);
+                    }
+                    rmk::channel::set_ext_output(false);
+                    rmk::state::set_preferred_connection(ConnectionType::Ble);
+                    if link::radio_on_flag() {
+                        // Wait until SmartRF finishes sending key-release + disconnect packets before starting BLE.
+                        pending_ble_start = Some((slot, pair));
+                    } else {
+                        pending_ble_start = None;
+                        link::ble_on();
+                        if pair {
+                            rmk::state::clear_and_switch_ble_profile(slot);
+                        } else {
+                            rmk::state::switch_ble_profile(slot);
+                        }
+                    }
+                    let mut l = Line::new();
+                    let _ = write!(l, "output: BT{}{}", slot + 1, if pair { " (pairing)" } else { "" });
+                    console::log_line(&l);
                     screen::output();
                 }
                 _ => {}
+            }
+            if let Some((slot, pair)) = pending_ble_start {
+                if !link::radio_on_flag() {
+                    pending_ble_start = None;
+                    link::ble_on();
+                    rmk::state::set_preferred_connection(ConnectionType::Ble);
+                    if pair {
+                        rmk::state::clear_and_switch_ble_profile(slot);
+                    } else {
+                        rmk::state::switch_ble_profile(slot);
+                    }
+                }
             }
             link::poll_step(&mut test);
             let cur_output = link::radio_output();
@@ -470,17 +630,48 @@ async fn run(high_speed: bool) -> Request {
     let idle = async {
         let mut next_beat = 0u64;
         let mut tilt_test = false;
+        let mut last_batt: Option<(u8, u8)> = None;
+        let mut prev_ble_conn = false;
         loop {
             USB_CONFIGURED.store(rmk::state::current_usb_state() == UsbState::Configured, Ordering::Relaxed);
             USB_LEDS.store(USB_LED_STATES.load(Ordering::Relaxed), Ordering::Relaxed);
+            BLE_LEDS.store(BLE_LED_STATES.load(Ordering::Relaxed), Ordering::Relaxed);
+            let ble_conn = rmk::state::current_ble_status().state == BleState::Connected;
+            let ble_just_connected = ble_conn && !prev_ble_conn;
+            prev_ble_conn = ble_conn;
+            let cur_batt = battery::status();
+            if cur_batt != last_batt || ble_just_connected {
+                last_batt = cur_batt;
+                if let Some((pct, state)) = cur_batt {
+                    let charge_state = match state {
+                        1 | 2 => ChargeState::Charging,
+                        _ => ChargeState::Discharging,
+                    };
+                    rmk::input_device::battery::set_battery_status(BatteryStatus::Available {
+                        charge_state,
+                        level: Some(pct),
+                    });
+                }
+            }
             app::poll_idle(next_scan.get(), rt::take_embassy_wake(), &mut next_beat, &mut tilt_test);
             yield_now().await;
         }
     };
 
-    // RMK's tasks (keyboard, USB, Vial, storage) run from XIP, as their join's poll did up to 0.9 by the compiler's
-    // choice: inlined into the session's poll, they put about 20 KB more code into SRAM, at the stack's expense.
-    let rmk = xip::cold(run_all!(scanner, usb_transport, keyboard, storage));
+    // Start `ble_transport` lazily on first BLE activation so `trouble-host`'s one-time P-256 keygen does not stall
+    // 2.4 GHz / USB start-up or kscan when BLE is off.
+    let ble_task = async {
+        while !link::ble_on_flag() {
+            yield_now().await;
+        }
+        xip::cold(rmk::core_traits::Runnable::run(&mut ble_transport)).await;
+    };
+    // RMK's tasks (keyboard, USB, BLE, Vial, storage) run from XIP; BLE is wrapped separately in xip::cold so it stays
+    // out of Join5 (which sram-sections.x places in SRAM for `session`) and does not bloat the join's stack frame.
+    let rmk = xip::cold(embassy_futures::join::join(
+        ble_task,
+        run_all!(scanner, usb_transport, keyboard, storage),
+    ));
     let session = join5(rmk, radio_link, console::serve(cdc, &M4), usb::poll_interrupts(&OTG_STATE), idle);
     // The session is polled on every pass: its state machine goes into xip::Hot's poll in SRAM, not into `run`'s in XIP.
     match xip::hot(select(session, console::wait_request())).await {
@@ -503,6 +694,12 @@ extern "C" fn main() -> ! {
 fn ctrl87_rmk_reboot() -> ! {
     soc::usb_disconnect();
     soc::system_reset(None)
+}
+
+/// Per-slot BLE Static Random Address callback invoked by RMK's `ProfileManager::sync_slot_address`.
+#[unsafe(no_mangle)]
+fn ctrl87_ble_slot_addr(slot: u8) -> [u8; 6] {
+    link::set_ble_slot_addr(slot)
 }
 
 /// Everything after the SRAM-only start-up; it runs from XIP by default (`link.x`).

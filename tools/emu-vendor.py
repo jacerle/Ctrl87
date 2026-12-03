@@ -1222,6 +1222,8 @@ def main():
             return 0
         start = st["insns"]
         end = min(start + -(-(due - mt) // args.time_scale), args.max_insns + 1)
+        if pokes and pokes[0][0] > start:
+            end = min(end, pokes[0][0])
         if Kscan.IRQ in enabled:
             if kscan.r18 & 0x10000 and kscan.enabled() and not kscan.state & 0x10000 and kscan.row_due is None:
                 return 0

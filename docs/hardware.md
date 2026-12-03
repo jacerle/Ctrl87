@@ -275,7 +275,7 @@ match exactly in shape, and 68 more by similarity.
 | `0xB5000000` | Analog control (hypothesis): the SAR ADC init sets bits in `+0x38`–`+0x44` and the SAR shutdown (`0x13028E48`) clears them again. Main init logs the low byte of `+0x24`. See [Battery voltage ADC](#battery-voltage-adc-fw-113-static-2026-11-15). | Supported (registers); meaning a hypothesis |
 | `0xA0200000`, `0xA0208000` | **SmartRF packet engine** (the vendor's 2.4 GHz link) and probably its timer. Used by the SmartRF code in both the keyboard and the dongle, not by the BLE controller. See [Radio](#radio-static-analysis-2026-11-14). | Supported (static) |
 | `0xB4000000` | **CEVA RivieraWaves BLE IP**: common registers at `+0x000` (interrupts, deep sleep, AES, timer targets, `SLOTCLK`, `ACTSCHCNTL` at `+0x100`), BLE core at `+0x800`. See [Radio](#radio-static-analysis-2026-11-14). | Strongly supported (register offsets) |
-| `0xB4020000` | Probably the BLE exchange memory (event table, control structures). | Hypothesis |
+| `0xB4020000` | Radio modem / PHY registers (shared by BLE and SmartRF). *Earlier hypothesis that this was BLE exchange memory was disproved on 2026-12-01: exchange memory lives in SRAM, pointed to by `0xB40002B4`.* | Confirmed (static + emulated, 2026-12-01) |
 | `0xB4030000`, `0xB4040000`, `0xB4060000` | Radio/RF front end, shared by BLE and SmartRF (both images use them). | Supported (static) |
 | `0xB0800000` | **Key-scan controller (`kscan`)**: configuration at `+0x04`–`+0x38`, enable bit 0 of `+0x28`, row status words from `+0x3C`, a DMA part at `+0x1004`–`+0x103C` that writes key events into RAM buffers. Interrupt 45, clock ID `0x17` (8 MHz). See [The kscan controller](#the-kscan-controller-fw-113-static-2026-11-15). | Confirmed (app `kscan` driver); register meanings partly inferred |
 | `0xB0900000`, `0xB0910000` | **Pinmux**, one word per pin (`+4·pin`, pins 0–44). `0xB0910000`: function in bits 2:0; value 4 selects an extended function, which is then in bits 7:0 of `0xB0900000`. Driver function codes ≥ 8 mean extended function (code − 8). | Confirmed (app pinmux function `0x1301091C`) |
@@ -1277,8 +1277,57 @@ and in the BLE core block at `+0x800`: `RWBLECNTL`, `INTCNTL0`/`INTSTAT0`/`INTAC
   (`ACTSCHCNTL`: start activity). This is the RivieraWaves exchange-table scheme.
 - The version registers (`IP_VERSION` `0xB4000004`, `BLE_VERSION` `0xB4000804`) would name the exact core version. Read
   under our firmware (2026-11-14 08:32, approved), every address of the block tried (`+0x000`, `+0x004`, `+0x800`,
-  `+0x804`, `+0x808`) returns `0x3130382A`, without a fault or hang: probably the value of an unclocked block. Its
-  clock ID is still to be found in the vendor's BLE start-up.
+  `+0x804`, `+0x808`) returns `0x3130382A`, without a fault or hang: the value of an unclocked block.
+
+### RivieraWaves BLE bring-up, IRQ, and Exchange Memory (fw 1.13, static + emulated, 2026-12-01)
+
+From Ghidra decompilation of fw 1.13 (`work/ghidra`) and a full emulated BLE boot in `tools/emu-vendor.py`
+(`work/emu-vendor/kbd-113-bankA.bin`, `0x2000E52C` poked to `2` at 231 120 insns, with the calibration `--read-seq`
+models from `tools/compare-radio.py`). Nothing was run on the keyboard yet.
+
+- **Clock, reset, and Exchange Memory base (`0x13044598`, confirmed: code + trace):**
+  1. Wait for `(*0xB0600008 & 4) != 0`.
+  2. `0xB0600104 = 1` (`CLK_RADIO_EN`).
+  3. `0xB06000C0 = 0xF96000A1` (`CLK_RADIO`; SmartRF uses `0xFB6000A3`, differing in bits 25 and 1).
+  4. `0xB4030008 |= 1`; `0xB4030010 = 0`.
+  5. **`0xB40002B4 = em_base`** (`0x30000000` in fw 1.13, returned by `0x130111E4`). **Exchange Memory lives in SRAM**,
+     not at `0xB4020000` (`0xB4020xxx` are modem/PHY registers shared with SmartRF).
+- **Interrupt (`0x130111EA`, `0x130451FA`, confirmed: code + trace):**
+  - **CLIC interrupt 53 (`0x35`)** is the BLE baseband IRQ. Its handler `0x130451FA` dispatches:
+    - Common IP status (`0x130444A8`): reads `0xB400001C` (`INTSTAT1`), clears via `0xB4000020` (`INTACK1`), masks via
+      `0xB4000018` (`INTCNTL1`, initialised to `0x0001800C`). Bit 15 = `ACTFIFO` (`0xB4000024`), bit 2 = `AES` done,
+      bits 3/4/5/6 = hardware timers, bits 0/1 = sleep/wake.
+    - BLE core status (`0x13032B7C`): reads `0xB4000810` (`INTSTAT0`), clears via `0xB4000814` (`INTACK0`), masks via
+      `0xB400080C` (`INTCNTL0`, initialised to `0x0001001E`).
+- **RF & modem init (`0x13044F86` + `0x30004AA4`, confirmed: code + trace):**
+  - Copies the 40-byte BLE frequency table from `0x13053818` (`[2, 4, 6, ..., 80]`, i.e. `2 * (i + 1)` MHz above 2400 MHz)
+    to `EM + 0x100`.
+  - Writes ~30 BLE modem constants to `0xB40200EC`–`0xB40203CC` and 16 RivieraWaves radio-timing constants to
+    `0xB4000070/74/2D8/338` and `0xB4000870`–`0xB400089C`.
+  - Runs the **exact same** SRAM calibration routine `0x30004AA4` already ported to `firmware/src/radio.rs` (synthesizer
+    calibration, I/Q calibration, `0xB403`/`0xB404`/`0xB406` setup), plus five `0xB40002E4`–`0xB4000320` writes.
+- **BLE core init (`0x1303AD60`, `0x13043F8A`, confirmed: code + trace):**
+  - Soft-resets BLE core (`0xB4000800 |= 0x80000000`, poll bit 31 clear) and common IP (`0xB4000000 |= 0x80000000`).
+  - Sets `RWBLECNTL` (`0xB4000800`) = `0x00100607`, then sets bit 8 (`0x00100707`) to enable.
+  - `CURRENTRXDESCPTR` (`0xB4000828`) = `0xD4` (`0xD4 * 4 = 0x350`), `ETPTR` (`0xB400082C`) = `0`,
+    `WLCNTL` (`0xB4000930/934`) = `0x00040090` / `0x90` (4 entries at `EM + 0x240`),
+    `RAL` (`0xB4000960/964`) = `0x0004009C` / `0x9C` (4 entries at `EM + 0x270`), PRNG seeds at `0xB4000968/96C`.
+  - Slot clock read (`0x130438E4`): write `0x80000000` to `0xB40000F8` (`SLOTCLK`), poll bit 31 clear; low 28 bits =
+    slot count (625 µs), `0x270 - (*0xB40000FC)` = fine half-µs within slot.
+- **Exchange Memory map (`EM = 0x30000000`, word-addressed pointers in registers/descriptors are `offset >> 2`):**
+  - `0x000`–`0x0FF`: Exchange Table (ET, 16 × 16 B)
+  - `0x100`–`0x127`: Frequency Table (FT, 40 B: `2, 4, ..., 80`)
+  - `0x138`–`0x157`: Hardware AES-128 input (16 B at `0x138`, `AESPTR` `0xB40000C4 = 0x4E`) and output (16 B at `0x148`);
+    key in `0xB40000B4`–`0xB40000C0`, start with `0xB40000B0 |= 1` (`0x13044402`, `0x130438B8`).
+  - `0x158`–`0x23F`: Control Structures (CS, `0x74` B each; CS0 at `0x158`, CS1 at `0x1CC`). Standard RivieraWaves 5.x
+    offsets (`+0x00` format: `4` = legacy adv, `2`/`3` = conn; `+0x0E/+0x10` Access Address; `+0x12/+0x14` CRC init;
+    `+0x18` HOPCNTL; `+0x1A` TX power; `+0x24` TX descriptor ptr; `+0x32` adv channel map; `+0x2E..+0x32` data channel map;
+    confirmed in `0x1303BEC6` and `0x1303E536`).
+  - `0x240`–`0x26F`: White List (4 × 12 B)
+  - `0x270`–`0x34F`: Resolving Address List (4 × `0x38` B)
+  - `0x350`–`0x40F`: RX Descriptors (6 × `0x20` B ring)
+  - `0x410`–`0x4FF`: TX Descriptors (3 × `0x10` B per activity)
+  - `0x500`+: TX/RX data buffers
 
 **SmartRF (the 2.4 GHz link to the dongle):**
 
@@ -2027,8 +2076,8 @@ Photos are in `work/photos/` (not committed). Some had to be rotated to read the
 - PCB marking: `C87-SMARGBKC-8K-RDR-XDW-20260513-V02`, partly readable.
 - **SoC `U2` = `RDM8312B4`**, near the top edge (see [SoC](#soc)).
 - **Crystal `Y1`: 24.000 MHz** (marked `RJH 24.000M`), next to the SoC. Load capacitors `C13`/`C14`.
-- **`RF1`** label at the board edge next to the SoC. Probably the antenna feed or matching network (hypothesis).
-- **Programming header `JP1` (1×6 plated through-holes, unpopulated). Labels confirmed:**
+- **`RF1`** label at the board edge next to the SoC and `JP1`: an inverted-F PCB trace antenna fed from `U2` through matching network `C10`, `L2`, `C11`, `L3`, `C12` behind a ground-stitching via fence (confirmed from 2026-12-02 PCB photos; shared by 2.4 GHz SmartRF and BLE).
+- **Programming header `JP1` (1×6 plated through-holes, unpopulated),** located directly beside the Spacebar hot-swap socket (`K1` nearby) and the Spacebar LED (`LED82` on silkscreen = firmware chain index 81; `LED81` = LAlt = index 80; `LED80` = LGui = index 79). Remove the Spacebar switch before clamping a pogo clip onto `JP1`. Labels confirmed:
 
   | Pin | Label |
   |---|---|
@@ -2039,11 +2088,10 @@ Photos are in `work/photos/` (not committed). Some had to be rotated to read the
   | 5 | `RX` |
   | 6 | `TX` |
 
-- **Unpopulated push-button footprint labelled `BOOT`**, a 2-pad SMD switch next to `JP1`, with
-  resistors `R13`–`R15` nearby. So the board was designed for a "hold BOOT at reset" entry. It starts a USB loader
-  (see [`JP1` behaviour](#jp1-behaviour-confirmed-2026-11-13)).
+- **Unpopulated push-button footprints:** `BOOT` (2-pad SMD switch next to `JP1`, with resistors `R13`–`R15` nearby) and `RST` (`K2`, 2-pad SMD switch between `U2` and `LED81`/LAlt, confirmed from 2026-12-02 photos). So the board was designed for a "hold BOOT at reset" entry. It starts a USB loader (see [`JP1` behaviour](#jp1-behaviour-confirmed-2026-11-13)).
 - Together, this is an **in-system-programming interface**: hold `BOOT` while toggling `RST`. It is
   **not** SWD/JTAG. The loader it starts talks **USB**, not UART (see below).
+- **Per-key LEDs (`LEDxx` on silkscreen, 1-indexed relative to firmware key indices; e.g. `LED81` = LAlt, `LED82` = Spacebar):** 4-pad reverse-mount addressable RGB LEDs (SK6812MINI-E-style, GRB order; confirmed from photos). With the bottom-side silkscreen upright below each LED, visible traces on `LED70`→`LED71` suggest top-right (`\` tick mark) and bottom-left are the two power rails (vias nearby), top-left is `DOUT`, and bottom-right is `DIN` (hypothesis until verified with a multimeter).
 
 - **SOP-8 `U4`:** **not flash.** It sits with a 3.3 µH inductor (`L5`, marked `3R3`), a feedback
   divider (`RA7`–`RA10`), `CA1`/`CA2` and a diode, so it is a **DC-DC converter**, e.g. a boost for the LEDs (hypothesis).
@@ -2129,6 +2177,20 @@ Photos are in `work/photos/` (not committed). Some had to be rotated to read the
 - `PH1`, `PH2`: 3-pin battery connectors labelled `B-`, `N`, `B+`. `N` is probably an NTC thermistor.
   There are **two battery packs**. The plugs sit very tightly; the user could not pull them without risking the
   board-side receptacles (2026-11-13). Use `JP1` `RST` to reboot instead.
+
+### Display module (user's photos, 2026-12-01)
+
+Photos `work/pictures/20261201_203402.jpg` and `20261201_203450.jpg` (not committed).
+
+- **`C87-LED-V02`:** a removable module holding the 16 × 12 LED matrix (chain LEDs 89–280), buttons `K1`, `K2`, `K3`
+  (the display button and, by position, probably the two tilt buttons; matrix `(3,12)`, `(3,14)`, `(3,15)`, inference),
+  the slide switch `S1` (the power switch under the magnetic cover), `DA5`, and `DA2`. On its underside, `P4` is a
+  2 × 5 contact-pad connector with a round magnet at each end. Its 10 pins are soldered through to the front, where the
+  joints are covered with a clear coating.
+- **`C87-LEDPOGO-V02`:** a small board in a cutout of the main PCB, under the module, with 2 × 5 spring-loaded pogo
+  pins and two magnets that meet `P4`. How it connects to the main PCB is not seen (inference: the 2 × 5 header in a
+  cutout from the third-party video above). Everything the module does (LED data and supply, buttons, power switch) has
+  to pass through these 10 pins and the magnets. The pinout is unknown.
 
 ### Battery
 

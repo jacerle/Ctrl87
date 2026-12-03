@@ -1,23 +1,41 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-11-29 14:26 (M4 0.14 flashed & verified; `m4-firmware` merged to `main`). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-03 16:25 (branch `M4-bluetooth` above `origin/main`; **M4 0.29** flashed in bank A & verified on silicon — `BT2` fresh LESC pairing + 100 % Battery Service + `BT1` encrypted reconnect all passing; ready to push & merge `M4-bluetooth` into `main`; post-`JP1` `LED82` chain-break repair pending). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **Firmware branch:** [`m4-firmware`](https://github.com/jacerle/Ctrl87/tree/m4-firmware) (local and GitHub,
-  tracking `origin/m4-firmware`). Renamed from `m3-firmware` without changing commit history.
+- **Firmware branch:** [`M4-bluetooth`](https://github.com/jacerle/Ctrl87/tree/M4-bluetooth) (local and GitHub,
+  tracking `origin/M4-bluetooth`, ahead of `origin/main` `0eddca3` / `origin/m4-firmware` `7410de5`).
 
-- **State (2026-11-29 14:26): keyboard M4 0.14 (RMK 0.9) `7b88df05…08e6` in bank A, vendor 1.13 in bank B; cable in,
-  key output radio (start-up; Fn+5 = USB, Fn+4 = radio), power switch on. Dongle 1.05 in the PC, paired.**
-  `keymap crc a48d9d1a`. M4 0.14 replaces the 5-LED keyboard HID output descriptor with a Caps-Lock-only descriptor
-  (bit 0 const pad instead of Num Lock, bit 1 Caps Lock `0x02`, bits 2–7 const pad) so Linux `usbhid` exposes only
-  `input36::capslock` only, no `numlock`; user confirmed Caps Lock LED works in both 2.4 GHz and USB modes) and does
-  not block USB autosuspend when GNOME has NumLock on. `AGENTS.md` and `tools/build-firmware.sh` now default to M4
-  (`rmk`) only. Way back: `work/fwbuild/rmk-0.13/ctrl87-rmk-abin.bin` (`93f49689…676e`) or
-  `work/xloader/flash-1.bin`. **Next, when the user wants:** daily use of M4 0.14; check lore for replies to driver v5.
+- **State (2026-12-03 16:25): keyboard on M4 0.29 (`BT1` connected & working; `BT2` fresh LESC pairing verified).**
+  - **Keyboard:** running **M4 0.29 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.29/ctrl87-rmk-abin.bin`, SHA-256
+    `d1d46ab37f3a6cbd118ea621369cc52d2a8c6a52d00c7330875bacc19ad4c8cb`, `0x6b000` B, `entry 0x10002040`,
+    `bin_boot_ver 2`) in bank A, vendor 1.13 in bank B; USB-C cable plugged into the Linux PC (`1209:0001`). Key output
+    is currently **BLE (`BT1`)**, paired, bonded, trusted, and **connected** to the Linux PC (`CF:57:CB:51:04:DA`).
+    **Press `Fn+5` for USB output or `Fn+4` for 2.4 GHz dongle output.** `keymap crc 6aee5372` untouched (`0` erases,
+    `0` flash errors); `stack 17020/60476 free` idle (`2492` free with BLE active).
+  - **Dongle:** vendor fw `1.05` plugged into the Linux PC (`36b0:2002`), paired.
+  - **M4 0.29 verification (2026-12-03):** restored `Own_Address_Type` at `p[5]` in `LE_Set_Advertising_Parameters`
+    (`0x2006`) after M4 0.28's `p[4]` (`Advertising_Type`) caused BlueZ to see `BT2` as `(public)` and fail LESC DHKey
+    Check (`smp=0xc`). On M4 0.29, `BT2` (`CF:57:CB:51:41:DB`) advertised as `(random)`, completed LESC pairing &
+    bonding (`smp=0x0`, `Battery Percentage: 100%`, HOGP + Device Info), and after removing the test `BT2` bond, `BT1`
+    (`CF:57:CB:51:04:DA`) reconnected and encrypted cleanly. Full `bash tools/build-firmware.sh rmk` passed with
+    identical SHA-256 `d1d46ab3…c8cb`.
+  - **Way back:** `work/fwbuild/rmk-0.24/ctrl87-rmk-abin.bin` (`7881c05b…b881`),
+    `work/fwbuild/rmk-0.14/ctrl87-rmk-abin.bin` (`7b88df05…08e6`), or `work/xloader/flash-1.bin`.
+  - **Display / bottom-row LED chain break (2026-12-02 PCB inspection):** the 16 × 12 display and bottom-row key LEDs
+    from Spacebar (`LED82`, firmware index 81) rightward are dark under both our firmware and vendor 1.13, while LAlt
+    (`LED81`, index 80) and earlier LEDs, all key presses, and the tilt motor work (deep scratch through `JP1`
+    `3V3`/`GND` beside `LED82`; `RF1` antenna and matching network intact).
+  - **Next steps:**
+    1. **Push `M4-bluetooth` and merge `M4-bluetooth` into `main`** (all review fixes and silicon checks complete on
+       M4 0.29).
+    2. **Repair the `LED81`→`LED82` chain break** once the multimeter and soldering supplies arrive (USB unplugged, power
+       switch off, `CON1` disconnected; continuity-test `LED81 DOUT → LED82 DIN` and power/ground pads, jumper cut trace
+       or replace `LED82`, then seal exposed copper at `3V3` and `C11`).
   (Earlier: M4 0.13 `93f49689…676e` verified 2026-11-28: vendor `0xA1001084 & 8` SSI disable handshake, 900/900
   cold-XIP runs passed, `resync_xip` dropped; M4 0.12 `b323fc46…eecf` verified 2026-11-27/28: storage kept, remote
   wake-up, Vial macros with delays, held-key Vial edit, USB suspend flag cleared after remote wake-up, idle sleep

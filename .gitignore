@@ -8,3 +8,4 @@ __pycache__/
 
 # Agent tooling (e.g. the Antigravity plugin for Zed installs its skills here)
 /skills/
+/.agents/

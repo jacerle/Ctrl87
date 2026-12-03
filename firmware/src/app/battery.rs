@@ -33,8 +33,12 @@ use super::{SUSPENDED, USB_RESET, power};
 const PERIOD_S: u64 = 60;
 /// Readings averaged per entry (each three conversions).
 const READINGS: u32 = 4;
-/// History depth: 1024 entries of 12 bytes, about 17 hours at one a minute.
+/// History depth: 1024 entries of 12 bytes (~17 hours) on M3; 16 entries on RMK (enough for the 10-minute rest window,
+/// freeing ~12 KiB of SRAM for the BLE stack).
+#[cfg(not(feature = "rmk"))]
 const ENTRIES: usize = 1024;
+#[cfg(feature = "rmk")]
+const ENTRIES: usize = 16;
 /// Read only when the radio's next deadline is at least this far away (µs). One reading takes well under 1 ms; the
 /// first one (with the set-up and the calibration) a few.
 const RADIO_GUARD_US: i32 = 5000;
@@ -154,8 +158,10 @@ fn radio_clear() -> bool {
 /// The radio is off, has nothing timed, or its next deadline is at least `guard_us` away: work that blocks the polling
 /// loop for up to about that long (a reading, a flash write) fits in before it.
 pub fn radio_clear_for(guard_us: i32) -> bool {
-    !RADIO_ON.load(Ordering::Relaxed)
-        || with_link(|l| l.device.next_deadline().is_none_or(|t| t.wrapping_sub(radio::timer()) as i32 >= guard_us))
+    let srf_ok = !RADIO_ON.load(Ordering::Relaxed)
+        || with_link(|l| l.device.next_deadline().is_none_or(|t| t.wrapping_sub(radio::timer()) as i32 >= guard_us));
+    let ble_ok = super::link::ble_next_deadline_us().is_none_or(|us| us >= guard_us);
+    srf_ok && ble_ok
 }
 
 fn usb_state() -> u8 {
@@ -183,6 +189,9 @@ impl State {
             Ok(r) => {
                 self.last_us = r.us;
                 self.max_us = self.max_us.max(r.us);
+                crate::ble_ll::hw::mix_entropy(
+                    (r.samples[0] as u32) ^ ((r.samples[1] as u32) << 12) ^ ((r.samples[2] as u32) << 20),
+                );
             }
             Err(e) => {
                 self.failed = self.failed.wrapping_add(1);
@@ -597,6 +606,18 @@ async fn history() {
         );
     }
     outln!("battery history: end");
+}
+
+/// Compact `battery` status for `ctrl87-rmk` (omits the 1024-entry history dumper to save flash).
+pub async fn command_rmk() {
+    let mv = with_state(|s| s.cell_now).unwrap_or(0);
+    let (pct, state) = status().unwrap_or((0, 0));
+    let state_s = match state {
+        1 => "charging",
+        2 => "full",
+        _ => "discharging",
+    };
+    outln!("battery: {mv} mV, {pct}%, {state_s}");
 }
 
 /// `battery [history [clear]]`.

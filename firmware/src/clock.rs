@@ -313,7 +313,8 @@ fn check_chip_raw() -> Result<(u32, Trims), Option<u32>> {
         return Err(None);
     }
     let w = u32::from_le_bytes(id);
-    let ok = (w & 0xFFFF) >> 4 == 0x831 && (w & 0xFF == 0x15 || (0x10..=0x13).contains(&(w & 0xFF)));
+    let lo = w & 0xFF;
+    let ok = (w & 0xFFFF) >> 4 == 0x831 && (lo == 0x15 || (lo >= 0x10 && lo <= 0x13));
     if ok { Ok((w, Trims::from_efuse(&e))) } else { Err(Some(w)) }
 }
 

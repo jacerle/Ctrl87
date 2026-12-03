@@ -24,6 +24,9 @@ pub enum Action {
 
 /// The vendor functions on Fn+4 and Fn+5: fw 1.13's dispatcher `0x13020B40` requests the work mode 2.4 GHz or USB
 /// (`0x13025484(0x10/0x11)` → `User_Switch_Mode_Change` `0x13029DFC`). M3 switches its key output with them.
+pub const VENDOR_OUTPUT_BLE1: u8 = 0x34;
+pub const VENDOR_OUTPUT_BLE2: u8 = 0x35;
+pub const VENDOR_OUTPUT_BLE3: u8 = 0x36;
 pub const VENDOR_OUTPUT_RADIO: u8 = 0x37;
 pub const VENDOR_OUTPUT_USB: u8 = 0x38;
 /// The vendor function on Fn+Backspace (`v09`): fw 1.13's backlight on/off (`VENDOR_LIGHT_TOGGLE`). M3 also dismisses

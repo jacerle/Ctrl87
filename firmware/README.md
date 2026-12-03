@@ -9,7 +9,7 @@ Rust firmware for the Focus Lab CTRL87 (NationalChip Sagitta SoC, T-Head RV32IMA
 - **M2 diag** (0.4) ran on the keyboard on 2026-11-13: the matrix scan, the 160 MHz + high-speed switch and the clip-free
   flash loop all worked. Bank A was then restored to the vendor image.
 - **M3** (`src/bin/m3`), a keyboard for daily use over USB and 2.4 GHz. **0.4–0.51** ran on the keyboard (0.51 in daily couch use with `radio gate on` and `power slow idle`); **0.53** shares `src/app/` with M4 and makes `radio gate on` and `power slow idle` the defaults (offline emulator verified).
-- **M4** (`src/bin/rmk`), the same board support and `src/app/` features under [RMK](https://github.com/rmk-rs/rmk) 0.9 with Vial. **0.1–0.4 ran on the keyboard** (Vial edits, XIP, RMK settings storage); **0.7** (built 2026-11-27, offline emulator verified) brings all M3 features (`kscan`, watchdog + crash record, 2.4 GHz SmartRF link + AFH, `power slow idle`, battery ADC, LED chain + lighting/display effects, tilt motor) and 27 Vial `customKeycodes` (`USER00..=USER26`) into RMK ([below](#behaviour-of-m4-rmk)).
+- **M4** (`src/bin/rmk`), the same board support and `src/app/` features under [RMK](https://github.com/rmk-rs/rmk) 0.9 with Vial and **Bluetooth LE 5.0**. **0.1–0.14** ran on the keyboard (Vial edits, XIP, RMK storage, 2.4 GHz SmartRF + AFH, lighting/display/tilt/battery); **0.15–0.20** (2026-12-01, verified on silicon) add a clean-room RivieraWaves BLE 5.0 peripheral link layer (`src/ble_ll/`) feeding RMK's `_ble` (`trouble-host 0.8`) stack with HOGP keyboard/consumer/Caps Lock LED, Battery Service, 3 bonded slots (`Fn+1..3`), live USB/2.4G/BLE switching, and USB plug/unplug auto-switching ([below](#bluetooth-le--automatic-output-switching-m4-018020)).
 - **RAM probe** (`src/bin/probe`): a USB console that the mask ROM's loader runs from SRAM (`tools/xloader.py run`), so
   nothing is written to flash. It is meant for the 2.4 GHz dongle, which has no verified way back once its flash holds
   code of ours ([docs/safety.md](../docs/safety.md)). **0.1 ran on the dongle on 2026-11-14 10:43** and enumerated at
@@ -48,6 +48,7 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 | `src/bin/probe/main.rs` | The RAM probe: records the USB registers as the ROM left them, then a full-speed USB session with the console only; `efuse` and the `radio` commands (0.2, 0.3) |
 | `src/radio.rs` | The radio in the vendor's SmartRF mode: clock, RF set-up, synthesizer and I/Q calibrations, packet engine, output power, channel, addresses, transmission and reception with the data-cache maintenance the DMA needs. Reconstructed from the dongle firmware access by access, with the keyboard's values (`Board`: early step, 200 µs receive window, +9 dBm with `0xB0700028`); `tools/compare-radio.py` checks the dongle's start in every probe build and the keyboard's two starts in every M3 build |
 | `src/srf.rs` | The SmartRF device role (the keyboard's side of the link, fw 1.13): the pairing record from the vendor's KV store (read only), connect requests, connection events with hopping and retries, key reports at once between events, link loss and reconnect; polled, at most one exchange (about 0.3 ms) per call |
+| `src/ble_ll/` | Clean-room RivieraWaves BLE 5.0 peripheral link layer (`hw.rs`, `ll.rs`, `hci.rs`): 4 KiB Exchange Memory in SRAM, hardware AES-128 & AES-CCM, chained `ADV_IND` + `SCAN_RSP`, `CS1` peripheral connection scheduling, LL control PDUs, and an H4 `HciBridge` exposed to `trouble-host` via `ExternalController<RivieraTransport, 4>` |
 
 ## Behaviour of M3
 
@@ -818,7 +819,25 @@ Since **0.7** (2026-11-27), M4 includes all M3 board features (`src/app/`: `ksca
 - **Macros (0.10, patch):** RMK 0.9 awaited a whole Vial macro, delays included, before it took the next key event, so a key released during a macro's delay reached the host late. The keyboard task now plays a macro step by step by deadline between key events, and the keys held meanwhile and the macro's keys share each report. Key events are still timestamped when they are processed, not when they were scanned.
 - **Vial edits of held keys (0.10, patch):** RMK 0.9 remembered the layer a key was pressed on and looked its action up again at the release, so changing a held key (a modifier, `MO`) in Vial left the old action active. The release now uses the action the press used (up to 8 held keys changed at once; a ninth falls back to the old behaviour).
 - **Size (0.10):** `.text 47368`, `.rodata 176`, `.data 6720`, `.bss 25548`, `.xip 235968`, `.xip.rodata 34300` (`0xd440` B SRAM copy, `0x50000` B image, `42,788` B emulated stack headroom above `.bss`), built with `opt-level = "z"`. RMK's tasks run from XIP (`xip::cold` around `run_all!`), the USB transport's join from SRAM. `info` shows the stack watermark.
-- **Console:** all M3 commands (`radio`, `power`, `battery`, `led`, `backlight`, `display`, `tilt`, `scan`, `crash`, etc.) without `hid` and `nkro`, plus `keymap` / `keymap reset`.
+- **Console:** on M4 0.18+ (`rmk` feature), diagnostic bring-up commands (`efuse`, `peek`, `reg`, `rom`, `flash`, `xip`, `scan`, `log`, `power`, `led`, `backlight`, `display`, `tilt`, and `radio` debug subcommands) are trimmed from `ctrl87-rmk` to fit bank A (`0x6e000`) alongside the BLE stack (they remain in `ctrl87-m3` / `ctrl87-probe`). `ctrl87-rmk` keeps `info`, `keymap [reset]`, `ble [on|off|slot 1-3|pair [1-3]]`, `radio [on|off]`, `battery`, `crash [clear]`, `reboot`, and `loader`.
+
+### Bluetooth LE & automatic output switching (M4 0.18–0.20)
+
+Since **0.18–0.20** (2026-12-01, verified end-to-end on silicon with BlueZ), M4 supports **Bluetooth LE 5.0** alongside USB and the 2.4 GHz SmartRF dongle:
+
+- **Architecture:** Clean-room Rust BLE 5.0 peripheral link layer (`src/ble_ll/`) driving the SoC's CEVA RivieraWaves BLE core (`0xB400_0000`, 4 KiB Exchange Memory in SRAM, hardware AES-128 & AES-CCM) behind `bt_hci::controller::ExternalController<RivieraTransport, 4>` for RMK 0.9 `_ble` (`trouble-host 0.8`). `ble_transport` starts lazily on the first BLE activation so non-BLE boots avoid `trouble-host`'s one-time P-256 keygen (~60 ms at 160 MHz).
+- **Profiles & services:** HOGP (keyboard, consumer/media keys, mouse, system control, Caps Lock LED feedback), Battery Service (fed from `app::battery` and republished immediately on BLE connect), and Device Information Service (`PnP ID 1209:0001`). **Just Works** bonding (3 slots, persisted in the existing `0x70000..0x78000` `sequential-storage` partition without disturbing Vial keymaps; `RMK_BUILD_HASH` stays `0x308d1ad9`). **Vial stays USB-only** (the BLE GATT host service is stripped on `riscv32` to save flash and RAM).
+- **Static random BLE address:** Deterministic per-board address derived from chip eFuse (`ble_ll::default_addr()`), distinct from vendor fw 1.13's address so both firmwares can stay paired independently.
+- **Mode switching (`Fn+1..5`):** Live switching without reboot; USB CDC console and Vial stay active whenever the USB-C cable is connected.
+  - **`Fn+1` / `Fn+2` / `Fn+3`** (`USER27..=USER29`, `BT1`–`BT3`): short press switches key output to that BLE slot (reconnects to its saved bond, or advertises if empty); **holding for 3 seconds** clears that slot's bond and starts advertising for new Just Works pairing.
+  - **`Fn+4`** (`USER00`): switches key output to the 2.4 GHz SmartRF dongle.
+  - **`Fn+5`** (`USER01`): switches key output to USB wired.
+- **USB plug/unplug automatic switching:**
+  - When USB becomes `Configured` (cable plugged into a host), key output **automatically switches to USB** (cleanly closing any active 2.4 GHz / BLE output).
+  - When USB is unplugged (no longer `Configured`), key output **automatically switches back to the last wireless mode** (either 2.4 GHz SmartRF or the last used BLE slot `BT1`–`BT3`, defaulting to 2.4 GHz if no BLE slot has been used since boot).
+  - Pressing `Fn+1..4` while cabled explicitly overrides output to wireless (useful for testing or controlling a second device while charging/using the console) until the next USB replug.
+- **Display & LEDs:** The dot-matrix display shows `BT1`, `BT2`, or `BT3` (and `PAIR` when clearing a bond to pair) on mode switch; Caps Lock LED reflects whichever output (USB, 2.4 GHz, or BLE HOGP) is active.
+- **Footprint (0.20):** `.text 58.2 KiB`, `.bss 18.7 KiB` (`battery::ENTRIES` trimmed to 16 on RMK), `.xip 342.8 KiB`, `.xip.rodata 24.8 KiB`; image `0x6c000` bytes (8 KiB under bank A's `0x6e000` limit); `22.6 KiB` free stack before BLE, `10.4 KiB` free stack after full SMP P-256 bonding and GATT discovery.
 
 ### Code in XIP (M4 0.3)
 
