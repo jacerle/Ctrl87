@@ -1,58 +1,59 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-03 18:05 (branch `main`; `M4-bluetooth` merged into `main` at `d3e228d`; **M4 0.38** flashed in bank A, keyboard on USB output; **M4 0.39** built offline with BLE `d=last/max` anchor-drift diagnostics ready to flash next session; post-`JP1` `LED82` chain-break repair pending). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-03 18:35 (branch `main`; **M4 0.41** flashed in bank A, keyboard on USB output; **M4 0.42** built offline with per-channel `ble ch` RX diagnostics ready to flash next session; post-`JP1` `LED82` chain-break repair pending). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **Firmware branch:** `main` (pushed `d3e228d` merging `M4-bluetooth` / M4 0.29; M4 0.30–0.39 BLE sync/lag work
-  committed on `main`).
+- **Firmware branch:** `main` (pushed `d3e228d` merging `M4-bluetooth` / M4 0.29; M4 0.30–0.42 BLE sync/lag work
+  committed locally on `main`, not yet pushed).
 
-- **State (2026-12-03 18:05): keyboard on M4 0.38 (USB output active; `BT1` paired/bonded; BLE sync-drop debug in progress).**
-  - **Keyboard:** running **M4 0.38 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.38/ctrl87-rmk-abin.bin`, SHA-256
-    `6e0f183d38653bd63c276ac9703292aa194415be226b32255bae63671f42febf`, `0x6a000` B, `entry 0x10002040`,
+- **State (2026-12-03 18:35): keyboard on M4 0.41 (USB output active; `BT1` paired/bonded; BLE ~50 % sync-loss debug in progress).**
+  - **Keyboard:** running **M4 0.41 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.41/ctrl87-rmk-abin.bin`, SHA-256
+    `ba60f8cf0d5e89293b6bcefec224e47c178c166a37f19482315cc4cbebbc6837`, `0x6a000` B, `entry 0x10002040`,
     `bin_boot_ver 2`) in bank A, vendor 1.13 in bank B; USB-C cable plugged into the Linux PC (`1209:0001`). Key output
     is currently **USB** (`radio: off`, `ble: off`). **Press `Fn+4` for 2.4 GHz dongle output or `Fn+1` for `BT1`.**
-    `keymap crc 6aee5372` untouched (`0` erases, `0` flash errors); `stack 18204/61244 free` idle (`9436` free after BLE).
+    `keymap crc 6aee5372` untouched (`0` erases, `0` flash errors); `stack 17948/60988 free` idle.
   - **Dongle:** vendor fw `1.05` plugged into the Linux PC (`36b0:2002`), paired.
-  - **Ready offline build (`M4 0.39`):** `work/fwbuild/rmk-0.39/ctrl87-rmk-abin.bin` (SHA-256
-    `917eb985865f1832d6b2cb835a1a51381ec36b6bca8513fc9379f985f0a5677c`, `0x6a000` B, `entry 0x10002040`, `check-xip` +
-    `test-abin-entry` + emulator boot passed). Checks `ENDACTINT` and `SKIPACTINT` independently on the same
-    `ACTFIFOSTAT` word and adds `d=last/max` (packet arrival offset in half-µs vs predicted `anchor_slot`) to `ble`.
-  - **What was fixed today (M4 0.29–0.39):**
+  - **Ready offline build (`M4 0.42`):** `work/fwbuild/rmk-0.42/ctrl87-rmk-abin.bin` (SHA-256
+    `07d96f117d6309d0cc1cf9ed74da96e6ac4e62d9d4ed8ad12224f512aaeccfdc`, `0x6b000` B, `entry 0x10002040`, `check-xip` +
+    `test-abin-entry` + emulator boot passed). Adds per-channel `ble ch` RX `ok/err` counters (channels 0–36).
+  - **What was fixed today (M4 0.29–0.42):**
     - **M4 0.29** (`20e536e`, merged into `main` `d3e228d`): fixed `0x2006` `Own_Address_Type` (`p[5]`), verified `BT2`
       fresh LESC pairing (`smp=0x0`, `100 %` battery) + `BT1` reconnect.
-    - **M4 0.30–0.38** (BLE lag / repeating-key fixes): `ACTFIFOSTAT` full FIFO drain, `0xB402_0268 = 0xB0176` refresh
-      in `schedule_et()`, `ACLTXDESCPTR` resync on `LL_START_ENC_RSP`, `MD=1` on back-to-back TX descriptors, active-BLE
-      `wfi` disable in `power.rs`, CSA #1 hop fix, modular `>=` `apply_instants`, CRC-gated anchor resync
-      (`rxstat & 0x08 == 0`), and skipping RMK's redundant `set_conn_params()`.
-    - **Remaining BLE issue:** sync starts at 62–94 % (`sk=0x0`), then after ~5–10 s `sk` jumps by `5–6` and sync drops
-      to ~5 % permanently (even with `chm=1fffffffff` unchanged and `iv=15.00ms`).
-  - **Way back:** `work/fwbuild/rmk-0.29/ctrl87-rmk-abin.bin` (`d1d46ab3…c8cb`),
-    `work/fwbuild/rmk-0.24/ctrl87-rmk-abin.bin` (`7881c05b…b881`),
+    - **M4 0.30–0.38:** `ACTFIFOSTAT` full FIFO drain, `0xB402_0268 = 0xB0176` refresh in `schedule_et()`,
+      `ACLTXDESCPTR` resync on `LL_START_ENC_RSP`, `MD=1` on back-to-back TX descriptors, active-BLE `wfi` disable in
+      `power.rs`, CSA #1 hop fix, modular `>=` `apply_instants`, CRC-gated anchor resync (`rxstat & 0x08 == 0`), and
+      skipping RMK's redundant `set_conn_params()`.
+    - **M4 0.39–0.41:** caught and fixed the ~6 s sync-collapse bug (stale RX descriptor rewinding `anchor_slot` by
+      `-75 ms`, causing `sk` to jump by 5 and desyncing CSA #2 `event_cnt` — now `sk=0x0` permanently), forced
+      `drain_rx` on `act_ended`, tightened `RXWINSZDEF`, and programmed `CS1 + 0x2A`/`+0x2C` (`MAXEVTIME`, was `0`).
+    - **Remaining BLE issue:** steady-state sync is still only ~47–62 % (`2740 ok / 3136 err`, `sk=0x0`, `d=2..3`
+      half-µs), causing delayed key-release notifications (lag + host key auto-repeat) and eventual `disc=0x8` timeout.
+  - **Way back:** `work/fwbuild/rmk-0.41/ctrl87-rmk-abin.bin` (`ba60f8cf…c6837`),
+    `work/fwbuild/rmk-0.29/ctrl87-rmk-abin.bin` (`d1d46ab3…c8cb`),
     `work/fwbuild/rmk-0.14/ctrl87-rmk-abin.bin` (`7b88df05…08e6`), or `work/xloader/flash-1.bin`.
   - **Display / bottom-row LED chain break (2026-12-02 PCB inspection):** the 16 × 12 display and bottom-row key LEDs
     from Spacebar (`LED82`, firmware index 81) rightward are dark under both our firmware and vendor 1.13, while LAlt
     (`LED81`, index 80) and earlier LEDs, all key presses, and the tilt motor work (deep scratch through `JP1`
     `3V3`/`GND` beside `LED82`; `RF1` antenna and matching network intact).
   - **Exact next steps:**
-    1. **Flash M4 0.39 (after user approval & cable check) and diagnose the ~6 s BLE sync collapse:**
+    1. **Flash M4 0.42 (after user approval & cable check) and run `ble ch` to isolate the ~50 % sync loss:**
        ```bash
-       python3 tools/abin.py info work/fwbuild/rmk-0.39/ctrl87-rmk-abin.bin
+       python3 tools/abin.py info work/fwbuild/rmk-0.42/ctrl87-rmk-abin.bin
        python3 tools/test-abin-entry.py
        timeout 20 python3 tools/c87-console.py loader
        sleep 3
-       python3 tools/xloader.py write 0x2000 work/fwbuild/rmk-0.39/ctrl87-rmk-abin.bin --yes --reboot
+       python3 tools/xloader.py write 0x2000 work/fwbuild/rmk-0.42/ctrl87-rmk-abin.bin --yes --reboot
        sleep 4
        timeout 15 python3 tools/c87-console.py info "ble slot 1"
-       sleep 5 && timeout 10 python3 tools/c87-console.py ble
-       sleep 10 && timeout 10 python3 tools/c87-console.py ble
+       sleep 8 && timeout 10 python3 tools/c87-console.py ble "ble ch"
        ```
-       Inspect `d=last/max` (anchor offset in half-µs) and `sk` to see whether `RX_DELAY_1M_US` / `anchor_fine` or a
-       periodic ~6 s stall is pushing `anchor_slot` off-grid, then fix and verify crisp BLE typing (both plugged in and
-       unplugged).
+       Check whether specific RF channels/bands are failing (`0/N` vs `N/0`, pointing to synth LUT / RF calibration /
+       frequency table) or all 37 channels fail uniformly (~50 %, pointing to RX timing / `ET` / `TXRXPHY` / TX-RX
+       turnaround / host interference). Fix and verify crisp BLE typing (plugged in and unplugged).
     2. **Clean up the 3 compiler warnings in `firmware/patches/rmk-0.9.0.patch`** (`set_conn_params` unreachable code /
        unused params) once the final `set_conn_params` policy is settled, and push `main`.
     3. **Repair the `LED81`→`LED82` chain break** once the multimeter and soldering supplies arrive (USB unplugged, power

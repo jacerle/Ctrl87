@@ -1261,10 +1261,23 @@ pub async fn ble_command_rmk(args: &str) {
             }
             console::out_line(&line).await;
         }
+        Some("ch") => {
+            let (ok, err) = with_ble(|b| (b.ble.ch_ok, b.ble.ch_err));
+            for row in 0..4usize {
+                let mut line = Line::new();
+                let start = row * 10;
+                let end = (start + 10).min(37);
+                let _ = write!(line, "ch {start:02}-{:02}:", end - 1);
+                for ch in start..end {
+                    let _ = write!(line, " {}/{}", ok[ch], err[ch]);
+                }
+                console::out_line(&line).await;
+            }
+        }
         Some("off") => {
             ble_off();
             outln!("ble: off");
         }
-        Some(_) => outln!("usage: ble [on|off|rx|slot 1-3|pair [1-3]]"),
+        Some(_) => outln!("usage: ble [on|off|rx|ch|slot 1-3|pair [1-3]]"),
     }
 }

@@ -5015,6 +5015,33 @@ After reassembling the keyboard following the 2026-12-01 `JP1` recovery (needed 
     emulator boot passed) checks `ENDACTINT` and `SKIPACTINT` independently on the same `ACTFIFOSTAT` word and logs
     live `d=last/max` (packet arrival offset in half-µs relative to predicted `anchor_slot`) in `ble`.
 
+## 2026-12-03 18:02–18:35 – BLE anchor-rewind fix, `MAXEVTIME`, and per-channel RX diagnostic (M4 0.39–0.42)
+
+- **M4 0.39 on silicon (`18:02–18:05`):**
+  - Flashed `work/fwbuild/rmk-0.39/ctrl87-rmk-abin.bin` (`917eb985…77c`) to bank A, switched to `BT1`.
+  - Caught the exact ~6 s sync-collapse signature: `+6s` had `d=2/222, sk=0x0`; `+10s` had `d=2/1099, sk=0x0`; `+15s`
+    jumped to `sk=0x5` with `d=154/-150006` (`-75.0 ms = -5 × 15 ms`).
+  - **Root cause:** a stale/deferred RX descriptor timestamp (e.g. left un-drained across `c2h_busy` backpressure)
+    rewound `c.anchor_slot` 5 intervals into the past; `schedule_conn_event()` then caught up `anchor_slot` by +5
+    intervals while incrementing `c.event_cnt` by +5, permanently desynchronizing CSA #2's channel counter from the
+    central.
+- **M4 0.40 (`work/fwbuild/rmk-0.40/ctrl87-rmk-abin.bin`, SHA-256 `12ab2f3b9d744d08f8c25a4ae14c6ed8fb7d2628e57015b9d33af57917d620ee`, `0x6a000` B, flashed `18:12`):**
+  - Gated `anchor_slot`/`anchor_fine` resync in `drain_rx()` on `|d_hus| < interval_hs * HALF_SLOT_HUS`, forced
+    `drain_rx(c2h_busy && !act_ended)` before advancing `anchor_slot`/`event_cnt`, and tightened `RXWINSZDEF` margin to
+    `(widen_hus + 0x1D) / 2 + 40` µs (matching fw 1.13 `0x1303D7A4`).
+  - **Verified on silicon (`18:12–18:17`):** `sk=0x0` held across 3,500+ consecutive 15 ms events (`d=2..3` half-µs
+    nominal), permanently eliminating the ~6 s sync collapse. However, user typing over `BT1` still showed heavy lag and
+    key repeats (`~45–60 %` sync).
+- **M4 0.41 (`work/fwbuild/rmk-0.41/ctrl87-rmk-abin.bin`, SHA-256 `ba60f8cf0d5e89293b6bcefec224e47c178c166a37f19482315cc4cbebbc6837`, `0x6a000` B, flashed `18:24`):**
+  - Found `CS1 + 0x2A` / `+0x2C` (`MAXEVTIME` in slots, fw 1.13 `0x1303CF52` lines 56570–56572) was left at `0`; now
+    programmed to `(interval_hs / 2).saturating_sub(4).max(4)` on connection entry and `LL_CONNECTION_UPDATE_IND`.
+  - **Verified on silicon (`18:24–18:28`):** started slightly better with no initial repeats, then still degraded into
+    heavy lag / repeating keys (`2740 ok / 3136 err`, `sk=0x0`, `~47 %` sync, eventual `disc=0x8` supervision timeout).
+- **M4 0.42 (`work/fwbuild/rmk-0.42/ctrl87-rmk-abin.bin`, SHA-256 `07d96f117d6309d0cc1cf9ed74da96e6ac4e62d9d4ed8ad12224f512aaeccfdc`, `0x6b000` B, built & verified offline):**
+  - Adds per-channel RX counters (`ch_ok[37]`, `ch_err[37]` from RX descriptor `+0x06` bits 13:8) and console command
+    `ble ch` to distinguish an RF/synth band bug (dead channel subset) from uniform ~50 % sync loss across all 37
+    channels. Ready to flash next session.
+
 ## Open questions
 
 Highest priority first:

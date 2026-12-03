@@ -243,7 +243,8 @@ pub struct BleLl {
     pub rx_ring_pos: u8,
     pub last_anchor_delta: i32,
     pub max_anchor_delta: i32,
-    // Active connection state
+    pub ch_ok: [u16; 37],
+    pub ch_err: [u16; 37],
     conn: Option<ConnState>,
     // Software TX queue (LL control + ACL; backing array in `.bss`)
     tx_q_head: usize,
@@ -296,6 +297,8 @@ impl BleLl {
             last_ll_op: 0,
             last_anchor_delta: 0,
             max_anchor_delta: 0,
+            ch_ok: [0; 37],
+            ch_err: [0; 37],
             rx_ring: [(0, 0); 8],
             rx_ring_pos: 0,
             conn: None,
@@ -860,6 +863,12 @@ impl BleLl {
         em_write_u16(EM_CS1_OFF + 0x1A, 0x0017); // TX power
         em_write_u16(EM_CS1_OFF + 0x1E, 0x000E);
         em_write_u16(EM_CS1_OFF + 0x24, (EM_CONN_TXDESC_OFF >> 2) as u16); // ACLTXDESCPTR
+        // MAXEVTIME (`+0x2A`) and MIN/MAX slot limit (`+0x2C`, fw 1.13 `0x1303CF52` lines 56570-56572):
+        // MUST be non-zero or RivieraWaves aborts the connection event after 0 slots (cutting off back-to-back TX/RX
+        // and forcing 1 packet per event)! Set to `(interval_hs / 2).saturating_sub(4).max(4)` slots.
+        let max_ev_slots = ((interval as u32) * 2).saturating_sub(4).max(4) as u16;
+        em_write_u16(EM_CS1_OFF + 0x2A, max_ev_slots);
+        em_write_u16(EM_CS1_OFF + 0x2C, max_ev_slots);
         em_write_u16(EM_CS1_OFF + 0x2E, u16::from_le_bytes([chm[0], chm[1]]));
         em_write_u16(EM_CS1_OFF + 0x30, u16::from_le_bytes([chm[2], chm[3]]));
         em_write_u16(EM_CS1_OFF + 0x32, (chm[4] & 0x1F) as u16);
@@ -867,7 +876,6 @@ impl BleLl {
         em_write_u16(EM_CS1_OFF + 0x36, 0);
         em_write_u16(EM_CS1_OFF + 0x5C, 0); // EVT_CNT (`0x1B4 - 0x158 = 0x5C`, fw 1.13 `0x1303D504`)
         em_clean();
-
         if let Some((idx, 2)) = self.active_et.take() {
             abort_adv_et(Some(idx));
         }
@@ -974,8 +982,10 @@ impl BleLl {
                 continue;
             }
             // Program CS1 RXWINSZDEF (`+0x1E`, fw 1.13 `0x1303D504`), EVT_CNT (`+0x5C`), and CSA #1 unmapped channel.
-            // `RXWINSZDEF` is the total RX search window width in µs (`widen_hus / 2` µs + 100 µs margin).
-            let rx_win_us = (widen_hus + 1) / 2 + 100;
+            // `RXWINSZDEF` is the total RX search window width in µs: `widen_hus` is in half-µs (`±widen_hus/2`), so
+            // `widen_hus / 2` µs + `14 µs` matches fw 1.13 (`0x1303D7A4` line 251: `uVar12 + 0x1C` half-µs -> `>> 1`).
+            // Add a small safety margin (`+40 µs`) without exceeding `interval_hs * 312.5 µs / 2`.
+            let rx_win_us = (widen_hus + 0x1D) / 2 + 40;
             let rx_win_reg = if rx_win_us < 0x4000 {
                 rx_win_us as u16
             } else {
@@ -1008,6 +1018,10 @@ impl BleLl {
                 // Center on `[anchor + win_offset, anchor + win_offset + win_size]`, matching `enter_connection`.
                 c.anchor_slot = c.anchor_slot.wrapping_add(upd.win_offset_hs + upd.win_size_hs / 2) & SLOT_MASK;
                 c.interval_hs = upd.interval_hs.max(24);
+                let max_ev_slots = (c.interval_hs / 2).saturating_sub(4).max(4) as u16;
+                em_write_u16(EM_CS1_OFF + 0x2A, max_ev_slots);
+                em_write_u16(EM_CS1_OFF + 0x2C, max_ev_slots);
+                em_clean();
                 c.latency = upd.latency;
                 c.timeout_hs = upd.timeout_hs;
                 c.win_widen_hs = upd.win_size_hs;
@@ -1415,6 +1429,8 @@ impl BleLl {
             }
             let rxstat = em_read_u16(desc + 2);
             let rxhdr = em_read_u16(desc + 4);
+            let rxch_rssi = em_read_u16(desc + 6);
+            let rxch = ((rxch_rssi >> 8) & 0x3F) as usize;
             let rxclk = ((em_read_u16(desc + 8) as u32) | ((em_read_u16(desc + 10) as u32) << 16)) & SLOT_MASK;
             let rxfcnt = em_read_u16(desc + 12) & 0x3FF;
             let dataptr = em_read_u16(desc + 0x14) as usize;
@@ -1424,7 +1440,6 @@ impl BleLl {
             self.last_rx_stat = rxstat;
             self.rx_ring[(self.rx_ring_pos as usize) & 7] = (rxstat, rxhdr);
             self.rx_ring_pos = self.rx_ring_pos.wrapping_add(1);
-
             match self.mode {
                 Mode::Advertising => {
                     if (rxhdr & 0x0F) == 5 {
@@ -1453,28 +1468,37 @@ impl BleLl {
                     // Resync anchor on first valid SYNC/CRC packet in this event (`0x1303DF84`).
                     if rxstat & 0x01 == 0 {
                         self.conn_sync_ok = self.conn_sync_ok.wrapping_add(1);
-                        // Match fw 1.13 `0x1303DF84` line 57374: do NOT resync `anchor_slot` / `anchor_fine` on
+                        if rxch < 37 {
+                            self.ch_ok[rxch] = self.ch_ok[rxch].saturating_add(1);
+                        }
                         // a CRC-error packet (`rxstat & 0x08 != 0`), because a false Access-Address sync in noise
                         // corrupts `anchor_slot`/`anchor_fine` by up to `±widen_hus/2` and knocks the link off-grid!
+                        // Also reject any stale/corrupt descriptor timestamp outside the current event's window
+                        // (`|d_hus| > interval_hs * HALF_SLOT_HUS`) so a deferred RX descriptor left behind by
+                        // `c2h_busy` backpressure (or a bogus `rxclk`) can never rewind `anchor_slot` into the past
+                        // and trigger an `event_cnt` desync!
                         if rxstat & 0x08 == 0 {
                             if let Some(c) = &mut self.conn {
                                 let fine_hus = (0x270i32 - rxfcnt as i32) - 2 * RX_DELAY_1M_US;
                                 let (slot, fine) = normalize_time(rxclk, fine_hus);
-                                if !c.rx_in_event {
-                                    let ds = slot_diff(slot, c.anchor_slot);
-                                    let d_hus = ds * HALF_SLOT_HUS + (fine as i32 - c.anchor_fine as i32);
-                                    self.last_anchor_delta = d_hus;
-                                    if d_hus.abs() > self.max_anchor_delta.abs() {
-                                        self.max_anchor_delta = d_hus;
+                                let ds = slot_diff(slot, c.anchor_slot);
+                                let d_hus = ds * HALF_SLOT_HUS + (fine as i32 - c.anchor_fine as i32);
+                                let max_valid_hus = (c.interval_hs as i32) * HALF_SLOT_HUS;
+                                if d_hus.abs() < max_valid_hus {
+                                    if !c.rx_in_event {
+                                        self.last_anchor_delta = d_hus;
+                                        if d_hus.abs() > self.max_anchor_delta.abs() {
+                                            self.max_anchor_delta = d_hus;
+                                        }
+                                        c.rx_in_event = true;
+                                        c.established = true;
+                                        c.win_widen_hs = 0;
+                                        c.anchor_slot = slot;
+                                        c.anchor_fine = fine;
+                                        c.last_rx_slot = slot;
+                                    } else {
+                                        c.last_rx_slot = slot;
                                     }
-                                    c.rx_in_event = true;
-                                    c.established = true;
-                                    c.win_widen_hs = 0;
-                                    c.anchor_slot = slot;
-                                    c.anchor_fine = fine;
-                                    c.last_rx_slot = slot;
-                                } else {
-                                    c.last_rx_slot = slot;
                                 }
                             }
                         }
@@ -1529,6 +1553,9 @@ impl BleLl {
                         }
                     } else {
                         self.conn_sync_err = self.conn_sync_err.wrapping_add(1);
+                        if rxch < 37 {
+                            self.ch_err[rxch] = self.ch_err[rxch].saturating_add(1);
+                        }
                     }
                 }
                 _ => {}
@@ -1594,7 +1621,10 @@ impl BleLl {
         }
 
         let mode_before = self.mode;
-        self.drain_rx(c2h_busy);
+        // Never block `drain_rx` on `c2h_busy` when an activity just ended: we MUST drain the current event's RX
+        // descriptor BEFORE advancing `anchor_slot` / `event_cnt` below, otherwise its older `rxclk` would be
+        // drained on a later event!
+        self.drain_rx(c2h_busy && !act_ended);
 
         if self.mode == Mode::Connected {
             self.pump_conn_tx();
