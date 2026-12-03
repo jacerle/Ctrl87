@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-02 21:55 (branch `M4-bluetooth` above `origin/main`; dual-model embedded & security review P0–P3 fixes implemented; **M4 0.27** flashed in bank A & **M4 0.28** built offline with `0x2006` `TxAdd` byte-4 fix ready to flash tomorrow; post-`JP1` `LED82` chain-break repair pending). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-03 16:25 (branch `M4-bluetooth` above `origin/main`; **M4 0.29** flashed in bank A & verified on silicon — `BT2` fresh LESC pairing + 100 % Battery Service + `BT1` encrypted reconnect all passing; ready to push & merge `M4-bluetooth` into `main`; post-`JP1` `LED82` chain-break repair pending). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -10,43 +10,30 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 - **Firmware branch:** [`M4-bluetooth`](https://github.com/jacerle/Ctrl87/tree/M4-bluetooth) (local and GitHub,
   tracking `origin/M4-bluetooth`, ahead of `origin/main` `0eddca3` / `origin/m4-firmware` `7410de5`).
 
-- **State (2026-12-02 21:55): keyboard on M4 0.27 (`BT1` connected & working); M4 0.28 built offline ready to flash tomorrow.**
-  - **Keyboard:** running **M4 0.27 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.27/ctrl87-rmk-abin.bin`, SHA-256
-    `a3c2a853…8787`, `0x6b000` B, `entry 0x10002040`, `bin_boot_ver 2`) in bank A, vendor 1.13 in bank B; USB-C cable
-    plugged into the Linux PC (`1209:0001`). Key output is currently **BLE (`BT1`)**, paired, bonded, trusted, and
-    **connected** to the Linux PC (`CF:57:CB:51:04:DA`). **Press `Fn+5` for USB output or `Fn+4` for 2.4 GHz dongle
-    output.** `keymap crc 6aee5372` untouched (`0` erases, `0` flash errors); `stack 17020/60476 free` idle (`4780` free
-    with BLE active).
+- **State (2026-12-03 16:25): keyboard on M4 0.29 (`BT1` connected & working; `BT2` fresh LESC pairing verified).**
+  - **Keyboard:** running **M4 0.29 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.29/ctrl87-rmk-abin.bin`, SHA-256
+    `d1d46ab37f3a6cbd118ea621369cc52d2a8c6a52d00c7330875bacc19ad4c8cb`, `0x6b000` B, `entry 0x10002040`,
+    `bin_boot_ver 2`) in bank A, vendor 1.13 in bank B; USB-C cable plugged into the Linux PC (`1209:0001`). Key output
+    is currently **BLE (`BT1`)**, paired, bonded, trusted, and **connected** to the Linux PC (`CF:57:CB:51:04:DA`).
+    **Press `Fn+5` for USB output or `Fn+4` for 2.4 GHz dongle output.** `keymap crc 6aee5372` untouched (`0` erases,
+    `0` flash errors); `stack 17020/60476 free` idle (`2492` free with BLE active).
   - **Dongle:** vendor fw `1.05` plugged into the Linux PC (`36b0:2002`), paired.
-  - **Ready offline build (`M4 0.28`):** `work/fwbuild/rmk-0.28/ctrl87-rmk-abin.bin` (SHA-256
-    `176962f23422a46854a5bdbafa0610085000da16e168ba8f4d6ae29f12684c7b`, `0x6b000` B, `entry 0x10002040`, `check-xip` +
-    `test-abin-entry` + `emu-firmware` passed). Fixes `LE_Set_Advertising_Parameters` (`0x2006`) reading `p[4]`
-    (`Own_Address_Type = 1` -> `TxAdd = 1` Static Random) instead of `p[5]`, plus switching profile before `clear_bond` in
-    `ClearAndSwitch` so `BT2` (`cf:57:cb:51:41:db`) and `BT3` (`cf:57:cb:51:7e:dc`) are immediately discoverable to new
-    hosts.
+  - **M4 0.29 verification (2026-12-03):** restored `Own_Address_Type` at `p[5]` in `LE_Set_Advertising_Parameters`
+    (`0x2006`) after M4 0.28's `p[4]` (`Advertising_Type`) caused BlueZ to see `BT2` as `(public)` and fail LESC DHKey
+    Check (`smp=0xc`). On M4 0.29, `BT2` (`CF:57:CB:51:41:DB`) advertised as `(random)`, completed LESC pairing &
+    bonding (`smp=0x0`, `Battery Percentage: 100%`, HOGP + Device Info), and after removing the test `BT2` bond, `BT1`
+    (`CF:57:CB:51:04:DA`) reconnected and encrypted cleanly. Full `bash tools/build-firmware.sh rmk` passed with
+    identical SHA-256 `d1d46ab3…c8cb`.
   - **Way back:** `work/fwbuild/rmk-0.24/ctrl87-rmk-abin.bin` (`7881c05b…b881`),
     `work/fwbuild/rmk-0.14/ctrl87-rmk-abin.bin` (`7b88df05…08e6`), or `work/xloader/flash-1.bin`.
   - **Display / bottom-row LED chain break (2026-12-02 PCB inspection):** the 16 × 12 display and bottom-row key LEDs
     from Spacebar (`LED82`, firmware index 81) rightward are dark under both our firmware and vendor 1.13, while LAlt
     (`LED81`, index 80) and earlier LEDs, all key presses, and the tilt motor work (deep scratch through `JP1`
     `3V3`/`GND` beside `LED82`; `RF1` antenna and matching network intact).
-  - **Exact next steps tomorrow:**
-    1. **Flash M4 0.28 (after user approval & cable check) and verify `BT2` fresh pairing + `BT1` reconnect:**
-       ```bash
-       python3 tools/abin.py info work/fwbuild/rmk-0.28/ctrl87-rmk-abin.bin
-       python3 tools/test-abin-entry.py
-       timeout 20 python3 tools/c87-console.py loader
-       sleep 3
-       python3 tools/xloader.py write 0x2000 work/fwbuild/rmk-0.28/ctrl87-rmk-abin.bin --yes --reboot
-       sleep 4
-       timeout 15 python3 tools/c87-console.py info keymap "ble pair 2"
-       ```
-       Then scan/pair `CF:57:CB:51:41:DB` (`BT2`) via `bluetoothctl` (`menu scan` → `transport le` → `duplicate-data on` →
-       `back` → `scan on`), verify LESC bonding + `100 %` Battery Service, remove the test `BT2` bond, and switch back to
-       `BT1` (`ble slot 1`).
-    2. **Run full `bash tools/build-firmware.sh rmk` on M4 0.28** (confirming identical SHA-256 `176962f2…4c7b`), push
-       `M4-bluetooth`, and merge `M4-bluetooth` into `main`.
-    3. **Repair the `LED81`→`LED82` chain break** once the multimeter and soldering supplies arrive (USB unplugged, power
+  - **Next steps:**
+    1. **Push `M4-bluetooth` and merge `M4-bluetooth` into `main`** (all review fixes and silicon checks complete on
+       M4 0.29).
+    2. **Repair the `LED81`→`LED82` chain break** once the multimeter and soldering supplies arrive (USB unplugged, power
        switch off, `CON1` disconnected; continuity-test `LED81 DOUT → LED82 DIN` and power/ground pads, jumper cut trace
        or replace `LED82`, then seal exposed copper at `3V3` and `C11`).
   (Earlier: M4 0.13 `93f49689…676e` verified 2026-11-28: vendor `0xA1001084 & 8` SSI disable handshake, 900/900

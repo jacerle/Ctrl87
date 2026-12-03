@@ -4966,6 +4966,28 @@ After reassembling the keyboard following the 2026-12-01 `JP1` recovery (needed 
     `entry 0x10002040`, `check-xip` / `test-abin-entry` / `emu-firmware` passed):** fixes `p[4]` (`Own_Address_Type`) in
     `hci.rs` and switches profile before clearing bond in `ClearAndSwitch`. Ready to flash first thing tomorrow.
 
+## 2026-12-03 16:00–16:25 – M4 0.29 silicon verification (`0x2006` `p[5]` fix, `BT2` LESC pairing + `BT1` reconnect)
+
+- **Flashed M4 0.28 (`176962f2…4c7b`) and caught `0x2006` byte-offset regression (`16:02–16:05`):**
+  - `BT2` (`CF:57:CB:51:41:DB`) was discoverable and connected on M4 0.28, confirming M4 0.27's visibility issue was
+    actually `ClearAndSwitch` switching addresses before disconnecting.
+  - However, BlueZ saw `Device CF:57:CB:51:41:DB (public)` and LESC pairing failed at DHKey Check (`smp=0xc`) because in
+    `LE_Set_Advertising_Parameters` (`0x2006`), bytes `[0..2]` are `interval_min`, `[2..4]` `interval_max`, `[4]`
+    `Advertising_Type` (`0x00` = `ADV_IND`), and **`[5]` is `Own_Address_Type`** (`0x01` = Static Random). Reading
+    `p[4]` in M4 0.28 cleared `TxAdd` (Public), mismatching `trouble-host`'s Static Random address in LESC `f6`.
+- **M4 0.29 (`work/fwbuild/rmk-0.29/ctrl87-rmk-abin.bin`, SHA-256 `d1d46ab37f3a6cbd118ea621369cc52d2a8c6a52d00c7330875bacc19ad4c8cb`, `0x6b000` B, `entry 0x10002040`, `bin_boot_ver 2`):**
+  - Fixed `firmware/src/ble_ll/hci.rs` `0x2006` to check `p.len() >= 15` and read `own_random = (p[5] & 0x01) != 0`.
+  - Flashed to bank A (`16:08`, verify OK) and verified end-to-end on silicon (`16:08–16:21`):
+    - `BT2` (`CF:57:CB:51:41:DB`) advertised as `(random)` Static Random, paired and bonded via LESC (`Paired: yes`,
+      `Bonded: yes`, `ServicesResolved: yes`, `smp=0x0`), exposed full HOGP + Device Info (`usb:v1209p0001d0001`) +
+      Battery Service (`Battery Percentage: 0x64 (100)`).
+    - Removed the temporary `BT2` bond from BlueZ and switched back to `BT1` (`ble slot 1`): `BT1`
+      (`CF:57:CB:51:04:DA`) reconnected and encrypted cleanly (`rmk=p0/Connected`, `Paired: yes`, `Bonded: yes`,
+      `Connected: yes`, `keymap crc 6aee5372`, `0` erases, `0` flash errors, `stack 17020/60476` idle / `2492/60476`
+      with BLE active).
+    - Note: pairing via non-interactive `bluetoothctl` requires an active `NoInputNoOutput` agent (`device_confirm_passkey`
+      rejects without an agent, and occasional initial RF timeouts clear cleanly on retry).
+
 ## Open questions
 
 Highest priority first:

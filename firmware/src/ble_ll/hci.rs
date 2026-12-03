@@ -345,9 +345,11 @@ impl HciBridge {
             0x2006 => {
                 // LE Set Advertising Parameters (`interval_min(2)`, `interval_max(2)`, `adv_type(1)`,
                 // `own_addr_type(1)`, `peer_addr_type(1)`, `peer_addr(6)`, `channel_map(1)`, `filter_policy(1)`)
-                if p.len() >= 14 {
+                // Byte layout: [0..2]=interval_min, [2..4]=interval_max, [4]=adv_type, [5]=own_addr_type,
+                // [6]=peer_addr_type, [7..13]=peer_addr, [13]=channel_map, [14]=filter_policy.
+                if p.len() >= 15 {
                     let interval_min = u16::from_le_bytes([p[0], p[1]]);
-                    let own_random = (p[4] & 0x01) != 0;
+                    let own_random = (p[5] & 0x01) != 0;
                     let ch_map = p[13];
                     ll.set_adv_params(interval_min, own_random, ch_map);
                 } else if p.len() >= 2 {
