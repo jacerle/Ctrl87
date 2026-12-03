@@ -297,6 +297,17 @@ index be2bd1f..33aa36d 100644
                              debug!("Write GATT Event to Unknown: {:?}", event.handle());
                          }
  
+@@ -742,6 +759,10 @@ pub(crate) async fn set_conn_params<
+     stack: &Stack<'_, C, P>,
+     conn: &GattConnection<'a, 'b, P>,
+ ) {
++    #[cfg(target_arch = "riscv32")]
++    {
++        return core::future::pending::<()>().await;
++    }
+     let requests = [
+         // The first request is what Apple devices accept:
+         // https://developer.apple.com/accessories/Accessory-Design-Guidelines.pdf
 @@ -784,7 +801,8 @@ async fn serve_keyboard_connection<
      stack: &Stack<'_, C, DefaultPacketPool>,
      active_bond_info: Option<crate::ble::profile::ProfileInfo>,

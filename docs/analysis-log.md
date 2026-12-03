@@ -4988,6 +4988,33 @@ After reassembling the keyboard following the 2026-12-01 `JP1` recovery (needed 
     - Note: pairing via non-interactive `bluetoothctl` requires an active `NoInputNoOutput` agent (`device_confirm_passkey`
       rejects without an agent, and occasional initial RF timeouts clear cleanly on retry).
 
+## 2026-12-03 16:30–18:05 – BLE typing lag / repeating-key investigation (M4 0.30–0.39)
+
+- **Symptom:** user reported heavy lag and duplicate/repeating keys over BLE (`BT1`). Live `ble rx` on M4 0.29 showed
+  almost every connection event hitting `SYNC_ERR` (`rxstat = 0xc1` / `0x01`), delaying key-release HID notifications.
+- **Confirmed fixes implemented & tested on silicon (M4 0.30–0.38, merged into `main`):**
+  1. **`ACTFIFOSTAT` FIFO drain (`ll.rs`, M4 0.31):** `BleLl::poll()` now drains up to 16 entries per poll instead of 1
+     so `ENDACTINT` (`0x02`) is never left queued behind `RXINT`/`TXINT`, raising initial sync from ~50 % to ~77 %.
+  2. **RF modem refresh in `schedule_et()` (`hw.rs`, M4 0.32):** writes `0xB402_0268 = 0x000B_0176` before arming each
+     ET entry (matching fw 1.13 `0x1304088C`).
+  3. **TX descriptor resync & `MD` bit (`ll.rs`, M4 0.33):** resyncs `c.tx_head` to `EM_CS1_OFF + 0x24` (`ACLTXDESCPTR`)
+     on `LL_START_ENC_RSP`, sets `MD=1` on the previous in-flight TX descriptor for back-to-back press+release packets
+     (matching fw 1.13 `0x1303D070`), and clears `MD` on reclaimed descriptors (`0x1303E2F2`).
+  4. **Active BLE `wfi` guard (`power.rs`, M4 0.34):** keeps the polling loop awake while `!ble_is_idle()` so unplugged
+     USB (`usb: suspend`) does not stall `trouble-host` HCI/GATT/SMP futures in `wfi` between 7.5–15 ms events.
+  5. **CSA #1 hop, `RXWINSZDEF`, `apply_instants`, & CRC-gated anchor resync (`ll.rs`, M4 0.30/0.37/0.38):** fixed
+     `HOPCNTL` (`(event_cnt * hop) % 37`), widened `RXWINSZDEF`, switched `apply_instants` to modular `>=`, gated
+     `anchor_slot`/`anchor_fine` resync on `rxstat & 0x08 == 0` (matching fw 1.13 `0x1303DF84`), and skipped RMK's
+     redundant `set_conn_params()` on `riscv32` (`rmk-0.9.0.patch`, M4 0.36).
+- **Remaining open root cause (M4 0.39 built offline, ready to flash next session):**
+  - On M4 0.38, sync starts healthy (`62–94 %` with `sk=0x0`, `chm=1fffffffff`, `iv=15.00ms`), then after ~5–10 s
+    `conn_skips` jumps by `5–6` and sync permanently collapses to ~5 % (`33 ok / 701 err`) with zero channel-map or
+    interval changes.
+  - **M4 0.39** (`work/fwbuild/rmk-0.39/ctrl87-rmk-abin.bin`, SHA-256
+    `917eb985865f1832d6b2cb835a1a51381ec36b6bca8513fc9379f985f0a5677c`, `0x6a000` B, `check-xip` + `test-abin-entry` +
+    emulator boot passed) checks `ENDACTINT` and `SKIPACTINT` independently on the same `ACTFIFOSTAT` word and logs
+    live `d=last/max` (packet arrival offset in half-µs relative to predicted `anchor_slot`) in `ble`.
+
 ## Open questions
 
 Highest priority first:

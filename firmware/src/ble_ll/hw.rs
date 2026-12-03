@@ -467,6 +467,8 @@ pub fn deinit_baseband() {
 
 /// Schedule an Exchange Table entry (`idx` in `0..16`) for Control Structure `cs_off` (`0x1304088C`).
 pub fn schedule_et(idx: u8, cs_off: usize, slot: u32, fine_hus: u16, dur_hus: u32, prio: u16) {
+    // Match fw 1.13 `0x1304088C` line 60288: refresh RF modem control `0xB4020268 = 0xB0176` before arming ET.
+    write(0xB402_0268, 0x000B_0176);
     let et = EM_ET_OFF + (idx as usize) * 0x10;
     let fine_cnt = 0x270u16.saturating_sub(fine_hus.min(0x270));
     let bw = if dur_hus < 0x8000 {

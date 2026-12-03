@@ -1197,13 +1197,16 @@ pub async fn ble_command(args: &str) {
 pub async fn ble_command_rmk(args: &str) {
     match args.split_ascii_whitespace().next() {
         None => {
-            let (mode, addr, adv_ev, conn_ev, crx, rx, tx, err, ci_seen, ci_ok, ci_rej, disc, ll_op, rx_stat, rx_hdr, drops) = with_ble(|b| {
+            let (mode, addr, adv_ev, conn_ev, crx, sok, serr, skips, rx, tx, err, ci_seen, ci_ok, ci_rej, disc, ll_op, rx_stat, rx_hdr, drops, cdiag) = with_ble(|b| {
                 (
                     b.ble.mode,
                     b.ble.addr,
                     b.ble.adv_events,
                     b.ble.conn_events,
                     b.ble.conn_rx_packets,
+                    b.ble.conn_sync_ok,
+                    b.ble.conn_sync_err,
+                    b.ble.conn_skips,
                     b.ble.rx_packets,
                     b.ble.tx_packets,
                     b.ble.last_errstat,
@@ -1215,6 +1218,7 @@ pub async fn ble_command_rmk(args: &str) {
                     b.ble.last_rx_stat,
                     b.ble.last_rx_hdr,
                     b.hci.c2h_drops,
+                    b.ble.conn_diag(),
                 )
             });
             let m = match mode {
@@ -1227,12 +1231,25 @@ pub async fn ble_command_rmk(args: &str) {
             let smp_err = rmk::ble::BLE_LAST_PAIR_ERR.load(Ordering::Relaxed);
             let gatt_disc = rmk::ble::BLE_LAST_DISC_REASON.load(Ordering::Relaxed);
             outln!(
-                "ble: {m} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} rmk=p{}/{:?} adv={adv_ev} conn={conn_ev} crx={crx} rx={rx} tx={tx}",
+                "ble: {m} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} rmk=p{}/{:?} adv={adv_ev} conn={conn_ev} crx={crx} ({sok}ok/{serr}err/sk={skips:#x}) rx={rx} tx={tx}",
                 addr[5], addr[4], addr[3], addr[2], addr[1], addr[0], ble_st.profile, ble_st.state
             );
-            outln!(
-                "ble: ci={ci_seen}/{ci_ok} rej={ci_rej:#x} disc={disc:#x}/{gatt_disc:#x} ll={ll_op:#x} rx={rx_stat:#x}:{rx_hdr:#06x} err={err:#x} drop={drops} smp={smp_err:#x}"
-            );
+            if let Some((iv_hs, lat, chs, rwin)) = cdiag {
+                let (chm0, chm1, chm2, evc, dlast, dmax) = with_ble(|b| {
+                    let (c0, c1, c2, ev) = b.ble.conn_chm_diag();
+                    (c0, c1, c2, ev, b.ble.last_anchor_delta, b.ble.max_anchor_delta)
+                });
+                outln!(
+                    "ble: iv={}.{:02}ms lat={lat} csa={} rwin={rwin:#x} ev={evc} d={dlast}/{dmax} chm={chm2:02x}{chm1:04x}{chm0:04x} ci={ci_seen}/{ci_ok} disc={disc:#x}/{gatt_disc:#x} ll={ll_op:#x}",
+                    (iv_hs * 3125) / 10000,
+                    ((iv_hs * 3125) % 10000) / 100,
+                    chs + 1,
+                );
+            } else {
+                outln!(
+                    "ble: ci={ci_seen}/{ci_ok} rej={ci_rej:#x} disc={disc:#x}/{gatt_disc:#x} ll={ll_op:#x} rx={rx_stat:#x}:{rx_hdr:#06x} err={err:#x} drop={drops} smp={smp_err:#x}"
+                );
+            }
         }
         Some("rx") => {
             let (ring, pos) = with_ble(|b| (b.ble.rx_ring, b.ble.rx_ring_pos));

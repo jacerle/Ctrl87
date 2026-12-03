@@ -37,7 +37,7 @@ use crate::console::{self, Line};
 use crate::clock::{self, Slow};
 use crate::{kscan, radio, rt};
 
-use super::link::{BLE_ON, RADIO_ON, RADIO_OUTPUT, ble_is_idle, ble_next_deadline_us, with_link};
+use super::link::{BLE_ON, RADIO_ON, RADIO_OUTPUT, ble_is_idle, with_link};
 use super::{SCAN_SELFTEST, SRF_SELFTEST, SUSPENDED, USB_CONFIGURED, USB_RESET};
 
 /// `auto` waits this long after start-up before the first sleep (µs).
@@ -320,12 +320,11 @@ impl Power {
         }
         let mut at = next_scan.min(now + MAX_SLEEP_US * ticks_per_us());
         if BLE_ON.load(Ordering::Relaxed) {
-            if let Some(us) = ble_next_deadline_us() {
-                let guard_us = 1_500;
-                if us <= guard_us {
-                    return Err(Why::Radio);
-                }
-                at = at.min(now + (us - guard_us) as u64 * ticks_per_us());
+            // Keep the polling loop responsive while BLE is advertising or connected (unplugged USB
+            // otherwise enters `wfi` between events and stalls `trouble-host`'s multi-poll HCI/GATT/SMP
+            // futures). Full `slow_sleep` still applies in `Mode::Idle`.
+            if !ble_is_idle() {
+                return Err(Why::Radio);
             }
         }
         if RADIO_ON.load(Ordering::Relaxed) {

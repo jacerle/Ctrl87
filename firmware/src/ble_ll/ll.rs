@@ -222,6 +222,9 @@ pub struct BleLl {
     pub adv_scheduled: u32,
     pub adv_events: u32,
     pub conn_events: u32,
+    pub conn_sync_ok: u32,
+    pub conn_sync_err: u32,
+    pub conn_skips: u32,
     pub conn_rx_packets: u32,
     pub rx_packets: u32,
     pub tx_packets: u32,
@@ -238,6 +241,8 @@ pub struct BleLl {
     pub last_ll_op: u8,
     pub rx_ring: [(u16, u16); 8],
     pub rx_ring_pos: u8,
+    pub last_anchor_delta: i32,
+    pub max_anchor_delta: i32,
     // Active connection state
     conn: Option<ConnState>,
     // Software TX queue (LL control + ACL; backing array in `.bss`)
@@ -272,6 +277,9 @@ impl BleLl {
             adv_scheduled: 0,
             adv_events: 0,
             conn_events: 0,
+            conn_sync_ok: 0,
+            conn_sync_err: 0,
+            conn_skips: 0,
             conn_rx_packets: 0,
             rx_packets: 0,
             tx_packets: 0,
@@ -286,6 +294,8 @@ impl BleLl {
             connect_ind_rej: 0,
             last_disc_reason: 0,
             last_ll_op: 0,
+            last_anchor_delta: 0,
+            max_anchor_delta: 0,
             rx_ring: [(0, 0); 8],
             rx_ring_pos: 0,
             conn: None,
@@ -319,6 +329,9 @@ impl BleLl {
         self.adv_scheduled = 0;
         self.adv_events = 0;
         self.conn_events = 0;
+        self.conn_sync_ok = 0;
+        self.conn_sync_err = 0;
+        self.conn_skips = 0;
         self.conn_rx_packets = 0;
         self.rx_packets = 0;
         self.tx_packets = 0;
@@ -433,6 +446,23 @@ impl BleLl {
             Mode::Off | Mode::Idle => None,
         }
     }
+
+    /// Active connection parameters `(interval_hs, latency, ch_sel, rx_win_us)` for diagnostics.
+    pub fn conn_diag(&self) -> Option<(u32, u16, u8, u16)> {
+        self.conn.as_ref().map(|c| (c.interval_hs, c.latency, c.ch_sel, em_read_u16(EM_CS1_OFF + 0x1E)))
+    }
+
+    /// Active connection channel map (`CHMAP0..2`) and `event_cnt` for diagnostics.
+    pub fn conn_chm_diag(&self) -> (u16, u16, u16, u16) {
+        let evc = self.conn.as_ref().map(|c| c.event_cnt).unwrap_or(0);
+        (
+            em_read_u16(EM_CS1_OFF + 0x2E),
+            em_read_u16(EM_CS1_OFF + 0x30),
+            em_read_u16(EM_CS1_OFF + 0x32) & 0x1F,
+            evc,
+        )
+    }
+
     pub fn set_random_addr(&mut self, addr: [u8; 6]) {
         self.addr = addr;
         if self.mode == Mode::Advertising {
@@ -910,9 +940,9 @@ impl BleLl {
             while slot_diff(c.anchor_slot, now_slot.wrapping_add(4) & SLOT_MASK) < 0 {
                 c.anchor_slot = c.anchor_slot.wrapping_add(c.interval_hs.max(24)) & SLOT_MASK;
                 c.event_cnt = c.event_cnt.wrapping_add(1);
+                self.conn_skips = self.conn_skips.wrapping_add(1);
                 Self::apply_instants(c);
             }
-
             // Supervision timeout check (`6 × interval` before first packet establishes the link -> `0x3E`;
             // full `timeout_hs` once established -> `0x08`, including across `LL_CONNECTION_UPDATE_IND` instants).
             let elapsed_hs = slot_diff(c.anchor_slot, c.last_rx_slot).max(0) as u32;
@@ -923,29 +953,29 @@ impl BleLl {
                 return;
             }
 
-            // Window widening in half-µs: ((master_sca + 250) * elapsed_hs * 312.5 / 1e6 + 32 µs) * 2.
-            let mut widen_hus = (((c.master_sca_ppm + 250) * elapsed_hs) / 1600 + 32) * 2;
+            // Window widening in half-µs: ((master_sca + 250) * elapsed_hs * 312.5 / 1e6 + 100 µs) * 2.
+            // Note: `widen_hus` is the total half-µs window (`±widen_hus/2` around `anchor_slot`).
+            // Never let `widen_hus` exceed half the interval (`interval_hs * 625 / 2`) so `sched_slot` never
+            // collides with `now_after` on a 7.5 ms / 15 ms link!
+            let mut widen_hus = (((c.master_sca_ppm + 250) * elapsed_hs) / 1600 + 100) * 2;
             if c.win_widen_hs > 0 {
                 widen_hus += c.win_widen_hs * (HALF_SLOT_HUS as u32);
             }
             widen_hus = widen_hus.min(c.interval_hs * (HALF_SLOT_HUS as u32) / 2);
 
-            // Start RX half of widen_hus before anchor. If window widening pushed `sched_slot` into the past
-            // (or within 2 half-slots of `now_slot`), RWIP_ACTSCHCNTL would treat it as wrapped 23 h into the future
-            // and freeze `Mode::Connected` without `ENDACTINT`! Skip to the next connection event instead.
+            // Start RX half of widen_hus before anchor.
             let (sched_slot, sched_fine) = normalize_time(c.anchor_slot, c.anchor_fine as i32 - (widen_hus as i32 / 2));
             let (now_after, _) = read_slot_clock();
             if slot_diff(sched_slot, now_after.wrapping_add(2) & SLOT_MASK) < 0 {
                 c.anchor_slot = c.anchor_slot.wrapping_add(c.interval_hs.max(24)) & SLOT_MASK;
                 c.event_cnt = c.event_cnt.wrapping_add(1);
+                self.conn_skips = self.conn_skips.wrapping_add(1);
                 Self::apply_instants(c);
                 continue;
             }
-
-            // Program CS1 RXWINSZDEF (`+0x1E`, fw 1.13 `0x1303D504`), EVT_CNT (`+0x5C`),
-            // and deterministic CSA #1 unmapped channel index (`((event_cnt + 1) * hop) % 37` per BLE Vol 6 Part B §4.5.8.2)
-            // so watchdog reschedules or skipped anchors can never shift CSA #1 off-by-one.
-            let rx_win_us = widen_hus / 2 + 40;
+            // Program CS1 RXWINSZDEF (`+0x1E`, fw 1.13 `0x1303D504`), EVT_CNT (`+0x5C`), and CSA #1 unmapped channel.
+            // `RXWINSZDEF` is the total RX search window width in µs (`widen_hus / 2` µs + 100 µs margin).
+            let rx_win_us = (widen_hus + 1) / 2 + 100;
             let rx_win_reg = if rx_win_us < 0x4000 {
                 rx_win_us as u16
             } else {
@@ -954,8 +984,10 @@ impl BleLl {
             em_write_u16(EM_CS1_OFF + 0x1E, rx_win_reg);
             em_write_u16(EM_CS1_OFF + 0x5C, c.event_cnt);
             if c.ch_sel == 0 {
-                let unmapped = (((c.event_cnt as u32 + 1) * (c.hop as u32)) % 37) as u16;
-                let hopcntl = (em_read_u16(EM_CS1_OFF + 0x18) & 0xFFC0) | unmapped;
+                // RivieraWaves HOPCNTL (`CS1 + 0x18` bits 5:0) holds `lastUnmappedChannel` (`(event_cnt * hop) % 37`),
+                // and hardware adds `hop` once at event start (`0x1303D504`).
+                let last_unmapped = (((c.event_cnt as u32) * (c.hop as u32)) % 37) as u16;
+                let hopcntl = (em_read_u16(EM_CS1_OFF + 0x18) & 0xFFC0) | last_unmapped;
                 em_write_u16(EM_CS1_OFF + 0x18, hopcntl);
             }
 
@@ -972,7 +1004,7 @@ impl BleLl {
 
     fn apply_instants(c: &mut ConnState) {
         if let Some(upd) = c.pending_update {
-            if c.event_cnt == upd.instant {
+            if c.event_cnt.wrapping_sub(upd.instant) < 0x8000 {
                 // Center on `[anchor + win_offset, anchor + win_offset + win_size]`, matching `enter_connection`.
                 c.anchor_slot = c.anchor_slot.wrapping_add(upd.win_offset_hs + upd.win_size_hs / 2) & SLOT_MASK;
                 c.interval_hs = upd.interval_hs.max(24);
@@ -983,7 +1015,7 @@ impl BleLl {
             }
         }
         if let Some(chm) = c.pending_chm {
-            if c.event_cnt == chm.instant {
+            if c.event_cnt.wrapping_sub(chm.instant) < 0x8000 {
                 em_write_u16(EM_CS1_OFF + 0x2E, u16::from_le_bytes([chm.chm[0], chm.chm[1]]));
                 em_write_u16(EM_CS1_OFF + 0x30, u16::from_le_bytes([chm.chm[2], chm.chm[3]]));
                 let prev_hi = em_read_u16(EM_CS1_OFF + 0x32) & 0xFFE0;
@@ -1005,12 +1037,15 @@ impl BleLl {
 
         if let Some(c) = &mut self.conn {
             // 1. Reclaim TXDONE descriptors from the tail.
+            // Also clear MD (bit 4) on reclaimed descriptors as fw 1.13 `0x1303E2F2` line 57538 does.
             while c.tx_in_flight > 0 {
                 let tail = (c.tx_head + EM_CONN_TXDESC_COUNT - c.tx_in_flight) % EM_CONN_TXDESC_COUNT;
                 let desc = EM_CONN_TXDESC_OFF + tail * EM_TXDESC_STRIDE;
                 if em_read_u16(desc) & 0x8000 == 0 {
                     break;
                 }
+                let hdr = em_read_u16(desc + 2);
+                em_write_u16(desc + 2, hdr & !0x10);
                 let cred = c.tx_in_flight_credits[tail] as u16;
                 if cred > 0 {
                     completed_acl += cred;
@@ -1025,7 +1060,6 @@ impl BleLl {
                 }
             }
         }
-
         if completed_acl > 0 {
             self.pending_completed_acl = self.pending_completed_acl.saturating_add(completed_acl);
         }
@@ -1070,6 +1104,16 @@ impl BleLl {
             let hdr = (tx_len << 8) | md | (item.llid as u16 & 0x03);
             em_write_u16(desc + 2, hdr);
             em_write_u16(desc + 4, buf_off as u16);
+            // Also set MD=1 on the immediately preceding in-flight descriptor (matching fw 1.13 `0x1303D070`
+            // line 56697) so the central keeps the connection event open for back-to-back key press + release!
+            if c.tx_in_flight > 0 {
+                let prev_idx = (idx + EM_CONN_TXDESC_COUNT - 1) % EM_CONN_TXDESC_COUNT;
+                let prev_desc = EM_CONN_TXDESC_OFF + prev_idx * EM_TXDESC_STRIDE;
+                if em_read_u16(prev_desc) & 0x8000 == 0 {
+                    let prev_hdr = em_read_u16(prev_desc + 2);
+                    em_write_u16(prev_desc + 2, prev_hdr | 0x10);
+                }
+            }
             em_clean(); // Ensure payload + header writes complete before clearing TXDONE ownership bit
             let next_word = em_read_u16(desc) & 0x7FFF;
             em_write_u16(desc, next_word);
@@ -1253,7 +1297,9 @@ impl BleLl {
                 let mut emit = false;
                 if let Some(c) = &mut self.conn {
                     if c.enc_state == EncState::WaitPeerStartEncRsp {
-                        // Flush any pre-encryption descriptors before enabling TXCRYPT_EN (`CS1 + 0x02` bit 2).
+                        // Flush any pre-encryption descriptors before enabling TXCRYPT_EN (`CS1 + 0x02` bit 2),
+                        // and resync `c.tx_head` with hardware's `CS1 + 0x24` (`ACLTXDESCPTR`) so subsequent
+                        // TX packets are written into the exact descriptor hardware will read next!
                         if c.tx_in_flight > 0 {
                             for i in 0..EM_CONN_TXDESC_COUNT {
                                 let desc = EM_CONN_TXDESC_OFF + i * EM_TXDESC_STRIDE;
@@ -1263,6 +1309,12 @@ impl BleLl {
                                 c.tx_in_flight_credits[i] = 0;
                             }
                             c.tx_in_flight = 0;
+                        }
+                        let hw_ptr = (em_read_u16(EM_CS1_OFF + 0x24) as usize) << 2;
+                        if hw_ptr >= EM_CONN_TXDESC_OFF
+                            && hw_ptr < EM_CONN_TXDESC_OFF + EM_CONN_TXDESC_COUNT * EM_TXDESC_STRIDE
+                        {
+                            c.tx_head = (hw_ptr - EM_CONN_TXDESC_OFF) / EM_TXDESC_STRIDE;
                         }
                         c.enc_state = EncState::Active;
                         if !c.tx_enc {
@@ -1400,21 +1452,32 @@ impl BleLl {
                     self.conn_rx_packets = self.conn_rx_packets.wrapping_add(1);
                     // Resync anchor on first valid SYNC/CRC packet in this event (`0x1303DF84`).
                     if rxstat & 0x01 == 0 {
-                        if let Some(c) = &mut self.conn {
-                            let fine_hus = (0x270i32 - rxfcnt as i32) - 2 * RX_DELAY_1M_US;
-                            let (slot, fine) = normalize_time(rxclk, fine_hus);
-                            if !c.rx_in_event {
-                                c.rx_in_event = true;
-                                c.established = true;
-                                c.win_widen_hs = 0;
-                                c.anchor_slot = slot;
-                                c.anchor_fine = fine;
-                                c.last_rx_slot = slot;
-                            } else if rxstat & 0x08 == 0 {
-                                c.last_rx_slot = slot;
+                        self.conn_sync_ok = self.conn_sync_ok.wrapping_add(1);
+                        // Match fw 1.13 `0x1303DF84` line 57374: do NOT resync `anchor_slot` / `anchor_fine` on
+                        // a CRC-error packet (`rxstat & 0x08 != 0`), because a false Access-Address sync in noise
+                        // corrupts `anchor_slot`/`anchor_fine` by up to `±widen_hus/2` and knocks the link off-grid!
+                        if rxstat & 0x08 == 0 {
+                            if let Some(c) = &mut self.conn {
+                                let fine_hus = (0x270i32 - rxfcnt as i32) - 2 * RX_DELAY_1M_US;
+                                let (slot, fine) = normalize_time(rxclk, fine_hus);
+                                if !c.rx_in_event {
+                                    let ds = slot_diff(slot, c.anchor_slot);
+                                    let d_hus = ds * HALF_SLOT_HUS + (fine as i32 - c.anchor_fine as i32);
+                                    self.last_anchor_delta = d_hus;
+                                    if d_hus.abs() > self.max_anchor_delta.abs() {
+                                        self.max_anchor_delta = d_hus;
+                                    }
+                                    c.rx_in_event = true;
+                                    c.established = true;
+                                    c.win_widen_hs = 0;
+                                    c.anchor_slot = slot;
+                                    c.anchor_fine = fine;
+                                    c.last_rx_slot = slot;
+                                } else {
+                                    c.last_rx_slot = slot;
+                                }
                             }
                         }
-                        // Valid payload (no CRC/MIC/sync/length error: `rxstat & 0x7F == 0`).
                         if rxstat & 0x7F == 0 {
                             let llid = (rxhdr & 0x03) as u8;
                             let raw_len = (rxhdr >> 8) as usize;
@@ -1464,6 +1527,8 @@ impl BleLl {
                             self.terminate_conn_now(0x3D);
                             return;
                         }
+                    } else {
+                        self.conn_sync_err = self.conn_sync_err.wrapping_add(1);
                     }
                 }
                 _ => {}
@@ -1482,9 +1547,15 @@ impl BleLl {
             return;
         }
 
-        let s1 = read(RWIP_INTSTAT1);
         let mut act_ended = false;
-        if s1 != 0 {
+        // Drain the entire `ACTFIFOSTAT` hardware FIFO: a connection event emits `RXINT` (`0x10`) and/or `TXINT`
+        // (`0x08`) ahead of `ENDACTINT` (`0x02`) in the same FIFO; reading only one entry per `poll()` left
+        // `ENDACTINT` stuck behind `RXINT`/`TXINT` until a later pass or the 100 ms watchdog!
+        for _ in 0..16 {
+            let s1 = read(RWIP_INTSTAT1);
+            if s1 == 0 {
+                break;
+            }
             self.last_intstat1 = s1;
             if s1 & 0x8000 != 0 {
                 let fifo = read(RWIP_ACTFIFOSTAT);
@@ -1493,23 +1564,23 @@ impl BleLl {
                 // Match `ACTFIFOSTAT` ET index (`0x13040838`: bits 27:24 for ENDACTINT `0x02`, bits 31:28 for
                 // SKIPACTINT `0x04`) against our currently armed `active_et` so stale events from a prior mode
                 // or aborted activity are ignored cleanly.
-                let ended_idx = if fifo & 0x02 != 0 {
-                    Some(((fifo >> 24) & 0x0F) as u8)
-                } else if fifo & 0x04 != 0 {
-                    Some(((fifo >> 28) & 0x0F) as u8)
-                } else {
-                    None
-                };
-                if let (Some(done_i), Some((expect_i, expect_mode))) = (ended_idx, self.active_et) {
-                    if done_i == expect_i && expect_mode == self.mode as u8 {
-                        self.active_et = None;
-                        act_ended = true;
+                if let Some((expect_i, expect_mode)) = self.active_et {
+                    if expect_mode == self.mode as u8 {
+                        let end_match = (fifo & 0x02 != 0) && (((fifo >> 24) & 0x0F) as u8 == expect_i);
+                        let skip_match = (fifo & 0x04 != 0) && (((fifo >> 28) & 0x0F) as u8 == expect_i);
+                        if end_match || skip_match {
+                            self.active_et = None;
+                            act_ended = true;
+                        }
                     }
                 }
             }
             let other = s1 & !0x8000;
             if other != 0 {
                 write(RWIP_INTACK1, other);
+            }
+            if s1 & 0x8000 == 0 {
+                break;
             }
         }
 
@@ -1562,6 +1633,7 @@ impl BleLl {
                         self.schedule_adv(self.next_slot);
                     }
                     Mode::Connected => {
+                        self.conn_skips = self.conn_skips.wrapping_add(0x10000);
                         self.schedule_conn_event();
                     }
                     _ => {}
