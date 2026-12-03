@@ -1234,11 +1234,22 @@ pub async fn ble_command_rmk(args: &str) {
                 "ble: {m} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} rmk=p{}/{:?} adv={adv_ev} conn={conn_ev} crx={crx} ({sok}ok/{serr}err/sk={skips:#x}) rx={rx} tx={tx}",
                 addr[5], addr[4], addr[3], addr[2], addr[1], addr[0], ble_st.profile, ble_st.state
             );
+            let (r_last, r_min, r_max, es, ec, et, el, em, dlast, dmax) = with_ble(|b| {
+                (
+                    b.ble.last_rssi,
+                    b.ble.min_rssi,
+                    b.ble.max_rssi,
+                    b.ble.err_sync,
+                    b.ble.err_crc,
+                    b.ble.err_time,
+                    b.ble.err_len,
+                    b.ble.err_mic,
+                    b.ble.last_anchor_delta,
+                    b.ble.max_anchor_delta,
+                )
+            });
             if let Some((iv_hs, lat, chs, rwin)) = cdiag {
-                let (chm0, chm1, chm2, evc, dlast, dmax) = with_ble(|b| {
-                    let (c0, c1, c2, ev) = b.ble.conn_chm_diag();
-                    (c0, c1, c2, ev, b.ble.last_anchor_delta, b.ble.max_anchor_delta)
-                });
+                let (chm0, chm1, chm2, evc) = with_ble(|b| b.ble.conn_chm_diag());
                 outln!(
                     "ble: iv={}.{:02}ms lat={lat} csa={} rwin={rwin:#x} ev={evc} d={dlast}/{dmax} chm={chm2:02x}{chm1:04x}{chm0:04x} ci={ci_seen}/{ci_ok} disc={disc:#x}/{gatt_disc:#x} ll={ll_op:#x}",
                     (iv_hs * 3125) / 10000,
@@ -1247,9 +1258,12 @@ pub async fn ble_command_rmk(args: &str) {
                 );
             } else {
                 outln!(
-                    "ble: ci={ci_seen}/{ci_ok} rej={ci_rej:#x} disc={disc:#x}/{gatt_disc:#x} ll={ll_op:#x} rx={rx_stat:#x}:{rx_hdr:#06x} err={err:#x} drop={drops} smp={smp_err:#x}"
+                    "ble: ci={ci_seen}/{ci_ok} rej={ci_rej:#x} disc={disc:#x}/{gatt_disc:#x} ll={ll_op:#x} d={dlast}/{dmax} rx={rx_stat:#x}:{rx_hdr:#06x} err={err:#x} drop={drops} smp={smp_err:#x}"
                 );
             }
+            outln!(
+                "ble: rssi={r_last:#04x}({r_min:#04x}..{r_max:#04x}) rxerr=sync:{es} crc:{ec} time:{et} len:{el} mic:{em}"
+            );
         }
         Some("rx") => {
             let (ring, pos) = with_ble(|b| (b.ble.rx_ring, b.ble.rx_ring_pos));
@@ -1262,6 +1276,11 @@ pub async fn ble_command_rmk(args: &str) {
             console::out_line(&line).await;
         }
         Some("ch") => {
+            if args.split_ascii_whitespace().nth(1) == Some("clear") {
+                with_ble(|b| b.ble.clear_ch_stats());
+                outln!("ble: ch/rssi/rxerr counters cleared");
+                return;
+            }
             let (ok, err) = with_ble(|b| (b.ble.ch_ok, b.ble.ch_err));
             for row in 0..4usize {
                 let mut line = Line::new();

@@ -245,6 +245,14 @@ pub struct BleLl {
     pub max_anchor_delta: i32,
     pub ch_ok: [u16; 37],
     pub ch_err: [u16; 37],
+    pub last_rssi: u8,
+    pub min_rssi: u8,
+    pub max_rssi: u8,
+    pub err_sync: u32,
+    pub err_crc: u32,
+    pub err_time: u32,
+    pub err_len: u32,
+    pub err_mic: u32,
     conn: Option<ConnState>,
     // Software TX queue (LL control + ACL; backing array in `.bss`)
     tx_q_head: usize,
@@ -299,6 +307,14 @@ impl BleLl {
             max_anchor_delta: 0,
             ch_ok: [0; 37],
             ch_err: [0; 37],
+            last_rssi: 0,
+            min_rssi: 0xFF,
+            max_rssi: 0,
+            err_sync: 0,
+            err_crc: 0,
+            err_time: 0,
+            err_len: 0,
+            err_mic: 0,
             rx_ring: [(0, 0); 8],
             rx_ring_pos: 0,
             conn: None,
@@ -311,6 +327,19 @@ impl BleLl {
 
     pub fn is_active(&self) -> bool {
         self.mode != Mode::Off
+    }
+
+    pub fn clear_ch_stats(&mut self) {
+        self.ch_ok = [0; 37];
+        self.ch_err = [0; 37];
+        self.last_rssi = 0;
+        self.min_rssi = 0xFF;
+        self.max_rssi = 0;
+        self.err_sync = 0;
+        self.err_crc = 0;
+        self.err_time = 0;
+        self.err_len = 0;
+        self.err_mic = 0;
     }
 
     /// Bring up the RivieraWaves baseband + RF front-end (stays Idle until advertising is enabled).
@@ -1465,6 +1494,21 @@ impl BleLl {
                 }
                 Mode::Connected => {
                     self.conn_rx_packets = self.conn_rx_packets.wrapping_add(1);
+                    if rxstat & 0x01 != 0 {
+                        self.err_sync = self.err_sync.wrapping_add(1);
+                    }
+                    if rxstat & 0x02 != 0 {
+                        self.err_time = self.err_time.wrapping_add(1);
+                    }
+                    if rxstat & 0x04 != 0 {
+                        self.err_len = self.err_len.wrapping_add(1);
+                    }
+                    if rxstat & 0x08 != 0 {
+                        self.err_crc = self.err_crc.wrapping_add(1);
+                    }
+                    if rxstat & 0x10 != 0 {
+                        self.err_mic = self.err_mic.wrapping_add(1);
+                    }
                     // Resync anchor on first valid SYNC/CRC packet in this event (`0x1303DF84`).
                     if rxstat & 0x01 == 0 {
                         self.conn_sync_ok = self.conn_sync_ok.wrapping_add(1);
@@ -1478,6 +1522,14 @@ impl BleLl {
                         // `c2h_busy` backpressure (or a bogus `rxclk`) can never rewind `anchor_slot` into the past
                         // and trigger an `event_cnt` desync!
                         if rxstat & 0x08 == 0 {
+                            let rssi = (rxch_rssi & 0xFF) as u8;
+                            self.last_rssi = rssi;
+                            if rssi < self.min_rssi {
+                                self.min_rssi = rssi;
+                            }
+                            if rssi > self.max_rssi {
+                                self.max_rssi = rssi;
+                            }
                             if let Some(c) = &mut self.conn {
                                 let fine_hus = (0x270i32 - rxfcnt as i32) - 2 * RX_DELAY_1M_US;
                                 let (slot, fine) = normalize_time(rxclk, fine_hus);

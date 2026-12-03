@@ -5042,6 +5042,31 @@ After reassembling the keyboard following the 2026-12-01 `JP1` recovery (needed 
     `ble ch` to distinguish an RF/synth band bug (dead channel subset) from uniform ~50 % sync loss across all 37
     channels. Ready to flash next session.
 
+## 2026-12-03 18:39–19:05 – BLE per-channel / RSSI / `rxerr` diagnosis & phone verification (M4 0.42–0.43)
+
+- **M4 0.42 on silicon (`18:39–18:45`):**
+  - Flashed `work/fwbuild/rmk-0.42/ctrl87-rmk-abin.bin` (`07d96f11…cfdc`) to bank A, switched to `BT1`.
+  - `ci=2` ran 10,017 connection events (`7,845 ok / 3,476 err`, 69.3 % overall, `sk=0x0`). Per-channel `ble ch`
+    ruled out a dead synth band and instead exposed **24 MHz crystal harmonic dips** (`ch 10` = 2424 MHz = `101×24`:
+    10.6 %; `ch 21` = 2448 MHz = `102×24`: 64.3 %; `ch 33` = 2472 MHz = `103×24`: 72.4 %) and a low-band dip
+    (`ch 04–09` = 2412–2422 MHz: 34–55 %), while the cleanest channels (`ch 24–34`) reached 84–88 %. Host Wi-Fi was
+    only on ch 9 (2452 MHz, where BLE was ~80 %).
+- **M4 0.43 (`work/fwbuild/rmk-0.43/ctrl87-rmk-abin.bin`, SHA-256 `b6239039e097315308bb42ce45eb7d289d0915e0594f5e4b9490d89c3df15931`, `0x6b000` B, flashed `18:55`):**
+  - Added `rssi=last(min..max)` (raw RX descriptor `+0x06` bits 7:0), `rxerr=sync/crc/time/len/mic`, post-disconnect
+    `d=last/max` persistence, and `ble ch clear`.
+  - **PC (`BT1`, motherboard BT inside metal PC case 1.5 m away, no external antenna):** `ci=3` showed `rssi=0xe4
+    (0xe0..0xf1)`, `rxerr=sync:1560 crc:87 time:0 len:8 mic:0`, `d=2/1408` half-µs (1 µs nominal), `sk=0x0`, `disc=0x8`
+    (supervision timeout). Zero timing or MIC errors; weak RF signal right at the noise floor.
+  - **Phone (`BT3`, paired on desk, `19:00`):** user confirmed crisp, responsive typing with **zero lag and zero
+    duplicate keys**. `ble` / `ble ch` recorded **94.2 % overall sync** (`3,935 ok / 242 err`), **99.1–100 %** on
+    `ch 30–32` (`111/0`, `112/1`, `120/1`), **94.3 %** on `ch 10` (`166/10` vs 10.6 % on PC), **95–96 %** on
+    `ch 04–08`, `rssi=0x11 (0x02..0xfd)`, `rxerr=sync:242 crc:3 time:0 len:0 mic:0`, `tx=405`, `d=0/1408`,
+    `disc=0x13` (clean remote disconnect), and phone AFH cleanly masked `ch 18–27` (`0/0`, over Wi-Fi ch 9).
+  - **Conclusion:** our RivieraWaves BLE 5.0 Link Layer is working cleanly; the remaining ~50 % sync loss on the PC
+    was caused by the PC motherboard's missing external Bluetooth antenna inside the metal PC case.
+- **Patch cleanup:** resolved the 3 `rmk` compiler warnings in `firmware/patches/rmk-0.9.0.patch` (`set_conn_params`
+  unused params / unreachable code).
+
 ## Open questions
 
 Highest priority first:
