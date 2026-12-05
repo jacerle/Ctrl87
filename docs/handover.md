@@ -1,38 +1,42 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-05 12:24 (branch `main`; **M4 0.44** flashed in bank A; **M4 0.45** built & emulator-verified offline with 2.4 GHz dongle pairing via `Fn+4` 3 s hold / `radio pair`, ready to flash; post-`JP1` `LED82` chain-break repair pending). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-05 12:56 (branch `main`; **M4 0.46** flashed in bank A; 2.4 GHz dongle pairing via `Fn+4` 3 s hold / `radio pair` + `C87P` flash storage at `0x6FF20..0x70000` + `process_user` deadlock fix verified on silicon; post-`JP1` `LED82` chain-break repair pending). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **Firmware branch:** `main` (**M4 0.44**: BLE power management with IRQ 53 wake, inter-event `wfi` + `slow_sleep`, and compact `power` command in `ctrl87-rmk`).
+- **Firmware branch:** `main` (**M4 0.46**: 2.4 GHz SmartRF dongle pairing + `process_user` deadlock fix, on top of M4 0.44 BLE power management).
 
-- **State (2026-12-05 11:34): keyboard on M4 0.44 (`BT1`/`BT2` PC + `BT3` phone paired; BLE `wfi` + `slow_sleep` verified on battery).**
-  - **Keyboard:** running **M4 0.44 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.44/ctrl87-rmk-abin.bin`, SHA-256
-    `4069f59cd56c57e636a62e8f8eefd92ccaff36429e22ac037b9b812bacf933d4`, `0x6c000` B, `entry 0x10002040`,
-    `bin_boot_ver 2`) in bank A, vendor 1.13 in bank B; USB-C cable plugged into the Linux PC (`1209:0001`), `power slow idle` active.
-    **Press `Fn+5` for USB, `Fn+4` for 2.4 GHz dongle, `Fn+1`/`Fn+2`/`Fn+3` for `BT1`/`BT2`/`BT3`.**
-    `keymap crc 6aee5372` untouched (`0` erases, `0` flash errors); `stack 16412/59452 free` idle (`7644` free after BLE).
-  - **Dongle:** vendor fw `1.05` plugged into the Linux PC (`36b0:2002`), paired.
-  - **What was completed today (M4 0.44):**
-    - Dual wake-IRQ support (`[Option<usize>; 2]`, `kscan` IRQ 45 + RivieraWaves BLE IRQ 53) in `rt.rs` / `clock.rs`
-      (`check-xip` clean: all 99 SRAM-reachable functions in SRAM).
-    - `BLE_ACTIVE_PASSES = 32` grace window on HCI/key activity so `trouble-host` never stalls in `wfi`, plus two-phase
-      BLE sleep: `slow_sleep` (24 MHz, PLL off, voltage level 6 after 30 s) waking 1.5 ms before each BLE RF event, and
-      160 MHz `wfi` with IRQ 53 wake during the RF event window.
-    - Compact `power [auto|off|test S|slow off|pll|idle]` console command in `ctrl87-rmk`.
-    - Verified on phone `BT3` (`11:16`–`11:30`): `power test 15` hit **100.0 % sync** (`625/625`, `wfi=60.6 %`,
-      `wakes=k:43/b:365`, `late=3 us`); unplugged `slow=idle` (`9038` slow / `2983` volt sleeps), `slow=pll` (`6320` slow),
-      and `slow=off` all delivered identical **91–92 % sync**, `sk=0x0`, `time:0`, `mic:0`, `late=19 us`, and crisp typing.
-  - **Built offline, ready to flash (M4 0.45):**
-    - `work/fwbuild/rmk-0.45/ctrl87-rmk-abin.bin` (SHA-256 `868c53e856a1cead84a1aab45b919c3a91ef6b5e57d6a0089c56d4d5f5fe86bc`,
-      `0x6c000` B, `check-xip` clean: 99 SRAM-reachable functions).
-    - Adds **2.4 GHz SmartRF dongle pairing**: `Fn+4` held 3 s or `radio pair` on the console sends 25-byte pair
-      requests on channel 4 pipe 6 (`0xF5D7F4F2` / `0xF4`) every 20 ms for 60 s, persists the `pair_info` record as
-      `C87P` in `0x6FF20..0x70000` (with fallback to vendor KV `0xEE000`, never touching `0xEE000`), and connects
-      immediately. Verified end-to-end in `emu-vendor.py` (pair from blank KV + reboot reconnect from `0x6FF20`).
+- **State (2026-12-05 12:56): keyboard on M4 0.46 (`BT1`/`BT2` PC + `BT3` phone paired; 2.4 GHz dongle pairing verified on silicon).**
+  - **Keyboard:** running **M4 0.46 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.46/ctrl87-rmk-abin.bin`, SHA-256
+    `0d89787df76d369c51f58a2f05013b9bbf9ea2767c34d76391b9a74965196438`, `0x6c000` B, `entry 0x10002040`,
+    `bin_boot_ver 2`) in bank A, vendor 1.13 in bank B; USB-C cable plugged into the Linux PC (`1209:0001`), currently on
+    2.4 GHz (`output: 2.4G; radio: Connected ch 16`), `power slow idle` active.
+    **Press `Fn+5` for USB, `Fn+4` for 2.4 GHz dongle (hold 3 s: pair, then replug dongle), `Fn+1`/`Fn+2`/`Fn+3` for `BT1`/`BT2`/`BT3` (hold 3 s: pair).**
+    `keymap crc 6aee5372` untouched (`0` erases, `0` flash errors); `stack 14332/57660 free` idle.
+  - **Dongle:** vendor fw `1.05` plugged into the Linux PC (`36b0:2002`), freshly paired with M4 0.46 (`host ed31ac4a, prefix 5d`, `C87P` saved at `0x6FF20`).
+  - **What was completed today (M4 0.44–0.46):**
+    - **M4 0.45–0.46 (2.4 GHz dongle pairing):**
+      - `Fn+4` held 3 s or `radio pair` sends 25-byte pair requests on channel 4 pipe 6 (`0xF5D7F4F2` / `0xF4`) every
+        20 ms for 60 s, persists `C87P` in `0x6FF20..0x70000` (with fallback to vendor KV `0xEE000`, never touching
+        `0xEE000`), and connects immediately.
+      - Fixed `Keyboard::process_user` fallthrough in `firmware/patches/rmk-0.9.0.patch` (`return;` after
+        `ctrl87_rmk_user_key`, preventing RMK's built-in `_ble` handler from blocking on `BLE_PROFILE_CHANNEL` when
+        holding `User(0)`/`Fn+4`; also saved ~1 KiB XIP flash).
+      - Verified end-to-end on silicon (`12:55`): `Fn+4` hold → dongle replug → `radio: pair saved (host ed31ac4a,
+        prefix 5d)` → `radio: connected` → crisp typing over 2.4 GHz.
+    - **M4 0.44 (BLE power management):**
+      - Dual wake-IRQ support (`[Option<usize>; 2]`, `kscan` IRQ 45 + RivieraWaves BLE IRQ 53) in `rt.rs` / `clock.rs`
+        (`check-xip` clean: all 99 SRAM-reachable functions in SRAM).
+      - `BLE_ACTIVE_PASSES = 32` grace window on HCI/key activity so `trouble-host` never stalls in `wfi`, plus two-phase
+        BLE sleep: `slow_sleep` (24 MHz, PLL off, voltage level 6 after 30 s) waking 1.5 ms before each BLE RF event, and
+        160 MHz `wfi` with IRQ 53 wake during the RF event window.
+      - Compact `power [auto|off|test S|slow off|pll|idle]` console command in `ctrl87-rmk`.
+      - Verified on phone `BT3` (`11:16`–`11:30`): `power test 15` hit **100.0 % sync** (`625/625`, `wfi=60.6 %`,
+        `wakes=k:43/b:365`, `late=3 us`); unplugged `slow=idle` (`9038` slow / `2983` volt sleeps), `slow=pll` (`6320` slow),
+        and `slow=off` all delivered identical **91–92 % sync**, `sk=0x0`, `time:0`, `mic:0`, `late=19 us`, and crisp typing.
   - **Way back:** `work/fwbuild/rmk-0.44/ctrl87-rmk-abin.bin` (`4069f59c…33d4`),
     `work/fwbuild/rmk-0.43/ctrl87-rmk-abin.bin` (`b6239039…5931`),
     `work/fwbuild/rmk-0.42/ctrl87-rmk-abin.bin` (`07d96f11…cfdc`),

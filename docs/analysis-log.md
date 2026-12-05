@@ -5130,6 +5130,18 @@ SHA-256 `4069f59cd56c57e636a62e8f8eefd92ccaff36429e22ac037b9b812bacf933d4`, `0x6
     `0x6FF20`, connected on the next request, and delivered 14 events / 8 key reports with 0 failures.
   - Stage 2 (reboot with erased vendor KV `0xEE000..0xF0000` + saved `0x6FF20` record, `SRF_SELFTEST = 1`): loaded
     `prefix 5d` from `0x6FF20`, connected on the first request, and delivered 14 events / 8 key reports with 0 failures.
+- **Silicon verification & `process_user` deadlock fix (M4 0.46, `0d89787d…6438`, 12:26–12:55):**
+  - On M4 0.45 (`12:28`), holding `Fn+4` (`User(0)`) for 3 s paired and saved `C87P` (`host ed31ac4a, prefix 5d`) on
+    silicon, then connected — but RMK's `Keyboard` task froze (0 reports, unresponsive even after `radio off`).
+  - **Root cause:** `firmware/patches/rmk-0.9.0.patch`'s `Keyboard::process_user` called `ctrl87_rmk_user_key(id, pressed)`
+    without returning, falling through into RMK's built-in `#[cfg(feature = "_ble")]` handler for `User(0..6)`. Holding
+    `User(0)` triggered `self.held_for_5s().await` and `BLE_PROFILE_CHANNEL.send(...).await`, which deadlocked `Keyboard`
+    because `ble_task` is lazily started only when BLE is enabled.
+  - **Fix (M4 0.46):** added `return;` after `ctrl87_rmk_user_key` in `firmware/patches/rmk-0.9.0.patch` (also saved ~1 KiB
+    XIP flash). Flashed `0d89787d…6438` at 12:53 (`keymap crc 6aee5372` untouched, `0` erases, `stack 14332/57660 free`).
+  - **Verified on silicon (12:55):** held `Fn+4` ~4 s → `radio: pairing (Fn+4, addr f810e6be)` → replugged dongle 1.05 →
+    `radio: pair saved (host ed31ac4a, prefix 5d)` → `radio: paired, connecting` → `radio: connected` (`requests 451 → 452`,
+    `output: 2.4G; radio: Connected ch 16`), typing over 2.4 GHz worked smoothly with no freeze.
 
 ## Open questions
 

@@ -53,7 +53,7 @@ link of NationalChip's own.
 
 | ID | Feature | Notes |
 |---|---|---|
-| C1 | Hotkeys to pair with the 2.4 GHz dongle. | Needs the dongle's proprietary protocol, or our own firmware for the dongle (USB PID `0x2002`, see [firmware-image.md](firmware-image.md)). Large task. |
+| C1 | Hotkeys to pair with the 2.4 GHz dongle. | **Implemented in M4 0.45/0.46 (2026-12-05):** `Fn+4` held 3 s (or `radio pair`) sends SmartRF pair requests on ch 4 pipe 6 (`0xF5D7F4F2` / `0xF4`), persists `C87P` in `0x6FF20..0x70000` (falling back to vendor KV `0xEE000`), and connects immediately. |
 | C2 | Hotkeys to switch the wireless connection on and off. | |
 | C3 | Switch off wireless mode automatically when USB is connected. | RMK prefers USB when it is connected (to verify against the RMK docs). Decide what should happen when USB is unplugged again (see C4). |
 | C4 | *(proposed)* Explicit mode switching between USB, 2.4 GHz and Bluetooth, and a defined behaviour when USB is unplugged. | |
@@ -81,3 +81,13 @@ link of NationalChip's own.
 | U1 | *(proposed)* Update the firmware without opening the case, with a key combo to enter update mode. | See [safety.md](safety.md) and [update-protocol.md](update-protocol.md). |
 | U2 | *(proposed)* A documented way back to the vendor firmware. | A hard requirement before any flashing, see [safety.md](safety.md). |
 | U3 | *(proposed)* A key combo for a factory reset of the settings. | |
+
+## Footprint and polish (post-stabilization)
+
+Once main development is complete and the firmware has been battle-tested in daily use:
+
+| ID | Feature | Notes |
+|---|---|---|
+| F1 | *(proposed)* Reclaim bank A code space with `panic_immediate_abort`. | `objcopy -O binary` already strips ELF symbols/debug info (`strip = "symbols"` saves 0 B in flash and would break `check-xip.py`), whereas `-Z build-std-features=panic_immediate_abort` removes panic formatting strings and `core::fmt` panic paths (typically 10–30 KiB saved in bank A `0x2000`–`0x6E000`). |
+| F2 | *(proposed)* Trim diagnostic console output strings once no longer needed for bring-up. | Shrinks `.xip.rodata` / `.xip` in bank A (`ble`, `power`, `crash` verbose diagnostics). |
+| F3 | *(proposed)* Larger animation/GIF storage using bank B if vendor 1.13 fallback is no longer needed. | Macros live in RMK's 32 KiB partition (`0x70000`–`0x78000`) and GIF frames in `0xFD000`–`0x100000` (12 KiB, 32 frames). If vendor 1.13 in bank B (`0x78000`–`0xEE000`, ~472 KiB) is ever retired, that space could hold much larger animations or assets. |

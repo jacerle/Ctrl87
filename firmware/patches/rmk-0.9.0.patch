@@ -1161,11 +1161,12 @@ index 3959c4c..f966f90 100644
      /// Process key changes at (row, col)
      pub async fn process_inner(&mut self, event: KeyboardEvent) {
          // Check for mode transitions (e.g., entering/exiting passkey entry)
-@@ -1704,6 +1769,16 @@ impl<'a> Keyboard<'a> {
+@@ -1704,6 +1769,18 @@ impl<'a> Keyboard<'a> {
      async fn process_user(&mut self, id: u8, event: KeyboardEvent) {
          debug!("Processing user key id: {:?}, event: {:?}", id, event);
  
-+        // ctrl87: forward RMK `User(id)` key presses/releases to the application (`ctrl87_rmk_user_key`).
++        // ctrl87: forward RMK `User(id)` key presses/releases to the application (`ctrl87_rmk_user_key`)
++        // and return so RMK's built-in `_ble` handler for User(0..6) never blocks on `BLE_PROFILE_CHANNEL`.
 +        #[cfg(target_arch = "riscv32")]
 +        {
 +            unsafe extern "Rust" {
@@ -1173,6 +1174,7 @@ index 3959c4c..f966f90 100644
 +            }
 +            // SAFETY: defined by the application with this signature.
 +            unsafe { ctrl87_rmk_user_key(id, event.pressed) };
++            return;
 +        }
 +
          #[cfg(feature = "_ble")]
