@@ -91,10 +91,17 @@
 
 use crate::flash;
 use crate::radio::{self, Hop, Radio, RxBuf, RxInfo};
+use crate::soc;
 
 /// The pairing base address (connect and pair requests).
 const PAIR_BASE: u32 = 0xF5D7_F4F2;
-/// RF channel of the connect requests (`0xA0200134` = `0x9F04` in the vendor's trace).
+/// Pipe 6 and its prefix (the low byte of the vendor's LCG second output, `0x81D7D4F4`) for pairing.
+const PAIR_PIPE: u8 = 6;
+const PAIR_PREFIX: u8 = 0xF4;
+/// Gap between unanswered pair requests (20 ms) and the pairing window (60 s, fw 1.13 `0x2000BEA4`).
+const PAIR_GAP_US: u32 = 20_000;
+const PAIR_WINDOW_US: u32 = 60_000_000;
+/// RF channel of the connect and pair requests (`0xA0200134` = `0x9F04` in the vendor's trace).
 const CONNECT_CHANNEL: u8 = 4;
 /// The keyboard's SmartRF configuration (`0x2000BEA4`): the connection interval, the delay from the connect response
 /// to the first event (both µs), the 4-bit field of request byte 11, and the failed events that lose the link.
@@ -174,8 +181,12 @@ const CLOSE_LIMIT_US: u32 = 300_000;
 /// Link-layer header (payload byte 0): bits 4:0 the type, bit 6 an event's first packet.
 const TYPE_MASK: u8 = 0x1F;
 const TYPE_CONTROL: u8 = 0x10;
+const TYPE_PAIR: u8 = 0x11;
 const TYPE_DATA: u8 = 0x12;
 const EVENT_START: u8 = 0x40;
+/// Opcodes of pairing packets (bytes 1–4).
+const OP_PAIR_REQUEST: u32 = 0;
+const OP_PAIR_RESPONSE: u32 = 1;
 /// Byte 1 of a data packet with a report (fw 1.13 `0x30007CB6`, dongle `0x1300BEDC`): the boot keyboard report (as on
 /// air, 2026-11-14), one consumer usage, or a reply on the vendor channel (the dongle puts the packet from this byte on
 /// its interface 1, `0x1300BDD8`).
@@ -241,7 +252,7 @@ fn until(t: u32) -> i32 {
 /// The pairing record the dongle sent in its pair response (`pair_info`, five little-endian words), as the vendor
 /// stores it: magic, the keyboard's address, the dongle's address, the generator's first output (the connection's
 /// base address), and the XOR of the three, whose low byte is pipe 0's prefix.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PairInfo {
     pub device: u32,
     pub host: u32,
@@ -260,8 +271,30 @@ pub enum KvError {
     Invalid,
 }
 
+/// Our own pairing store in the unused tail of `flash::settings_sector()` (`0x6FF20..0x70000`, 7 slots of 32 bytes;
+/// disjoint from backlight's 8 slots `0x6F000..0x6FF17`). Never touches the vendor's EasyFlash KV store (`0xEE000`).
+const PAIR_STORE_OFFSET: u32 = 0xF20;
+const PAIR_STORE_SLOT: u32 = 32;
+const PAIR_STORE_SLOTS: u32 = 7;
+const PAIR_STORE_MAGIC: [u8; 4] = *b"C87P";
+
 impl PairInfo {
     pub const MAGIC: u32 = 0xF180_D485;
+
+    /// This keyboard's SmartRF device address: FNV-1a (32-bit, sign-extended bytes) over eFuse bytes 5–12, after
+    /// checking that byte 1 is `0x83` (fw 1.13 `0x130315C4` / dongle `0x13011DBC`).
+    pub fn device_addr() -> Option<u32> {
+        let mut ef = [0u8; 13];
+        soc::efuse_read(0, &mut ef).ok()?;
+        if ef[1] != 0x83 {
+            return None;
+        }
+        let mut h: u32 = 0x811c_9dc5;
+        for &b in &ef[5..13] {
+            h = (h ^ (b as i8 as i32 as u32)).wrapping_mul(0x0100_0193);
+        }
+        Some(h)
+    }
 
     /// The 20-byte record, if it has the magic and a correct XOR (the checks of the vendor's `0x1303174C`, apart from
     /// comparing the device address with our eFuse).
@@ -272,6 +305,76 @@ impl PairInfo {
         let p =
             PairInfo { device: le32(&b[4..]), host: le32(&b[8..]), generator: le32(&b[12..]), check: le32(&b[16..]) };
         (p.device ^ p.host ^ p.generator == p.check).then_some(p)
+    }
+
+    /// Encode as a 32-byte `C87P` flash record (magic, 20-byte vendor `pair_info`, 4 zero bytes, CRC-32).
+    fn encode_record(&self) -> [u8; PAIR_STORE_SLOT as usize] {
+        let mut r = [0u8; PAIR_STORE_SLOT as usize];
+        r[..4].copy_from_slice(&PAIR_STORE_MAGIC);
+        r[4..8].copy_from_slice(&Self::MAGIC.to_le_bytes());
+        r[8..12].copy_from_slice(&self.device.to_le_bytes());
+        r[12..16].copy_from_slice(&self.host.to_le_bytes());
+        r[16..20].copy_from_slice(&self.generator.to_le_bytes());
+        r[20..24].copy_from_slice(&self.check.to_le_bytes());
+        let crc = crate::app::backlight::crc32(&r[..28]);
+        r[28..32].copy_from_slice(&crc.to_le_bytes());
+        r
+    }
+
+    fn decode_record(r: &[u8; PAIR_STORE_SLOT as usize]) -> Option<Self> {
+        if r[..4] != PAIR_STORE_MAGIC || crate::app::backlight::crc32(&r[..28]) != le32(&r[28..32]) {
+            return None;
+        }
+        Self::parse(&r[4..24])
+    }
+
+    /// The last valid pairing record in our own settings-sector tail (`0x6FF20..0x70000`), if any.
+    pub fn from_store() -> Option<Self> {
+        let sector = flash::settings_sector()?;
+        let mut buf = [0u8; PAIR_STORE_SLOT as usize];
+        let mut found = None;
+        for slot in 0..PAIR_STORE_SLOTS {
+            let at = sector + PAIR_STORE_OFFSET + slot * PAIR_STORE_SLOT;
+            if flash::read_raw(at, &mut buf).is_err() || buf[..4] == [0xFF; 4] {
+                break;
+            }
+            found = Self::decode_record(&buf).or(found);
+        }
+        found
+    }
+
+    /// Load the pairing record: our own flash store first, falling back to the vendor's KV store (`0xEE000`).
+    pub fn load() -> Result<Self, KvError> {
+        if let Some(p) = Self::from_store() {
+            return Ok(p);
+        }
+        Self::from_kv()
+    }
+
+    /// Program this record at slot 0 of a freshly erased `sector` (used by `backlight` when wrapping the sector).
+    pub(crate) fn write_at_slot0(&self, sector: u32) -> Result<(), flash::Error> {
+        flash::program(sector + PAIR_STORE_OFFSET, &self.encode_record())
+    }
+
+    /// Append this record to the next erased slot in `settings_sector()`. Returns `Ok(true)` if already stored or
+    /// written, `Ok(false)` if all 7 slots are full (caller should ask `backlight` to re-erase the sector).
+    pub fn save_append(&self) -> Result<bool, flash::Error> {
+        if Self::from_store() == Some(*self) {
+            return Ok(true);
+        }
+        let Some(sector) = flash::settings_sector() else {
+            return Err(flash::Error::OutOfBounds);
+        };
+        let mut buf = [0u8; PAIR_STORE_SLOT as usize];
+        for slot in 0..PAIR_STORE_SLOTS {
+            let at = sector + PAIR_STORE_OFFSET + slot * PAIR_STORE_SLOT;
+            flash::read_raw(at, &mut buf)?;
+            if buf.iter().all(|&b| b == 0xFF) {
+                flash::program(at, &self.encode_record())?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Pipe 0's prefix byte.
@@ -326,16 +429,22 @@ impl PairInfo {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State {
     Off,
+    /// Sending pair requests on pipe 6 until the 60 s window ends or the dongle answers.
+    Pairing,
     /// Sending connect requests until the window ends.
     Connecting,
     Connected,
-    /// The connect window ended without an answer (the vendor's `SRF_EVENT_CONNECTE_FAILED`); `wake` starts again.
+    /// The connect or pair window ended without an answer; `wake` starts connecting again (if paired).
     Failed,
 }
 
 /// What `poll` reports.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Event {
+    /// Pair response received and accepted; the device has already moved to `Connecting` with the new record.
+    Paired(PairInfo),
+    /// The 60 s pairing window ended without a response.
+    PairFailed,
     Connected,
     /// 16 failed events in a row; connecting again.
     LinkLost,
@@ -637,7 +746,7 @@ pub struct Device {
     queue: [Queued; QUEUE],
     head: usize,
     len: usize,
-    tx: [u8; 20],
+    tx: [u8; 25],
     rx: RxBuf,
     pub stats: Stats,
     try_stats: TryStats,
@@ -692,7 +801,7 @@ impl Device {
             queue: [Queued { report: Report::Consumer(0), at: 0 }; QUEUE],
             head: 0,
             len: 0,
-            tx: [0; 20],
+            tx: [0; 25],
             rx: RxBuf::new(),
             stats: Stats::new(),
             try_stats: TryStats::new(),
@@ -857,6 +966,32 @@ impl Device {
         self.connect(r);
     }
 
+    /// Start pairing on channel 4, pipe 6 (`PAIR_BASE` / `PAIR_PREFIX`) with this keyboard's eFuse address.
+    /// The radio must have run the keyboard's start (`Radio::start` with `Board::Keyboard`).
+    pub fn start_pairing(&mut self, r: &Radio, device_addr: u32) {
+        radio::timer_start();
+        self.pair = PairInfo { device: device_addr, host: 0, generator: 0, check: 0 };
+        self.stats = Stats::new();
+        self.try_stats = TryStats::new();
+        self.logged = 0;
+        self.channels = [ChannelCount { ok: 0, failed: 0 }; CHANNEL_INDICES];
+        self.len = 0;
+        self.inflight = None;
+        self.closing = None;
+        self.closed = false;
+        self.last_outcome = None;
+        self.pending_map = None;
+        r.set_address(PAIR_BASE, &[(PAIR_PIPE, PAIR_PREFIX)]);
+        r.set_channel(CONNECT_CHANNEL);
+        self.channel = CONNECT_CHANNEL;
+        self.tuned = 0;
+        let now = radio::timer();
+        self.deadline = now.wrapping_add(PAIR_WINDOW_US);
+        self.next_try = now;
+        self.in_event = false;
+        self.state = State::Pairing;
+    }
+
     /// Stop at once; the caller stops the radio.
     pub fn stop(&mut self) {
         self.state = State::Off;
@@ -897,7 +1032,7 @@ impl Device {
         }
         match self.state {
             State::Off | State::Failed => None,
-            State::Connecting => Some(self.next_try.wrapping_sub(WAKE_EARLY_US)),
+            State::Pairing | State::Connecting => Some(self.next_try.wrapping_sub(WAKE_EARLY_US)),
             State::Connected if self.in_event => Some(now),
             State::Connected if self.failed == 0 && (self.inflight.is_some() || self.len > 0) => Some(now),
             State::Connected if until(self.window_closes()) >= 0 => {
@@ -916,7 +1051,7 @@ impl Device {
 
     /// After `ConnectFailed`: connect again with a new window (the application's answer to a key press).
     pub fn wake(&mut self, r: &Radio) {
-        if self.state == State::Failed && self.closing.is_none() {
+        if self.state == State::Failed && self.closing.is_none() && self.pair.host != 0 {
             self.connect(r);
         }
     }
@@ -977,9 +1112,41 @@ impl Device {
         }
         match self.state {
             State::Off | State::Failed => None,
+            State::Pairing => self.poll_pairing(r),
             State::Connecting => self.poll_connecting(r),
             State::Connected => self.poll_connected(r),
         }
+    }
+
+    fn poll_pairing(&mut self, r: &Radio) -> Option<Event> {
+        if until(self.deadline) <= 0 {
+            self.state = State::Failed;
+            self.stats.windows_over += 1;
+            return Some(Event::PairFailed);
+        }
+        if until(self.next_try) > 0 {
+            return None;
+        }
+        // 11 | opcode 0 (LE32) | device_addr (LE32) | 16 zero bytes (fw 1.13 `0x130316BC`).
+        self.tx.fill(0);
+        self.tx[0] = TYPE_PAIR;
+        self.tx[1..5].copy_from_slice(&OP_PAIR_REQUEST.to_le_bytes());
+        self.tx[5..9].copy_from_slice(&self.pair.device.to_le_bytes());
+        self.stats.requests += 1;
+        let answer = self.exchange_pipe(r, 25, PAIR_PIPE, 0).ok();
+        let paired = answer.and_then(|i| {
+            if i.len() < 25 || self.rx[0] & TYPE_MASK != TYPE_PAIR || le32(&self.rx[1..5]) != OP_PAIR_RESPONSE {
+                return None;
+            }
+            PairInfo::parse(&self.rx[5..25]).filter(|p| p.device == self.pair.device)
+        });
+        let Some(p) = paired else {
+            self.next_try = radio::timer().wrapping_add(PAIR_GAP_US);
+            return None;
+        };
+        self.pair = p;
+        self.connect(r);
+        Some(Event::Paired(p))
     }
 
     /// Connect requests from now on: pairing address, channel 4, a new window.
@@ -1359,9 +1526,9 @@ impl Device {
         }
     }
 
-    /// Transmit the first `len` bytes of `tx` on pipe 0 with `pid` and the flag set, and wait until the engine is done.
-    fn transmit(&mut self, r: &Radio, len: usize, pid: u8) -> Result<(), Try> {
-        r.tx_start(&self.tx[..len], 0, pid, true);
+    /// Transmit the first `len` bytes of `tx` on `pipe` with `pid` and the flag set, and wait until the engine is done.
+    fn transmit_pipe(&mut self, r: &Radio, len: usize, pipe: u8, pid: u8) -> Result<(), Try> {
+        r.tx_start(&self.tx[..len], pipe, pid, true);
         let start = radio::timer();
         while r.done_poll().is_none() {
             if radio::timer().wrapping_sub(start) > TX_LIMIT_US {
@@ -1373,17 +1540,20 @@ impl Device {
         Ok(())
     }
 
-    /// One exchange as the keyboard does it: `transmit`, then receive at once (the 200 µs window). The reception if
-    /// valid and on pipe 0, else why not. `last_tx` is the transmit start.
-    fn exchange(&mut self, r: &Radio, len: usize, pid: u8) -> Result<RxInfo, Try> {
+    fn transmit(&mut self, r: &Radio, len: usize, pid: u8) -> Result<(), Try> {
+        self.transmit_pipe(r, len, 0, pid)
+    }
+
+    /// One exchange on `pipe` as the keyboard does it: transmit, then receive at once (the 200 µs window).
+    fn exchange_pipe(&mut self, r: &Radio, len: usize, pipe: u8, pid: u8) -> Result<RxInfo, Try> {
         self.last_tx = radio::timer();
-        self.transmit(r, len, pid)?;
+        self.transmit_pipe(r, len, pipe, pid)?;
         r.rx_start(&mut self.rx);
         let start = radio::timer();
         loop {
             if let Some(info) = r.rx_poll(&mut self.rx) {
                 return match info.status {
-                    _ if info.valid() && info.pipe() == 0 => Ok(info),
+                    _ if info.valid() && info.pipe() == pipe as u32 => Ok(info),
                     _ if info.valid() => Err(Try::Pipe),
                     s if s & STATUS_RX_TIMEOUT != 0 => Err(Try::RxTimeout),
                     s if s & STATUS_CRC_BAD != 0 => Err(Try::Crc),
@@ -1399,5 +1569,10 @@ impl Device {
                 return Err(Try::RxEngineTimeout);
             }
         }
+    }
+
+    /// One exchange on pipe 0 (connect/data).
+    fn exchange(&mut self, r: &Radio, len: usize, pid: u8) -> Result<RxInfo, Try> {
+        self.exchange_pipe(r, len, 0, pid)
     }
 }

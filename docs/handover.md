@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-05 11:34 (branch `main`; **M4 0.44** flashed in bank A; BLE 5.0 power management — IRQ 53 wake + inter-event `wfi` & `slow_sleep` with PLL off and voltage level 6 — verified on silicon on phone `BT3`; post-`JP1` `LED82` chain-break repair pending). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-05 12:24 (branch `main`; **M4 0.44** flashed in bank A; **M4 0.45** built & emulator-verified offline with 2.4 GHz dongle pairing via `Fn+4` 3 s hold / `radio pair`, ready to flash; post-`JP1` `LED82` chain-break repair pending). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -26,7 +26,15 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
     - Verified on phone `BT3` (`11:16`–`11:30`): `power test 15` hit **100.0 % sync** (`625/625`, `wfi=60.6 %`,
       `wakes=k:43/b:365`, `late=3 us`); unplugged `slow=idle` (`9038` slow / `2983` volt sleeps), `slow=pll` (`6320` slow),
       and `slow=off` all delivered identical **91–92 % sync**, `sk=0x0`, `time:0`, `mic:0`, `late=19 us`, and crisp typing.
-  - **Way back:** `work/fwbuild/rmk-0.43/ctrl87-rmk-abin.bin` (`b6239039…5931`),
+  - **Built offline, ready to flash (M4 0.45):**
+    - `work/fwbuild/rmk-0.45/ctrl87-rmk-abin.bin` (SHA-256 `868c53e856a1cead84a1aab45b919c3a91ef6b5e57d6a0089c56d4d5f5fe86bc`,
+      `0x6c000` B, `check-xip` clean: 99 SRAM-reachable functions).
+    - Adds **2.4 GHz SmartRF dongle pairing**: `Fn+4` held 3 s or `radio pair` on the console sends 25-byte pair
+      requests on channel 4 pipe 6 (`0xF5D7F4F2` / `0xF4`) every 20 ms for 60 s, persists the `pair_info` record as
+      `C87P` in `0x6FF20..0x70000` (with fallback to vendor KV `0xEE000`, never touching `0xEE000`), and connects
+      immediately. Verified end-to-end in `emu-vendor.py` (pair from blank KV + reboot reconnect from `0x6FF20`).
+  - **Way back:** `work/fwbuild/rmk-0.44/ctrl87-rmk-abin.bin` (`4069f59c…33d4`),
+    `work/fwbuild/rmk-0.43/ctrl87-rmk-abin.bin` (`b6239039…5931`),
     `work/fwbuild/rmk-0.42/ctrl87-rmk-abin.bin` (`07d96f11…cfdc`),
     `work/fwbuild/rmk-0.41/ctrl87-rmk-abin.bin` (`ba60f8cf…c6837`),
     `work/fwbuild/rmk-0.29/ctrl87-rmk-abin.bin` (`d1d46ab3…c8cb`), or `work/xloader/flash-1.bin`.

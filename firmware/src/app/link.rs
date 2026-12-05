@@ -167,7 +167,7 @@ fn radio_on() -> Result<srf::PairInfo, srf::KvError> {
     if BLE_ON.load(Ordering::Relaxed) {
         ble_off();
     }
-    let pair = srf::PairInfo::from_kv()?;
+    let pair = srf::PairInfo::load()?;
     with_link(|l| {
         if !l.early_done {
             radio::early_setup(Board::Keyboard);
@@ -180,6 +180,39 @@ fn radio_on() -> Result<srf::PairInfo, srf::KvError> {
     power::radio_started();
     RADIO_ON.store(true, Ordering::Relaxed);
     Ok(pair)
+}
+
+/// Start 2.4 GHz dongle pairing on pipe 6 (`PAIR_BASE` / `0xF4`), switching key output to 2.4 GHz.
+#[inline(never)]
+pub fn start_pairing(why: Why) -> Line {
+    let mut l = Line::new();
+    let Some(addr) = srf::PairInfo::device_addr() else {
+        let _ = write!(l, "radio pair: eFuse read failed");
+        return l;
+    };
+    if BLE_ON.load(Ordering::Relaxed) {
+        ble_off();
+    }
+    let was_on = RADIO_ON.load(Ordering::Relaxed);
+    with_link(|lnk| {
+        if !was_on {
+            if !lnk.early_done {
+                radio::early_setup(Board::Keyboard);
+                lnk.early_done = true;
+            }
+            lnk.radio.start(2, 24, false, Board::Keyboard);
+            lnk.radio.start(4, 24, false, Board::Keyboard);
+        }
+        lnk.device.start_pairing(&lnk.radio, addr);
+    });
+    if !was_on {
+        power::radio_started();
+    }
+    RADIO_ON.store(true, Ordering::Relaxed);
+    RADIO_OUTPUT.store(true, Ordering::Relaxed);
+    OUTPUT_WHY.store(why as u8, Ordering::Relaxed);
+    let _ = write!(l, "radio: pairing ({}, addr {addr:08x}; unplug & replug dongle)", WHY[why as usize]);
+    l
 }
 
 #[inline(never)]
@@ -349,9 +382,7 @@ pub fn switch_output(radio: bool, why: Why) -> Option<Line> {
 fn kv_error(e: srf::KvError) -> &'static str {
     match e {
         srf::KvError::Flash => "the flash could not be read",
-        srf::KvError::NotFound => {
-            "no /srf/pair_info record in the vendor's KV store (pair with the vendor firmware first)"
-        }
+        srf::KvError::NotFound => "no pairing record (hold Fn+4 for 3 s or run 'radio pair')",
         srf::KvError::Invalid => "the /srf/pair_info record is not valid",
     }
 }
@@ -388,6 +419,8 @@ fn log_radio_event(e: srf::Event, s: &srf::Stats) {
         l,
         "radio: {}; ",
         match e {
+            srf::Event::Paired(_) => "paired, connecting",
+            srf::Event::PairFailed => "no pair response for 60 s",
             srf::Event::Connected => "connected",
             srf::Event::LinkLost => "link lost, connecting again",
             srf::Event::ConnectFailed => "no answer for 20 s, stopped connecting (a key press starts again)",
@@ -864,6 +897,10 @@ pub async fn radio_command(args: &str) {
                 console::out_line(&l).await;
             }
         }
+        (Some("pair"), None, _) => {
+            let l = start_pairing(Why::Console);
+            console::out_line(&l).await;
+        }
         (Some("log"), None, _) => return xip::cold(radio_log()).await,
         (Some("timer"), None, _) => return xip::cold(radio_timer()).await,
         (Some("delay"), us, None) => return xip::cold(radio_delay(us)).await,
@@ -872,7 +909,7 @@ pub async fn radio_command(args: &str) {
         (Some("gate"), w, None) => return xip::cold(radio_gate(w)).await,
         (Some("afh"), w, None) => return xip::cold(radio_afh(w)).await,
         (None, None, _) => {}
-        _ => return outln!("usage: radio [on|off|log|timer|delay [US]|tune [on|off]|lead [off|US]|gate [on|off]|map [vendor|wide|CH...]|afh [on|off|probe]]"),
+        _ => return outln!("usage: radio [on|off|pair|log|timer|delay [US]|tune [on|off]|lead [off|US]|gate [on|off]|map [vendor|wide|CH...]|afh [on|off|probe]]"),
     }
     xip::cold(radio_status()).await;
 }
@@ -894,7 +931,7 @@ pub async fn radio_status_rmk() {
     }
 }
 
-/// Compact `radio [on|off]` handler for `ctrl87-rmk` (leaves out bring-up/AFH subcommands to save flash).
+/// Compact `radio [on|off|pair]` handler for `ctrl87-rmk` (leaves out bring-up/AFH subcommands to save flash).
 pub async fn radio_command_rmk(args: &str) {
     let mut words = args.split_ascii_whitespace();
     match (words.next(), words.next()) {
@@ -903,8 +940,12 @@ pub async fn radio_command_rmk(args: &str) {
                 console::out_line(&l).await;
             }
         }
+        (Some("pair"), None) => {
+            let l = start_pairing(Why::Console);
+            console::out_line(&l).await;
+        }
         (None, _) => {}
-        _ => return outln!("usage: radio [on|off]"),
+        _ => return outln!("usage: radio [on|off|pair]"),
     }
     radio_status_rmk().await;
 }
@@ -983,6 +1024,12 @@ pub fn poll_step(test: &mut SelfTest) {
                 console::log_line(&l);
             }
         }
+        5 => {
+            let l = start_pairing(Why::SelfTest);
+            console::log_line(&l);
+            test.active = true;
+            SRF_SELFTEST.store(2, Ordering::Relaxed);
+        }
         _ => {}
     }
     if RADIO_ON.load(Ordering::Relaxed) {
@@ -991,6 +1038,19 @@ pub fn poll_step(test: &mut SelfTest) {
             (l.device.poll(&l.radio), progress, l.device.stats)
         });
         if let Some(e) = event {
+            if let srf::Event::Paired(p) = e {
+                let res = match p.save_append() {
+                    Ok(true) => Ok(()),
+                    Ok(false) => super::backlight::rewrite_sector_with_pair(p),
+                    Err(err) => Err(err),
+                };
+                let mut l = Line::new();
+                let _ = match res {
+                    Ok(()) => write!(l, "radio: pair saved (host {:08x}, prefix {:02x})", p.host, p.prefix()),
+                    Err(err) => write!(l, "radio: pair save failed ({err})"),
+                };
+                console::log_line(&l);
+            }
             if let srf::Event::Closed { .. } = e {
                 radio_off();
             }

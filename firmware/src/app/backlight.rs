@@ -894,8 +894,13 @@ fn save() {
     let start = rt::mtime();
     let erase = slot >= SLOTS;
     let slot = if erase { 0 } else { slot };
+    let saved_pair = if erase { crate::srf::PairInfo::from_store() } else { None };
     let result = if erase { flash::erase_sector(sector) } else { Ok(()) }
-        .and_then(|()| flash::program(sector + slot * SLOT, &record));
+        .and_then(|()| flash::program(sector + slot * SLOT, &record))
+        .and_then(|()| match saved_pair {
+            Some(p) => p.write_at_slot0(sector),
+            None => Ok(()),
+        });
     let us = ((rt::mtime() - start) * 1_000_000 / rt::mtime_hz() as u64) as u32;
     with_state(|s| {
         s.last_save_us = us;
@@ -926,6 +931,23 @@ fn save() {
         Err(e) => write!(l, "backlight: save failed ({e}); trying again on an erased sector in 60 s"),
     };
     console::log_line(&l);
+}
+
+/// Erase `settings_sector()` and rewrite both the current lighting state (if previously saved) and `pair` (at
+/// `0x6FF20`). Used only when all 7 pairing slots in the sector tail are full.
+pub(crate) fn rewrite_sector_with_pair(pair: crate::srf::PairInfo) -> Result<(), flash::Error> {
+    let Some(sector) = flash::settings_sector() else {
+        return Err(flash::Error::OutOfBounds);
+    };
+    let record = with_state(|s| (s.next_slot.unwrap_or(0) > 0).then(|| encode(s)));
+    flash::erase_sector(sector)?;
+    if let Some(rec) = record {
+        flash::program(sector, &rec)?;
+        with_state(|s| s.next_slot = Some(1));
+    } else {
+        with_state(|s| s.next_slot = Some(0));
+    }
+    pair.write_at_slot0(sector)
 }
 
 /// For the emulator (`BACKLIGHT_SELFTEST`): the keys on in the custom mode at level 3 with Esc (LED 5) orange, saved

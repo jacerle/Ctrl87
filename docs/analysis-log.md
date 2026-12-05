@@ -5103,6 +5103,34 @@ SHA-256 `4069f59cd56c57e636a62e8f8eefd92ccaff36429e22ac037b9b812bacf933d4`, `0x6
   - **Conclusion:** `slow=idle` (PLL off + core voltage level 6 between BLE events) has identical sync (~91–92 % unplugged)
     and typing feel to 160 MHz `wfi` (`slow=off`), with zero timing/MIC errors and zero skips. Restored `power slow idle`.
 
+## 2026-12-05 — 2.4 GHz dongle pairing (M4 0.45, offline + emulator verified)
+
+- **Static verification (Ghidra, fw 1.13 + dongle 1.05):**
+  - Keyboard fw 1.13 (`0x3000A224` / `0x3000A2A4` → `0x130316BC`, state 3 `0x3000A134` → `0x1303174C`): sends 25-byte
+    pair requests on RF channel 4, pipe 6 (`PAIR_BASE = 0xF5D7F4F2`, prefix `0xF4`), PID 0, flag 1, every 20 ms for 60 s
+    (`0x11`, opcode `0` LE32, keyboard eFuse FNV-1a address LE32, 16 zero bytes), and accepts a 25-byte response on pipe
+    6 with `0x11`, opcode `1`, magic `0xF180D485`, and matching device address.
+  - Dongle 1.05 (`0x130120C6`, state 4 `0x3000A2D6` → `0x130124A8`, state 3 `0x3000A184`): enables pipe 6 (`0xF4`) on
+    boot; if already paired, starts a pairing-window timer that disables pipe 6 when it expires (and disables pipe 6
+    after pairing). Unplugging and replugging the dongle opens the pairing window; no RSSI threshold is checked.
+- **Implementation (M4 0.45, `868c53e8…86bc`, `0x6c000` B, `check-xip` clean: 99 SRAM-reachable functions):**
+  - `firmware/src/srf.rs`: added `PairInfo::device_addr()` (sign-extended FNV-1a over eFuse bytes 5–12), `State::Pairing`,
+    `Event::Paired(PairInfo)` / `Event::PairFailed`, `Device::start_pairing()`, and pipe-parameterized TX/RX exchange.
+  - Persistence (`PairInfo::load()` / `save_append()`): stores 32-byte `C87P` records (`C87P` + 20-byte `pair_info` +
+    4 zero bytes + CRC-32) in the unused tail of `flash::settings_sector()` (`0x6FF20..0x70000`, 7 append slots, disjoint
+    from backlight's 8 slots `0x6F000..0x6FF17`), with fallback to vendor EasyFlash KV (`0xEE000`). `backlight::save()`
+    preserves the `C87P` record across sector erases, and `backlight::rewrite_sector_with_pair()` wraps cleanly when all
+    7 slots are full. Never touches `0xEE000`.
+  - Triggers: **3-second hold on `Fn+4`** (`USER00` in `firmware/src/bin/rmk/main.rs`, `vial.json` tooltip updated) and
+    the **`radio pair`** console command (`firmware/src/app/link.rs`).
+- **Emulator verification (`tools/build-firmware.sh rmk` + two-stage pairing test in `tools/emu-vendor.py`):**
+  - All `build-firmware.sh rmk` checks passed (`deepest SP 0x2001d5c0`, `14332 B` free above `.bss`).
+  - Stage 1 (erased `0x6F000` and erased vendor KV `0xEE000..0xF0000`, `SRF_SELFTEST = 5` against `--srf-host-fw 105`):
+    paired on the first request (`addr f810e6be` → `host ed31ac4a, prefix 5d`), wrote valid 32-byte `C87P` record at
+    `0x6FF20`, connected on the next request, and delivered 14 events / 8 key reports with 0 failures.
+  - Stage 2 (reboot with erased vendor KV `0xEE000..0xF0000` + saved `0x6FF20` record, `SRF_SELFTEST = 1`): loaded
+    `prefix 5d` from `0x6FF20`, connected on the first request, and delivered 14 events / 8 key reports with 0 failures.
+
 ## Open questions
 
 Highest priority first:

@@ -54,7 +54,7 @@ use rmk::usb::UsbTransport;
 use rmk::{KeymapData, initialize_keymap_and_storage, run_all};
 use static_cell::StaticCell;
 
-const VERSION: &str = "M4 0.44 (RMK 0.9 + BLE)";
+const VERSION: &str = "M4 0.45 (RMK 0.9 + BLE)";
 
 /// Row 6 of the matrix has no keys (docs/layout.md).
 const ROW: usize = 6;
@@ -103,9 +103,10 @@ const USER_VENDOR_FUNCS: [u8; 30] = [
 ];
 
 /// Output switch requested by a custom key or console:
-/// `0` = none, `1` = USB, `2` = 2.4G radio, `3..=5` = BLE slot 0..=2, `6..=8` = BLE slot 0..=2 + clear bond & pair.
+/// `0` = none, `1` = USB, `2` = 2.4G radio, `3..=5` = BLE slot 0..=2, `6..=8` = BLE slot 0..=2 + clear bond & pair,
+/// `9` = 2.4G radio + pair.
 static PENDING_OUTPUT: AtomicU8 = AtomicU8::new(0);
-/// Currently held BLE slot key (`0` = none, `1..=3` = BT1..=BT3) for 3-second hold-to-pair detection.
+/// Currently held wireless slot key (`0` = none, `1..=3` = BT1..=BT3, `4` = 2.4G) for 3-second hold-to-pair detection.
 static HELD_BT_SLOT: AtomicU8 = AtomicU8::new(0);
 static HELD_BT_SINCE_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
@@ -116,7 +117,15 @@ fn ctrl87_rmk_user_key(id: u8, pressed: bool) {
         return;
     };
     match id {
-        0 if pressed => PENDING_OUTPUT.store(2, Ordering::Relaxed),
+        0 => {
+            if pressed {
+                PENDING_OUTPUT.store(2, Ordering::Relaxed);
+                HELD_BT_SINCE_MS.store((matrix::now_us() / 1000) as u32, Ordering::Relaxed);
+                HELD_BT_SLOT.store(4, Ordering::Relaxed);
+            } else if HELD_BT_SLOT.load(Ordering::Relaxed) == 4 {
+                HELD_BT_SLOT.store(0, Ordering::Relaxed);
+            }
+        }
         1 if pressed => PENDING_OUTPUT.store(1, Ordering::Relaxed),
         2 if pressed => screen::gauge(),
         3 => {
@@ -489,13 +498,13 @@ async fn run(high_speed: bool) -> Request {
         let mut last_kbd = [0u8; 8];
         let mut last_consumer = 0u16;
         loop {
-            // Check 3-second hold on Fn+1/2/3 for clear-bond & pair.
+            // Check 3-second hold on Fn+1/2/3 (BLE clear-bond & pair) or Fn+4 (2.4G dongle pair).
             let held_bt = HELD_BT_SLOT.load(Ordering::Relaxed);
             if held_bt != 0 {
                 let now_ms = (matrix::now_us() / 1000) as u32;
                 if now_ms.wrapping_sub(HELD_BT_SINCE_MS.load(Ordering::Relaxed)) >= 3000 {
                     HELD_BT_SLOT.store(0, Ordering::Relaxed);
-                    PENDING_OUTPUT.store(6 + (held_bt - 1), Ordering::Relaxed);
+                    PENDING_OUTPUT.store(if held_bt == 4 { 9 } else { 6 + (held_bt - 1) }, Ordering::Relaxed);
                 }
             }
 
@@ -519,13 +528,16 @@ async fn run(high_speed: bool) -> Request {
             }
 
             match PENDING_OUTPUT.swap(0, Ordering::Relaxed) {
-                2 => {
+                req @ (2 | 9) => {
                     pending_ble_start = None;
                     last_wireless = Wireless::SmartRf;
                     BLE_LEDS.store(0, Ordering::Relaxed);
                     BLE_LED_STATES.store(0, Ordering::Relaxed);
                     link::ble_off();
-                    if let Some(l) = link::switch_output(true, Why::Fn4) {
+                    if req == 9 {
+                        let l = link::start_pairing(Why::Fn4);
+                        console::log_line(&l);
+                    } else if let Some(l) = link::switch_output(true, Why::Fn4) {
                         console::log_line(&l);
                     }
                     rmk::channel::set_ext_output(link::radio_output());

@@ -4,7 +4,7 @@
   "productId": "0x0001",
   "lighting": "none",
   "customKeycodes": [
-    { "name": "Output 2.4G", "title": "Switch key output to 2.4 GHz radio", "shortName": "2.4G" },
+    { "name": "Output 2.4G", "title": "Switch to 2.4 GHz dongle (hold 3 s: pair)", "shortName": "2.4G" },
     { "name": "Output USB", "title": "Switch key output to USB", "shortName": "USB" },
     { "name": "Battery", "title": "Show battery gauge on display", "shortName": "Batt" },
     { "name": "BL Toggle", "title": "Backlight on/off (hold 2 s: dismiss crash alert)", "shortName": "BL\nTog" },
