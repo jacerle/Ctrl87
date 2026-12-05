@@ -585,6 +585,11 @@ impl BleLl {
         self.pending_completed_acl > 0 || self.ev_q_len > 0
     }
 
+    /// True if an Exchange Table entry is currently armed in RivieraWaves hardware.
+    pub fn is_et_armed(&self) -> bool {
+        self.active_et.is_some()
+    }
+
     pub fn take_completed_acl(&mut self) -> u16 {
         let n = self.pending_completed_acl;
         self.pending_completed_acl = 0;

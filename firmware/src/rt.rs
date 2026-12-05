@@ -279,18 +279,21 @@ pub fn set_mtimecmp_hw(at: u64) {
 /// wake-up, ends it early as well: callers check the time themselves. Leaves `mtimecmp` at its maximum and the timer
 /// interrupt disabled.
 #[inline(never)]
-pub fn sleep_until(at: u64, wake: Option<usize>) {
+pub fn sleep_until(at: u64, wake: [Option<usize>; 2]) {
     sleep_until_hw(at.saturating_sub(mtime_adj()), wake);
 }
 
 /// `sleep_until` for a time of the CLINT's own `mtime` (`mtime_hw`), for `clock::slow_sleep`.
 #[inline(never)]
-pub fn sleep_until_hw(at: u64, wake: Option<usize>) {
+pub fn sleep_until_hw(at: u64, wake: [Option<usize>; 2]) {
     set_mtimecmp_hw(at);
     // SAFETY: CLIC enable and pending bytes of interrupts below 64 and `mie`; with `mstatus.MIE` = 0 nothing traps.
     unsafe {
         clic_ie(IRQ_MTIMER).write_volatile(clic_ie(IRQ_MTIMER).read_volatile() | 1);
-        if let Some(irq) = wake {
+        if let Some(irq) = wake[0] {
+            clic_ie(irq).write_volatile(clic_ie(irq).read_volatile() | 1);
+        }
+        if let Some(irq) = wake[1] {
             clic_ie(irq).write_volatile(clic_ie(irq).read_volatile() | 1);
         }
         asm!("csrs mie, {}", in(reg) MIE_MTIE);
@@ -299,7 +302,10 @@ pub fn sleep_until_hw(at: u64, wake: Option<usize>) {
             asm!("wfi");
         }
         asm!("csrc mie, {}", in(reg) MIE_MTIE);
-        if let Some(irq) = wake {
+        if let Some(irq) = wake[1] {
+            clic_ie(irq).write_volatile(clic_ie(irq).read_volatile() & !1);
+        }
+        if let Some(irq) = wake[0] {
             clic_ie(irq).write_volatile(clic_ie(irq).read_volatile() & !1);
         }
         clic_ie(IRQ_MTIMER).write_volatile(clic_ie(IRQ_MTIMER).read_volatile() & !1);

@@ -556,7 +556,7 @@ pub const VOLT_MARGIN_US: u64 = 400;
 /// for until the watchdog resets the chip.
 #[inline(never)]
 #[unsafe(link_section = ".sram.text.clock")]
-pub fn slow_sleep(at: u64, wake: Option<usize>, how: Slow) -> Option<SlowSleep> {
+pub fn slow_sleep(at: u64, wake: [Option<usize>; 2], how: Slow) -> Option<SlowSleep> {
     const FAST: u64 = 160_000_000;
     const XTAL: u64 = 24_000_000;
     if rt::sysclk_hz() as u64 != FAST || read(CLOCK_BASE + ID_CPU.offset as usize) & 1 == 0 {

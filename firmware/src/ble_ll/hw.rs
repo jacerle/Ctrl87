@@ -15,6 +15,15 @@ use crate::radio::{self, Board, Radio};
 use crate::rt;
 use crate::soc::{self, modify, read, write};
 pub const BLE: usize = 0xB400_0000;
+/// CLIC interrupt 53 (`0x35`): RivieraWaves BLE baseband IRQ (fw 1.13 `0x130451FA`).
+pub const IRQ: usize = 53;
+
+/// True when the RivieraWaves BLE baseband has any unacknowledged interrupt pending.
+/// Caller must ensure the BLE clock is on (`BLE_ON`).
+#[inline]
+pub fn irq_pending() -> bool {
+    read(RWIP_INTSTAT1) != 0 || read(RWBLE_INTSTAT0) != 0
+}
 pub const RWIP_CNTL: usize = BLE + 0x000;
 pub const RWIP_VERSION: usize = BLE + 0x004;
 pub const RWIP_INTCNTL1: usize = BLE + 0x018;

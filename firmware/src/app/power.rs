@@ -30,14 +30,14 @@
 use core::cell::RefCell;
 use core::fmt::Write;
 use core::hint::black_box;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use critical_section::Mutex;
 use crate::console::{self, Line};
 use crate::clock::{self, Slow};
-use crate::{kscan, radio, rt};
+use crate::{ble_ll, kscan, radio, rt};
 
-use super::link::{BLE_ON, RADIO_ON, RADIO_OUTPUT, ble_is_idle, with_link};
+use super::link::{BLE_ON, BleSleepState, RADIO_ON, RADIO_OUTPUT, ble_sleep_state, with_link};
 use super::{SCAN_SELFTEST, SRF_SELFTEST, SUSPENDED, USB_CONFIGURED, USB_RESET};
 
 /// `auto` waits this long after start-up before the first sleep (µs).
@@ -54,6 +54,24 @@ const TEST_MAX_S: u32 = 3600;
 const SLOW_MIN_US: u64 = 2_000;
 /// `power slow idle`: the voltage is lowered only after this long without a key event (s).
 const VOLT_IDLE_S: u64 = 30;
+/// Consecutive polling passes kept awake at 160 MHz after BLE HCI/LL or key activity so `trouble-host`'s multi-poll
+/// async futures (scanner → keyboard → ble_transport → trouble-host → RivieraTransport → BleLl) never stall in `wfi`.
+const BLE_ACTIVE_PASSES: u8 = 32;
+/// Wake `slow_sleep` this long (µs) before the next BLE RF event so voltage-up + PLL relock (~350 µs) completes
+/// well ahead of RX/TX.
+const BLE_SLOW_GUARD_US: i32 = 1_500;
+/// Cap 160 MHz BLE `wfi` wake time this far (µs) past the scheduled slot so a missed IRQ still recovers promptly.
+const BLE_WATCHDOG_MARGIN_US: u64 = 15_000;
+/// If the scheduled BLE slot is this far (µs) in the past without `ENDACTINT`, stay awake for `BleLl`'s watchdog.
+const BLE_OVERDUE_US: i32 = -15_000;
+
+/// Remaining awake grace passes after BLE HCI/LL or key activity.
+static BLE_HOLD_PASSES: AtomicU8 = AtomicU8::new(0);
+
+/// Keep the polling loop awake for `BLE_ACTIVE_PASSES` passes after BLE HCI traffic or mode changes.
+pub fn ble_activity() {
+    BLE_HOLD_PASSES.store(BLE_ACTIVE_PASSES, Ordering::Relaxed);
+}
 
 /// Why a pass of the polling loop did not sleep.
 #[derive(Clone, Copy)]
@@ -95,6 +113,8 @@ struct Power {
     late_max: u64,
     /// Sleeps that `kscan`'s interrupt ended (pending in the CLIC after the `wfi`).
     key_wakes: u32,
+    /// Sleeps that RivieraWaves BLE's interrupt (IRQ 53) ended (pending in the CLIC after the `wfi`).
+    ble_wakes: u32,
     /// Passes that did not sleep, by `Why`.
     awake: [u32; 6],
     /// Why the last pass did not sleep; `None` if it slept.
@@ -154,6 +174,7 @@ static POWER: Mutex<RefCell<Power>> = Mutex::new(RefCell::new(Power {
     early: 0,
     late_max: 0,
     key_wakes: 0,
+    ble_wakes: 0,
     awake: [0; 6],
     last: None,
     shown: None,
@@ -198,53 +219,72 @@ pub fn snapshot() -> (u8, u64) {
 }
 
 impl Power {
-    /// What `idle` decides on each pass, without sleeping or counting: whether `kscan` scans, and the wake-up time or
-    /// why not to sleep.
-    fn decide(&mut self, next_scan: u64) -> (bool, Result<u64, Why>) {
+    /// What `idle` decides on each pass, without sleeping or counting: whether `kscan` scans, BLE sleep state,
+    /// and the wake-up time or why not to sleep.
+    fn decide(&mut self, next_scan: u64) -> (bool, BleSleepState, Result<u64, Why>) {
         let now = rt::mtime();
         let start = *self.start.get_or_insert(now);
         if self.ticks_per_ms == 0 && RADIO_ON.load(Ordering::Relaxed) {
             self.measure(now);
         }
         let keys = kscan::is_on();
-        (keys, self.wake_time(now, start, next_scan, keys))
+        let ble = ble_sleep_state();
+        (keys, ble, self.wake_time(now, start, next_scan, keys, ble))
     }
 
     fn idle(&mut self, next_scan: u64) {
-        let (keys, decision) = self.decide(next_scan);
+        let (keys, ble, decision) = self.decide(next_scan);
+        let hold = BLE_HOLD_PASSES.load(Ordering::Relaxed);
+        if hold > 0 {
+            BLE_HOLD_PASSES.store(hold - 1, Ordering::Relaxed);
+        }
         match decision {
             Ok(at) => {
                 let before = rt::mtime();
-                let wake = keys.then_some(kscan::IRQ);
-                let long = at - before >= SLOW_MIN_US * ticks_per_us();
-                let ble_active = BLE_ON.load(Ordering::Relaxed) && !ble_is_idle();
-                match self.slow.filter(|_| long) {
-                    Some(_) if usb_active() || ble_active => {
-                        if usb_active() {
-                            self.slow_stats.usb = self.slow_stats.usb.wrapping_add(1);
-                        }
+                let wake = [keys.then_some(kscan::IRQ), ble.active.then_some(ble_ll::hw::IRQ)];
+                let slow_at = if ble.active {
+                    ble.deadline_us
+                        .filter(|&us| us >= SLOW_MIN_US as i32 + BLE_SLOW_GUARD_US)
+                        .map(|us| at.min(before + (us - BLE_SLOW_GUARD_US) as u64 * ticks_per_us()))
+                        .filter(|&sat| sat.saturating_sub(before) >= SLOW_MIN_US * ticks_per_us())
+                } else if at - before >= SLOW_MIN_US * ticks_per_us() {
+                    Some(at)
+                } else {
+                    None
+                };
+                let sleep_at = match (self.slow, slow_at) {
+                    (Some(_), Some(_)) if usb_active() => {
+                        self.slow_stats.usb = self.slow_stats.usb.wrapping_add(1);
                         rt::sleep_until(at, wake);
+                        at
                     }
-                    Some(how) => {
+                    (Some(how), Some(sat)) => {
                         let how = if self.slow_idle && before - self.last_key < VOLT_IDLE_S * rt::mtime_hz() as u64 {
                             Slow::PllOff
                         } else {
                             how
                         };
-                        self.slow_sleep(at, wake, how)
+                        self.slow_sleep(sat, wake, how);
+                        sat
                     }
-                    None => rt::sleep_until(at, wake),
-                }
+                    _ => {
+                        rt::sleep_until(at, wake);
+                        at
+                    }
+                };
                 let after = rt::mtime();
                 self.sleeps = self.sleeps.wrapping_add(1);
                 self.slept += after - before;
-                if after < at {
+                if after < sleep_at {
                     self.early = self.early.wrapping_add(1);
                 } else {
-                    self.late_max = self.late_max.max(after - at);
+                    self.late_max = self.late_max.max(after - sleep_at);
                 }
                 if keys && rt::clic_ip(kscan::IRQ) & 1 != 0 {
                     self.key_wakes = self.key_wakes.wrapping_add(1);
+                }
+                if ble.active && rt::clic_ip(ble_ll::hw::IRQ) & 1 != 0 {
+                    self.ble_wakes = self.ble_wakes.wrapping_add(1);
                 }
                 self.last = None;
             }
@@ -256,7 +296,7 @@ impl Power {
     }
 
     /// One sleep through `clock::slow_sleep`, counted; the radio timer read around it if the radio runs.
-    fn slow_sleep(&mut self, at: u64, wake: Option<usize>, how: Slow) {
+    fn slow_sleep(&mut self, at: u64, wake: [Option<usize>; 2], how: Slow) {
         let radio = RADIO_ON.load(Ordering::Relaxed);
         let (m0, r0) = (rt::mtime(), if radio { radio::timer() } else { 0 });
         let Some(r) = clock::slow_sleep(at, wake, how) else {
@@ -294,7 +334,7 @@ impl Power {
     }
 
     /// When to wake up (`mtime`), or why not to sleep. `keys`: `kscan` scans, so its interrupt may end the sleep.
-    fn wake_time(&mut self, now: u64, start: u64, next_scan: u64, keys: bool) -> Result<u64, Why> {
+    fn wake_time(&mut self, now: u64, start: u64, next_scan: u64, keys: bool, ble: BleSleepState) -> Result<u64, Why> {
         let test = match self.test_until {
             Some(end) if now < end => true,
             Some(_) => {
@@ -320,11 +360,14 @@ impl Power {
         }
         let mut at = next_scan.min(now + MAX_SLEEP_US * ticks_per_us());
         if BLE_ON.load(Ordering::Relaxed) {
-            // Keep the polling loop responsive while BLE is advertising or connected (unplugged USB
-            // otherwise enters `wfi` between events and stalls `trouble-host`'s multi-poll HCI/GATT/SMP
-            // futures). Full `slow_sleep` still applies in `Mode::Idle`.
-            if !ble_is_idle() {
+            if BLE_HOLD_PASSES.load(Ordering::Relaxed) > 0 || ble.busy {
                 return Err(Why::Radio);
+            }
+            if let Some(us) = ble.deadline_us {
+                if us <= BLE_OVERDUE_US {
+                    return Err(Why::Radio);
+                }
+                at = at.min(now + (us.max(0) as u64 + BLE_WATCHDOG_MARGIN_US) * ticks_per_us());
             }
         }
         if RADIO_ON.load(Ordering::Relaxed) {
@@ -344,6 +387,13 @@ impl Power {
             rt::clic_clear_pending(kscan::IRQ);
             if kscan::pending() {
                 return Err(Why::Keys);
+            }
+        }
+        if ble.active {
+            // Same race-free check for RivieraWaves BLE IRQ 53.
+            rt::clic_clear_pending(ble_ll::hw::IRQ);
+            if ble_ll::hw::irq_pending() {
+                return Err(Why::Radio);
             }
         }
         Ok(at)
@@ -383,7 +433,7 @@ pub async fn status() {
     let (a, b) = (permille(p.slept, total), permille(p.slept - shown.1, since));
     outln!(
         "sleeps {}; in wfi {}.{} % of the {} s since start-up, {}.{} % of the {} ms since the last status; early \
-         wake-ups {} (by kscan's interrupt {}), latest wake-up {} us after its time",
+         wake-ups {} (kscan {}, ble {}), latest wake-up {} us after its time",
         p.sleeps,
         a / 10,
         a % 10,
@@ -393,6 +443,7 @@ pub async fn status() {
         since / tpu / 1000,
         p.early,
         p.key_wakes,
+        p.ble_wakes,
         p.late_max / tpu
     );
     let w = &p.awake;
@@ -464,6 +515,9 @@ fn slow_name(s: Option<Slow>, idle: bool) -> &'static str {
 pub fn key_event() {
     let now = rt::mtime();
     with_power(|p| p.last_key = now);
+    if BLE_ON.load(Ordering::Relaxed) {
+        ble_activity();
+    }
 }
 
 /// Milliseconds since the last key event (or since boot if no key was pressed yet).
@@ -504,7 +558,7 @@ async fn cost() {
     let battery = cycles(empty, super::battery::poll);
     let mut why = None;
     let decision = cycles(empty, || {
-        why = with_power(|p| p.decide(0)).1.err();
+        why = with_power(|p| p.decide(0)).2.err();
     });
     outln!(
         "power cost: cycles per call, mean of {COST_RUNS}, the loop's {empty} taken off: mtime read {mtime}, critical \
@@ -551,4 +605,67 @@ pub async fn command(args: &str) {
         _ => return outln!("usage: power [auto|off|test SECONDS|cost|slow off|xtal|pll|volt|idle]"),
     }
     status().await;
+}
+
+/// Compact `power [auto|off|test SECONDS|slow off|pll|idle]` command for `ctrl87-rmk`.
+#[cfg(feature = "rmk")]
+pub async fn command_rmk(args: &str) {
+    let mut words = args.split_ascii_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (None, _, _) => {}
+        (Some(w @ ("auto" | "off")), None, _) => with_power(|p| {
+            p.auto = w == "auto";
+            p.test_until = None;
+        }),
+        (Some("test"), Some(n), None) => match n.parse::<u32>() {
+            Ok(s @ 1..=TEST_MAX_S) => with_power(|p| {
+                p.test_until = Some(rt::mtime() + s as u64 * rt::mtime_hz() as u64);
+            }),
+            _ => return outln!("power test: 1..{TEST_MAX_S} s"),
+        },
+        (Some("slow"), Some(w), None) => {
+            let slow = match w {
+                "off" => None,
+                "pll" => Some(Slow::PllOff),
+                "idle" => Some(Slow::Voltage),
+                _ => return outln!("power slow: off|pll|idle"),
+            };
+            with_power(|p| {
+                p.slow = slow;
+                p.slow_idle = w == "idle";
+                p.slow_stats = SLOW_ZERO;
+            });
+        }
+        _ => return outln!("usage: power [auto|off|test S|slow off|pll|idle]"),
+    }
+    let now = rt::mtime();
+    let (p, shown) = with_power(|p| {
+        let shown = p.shown.unwrap_or((p.start.unwrap_or(now), 0));
+        p.shown = Some((now, p.slept));
+        (*p, shown)
+    });
+    let tpu = ticks_per_us();
+    let a = permille(p.slept, now - p.start.unwrap_or(now));
+    let b = permille(p.slept - shown.1, now - shown.0);
+    let slow_tag = match p.slow {
+        None => "off",
+        Some(Slow::Crystal) => "xtal",
+        Some(Slow::PllOff) => "pll",
+        Some(Slow::Voltage) if p.slow_idle => "idle",
+        Some(Slow::Voltage) => "volt",
+    };
+    outln!(
+        "power: {} slow={slow_tag} wfi={}.{}%({}.{}%) sleeps={} (slow={} volt={}) wakes=k:{}/b:{} late={}us",
+        mode(&p),
+        a / 10,
+        a % 10,
+        b / 10,
+        b % 10,
+        p.sleeps,
+        p.slow_stats.sleeps,
+        p.slow_stats.volt,
+        p.key_wakes,
+        p.ble_wakes,
+        p.late_max / tpu,
+    );
 }

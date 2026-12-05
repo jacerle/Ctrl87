@@ -5067,6 +5067,42 @@ After reassembling the keyboard following the 2026-12-01 `JP1` recovery (needed 
 - **Patch cleanup:** resolved the 3 `rmk` compiler warnings in `firmware/patches/rmk-0.9.0.patch` (`set_conn_params`
   unused params / unreachable code).
 
+## 2026-12-05 — BLE power management: IRQ 53 wake, inter-event `wfi` & `slow_sleep` (M4 0.44)
+
+Implemented and verified BLE idle power management on silicon (**M4 0.44**, `work/fwbuild/rmk-0.44/ctrl87-rmk-abin.bin`,
+SHA-256 `4069f59cd56c57e636a62e8f8eefd92ccaff36429e22ac037b9b812bacf933d4`, `0x6c000` B, flashed `11:14` to bank A):
+
+- **Dual wake-IRQ support (`firmware/src/rt.rs`, `firmware/src/clock.rs`):** generalized `sleep_until`, `sleep_until_hw`,
+  and `slow_sleep` to accept `[Option<usize>; 2]` (plain `if let` branches so `check-xip.py` confirms all 99 SRAM-reachable
+  functions stay in SRAM with zero iterator calls in XIP), enabling both `kscan::IRQ` (45) and RivieraWaves BLE
+  `ble_ll::hw::IRQ` (53) simultaneously during `wfi` and `slow_sleep`.
+- **BLE sleep state & multi-poll grace window (`firmware/src/ble_ll/hw.rs`, `ll.rs`, `app/link.rs`, `app/power.rs`):**
+  - Added `ble_ll::hw::IRQ = 53`, `irq_pending()` (`RWIP_INTSTAT1 | RWBLE_INTSTAT0`), `BleLl::is_et_armed()`, and
+    `link::ble_sleep_state()`.
+  - Added `BLE_ACTIVE_PASSES = 32` (`power::ble_activity()`) triggered on `RivieraTransport::read`/`write`, `ble_on`,
+    `ble_close`, and `power::key_event()` (when `BLE_ON`) so `trouble-host`'s multi-poll async futures (key → GATT notify
+    → HCI → TX descriptor, SMP/GATT handshakes) finish at 160 MHz without stalling in `wfi`.
+  - **Two-phase BLE sleep (`power.rs`):**
+    1. When unplugged and `deadline_us >= 3.5 ms`, enters `clock::slow_sleep` (24 MHz crystal, PLL off, and core voltage
+       level 6 after 30 s idle), waking `BLE_SLOW_GUARD_US = 1.5 ms` ahead of the BLE RF event so voltage-up + PLL relock
+       (~350 µs) completes well before RX/TX.
+    2. Within 1.5 ms of (and during) the RF event, sleeps in 160 MHz `wfi` with IRQ 53 + IRQ 45 enabled and race-free
+       `clic_clear_pending` + `irq_pending()` check, waking immediately on `ENDACTINT`/`RXINT`/`TXINT` (capped at `+15 ms`
+       watchdog margin).
+  - Added a compact `power [auto|off|test S|slow off|pll|idle]` command to `ctrl87-rmk` (`app/power.rs`, `app/mod.rs`).
+- **Silicon verification on phone `BT3` (`11:16`–`11:30`, animated backlight + display mode 5 active):**
+  - **Test 1 (`power test 15`, cable in, 160 MHz `wfi` + IRQ 53):** `conn 839 → 1461` (+622 events),
+    **`845 → 1470 ok / 5 err / sk=0x0` (100.0 % sync, 0 new errors)**, `tx 43 → 95`, `wfi=60.6 %`, `sleeps=1248`,
+    `wakes=k:43/b:365`, `late=3 us`. User reported crisp, responsive typing with no duplicate keys.
+  - **Test 2 (`slow=idle`, unplugged ~90 s):** `wfi=24.4 %`, `slow=9038`, `volt=2983`, `wakes=k:167/b:3095`, `late=19 us`,
+    `2021 ok / 198 err` (**91.1 % sync**, `sk=0x0`, `time:0`, `mic:0`).
+  - **Test 2b (`slow=pll`, unplugged ~70 s):** `wfi=55.2 %`, `slow=6320`, `volt=0`, `wakes=k:217/b:5002`, `late=19 us`,
+    `2306 ok / 202 err` (**91.9 % sync**, `sk=0x0`, `time:0`, `mic:0`, 0 disconnects).
+  - **Test 2c (`slow=off`, unplugged ~72 s, 160 MHz `wfi` only):** `wfi=46.5 %`, `slow=0`, `volt=0`,
+    `wakes=k:292/b:7015`, `late=19 us`, `2357 ok / 222 err` (**91.4 % sync**, `sk=0x0`, `time:0`, `mic:0`, 0 disconnects).
+  - **Conclusion:** `slow=idle` (PLL off + core voltage level 6 between BLE events) has identical sync (~91–92 % unplugged)
+    and typing feel to 160 MHz `wfi` (`slow=off`), with zero timing/MIC errors and zero skips. Restored `power slow idle`.
+
 ## Open questions
 
 Highest priority first:

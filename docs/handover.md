@@ -1,38 +1,33 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-03 19:05 (branch `main`; **M4 0.43** flashed in bank A; BLE 5.0 verified crisp on phone `BT3` at 94–100 % sync — PC ~50 % sync loss confirmed caused by missing external motherboard BT antenna; post-`JP1` `LED82` chain-break repair pending). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-05 11:34 (branch `main`; **M4 0.44** flashed in bank A; BLE 5.0 power management — IRQ 53 wake + inter-event `wfi` & `slow_sleep` with PLL off and voltage level 6 — verified on silicon on phone `BT3`; post-`JP1` `LED82` chain-break repair pending). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **Firmware branch:** `main` (pushed with M4 0.30–0.43 BLE fixes, RSSI/channel diagnostics, and `rmk-0.9.0.patch`
-  warning cleanup).
+- **Firmware branch:** `main` (**M4 0.44**: BLE power management with IRQ 53 wake, inter-event `wfi` + `slow_sleep`, and compact `power` command in `ctrl87-rmk`).
 
-- **State (2026-12-03 19:05): keyboard on M4 0.43 (`BT1`/`BT2` PC + `BT3` phone paired; BLE verified crisp on phone).**
-  - **Keyboard:** running **M4 0.43 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.43/ctrl87-rmk-abin.bin`, SHA-256
-    `b6239039e097315308bb42ce45eb7d289d0915e0594f5e4b9490d89c3df15931`, `0x6b000` B, `entry 0x10002040`,
-    `bin_boot_ver 2`) in bank A, vendor 1.13 in bank B; USB-C cable plugged into the Linux PC (`1209:0001`).
+- **State (2026-12-05 11:34): keyboard on M4 0.44 (`BT1`/`BT2` PC + `BT3` phone paired; BLE `wfi` + `slow_sleep` verified on battery).**
+  - **Keyboard:** running **M4 0.44 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.44/ctrl87-rmk-abin.bin`, SHA-256
+    `4069f59cd56c57e636a62e8f8eefd92ccaff36429e22ac037b9b812bacf933d4`, `0x6c000` B, `entry 0x10002040`,
+    `bin_boot_ver 2`) in bank A, vendor 1.13 in bank B; USB-C cable plugged into the Linux PC (`1209:0001`), `power slow idle` active.
     **Press `Fn+5` for USB, `Fn+4` for 2.4 GHz dongle, `Fn+1`/`Fn+2`/`Fn+3` for `BT1`/`BT2`/`BT3`.**
-    `keymap crc 6aee5372` untouched (`0` erases, `0` flash errors); `stack 17436/60476 free` idle.
+    `keymap crc 6aee5372` untouched (`0` erases, `0` flash errors); `stack 16412/59452 free` idle (`7644` free after BLE).
   - **Dongle:** vendor fw `1.05` plugged into the Linux PC (`36b0:2002`), paired.
-  - **What was completed today (M4 0.29–0.43):**
-    - **M4 0.29** (`20e536e`, merged into `main` `d3e228d`): fixed `0x2006` `Own_Address_Type` (`p[5]`), verified `BT2`
-      fresh LESC pairing (`smp=0x0`, `100 %` battery) + `BT1` reconnect.
-    - **M4 0.30–0.41:** `ACTFIFOSTAT` full FIFO drain, `0xB402_0268 = 0xB0176` refresh in `schedule_et()`,
-      `ACLTXDESCPTR` resync on `LL_START_ENC_RSP`, `MD=1` on back-to-back TX descriptors, active-BLE `wfi` disable in
-      `power.rs`, CSA #1 hop fix, modular `>=` `apply_instants`, CRC-gated anchor resync (`rxstat & 0x08 == 0`),
-      skipping RMK's redundant `set_conn_params()`, stale RX descriptor anchor-rewind fix (eliminated ~6 s sync
-      collapse, `sk=0x0`), forced `drain_rx` on `act_ended`, tightened `RXWINSZDEF`, and `CS1 + 0x2A`/`+0x2C`
-      (`MAXEVTIME`).
-    - **M4 0.42–0.43 (verified on silicon):** added `ble ch [clear]`, `rssi=last(min..max)`, and `rxerr=sync/crc/time/len/mic`.
-      Isolated the remaining PC ~50 % sync loss to the PC motherboard's missing external BT antenna inside the metal
-      case (`rssi=0xe4`, 24 MHz crystal harmonic dips at `ch 10`/`21`/`33`, `time:0`, `mic:0`). Verified on phone
-      (`BT3`) on desk: **94.2 % overall sync** (**99.1–100 %** on `ch 30–32`, **94.3 %** on `ch 10`), `rssi=0x11`,
-      `tx=405`, `d=0`, `disc=0x13`, crisp typing with zero lag and zero duplicate keys.
-    - Cleaned up the 3 `rmk` compiler warnings in `firmware/patches/rmk-0.9.0.patch`.
-  - **Way back:** `work/fwbuild/rmk-0.42/ctrl87-rmk-abin.bin` (`07d96f11…cfdc`),
+  - **What was completed today (M4 0.44):**
+    - Dual wake-IRQ support (`[Option<usize>; 2]`, `kscan` IRQ 45 + RivieraWaves BLE IRQ 53) in `rt.rs` / `clock.rs`
+      (`check-xip` clean: all 99 SRAM-reachable functions in SRAM).
+    - `BLE_ACTIVE_PASSES = 32` grace window on HCI/key activity so `trouble-host` never stalls in `wfi`, plus two-phase
+      BLE sleep: `slow_sleep` (24 MHz, PLL off, voltage level 6 after 30 s) waking 1.5 ms before each BLE RF event, and
+      160 MHz `wfi` with IRQ 53 wake during the RF event window.
+    - Compact `power [auto|off|test S|slow off|pll|idle]` console command in `ctrl87-rmk`.
+    - Verified on phone `BT3` (`11:16`–`11:30`): `power test 15` hit **100.0 % sync** (`625/625`, `wfi=60.6 %`,
+      `wakes=k:43/b:365`, `late=3 us`); unplugged `slow=idle` (`9038` slow / `2983` volt sleeps), `slow=pll` (`6320` slow),
+      and `slow=off` all delivered identical **91–92 % sync**, `sk=0x0`, `time:0`, `mic:0`, `late=19 us`, and crisp typing.
+  - **Way back:** `work/fwbuild/rmk-0.43/ctrl87-rmk-abin.bin` (`b6239039…5931`),
+    `work/fwbuild/rmk-0.42/ctrl87-rmk-abin.bin` (`07d96f11…cfdc`),
     `work/fwbuild/rmk-0.41/ctrl87-rmk-abin.bin` (`ba60f8cf…c6837`),
     `work/fwbuild/rmk-0.29/ctrl87-rmk-abin.bin` (`d1d46ab3…c8cb`), or `work/xloader/flash-1.bin`.
   - **Display / bottom-row LED chain break (2026-12-02 PCB inspection):** the 16 × 12 display and bottom-row key LEDs
@@ -40,13 +35,13 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
     (`LED81`, index 80) and earlier LEDs, all key presses, and the tilt motor work (deep scratch through `JP1`
     `3V3`/`GND` beside `LED82`; `RF1` antenna and matching network intact).
   - **Exact next steps:**
-    1. **Optional: BLE battery power efficiency** — enable RivieraWaves BLE IRQ 53 wake in `power.rs` so the CPU can
-       sleep in `wfi` (and optionally `slow_sleep`) between BLE connection events when unplugged on battery.
-    2. **Repair the `LED81`→`LED82` chain break** once the multimeter and soldering supplies arrive (USB unplugged, power
+    1. **Repair the `LED81`→`LED82` chain break** once the multimeter and soldering supplies arrive (USB unplugged, power
        switch off, `CON1` disconnected; continuity-test `LED81 DOUT → LED82 DIN` and power/ground pads, jumper cut trace
        or replace `LED82`, then seal exposed copper at `3V3` and `C11`).
-    3. **PC Bluetooth antenna (host hardware):** attach an external antenna to the motherboard's Wi-Fi/BT SMA ports (or
+    2. **PC Bluetooth antenna (host hardware):** attach an external antenna to the motherboard's Wi-Fi/BT SMA ports (or
        use a USB BT dongle outside the metal case) for full-strength PC BLE.
+    3. **Optional (when USB-C power meter arrives):** measure BLE vs 2.4 GHz battery current across `slow=idle` / `slow=pll` /
+       `slow=off`, and evaluate deeper long-idle sleep (`AON +0x00 = 2`).
   (Earlier: M4 0.13 `93f49689…676e` verified 2026-11-28: vendor `0xA1001084 & 8` SSI disable handshake, 900/900
   cold-XIP runs passed, `resync_xip` dropped; M4 0.12 `b323fc46…eecf` verified 2026-11-27/28: storage kept, remote
   wake-up, Vial macros with delays, held-key Vial edit, USB suspend flag cleared after remote wake-up, idle sleep

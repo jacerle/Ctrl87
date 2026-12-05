@@ -203,6 +203,7 @@ pub fn ble_on() {
         b.hci.drain_ll_events(&mut b.ble);
     });
     BLE_ON.store(true, Ordering::Relaxed);
+    super::power::ble_activity();
 }
 
 /// Request a graceful BLE shutdown: if connected, queue `LL_TERMINATE_IND(0x13)` so the host sees an immediate
@@ -220,6 +221,7 @@ pub fn ble_close() {
     });
     if closing {
         BLE_CLOSING.store(true, Ordering::Relaxed);
+        super::power::ble_activity();
     } else {
         ble_off();
     }
@@ -254,8 +256,31 @@ pub fn ble_next_deadline_us() -> Option<i32> {
     with_ble(|b| b.ble.next_deadline_us())
 }
 
-pub fn ble_is_idle() -> bool {
-    !BLE_ON.load(Ordering::Relaxed) || with_ble(|b| b.ble.mode == ble_ll::Mode::Idle)
+/// Snapshot of BLE baseband & HCI state for `power::idle`.
+#[derive(Clone, Copy)]
+pub struct BleSleepState {
+    /// True if BLE is in Advertising or Connected mode (IRQ 53 wake applies).
+    pub active: bool,
+    /// True if BLE has pending HCI/LL work, is closing, or has no ET armed yet (do not sleep).
+    pub busy: bool,
+    /// Microseconds until the next scheduled BLE RF event (`None` in Off/Idle or when busy).
+    pub deadline_us: Option<i32>,
+}
+
+pub fn ble_sleep_state() -> BleSleepState {
+    if !BLE_ON.load(Ordering::Relaxed) {
+        return BleSleepState { active: false, busy: false, deadline_us: None };
+    }
+    if BLE_CLOSING.load(Ordering::Relaxed) {
+        return BleSleepState { active: true, busy: true, deadline_us: None };
+    }
+    with_ble(|b| {
+        let active = matches!(b.ble.mode, ble_ll::Mode::Advertising | ble_ll::Mode::Connected);
+        let has_work = b.hci.has_c2h() || b.ble.has_pending_c2h();
+        let busy = has_work || (active && !b.ble.is_et_armed());
+        let deadline_us = if active && !busy { b.ble.next_deadline_us() } else { None };
+        BleSleepState { active, busy, deadline_us }
+    })
 }
 #[inline(never)]
 fn radio_off() {
@@ -1047,6 +1072,7 @@ impl bt_hci::transport::Transport for RivieraTransport {
                 b.hci.drain_ll_events(&mut b.ble);
                 b.hci.pop_c2h(&mut pkt)
             }) {
+                super::power::ble_activity();
                 break n;
             }
             yield_now().await;
@@ -1094,6 +1120,7 @@ impl bt_hci::transport::Transport for RivieraTransport {
             b.hci.handle_h2c(&mut b.ble, &pkt[..1 + written]);
             b.hci.drain_ll_events(&mut b.ble);
         });
+        super::power::ble_activity();
         Ok(())
     }
 }
