@@ -54,7 +54,7 @@ use rmk::usb::UsbTransport;
 use rmk::{KeymapData, initialize_keymap_and_storage, run_all};
 use static_cell::StaticCell;
 
-const VERSION: &str = "M4 0.52 (RMK 0.9 + BLE)";
+const VERSION: &str = "M4 0.53 (RMK 0.9 + BLE)";
 
 /// Row 6 of the matrix has no keys (docs/layout.md).
 const ROW: usize = 6;
@@ -531,7 +531,7 @@ async fn run(high_speed: bool) -> Request {
                 req @ (2 | 9) => {
                     pending_ble_start = None;
                     last_wireless = Wireless::SmartRf;
-                    soc::save_wireless_mode(0);
+                    backlight::save_wireless_mode(0);
                     BLE_LEDS.store(0, Ordering::Relaxed);
                     BLE_LED_STATES.store(0, Ordering::Relaxed);
                     link::ble_off();
@@ -560,7 +560,7 @@ async fn run(high_speed: bool) -> Request {
                     let pair = req >= 6;
                     let slot = if pair { req - 6 } else { req - 3 };
                     last_wireless = Wireless::Ble(slot);
-                    soc::save_wireless_mode(1 + slot);
+                    backlight::save_wireless_mode(1 + slot);
                     BLE_SLOT.store(slot, Ordering::Relaxed);
                     BLE_PAIRING.store(pair, Ordering::Relaxed);
                     BLE_LEDS.store(0, Ordering::Relaxed);
@@ -741,7 +741,7 @@ fn main_xip() -> ! {
     }
     console::log_line(&l);
 
-    if let Some(m @ 1..=3) = soc::saved_wireless_mode() {
+    if let Some(m @ 1..=3) = backlight::saved_wireless_mode() {
         PENDING_OUTPUT.store(3 + (m - 1), Ordering::Relaxed);
     } else if let Some(l) = link::switch_output(true, Why::Startup) {
         console::log_line(&l);
@@ -758,16 +758,24 @@ fn main_xip() -> ! {
     match request {
         Request::Loader => soc::system_reset(Some(3)),
         Request::DeepSleep => {
+            // SAFETY: masks interrupts, so no handler runs on the blocks gated off below.
+            unsafe { core::arch::asm!("csrci mstatus, 8") };
             link::ble_off();
             link::stop_radio();
             soc::safe_pins();
             ctrl87_fw::battery::power_down();
             let (mut wake_lo, wake_hi, pol_hi) = matrix::prepare_deep_sleep();
-            if battery::pins().is_some_and(|(vbus, _)| !vbus) {
+            // VBUS (pin 2): wake on plug-in on battery; on a charger, wake on unplug so the next sleep (on battery)
+            // arms plug-in wake again.
+            let mut pol_lo = 0;
+            if let Some((vbus, _)) = battery::pins() {
                 soc::pad_bit15(2, true);
                 wake_lo |= 1 << 2;
+                if vbus {
+                    pol_lo |= 1 << 2;
+                }
             }
-            soc::deep_sleep(console::DEEP_SLEEP_S.load(Ordering::Relaxed), wake_lo, 0, wake_hi, pol_hi)
+            soc::deep_sleep(console::DEEP_SLEEP_S.load(Ordering::Relaxed), wake_lo, pol_lo, wake_hi, pol_hi)
         }
         Request::FullSpeed => {
             console::log(b"full-speed link: restarting with full-speed descriptors\r\n");

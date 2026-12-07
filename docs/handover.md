@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-07 21:06 (branch `main`; **M4 0.52** flashed in bank A; automatic 10 min `AON +0x00 = 2` deep power-down (`3.4–4.0 mA`), SAR ADC analog power-down, and `2.4G`/`BT1`–`BT3` wireless-mode persistence across deep sleep & power-off (`0x6F180..0x6F200`) all verified on silicon; next: post-`JP1` `LED82` chain-break repair & PC BT antenna). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-07 23:30 (branch `main`; keyboard still runs **M4 0.52** in bank A; **M4 0.53** is built but not flashed: it fixes nine deep-sleep review findings (analysis-log.md 2026-12-07 "M4 0.53"); next: flash M4 0.53 (`work/fwbuild/ctrl87-rmk-abin.bin`, `112dcb80…f296`) with approval and run that entry's "To verify on silicon" list, then the post-`JP1` `LED82` chain-break repair & PC BT antenna). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.

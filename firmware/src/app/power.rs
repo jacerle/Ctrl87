@@ -54,8 +54,12 @@ const TEST_MAX_S: u32 = 3600;
 const SLOW_MIN_US: u64 = 2_000;
 /// `power slow idle`: the voltage is lowered only after this long without a key event (s).
 const VOLT_IDLE_S: u64 = 30;
-/// Default inactivity timeout (s) before automatic `AON +0x00 = 2` deep power-down when not connected to a USB host.
-const DEEP_IDLE_DEFAULT_S: u16 = 600;
+/// Automatic `AON +0x00 = 2` deep power-down after this long (s) without a key event when not connected to a USB host;
+/// 0 = off (`power deep`). The emulator's full-speed runs set 0 (`tools/build-firmware.sh`): their host resets the bus
+/// only after a long emulated idle.
+#[cfg(feature = "rmk")]
+pub static DEEP_IDLE_S: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(600);
+/// Consecutive polling passes kept awake at 160 MHz after BLE HCI/LL or key activity so `trouble-host`'s multi-poll
 /// async futures (scanner → keyboard → ble_transport → trouble-host → RivieraTransport → BleLl) never stall in `wfi`.
 const BLE_ACTIVE_PASSES: u8 = 32;
 /// Wake `slow_sleep` this long (µs) before the next BLE RF event so voltage-up + PLL relock (~350 µs) completes
@@ -128,10 +132,9 @@ struct Power {
     slow_idle: bool,
     /// `mtime` of the last key event (`key_event`).
     last_key: u64,
-    /// `mtime` of the last key event or active PC USB session (resets auto deep-sleep countdown).
+    /// `mtime` of the last key event, active PC USB session or held key (restarts the auto deep-sleep countdown).
+    #[cfg(feature = "rmk")]
     deep_since: u64,
-    /// Automatic `AON +0x00 = 2` deep power-down timeout (s) when not connected to a USB host; 0 = off.
-    deep_idle_s: u16,
     slow_stats: SlowStats,
 }
 
@@ -186,10 +189,11 @@ static POWER: Mutex<RefCell<Power>> = Mutex::new(RefCell::new(Power {
     slow: Some(Slow::Voltage),
     slow_idle: true,
     last_key: 0,
+    #[cfg(feature = "rmk")]
     deep_since: 0,
-    deep_idle_s: DEEP_IDLE_DEFAULT_S,
     slow_stats: SLOW_ZERO,
 }));
+
 fn with_power<R>(f: impl FnOnce(&mut Power) -> R) -> R {
     critical_section::with(|cs| f(&mut POWER.borrow_ref_mut(cs)))
 }
@@ -254,16 +258,8 @@ impl Power {
 
     fn idle(&mut self, next_scan: u64) {
         let (keys, ble, decision) = self.decide(next_scan);
-        let now = rt::mtime();
-        if USB_RESET.load(Ordering::Relaxed) {
-            self.deep_since = now;
-        } else if self.deep_idle_s > 0
-            && self.auto
-            && self.test_until.is_none()
-            && SRF_SELFTEST.load(Ordering::Relaxed) == 0
-            && SCAN_SELFTEST.load(Ordering::Relaxed) == 0
-            && now.saturating_sub(self.deep_since) >= self.deep_idle_s as u64 * rt::mtime_hz() as u64
-        {
+        #[cfg(feature = "rmk")]
+        if self.deep_due() {
             console::request_deep_sleep();
             return;
         }
@@ -326,6 +322,33 @@ impl Power {
                 self.last = Some(why);
             }
         }
+    }
+
+    /// Auto deep sleep: `DEEP_IDLE_S` without a key event or an active PC USB session, outside `power off`/`test` and
+    /// the self-tests. A held key restarts the countdown: its row would already hold its wake pin active, and a 2.4G
+    /// host would keep the key down (the radio stops without sending releases).
+    #[cfg(feature = "rmk")]
+    fn deep_due(&mut self) -> bool {
+        let now = rt::mtime();
+        if USB_RESET.load(Ordering::Relaxed) {
+            self.deep_since = now;
+            return false;
+        }
+        let idle_s = DEEP_IDLE_S.load(Ordering::Relaxed);
+        if idle_s == 0
+            || !self.auto
+            || self.test_until.is_some()
+            || SRF_SELFTEST.load(Ordering::Relaxed) != 0
+            || SCAN_SELFTEST.load(Ordering::Relaxed) != 0
+            || now.saturating_sub(self.deep_since) < idle_s as u64 * rt::mtime_hz() as u64
+        {
+            return false;
+        }
+        if crate::matrix::state().iter().any(|&row| row != 0) {
+            self.deep_since = now;
+            return false;
+        }
+        true
     }
 
     /// One sleep through `clock::slow_sleep`, counted; the radio timer read around it if the radio runs.
@@ -549,7 +572,10 @@ pub fn key_event() {
     let now = rt::mtime();
     with_power(|p| {
         p.last_key = now;
-        p.deep_since = now;
+        #[cfg(feature = "rmk")]
+        {
+            p.deep_since = now;
+        }
     });
     if BLE_ON.load(Ordering::Relaxed) {
         ble_activity();
@@ -672,12 +698,12 @@ pub async fn command_rmk(args: &str) {
                 p.slow_stats = SLOW_ZERO;
             });
         }
-        (Some("deep"), Some("off"), None) => with_power(|p| p.deep_idle_s = 0),
-        (Some("deep"), Some(n), None) => match n.parse::<u32>() {
-            Ok(s @ 10..=3600) => with_power(|p| {
-                p.deep_idle_s = s as u16;
-                p.deep_since = rt::mtime();
-            }),
+        (Some("deep"), Some("off"), None) => DEEP_IDLE_S.store(0, Ordering::Relaxed),
+        (Some("deep"), Some(n), None) => match n.parse::<u16>() {
+            Ok(s @ 10..=3600) => {
+                DEEP_IDLE_S.store(s, Ordering::Relaxed);
+                with_power(|p| p.deep_since = rt::mtime());
+            }
             _ => return outln!("deep: off|10..3600"),
         },
         _ => return outln!("power [auto|off|test S|slow off|pll|idle|deep off|S]"),
@@ -701,7 +727,7 @@ pub async fn command_rmk(args: &str) {
     outln!(
         "power: {} slow={slow_tag} deep={}s wfi={}.{}%({}.{}%) sleeps={} (slow={} volt={}) wakes=k:{}/b:{} late={}us",
         mode(&p),
-        p.deep_idle_s,
+        DEEP_IDLE_S.load(Ordering::Relaxed),
         a / 10,
         a % 10,
         b / 10,

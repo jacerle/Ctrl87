@@ -17,7 +17,9 @@ the console. A replug restarted the chip once (2026-11-13), so with the power sw
 reaches the loader even from an image whose USB or console hangs, as long as its start-up code runs. Boot mode 3 stays set
 until a `download` clears it, so write something afterwards (the same image will do), or cut the power: USB out, power
 switch off for a few seconds (tested 2026-11-14 13:14). The ROM answers one session per loader entry on the keyboard too:
-after a `dump`, a `write` needs a new entry (power-cycle as above, then enter the loader again).
+after a `dump`, a `write` needs a new entry (power-cycle as above, then enter the loader again). **From M4 0.53 on**, a
+start that is a pin wake from `AON +0x00 = 2` deep sleep (`AON +0x04` bit 1: a key or USB plug-in) needs Esc held for
+1.5 s, so a wake press on Esc does not enter the loader; a power-on (`AON +0x04 = 0x1`) still checks Esc once.
 
 **2026-11-13:** the whole 1 MiB flash, including the bootloader, was read twice through the mask-ROM USB loader
 (`JP1` `BOOT` + `RST`, [xloader-protocol.md](xloader-protocol.md)). The two dumps are identical (SHA-256

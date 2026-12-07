@@ -591,9 +591,13 @@ PY
     # M4 (RMK's USB stack is built once): run 1 must log the restart and end in `soc::system_reset`; run 2, with the
     # request that run 1 leaves in `.noinit` (`usb::NEXT_START`: magic "FSLK" and its complement) preset, must offer
     # full speed only and keep running through the full-speed resets.
-    fullspeed --idle-blocks 20000000 --max-insns 90000000 > "$out/emu-$app-fullspeed.txt"
+    # Auto deep sleep off (`app::power::DEEP_IDLE_S` = 0, after `.data` is copied): with the emulator skipping idle time,
+    # 600 s pass before this host's first bus reset, and the keyboard would sleep first.
+    deep=$(awk '$4 == "ctrl87_fw::app::power::DEEP_IDLE_S" { print $1 }' "$out/$name.nm")
+    nodeep=(--poke "0x$deep=0@600000" --poke "$(printf '0x%x' $((0x$deep + 1)))=0@600000")
+    fullspeed "${nodeep[@]}" --idle-blocks 20000000 --max-insns 90000000 > "$out/emu-$app-fullspeed.txt"
     slot=$(awk '$4 == "ctrl87_fw::usb::NEXT_START" { print $1 }' "$out/$name.nm")
-    fullspeed --idle-blocks 20000000 --max-insns 65000000 --set "0x$slot=0x46534C4B" \
+    fullspeed "${nodeep[@]}" --idle-blocks 20000000 --max-insns 65000000 --set "0x$slot=0x46534C4B" \
       --set "$(printf '0x%x' $((0x$slot + 4)))=0xB9ACB3B4" > "$out/emu-$app-fullspeed-2.txt"
     python3 - "$out/emu-$app-fullspeed.txt" "$out/emu-$app-fullspeed-2.txt" "$out/$name.nm" <<'PY' || { echo "full-speed check FAILED (see $out/emu-$app-fullspeed*.txt)" >&2; exit 1; }
 import re

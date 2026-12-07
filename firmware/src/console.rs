@@ -181,11 +181,14 @@ pub enum Request {
     FullSpeed = 1,
     Reboot = 2,
     Loader = 3,
+    /// `ctrl87-rmk` only: `AON +0x00 = 2` deep power-down (`deepsleep`, or `app::power`'s auto deep sleep).
+    #[cfg(feature = "rmk")]
     DeepSleep = 4,
 }
 
 static REQUEST: AtomicU8 = AtomicU8::new(Request::None as u8);
 /// Requested duration (s) for `Request::DeepSleep` (AON timer wake safety test).
+#[cfg(feature = "rmk")]
 pub static DEEP_SLEEP_S: AtomicU32 = AtomicU32::new(10);
 /// Key event log. Off by default: anyone who can open the console could read what is typed.
 pub static LOG_KEYS: AtomicBool = AtomicBool::new(false);
@@ -196,6 +199,7 @@ pub fn request() -> Request {
     match REQUEST.load(Ordering::SeqCst) {
         2 => Request::Reboot,
         3 => Request::Loader,
+        #[cfg(feature = "rmk")]
         4 => Request::DeepSleep,
         _ => Request::None,
     }
@@ -205,10 +209,14 @@ pub fn clear_request() {
     REQUEST.store(Request::None as u8, Ordering::SeqCst);
 }
 
-/// Request `Request::DeepSleep` from the polling loop (used by `app::power` long-idle auto deep sleep).
+/// Request `Request::DeepSleep` without the AON timer from the polling loop (`app::power`'s long-idle auto deep sleep),
+/// unless another request is pending (both are set from the polling loop, never from an interrupt).
+#[cfg(feature = "rmk")]
 pub fn request_deep_sleep() {
-    DEEP_SLEEP_S.store(0, Ordering::Relaxed);
-    REQUEST.store(Request::DeepSleep as u8, Ordering::SeqCst);
+    if REQUEST.load(Ordering::SeqCst) == Request::None as u8 {
+        DEEP_SLEEP_S.store(0, Ordering::Relaxed);
+        REQUEST.store(Request::DeepSleep as u8, Ordering::SeqCst);
+    }
 }
 
 /// Wait until the console requests a reboot, or until a high-speed session finds itself on a full-speed link.
@@ -615,24 +623,22 @@ pub async fn run_command<A: App>(line: &str, app: &A) {
             },
             _ => outln!("usage: reg ADDR (hex, word aligned)"),
         },
-        "reboot" | "loader" | "deepsleep" => {
-            let req = match cmd {
-                "loader" => {
-                    outln!("boot mode 3, rebooting");
-                    Request::Loader
-                }
-                "deepsleep" => {
-                    let s = a1.and_then(|w| w.parse::<u32>().ok()).unwrap_or(10).clamp(1, 60);
-                    DEEP_SLEEP_S.store(s, Ordering::Relaxed);
-                    outln!("deep sleep {s}s");
-                    Request::DeepSleep
-                }
-                _ => {
-                    outln!("rebooting");
-                    Request::Reboot
-                }
+        "reboot" | "loader" => {
+            let req = if cmd == "loader" {
+                outln!("boot mode 3, rebooting");
+                Request::Loader
+            } else {
+                outln!("rebooting");
+                Request::Reboot
             };
             finish_and_request(req).await;
+        }
+        #[cfg(feature = "rmk")]
+        "deepsleep" => {
+            let s = a1.and_then(|w| w.parse::<u32>().ok()).unwrap_or(10).clamp(1, 60);
+            DEEP_SLEEP_S.store(s, Ordering::Relaxed);
+            outln!("deep sleep {s}s");
+            finish_and_request(Request::DeepSleep).await;
         }
         _ => {
             let args = line.trim_start()[cmd.len()..].trim();

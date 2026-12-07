@@ -28,7 +28,8 @@
 //! - **Stored:** both zones' settings and the custom colours go to the settings sector (`flash::settings_sector`, bank
 //!   A `0x6F000`) `SAVE_AFTER_MS` after the last change, on a pass with the radio clear for `SAVE_GUARD_US`. The sector
 //!   is an append log of `SLOTS` records of `SLOT` bytes with a CRC-32; the last valid one counts, the sector is erased
-//!   when full. A record of 0.25/0.26 (format 1: a level and per-LED colours) is read as the custom mode.
+//!   when full. A record of 0.25/0.26 (format 1: a level and per-LED colours) is read as the custom mode. The sector
+//!   also holds `srf`'s pairing records and the wireless mode log (`save_wireless_mode`); every erase puts both back.
 //! - **The chain:** shared with the display's pictures (`screen.rs`) and the crash alert's pixel (`alert.rs`). Each
 //!   draws only its own LEDs; whoever finishes last turns the chain off (`release`).
 
@@ -894,13 +895,11 @@ fn save() {
     let start = rt::mtime();
     let erase = slot >= SLOTS;
     let slot = if erase { 0 } else { slot };
-    let saved_pair = if erase { crate::srf::PairInfo::from_store() } else { None };
-    let result = if erase { flash::erase_sector(sector) } else { Ok(()) }
-        .and_then(|()| flash::program(sector + slot * SLOT, &record))
-        .and_then(|()| match saved_pair {
-            Some(p) => p.write_at_slot0(sector),
-            None => Ok(()),
-        });
+    let result = if erase {
+        erase_and_write(sector, Some(&record), None, None)
+    } else {
+        flash::program(sector + slot * SLOT, &record)
+    };
     let us = ((rt::mtime() - start) * 1_000_000 / rt::mtime_hz() as u64) as u32;
     with_state(|s| {
         s.last_save_us = us;
@@ -933,21 +932,81 @@ fn save() {
     console::log_line(&l);
 }
 
-/// Erase `settings_sector()` and rewrite both the current lighting state (if previously saved) and `pair` (at
-/// `0x6FF20`). Used only when all 7 pairing slots in the sector tail are full.
-pub(crate) fn rewrite_sector_with_pair(pair: crate::srf::PairInfo) -> Result<(), flash::Error> {
+/// Erase `settings_sector()` and write back the current lighting state (if one was saved before), `pair` and `mode`
+/// (`None`: what the sector holds now). For `srf` when all 7 pairing slots are full, and for `save_wireless_mode` when
+/// its log is full.
+pub(crate) fn rewrite_sector(pair: Option<crate::srf::PairInfo>, mode: Option<u8>) -> Result<(), flash::Error> {
     let Some(sector) = flash::settings_sector() else {
         return Err(flash::Error::OutOfBounds);
     };
     let record = with_state(|s| (s.next_slot.unwrap_or(0) > 0).then(|| encode(s)));
+    let result = erase_and_write(sector, record.as_ref().map(|r| &r[..]), pair, mode);
+    // After an error, the next save starts over on an erased sector (as in `save`).
+    with_state(|s| s.next_slot = Some(if result.is_ok() { record.is_some() as u32 } else { SLOTS }));
+    result
+}
+
+/// Erase `sector`, then write `record` (a lighting record) at slot 0, `pair` (at `0x6FF20`) and `mode` (the wireless
+/// mode log's first entry); `None` for `pair` or `mode` keeps what the sector held.
+fn erase_and_write(
+    sector: u32,
+    record: Option<&[u8]>,
+    pair: Option<crate::srf::PairInfo>,
+    mode: Option<u8>,
+) -> Result<(), flash::Error> {
+    let pair = pair.or_else(crate::srf::PairInfo::from_store);
+    let mode = mode.or_else(saved_wireless_mode);
     flash::erase_sector(sector)?;
-    if let Some(rec) = record {
-        flash::program(sector, &rec)?;
-        with_state(|s| s.next_slot = Some(1));
-    } else {
-        with_state(|s| s.next_slot = Some(0));
+    if let Some(r) = record {
+        flash::program(sector, r)?;
     }
-    pair.write_at_slot0(sector)
+    if let Some(p) = pair {
+        p.write_at_slot0(sector)?;
+    }
+    match mode {
+        Some(m) => flash::program(sector + MODE_LOG, &[mode_tag(m)]),
+        None => Ok(()),
+    }
+}
+
+/// Append-only wireless mode log in the unused tail of slot 0 (`0x6F180..0x6F200`, after the longest record
+/// `RECORD_1`): one byte `0xF0 | mode` per change (`0` = 2.4G, `1..=3` = BT1..BT3); the last one counts.
+const MODE_LOG: u32 = 0x180;
+const MODE_LOG_LEN: usize = 128;
+const _: () = assert!(RECORD_1 as u32 <= MODE_LOG && MODE_LOG + MODE_LOG_LEN as u32 <= SLOT);
+
+fn mode_tag(mode: u8) -> u8 {
+    0xF0 | (mode & 3)
+}
+
+/// The settings sector, the log's first free entry and the entry before it (`0xFF`: none).
+fn mode_log() -> Option<(u32, usize, u8)> {
+    let sector = flash::settings_sector()?;
+    let mut log = [0xFF; MODE_LOG_LEN];
+    flash::read_raw(sector + MODE_LOG, &mut log).ok()?;
+    let next = log.iter().position(|&b| b == 0xFF).unwrap_or(MODE_LOG_LEN);
+    Some((sector, next, if next > 0 { log[next - 1] } else { 0xFF }))
+}
+
+/// The wireless mode last recorded by `save_wireless_mode`, if any.
+pub fn saved_wireless_mode() -> Option<u8> {
+    let (_, _, last) = mode_log()?;
+    (last & 0xFC == 0xF0).then_some(last & 3)
+}
+
+/// Record the wireless mode for the next start (`0` = 2.4G, `1..=3` = BT1..BT3), unless it is already the last entry.
+/// A full log is started over on an erased sector (`rewrite_sector`, about 25 ms once every 128 changes).
+pub fn save_wireless_mode(mode: u8) {
+    let Some((sector, next, last)) = mode_log() else { return };
+    let tag = mode_tag(mode);
+    if last == tag {
+        return;
+    }
+    let _ = if next < MODE_LOG_LEN {
+        flash::program(sector + MODE_LOG + next as u32, &[tag])
+    } else {
+        rewrite_sector(None, Some(mode))
+    };
 }
 
 /// For the emulator (`BACKLIGHT_SELFTEST`): the keys on in the custom mode at level 3 with Esc (LED 5) orange, saved

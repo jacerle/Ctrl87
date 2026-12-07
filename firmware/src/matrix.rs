@@ -58,6 +58,8 @@ const ROW_BITS: u8 = (1 << ROWS) - 1;
 /// Time a driven column gets before the rows are read; it also lets the rows recover through their pull-ups
 /// before the next column. The M2 diag build used the same value.
 const SETTLE_US: u32 = 15;
+/// After a pin wake from deep sleep, Esc must stay held this long for the ROM loader (`loader_if_esc_held`).
+const ESC_WAKE_HOLD_MS: u32 = 1500;
 pub const SCAN_PERIOD_US: u32 = 1000;
 /// The vendor reloads its release countdown with `0x38` ticks on every tick a key is seen closed. The tick is
 /// probably 125 µs (the debounce runs when its microsecond clock has advanced by more than `0x7C`), so 7 ms.
@@ -198,11 +200,22 @@ pub fn key_closed(row: usize, col: usize) -> bool {
 }
 
 /// Esc held while the firmware starts: reboot into the ROM USB loader, like QMK's "bootmagic lite". A way to flash
-/// without `JP1` that does not depend on the USB console. Call after `init`.
+/// without `JP1` that does not depend on the USB console. Call after `init`. After a pin wake from deep sleep
+/// (`AON +0x04` bit 1; a power-on reads `0x1`) Esc must stay held for `ESC_WAKE_HOLD_MS`, so a wake press on Esc does
+/// not count.
 pub fn loader_if_esc_held() {
-    if key_closed(0, 0) {
-        soc::system_reset(Some(3));
+    if !key_closed(0, 0) {
+        return;
     }
+    if soc::read(soc::AON_BASE + 0x04) & 2 != 0 {
+        for _ in 0..ESC_WAKE_HOLD_MS / 10 {
+            rt::delay_us(10_000);
+            if !key_closed(0, 0) {
+                return;
+            }
+        }
+    }
+    soc::system_reset(Some(3));
 }
 
 impl Event {

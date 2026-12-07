@@ -5230,8 +5230,10 @@ SHA-256 `4069f59cd56c57e636a62e8f8eefd92ccaff36429e22ac037b9b812bacf933d4`, `0x6
 - **Implementation (`firmware/src/soc.rs`, `firmware/src/console.rs`, `firmware/src/bin/rmk/main.rs`):**
   - Added `soc::CLK_AON_TIMER` (clock ID `0x0E`, `0xB060_00B0`, descriptor `0x0350_B00E`) and `soc::deep_sleep_timer(s)`
     in SRAM (`.sram.text.soc`): stops watchdog, configures AON sleep timer `0xB072_0000` for `s * 32_000` ticks (~32 kHz
-    RC), clears `SYS +0x10` bit 8 and `SYS +0x28` bit 20 (RF PA rail), sets `AON +0x14 = 4` (timer wake), clears
-    `AON +0x60..+0x7C` and `AON +0x2C` bit 31 (cold-boot wake), flushes dcache, writes `AON +0x00 = 2`, and enters `wfi`.
+    RC), clears `SYS +0x10` bit 8 and `SYS +0x28` bit 20 (RF PA rail), sets `AON +0x14 = 4` (timer wake), writes `0` to
+    `AON +0x60`/`+0x64`/`+0x70`/`+0x74`/`+0x7C` and the pin wake masks to `AON +0x68`/`+0x6C` (`+0x78` is left alone; the
+    crash record reads it at start-up), clears `AON +0x2C` bit 31 (cold-boot wake), flushes dcache, writes
+    `AON +0x00 = 2`, and enters `wfi`. (Corrected 2026-12-07: this entry first said `+0x60..+0x7C` were all cleared.)
   - Added manual `deepsleep [S]` (`1..=60` s, default 10 s) command in `console.rs` sharing `finish_and_request` with
     `reboot`/`loader`; removed unused BLE bring-up `rx`/`ch` subcommands from `ble_command_rmk` to free ~1 KiB XIP flash.
   - Also observed M4 0.48's 20-minute 2.4 GHz run right before flashing M4 0.49: **`7268 ok / 225 fail`, `0 link losses`**
@@ -5305,6 +5307,48 @@ SHA-256 `4069f59cd56c57e636a62e8f8eefd92ccaff36429e22ac037b9b812bacf933d4`, `0x6
   - **Verified on silicon (`21:04`, M4 0.52 `24b3535e…29fd`):** switched to `BT3` → `deepsleep 5` → woke directly into
     `output: BT3` (skipping 2.4 GHz startup), with `backlight` record 5 of 8 and `keymap crc 6aee5372` untouched;
     restored `2.4G` afterwards.
+
+## 2026-12-07 — M4 0.53: deep-sleep review fixes (built, not yet run on silicon)
+
+A review of M4 0.49–0.52 found nine issues. All are fixed in M4 0.53 (`ctrl87-rmk-abin.bin` SHA-256 `112dcb80…f296`),
+which passes every `tools/build-firmware.sh rmk` check but has not been flashed yet:
+
+- **Esc wake could enter the ROM loader:** a deep-sleep wake is a cold boot, and `xip::early_start` →
+  `matrix::loader_if_esc_held` ran its single Esc check. Now, if `AON +0x04` bit 1 (pin wake) is set, Esc must stay
+  held for 1.5 s. A power-on (`AON +0x04 = 0x1`, M4 0.51 log) still checks once. ([safety.md](safety.md))
+- **The wireless-mode log goes stale when full or erased:** after 128 entries nothing more was written, and every
+  erase of the settings sector by `backlight` (slot wrap, `srf` pair rewrite) dropped the log. The log moved to
+  `app::backlight` (the sector's owner). When it is full, the sector is erased and its contents written back
+  (`rewrite_sector`); every erase now writes back the lighting record, the `C87P` pair and the last mode
+  (`erase_and_write`).
+- **Deep sleep is `rmk`-only:** `Request::DeepSleep`, `deepsleep`, `console::request_deep_sleep` and the auto
+  deep-sleep state in `app::power` are behind `feature = "rmk"`, so shared code no longer adds a request M3 does not
+  handle. M3 itself still does not build: `link::ble_command_rmk` has used `rmk::` without the feature gate since M4
+  0.23. M3 is out of scope, so that is left as is.
+- **Auto deep sleep broke the emulator's full-speed check (since M4 0.51):** the emulator skips idle time, so 600 s
+  pass before its host's first bus reset, and the run ended in deep sleep. The idle timeout is now the static
+  `app::power::DEEP_IDLE_S`, and `tools/build-firmware.sh` pokes it to 0 for the M4 full-speed runs.
+- **Auto deep sleep with a key held:** `Power::deep_due` restarts the countdown while `matrix::state()` shows any key
+  down. Such a key's row would already hold its wake pin active, and the 2.4G link stops without sending releases.
+  `request_deep_sleep` also no longer overrides a pending reboot or loader request.
+- **Charger present at sleep:** VBUS (pin 2) is now armed active-low (wake on unplug) when VBUS is high, so the next
+  sleep on battery arms plug-in wake again. Before, pin 2 was simply not armed.
+- **Watchdog and failed power-down:** `soc::deep_sleep` now feeds the watchdog instead of stopping it, since the
+  power-down resets it. If execution continues past `wfi`, it waits about 1 s and calls `system_reset(None)` instead of
+  spinning with interrupts masked.
+- **Shutdown with interrupts on:** the `Request::DeepSleep` arm now masks interrupts before `ble_off`, `stop_radio`,
+  `kscan::disable` and the clock gating, so no handler can touch a gated block.
+- **Docs:** corrected the AON register list in the M4 0.49 entry above. Restored the `BLE_ACTIVE_PASSES` doc comment
+  that M4 0.51 cut in half.
+- **XIP space:** 320 bytes left below `XIP_END_LIMIT` (`__xip_end 0x1306DEC0`); M4 0.52 had 168. The erase-and-restore
+  code is shared between `backlight::save` and `rewrite_sector`.
+- **To verify on silicon:**
+  - waking with Esc types Esc and does not enter the loader, while Esc held 1.5 s while plugging in still does;
+  - after a charger unplug, the keyboard wakes and a later sleep arms plug-in wake;
+  - wake works as before with the watchdog fed;
+  - more than 128 mode changes, then sleep and wake, restore the last mode;
+  - a backlight slot wrap keeps the mode.
+- **Still open:** whether the AON pin wake triggers on level or on edge.
 
 ## Open questions
 

@@ -1065,7 +1065,7 @@ pub fn poll_step(test: &mut SelfTest) {
             if let srf::Event::Paired(p) = e {
                 let res = match p.save_append() {
                     Ok(true) => Ok(()),
-                    Ok(false) => super::backlight::rewrite_sector_with_pair(p),
+                    Ok(false) => super::backlight::rewrite_sector(Some(p), None),
                     Err(err) => Err(err),
                 };
                 let mut l = Line::new();

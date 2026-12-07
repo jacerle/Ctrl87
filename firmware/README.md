@@ -121,7 +121,7 @@ All on the Fn layer (Fn held) unless noted; the lighting keys are fw 1.13's.
 
 | Keys | What it does | Since |
 |---|---|---|
-| Esc held while plugging in | Start the ROM loader instead of the firmware (for flashing) | 0.5 |
+| Esc held while plugging in | Start the ROM loader instead of the firmware (for flashing); M4 0.53 on, when the start is a wake from deep sleep: Esc held 1.5 s | 0.5 |
 | Fn+F1–F12 | Consumer keys: brightness, home, mail, calculator, media player, previous/play/next, mute, volume | 0.4 |
 | Fn+` / Fn+. / Fn+/ | PrtSc / ScrLk / Pause | 0.4 |
 | Fn+4 / Fn+5 | Key output over the 2.4 GHz dongle / over USB (RAM only) | 0.9 |

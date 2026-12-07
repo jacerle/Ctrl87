@@ -369,7 +369,8 @@ pub fn system_reset(boot_mode: Option<u32>) -> ! {
 /// Enter `AON +0x00 = 2` deep power-down with cold-boot wake (`AON +0x2C` bit 31 clear), arming GPIO pin wake
 /// (`wake_lo`/`pol_lo` for pins 0–21, `wake_hi`/`pol_hi` for pins 24–44; polarity bit 1 = active-low, 0 = active-high)
 /// and optionally the AON ~32 kHz sleep timer (`timer_seconds > 0`, wake source `AON +0x14 = 4`).
-/// Stops the watchdog first and notes a clean reset in the crash record. Not inlined: stays in SRAM (`check-xip.py`).
+/// Feeds the watchdog rather than stopping it (the power-down resets it) and notes a clean reset in the crash record; if
+/// the power-down does not happen within about 1 s, resets the chip. Not inlined: stays in SRAM (`check-xip.py`).
 #[inline(never)]
 #[unsafe(link_section = ".sram.text.soc")]
 pub fn deep_sleep(timer_seconds: u32, wake_lo: u32, pol_lo: u32, wake_hi: u32, pol_hi: u32) -> ! {
@@ -381,7 +382,7 @@ pub fn deep_sleep(timer_seconds: u32, wake_lo: u32, pol_lo: u32, wake_hi: u32, p
     // SAFETY: masks interrupts before power-down.
     unsafe { core::arch::asm!("csrci mstatus, 8") };
     crate::crash::note_reset(false);
-    crate::wdt::stop_for_loader();
+    crate::wdt::feed();
 
     let wake_src = if timer_seconds > 0 {
         // Configure AON sleep timer (`0xB072_0000`, fw 1.13 `0x1301A704`).
@@ -443,36 +444,10 @@ pub fn deep_sleep(timer_seconds: u32, wake_lo: u32, pol_lo: u32, wake_hi: u32, p
         write(AON_BASE + 0x00, 2);
         core::arch::asm!("wfi");
     }
-    loop {
+    // Still running: the power-down did not happen. Reset rather than spin with interrupts masked.
+    let start = crate::rt::mcycle();
+    while crate::rt::mcycle().wrapping_sub(start) < crate::rt::sysclk_hz() {
         core::hint::spin_loop();
     }
-}
-
-/// Append-only wireless mode log in the unused tail of `settings_sector()` slot 0 (`0x6F180..0x6F200`, 128 bytes;
-/// untouched by `backlight` `0x000..0x110` and `C87P` `0xF20..0x1000`). Each byte is `0xF0 | mode` (`0`=2.4G, `1..=3`=BT1..BT3).
-const WIRELESS_LOG_OFF: u32 = 0x180;
-const WIRELESS_LOG_LEN: usize = 128;
-
-pub fn save_wireless_mode(mode: u8) {
-    let Some(sector) = crate::flash::settings_sector() else { return };
-    let mut buf = [0xFFu8; WIRELESS_LOG_LEN];
-    if crate::flash::read_raw(sector + WIRELESS_LOG_OFF, &mut buf).is_err() {
-        return;
-    }
-    let tag = 0xF0 | (mode & 3);
-    let idx = buf.iter().position(|&b| b == 0xFF).unwrap_or(WIRELESS_LOG_LEN);
-    if idx > 0 && buf[idx - 1] == tag {
-        return;
-    }
-    if idx < WIRELESS_LOG_LEN {
-        let _ = crate::flash::program(sector + WIRELESS_LOG_OFF + idx as u32, &[tag]);
-    }
-}
-
-pub fn saved_wireless_mode() -> Option<u8> {
-    let sector = crate::flash::settings_sector()?;
-    let mut buf = [0xFFu8; WIRELESS_LOG_LEN];
-    crate::flash::read_raw(sector + WIRELESS_LOG_OFF, &mut buf).ok()?;
-    let last = buf.iter().rev().copied().find(|&b| b != 0xFF)?;
-    (last & 0xFC == 0xF0).then_some(last & 3)
+    system_reset(None)
 }
