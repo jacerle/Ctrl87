@@ -124,7 +124,7 @@ pub const HELP: &[u8] = b"\
 pub const HELP_RMK: &[u8] = b"\
   radio [on|off|pair|synth|reset] 2.4 GHz dongle output, pair, synth gate, stats\r\n\
   ble [on|off|slot 1-3|pair [1-3]|probe]  BLE output, slot switch, bond clear & pair, status\r\n\
-  power [auto|off|test S|slow off|pll|idle]  idle sleep mode & stats\r\n\
+  power [auto|off|test S|slow off|pll|idle|deep off|S]  idle & deep sleep\r\n\
   battery          current battery voltage, % and charge state\r\n";
 
 /// Handle shared application console commands (`radio`, `power`, `battery`, `led`, `backlight`, `display`, `tilt`, `ble`).

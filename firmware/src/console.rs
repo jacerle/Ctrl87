@@ -205,6 +205,12 @@ pub fn clear_request() {
     REQUEST.store(Request::None as u8, Ordering::SeqCst);
 }
 
+/// Request `Request::DeepSleep` from the polling loop (used by `app::power` long-idle auto deep sleep).
+pub fn request_deep_sleep() {
+    DEEP_SLEEP_S.store(0, Ordering::Relaxed);
+    REQUEST.store(Request::DeepSleep as u8, Ordering::SeqCst);
+}
+
 /// Wait until the console requests a reboot, or until a high-speed session finds itself on a full-speed link.
 pub async fn wait_request() -> Request {
     core::future::poll_fn(|cx| match request() {
@@ -552,18 +558,11 @@ async fn cmd_crash(a1: Option<&str>, a2: Option<&str>) {
     let a = crash::aon_at_start();
     outln!("this start: AON +04 {:#x} +78 {:#x} +88 {:#x}; up {} ms", a[0], a[1], a[2], crash::uptime_ms());
     let w = wdt::status();
-    let [cr, torr, ccvr, stat] = w.regs;
+    let [cr, torr, _, _] = w.regs;
     if w.rate_hz != 0 {
-        outln!(
-            "watchdog: on, timeout {} ms (top {}, clock {} Hz as measured), {} feeds; CR {cr:#x} TORR {torr:#x} CCVR \
-             {ccvr:#x} STAT {stat:#x}",
-            w.timeout_ms,
-            w.top,
-            w.rate_hz,
-            w.feeds
-        );
+        outln!("wdt: on {} ms ({} feeds) CR={cr:#x} TORR={torr:#x}", w.timeout_ms, w.feeds);
     } else {
-        outln!("watchdog: off; CR {cr:#x} TORR {torr:#x} CCVR {ccvr:#x} STAT {stat:#x}");
+        outln!("wdt: off CR={cr:#x}");
     }
 }
 

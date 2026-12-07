@@ -5270,6 +5270,25 @@ SHA-256 `4069f59cd56c57e636a62e8f8eefd92ccaff36429e22ac037b9b812bacf933d4`, `0x6
   - **Next (Phase 3):** wire up automatic long-idle deep power-down (e.g. 10 min with no keypresses and no active USB
     host, `timer_seconds = 0`, waking on keypress or USB VBUS plug-in).
 
+## 2026-12-07 20:36–20:50 — M4 0.51: Phase 3 automatic long-idle deep power-down (10 min default) verified on silicon
+
+- **Implementation (`firmware/src/app/power.rs`, `firmware/src/console.rs`, `firmware/src/app/mod.rs`, `firmware/src/bin/rmk/main.rs`):**
+  - Added `deep_idle_s: u16` (default `600` s = 10 min, configurable via `power deep [off|10..3600]`) and `deep_since: u64`
+    to `Power`. While `USB_RESET` is true (plugged into a PC, awake or S3-suspended for USB remote wake-up), `deep_since`
+    tracks `now` so auto deep sleep never triggers on a PC and unplugging always grants a full countdown. Key events
+    (`power::key_event`) also reset `deep_since`.
+  - When `deep_idle_s > 0`, `auto`, not in `power test`, `!USB_RESET`, and `now - deep_since >= deep_idle_s`, `Power::idle()`
+    calls `console::request_deep_sleep()` (`DEEP_SLEEP_S = 0`, `REQUEST = DeepSleep`), which stops BLE/SmartRF, calls
+    `soc::safe_pins()` (driving LED/motor pins low), arms matrix row+col keypress wake and unplugged VBUS pin-2 wake, and
+    enters `AON +0x00 = 2`.
+  - Shortened `cmd_crash` watchdog output in `console.rs` and reused `u32::parse` in `power.rs` to stay cleanly inside
+    the `0x6C000` XIP partition (`check-xip`: all 100 SRAM-reachable functions in SRAM; `13836 B` stack headroom).
+- **Verified end-to-end on silicon (`20:46`, M4 0.51 `33605e71…6f84`):**
+  - Set `power deep 15`, unplugged USB from PC, waited ~20 s without pressing any keys (entered `AON +0x00 = 2`
+    automatically at 15 s), then plugged USB back in without pressing any key: woke immediately (`crash`: `start 1
+    (power-on)`, `up 7217 ms`, `AON +04 = 0x1 +88 = 0x17f`), re-enumerated USB cleanly with default `deep=600s` active,
+    `keymap crc 6aee5372`, `0` storage errors.
+
 ## Open questions
 
 Highest priority first:

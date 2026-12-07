@@ -1,29 +1,29 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-07 20:36 (branch `main`; **M4 0.50** flashed in bank A; Phase 2 `AON +0x00 = 2` deep power-down with **matrix keypress wake** verified on silicon at **`3.4–4.0 mA`** with `AON +04 = 0x2` instant wake; next: Phase 3 automatic long-idle deep-sleep timeout, and post-`JP1` `LED82` chain-break repair). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-07 20:50 (branch `main`; **M4 0.51** flashed in bank A; automatic long-idle `AON +0x00 = 2` deep power-down (`10 min` default, `power deep [off|10..3600]`, **`3.4–4.0 mA`**) with instant keypress & USB plug-in wake verified end-to-end on silicon; next: post-`JP1` `LED82` chain-break repair & PC BT antenna). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **Firmware branch:** `main` (**M4 0.50**: Phase 2 `AON +0x00 = 2` deep power-down with matrix row+col keypress wake and unplugged VBUS pin-2 wake, verified on silicon, on top of M4 0.49).
+- **Firmware branch:** `main` (**M4 0.51**: automatic long-idle `AON +0x00 = 2` deep power-down after 10 min unplugged/dumb-charger inactivity with instant keypress & USB plug-in wake, `power deep [off|10..3600]`, on top of M4 0.48–0.50).
 
-- **State (2026-12-07 20:36): keyboard on M4 0.50 (`BT1`/`BT2` PC + `BT3` phone paired; 2.4 GHz dongle paired; plugged into Linux PC via FNB48P Option A on USB `1209:0001`).**
-  - **Keyboard:** running **M4 0.50 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.50/ctrl87-rmk-abin.bin`, SHA-256
-    `f2235eca1a8fa1c49d14d08379ac2ff82891fe3322e33b0aed5d71801c0e7df7`, `0x6c000` B, `entry 0x10002040`,
-    `bin_boot_ver 2`) in bank A, vendor 1.13 in bank B; `power auto slow=idle` active (`14.36 mA` Option B), manual
-    `deepsleep [S]` verified at **`3.4–4.0 mA` (`17–20 mW`)** with instant keypress wake (`AON +04 = 0x2`).
+- **State (2026-12-07 20:50): keyboard on M4 0.51 (`BT1`/`BT2` PC + `BT3` phone paired; 2.4 GHz dongle paired; plugged into Linux PC via FNB48P Option A on USB `1209:0001`).**
+  - **Keyboard:** running **M4 0.51 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.51/ctrl87-rmk-abin.bin`, SHA-256
+    `33605e7181c031f48b230788107e7b6f67712ebb22539254b08410e57e0b6f84`, `0x6c000` B, `entry 0x10002040`,
+    `bin_boot_ver 2`) in bank A, vendor 1.13 in bank B; `power auto slow=idle deep=600s` active (`14.36 mA` Option B
+    connected idle → **`3.4–4.0 mA`** after 10 min idle, waking instantly on keypress or USB plug-in).
     **Press `Fn+5` for USB, `Fn+4` for 2.4 GHz dongle (hold 3 s: pair, then replug dongle), `Fn+1`/`Fn+2`/`Fn+3` for `BT1`/`BT2`/`BT3` (hold 3 s: pair).**
-    `keymap crc 6aee5372` untouched (`0` erases, `0` flash errors); `stack 13804/57148 free` idle.
-  - **Dongle:** vendor fw `1.05` plugged into the Linux PC (`36b0:2002`), paired with M4 0.50 (`host ed31ac4a, prefix 5d`, `C87P` saved at `0x6FF20`).
-  - **What was completed today (2026-12-07, M4 0.47–0.50):**
-    - **M4 0.50 (Phase 2 deep sleep — keypress & VBUS pin wake):** upgraded `soc::deep_sleep` + `matrix::prepare_deep_sleep`
-      (fixed `AON +0x14` bit 1 master enable and `AON +0x68/+0x6C` offsets; armed rows active-low + cols active-high
-      matching fw 1.13 `0x1303212A`, plus VBUS pin 2 when unplugged; applied all 4 embedded-review fixes). Verified
-      `deepsleep 20` on silicon: slept at **`3.42–4.04 mA`**, woke instantly on keypress (`AON +04 = 0x2`, 13 s ahead of
-      timer), clean cold boot.
-    - **M4 0.49 (Phase 1 deep sleep):** verified `AON +0x00 = 2` + 10 s AON ~32 kHz sleep timer cold-boot wake (`4.4 mA`).
+    `keymap crc 6aee5372` untouched (`0` erases, `0` flash errors); `stack 13836/57148 free` idle.
+  - **Dongle:** vendor fw `1.05` plugged into the Linux PC (`36b0:2002`), paired with M4 0.51 (`host ed31ac4a, prefix 5d`, `C87P` saved at `0x6FF20`).
+  - **What was completed today (2026-12-07, M4 0.47–0.51):**
+    - **M4 0.51 (Phase 3 deep sleep — auto-idle):** added 10 min default (`power deep [off|10..3600]`) automatic
+      `AON +0x00 = 2` deep power-down when `!USB_RESET` (never triggers on awake or S3-suspended PC; fresh countdown on
+      unplug; drives LED/motor safety pins low). Verified end-to-end on silicon (`power deep 15` → unplug → auto deep
+      sleep at 15 s → instant wake on USB plug-in, clean cold boot).
+    - **M4 0.49–0.50 (Phases 1–2 deep sleep):** verified `AON +0x00 = 2` (`3.42–4.04 mA`, `17–20 mW`), AON ~32 kHz timer
+      wake, and instant matrix row+col keypress wake (`AON +04 = 0x2`, fixed `AON +0x14` bit 1 and `+0x68/+0x6C`).
     - **M4 0.48:** fixed 2.4 GHz `synth_gate` link losses (`7268 ok / 0 link losses` over 20 min with `synth=on/80us`)
       and fixed dumb-charger `usb_active()` wake bug (`14.36 mA` Option B `slow=idle` without rebooting).
     - **M4 0.47:** added `tools/fnb48p.py`, measured `kscan` (`0.28 mA`) and sleep stages (`30.27 → 18.11 mA` Option A),
@@ -48,7 +48,7 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
       - Verified on phone `BT3` (`11:16`–`11:30`): `power test 15` hit **100.0 % sync** (`625/625`, `wfi=60.6 %`,
         `wakes=k:43/b:365`, `late=3 us`); unplugged `slow=idle` (`9038` slow / `2983` volt sleeps), `slow=pll` (`6320` slow),
         and `slow=off` all delivered identical **91–92 % sync**, `sk=0x0`, `time:0`, `mic:0`, `late=19 us`, and crisp typing.
-  - **Way back:** `work/fwbuild/rmk-0.49/ctrl87-rmk-abin.bin` (`0b0c7214…aa12`), `work/fwbuild/rmk-0.48/ctrl87-rmk-abin.bin` (`11d26f30…afd5`), `work/fwbuild/rmk-0.47/ctrl87-rmk-abin.bin` (`d777f3df…ccd1`), `work/fwbuild/rmk-0.46/ctrl87-rmk-abin.bin` (`0d89787d…6438`),
+  - **Way back:** `work/fwbuild/rmk-0.50/ctrl87-rmk-abin.bin` (`f2235eca…7df7`), `work/fwbuild/rmk-0.49/ctrl87-rmk-abin.bin` (`0b0c7214…aa12`), `work/fwbuild/rmk-0.48/ctrl87-rmk-abin.bin` (`11d26f30…afd5`), `work/fwbuild/rmk-0.47/ctrl87-rmk-abin.bin` (`d777f3df…ccd1`), `work/fwbuild/rmk-0.46/ctrl87-rmk-abin.bin` (`0d89787d…6438`),
     `work/fwbuild/rmk-0.44/ctrl87-rmk-abin.bin` (`4069f59c…33d4`),
     `work/fwbuild/rmk-0.43/ctrl87-rmk-abin.bin` (`b6239039…5931`),
     `work/fwbuild/rmk-0.42/ctrl87-rmk-abin.bin` (`07d96f11…cfdc`),
@@ -59,14 +59,13 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
     (`LED81`, index 80) and earlier LEDs, all key presses, and the tilt motor work (deep scratch through `JP1`
     `3V3`/`GND` beside `LED82`; `RF1` antenna and matching network intact).
   - **Exact next steps:**
-    1. **Long-idle deep power-down Phase 3 (`AON +0x00 = 2` auto-idle):** add automatic long-idle trigger (e.g. 10 min
-       with no keypresses and no active USB host, `timer_seconds = 0`, waking on keypress or USB VBUS plug-in), with a
-       console toggle/timeout (`power deep off|MIN`).
-    2. **Repair the `LED81`→`LED82` chain break** once the multimeter and soldering supplies arrive (USB unplugged, power
+    1. **Repair the `LED81`→`LED82` chain break** once the multimeter and soldering supplies arrive (USB unplugged, power
        switch off, `CON1` disconnected; continuity-test `LED81 DOUT → LED82 DIN` and power/ground pads, jumper cut trace
        or replace `LED82`, then seal exposed copper at `3V3` and `C11`).
-    3. **PC Bluetooth antenna (host hardware):** attach an external antenna to the motherboard's Wi-Fi/BT SMA ports (or
+    2. **PC Bluetooth antenna (host hardware):** attach an external antenna to the motherboard's Wi-Fi/BT SMA ports (or
        use a USB BT dongle outside the metal case) for full-strength PC BLE.
+    3. **Optional deep-sleep polish:** remember last wireless output (2.4G vs `BT1`–`BT3`) across `AON +0x00 = 2` cold
+       boot if the user uses BLE as primary wireless mode (currently cold-boots into 2.4 GHz by default).
 
   (Earlier: M4 0.13 `93f49689…676e` verified 2026-11-28: vendor `0xA1001084 & 8` SSI disable handshake, 900/900
   cold-XIP runs passed, `resync_xip` dropped; M4 0.12 `b323fc46…eecf` verified 2026-11-27/28: storage kept, remote

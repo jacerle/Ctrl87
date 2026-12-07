@@ -54,7 +54,8 @@ const TEST_MAX_S: u32 = 3600;
 const SLOW_MIN_US: u64 = 2_000;
 /// `power slow idle`: the voltage is lowered only after this long without a key event (s).
 const VOLT_IDLE_S: u64 = 30;
-/// Consecutive polling passes kept awake at 160 MHz after BLE HCI/LL or key activity so `trouble-host`'s multi-poll
+/// Default inactivity timeout (s) before automatic `AON +0x00 = 2` deep power-down when not connected to a USB host.
+const DEEP_IDLE_DEFAULT_S: u16 = 600;
 /// async futures (scanner → keyboard → ble_transport → trouble-host → RivieraTransport → BleLl) never stall in `wfi`.
 const BLE_ACTIVE_PASSES: u8 = 32;
 /// Wake `slow_sleep` this long (µs) before the next BLE RF event so voltage-up + PLL relock (~350 µs) completes
@@ -127,6 +128,10 @@ struct Power {
     slow_idle: bool,
     /// `mtime` of the last key event (`key_event`).
     last_key: u64,
+    /// `mtime` of the last key event or active PC USB session (resets auto deep-sleep countdown).
+    deep_since: u64,
+    /// Automatic `AON +0x00 = 2` deep power-down timeout (s) when not connected to a USB host; 0 = off.
+    deep_idle_s: u16,
     slow_stats: SlowStats,
 }
 
@@ -181,9 +186,10 @@ static POWER: Mutex<RefCell<Power>> = Mutex::new(RefCell::new(Power {
     slow: Some(Slow::Voltage),
     slow_idle: true,
     last_key: 0,
+    deep_since: 0,
+    deep_idle_s: DEEP_IDLE_DEFAULT_S,
     slow_stats: SLOW_ZERO,
 }));
-
 fn with_power<R>(f: impl FnOnce(&mut Power) -> R) -> R {
     critical_section::with(|cs| f(&mut POWER.borrow_ref_mut(cs)))
 }
@@ -248,6 +254,19 @@ impl Power {
 
     fn idle(&mut self, next_scan: u64) {
         let (keys, ble, decision) = self.decide(next_scan);
+        let now = rt::mtime();
+        if USB_RESET.load(Ordering::Relaxed) {
+            self.deep_since = now;
+        } else if self.deep_idle_s > 0
+            && self.auto
+            && self.test_until.is_none()
+            && SRF_SELFTEST.load(Ordering::Relaxed) == 0
+            && SCAN_SELFTEST.load(Ordering::Relaxed) == 0
+            && now.saturating_sub(self.deep_since) >= self.deep_idle_s as u64 * rt::mtime_hz() as u64
+        {
+            console::request_deep_sleep();
+            return;
+        }
         let hold = BLE_HOLD_PASSES.load(Ordering::Relaxed);
         if hold > 0 {
             BLE_HOLD_PASSES.store(hold - 1, Ordering::Relaxed);
@@ -528,7 +547,10 @@ fn slow_name(s: Option<Slow>, idle: bool) -> &'static str {
 /// A key event (pressed or released): `power slow idle` keeps the voltage up for `VOLT_IDLE_S` after it.
 pub fn key_event() {
     let now = rt::mtime();
-    with_power(|p| p.last_key = now);
+    with_power(|p| {
+        p.last_key = now;
+        p.deep_since = now;
+    });
     if BLE_ON.load(Ordering::Relaxed) {
         ble_activity();
     }
@@ -650,7 +672,15 @@ pub async fn command_rmk(args: &str) {
                 p.slow_stats = SLOW_ZERO;
             });
         }
-        _ => return outln!("usage: power [auto|off|test S|slow off|pll|idle]"),
+        (Some("deep"), Some("off"), None) => with_power(|p| p.deep_idle_s = 0),
+        (Some("deep"), Some(n), None) => match n.parse::<u32>() {
+            Ok(s @ 10..=3600) => with_power(|p| {
+                p.deep_idle_s = s as u16;
+                p.deep_since = rt::mtime();
+            }),
+            _ => return outln!("deep: off|10..3600"),
+        },
+        _ => return outln!("power [auto|off|test S|slow off|pll|idle|deep off|S]"),
     }
     let now = rt::mtime();
     let (p, shown) = with_power(|p| {
@@ -669,8 +699,9 @@ pub async fn command_rmk(args: &str) {
         Some(Slow::Voltage) => "volt",
     };
     outln!(
-        "power: {} slow={slow_tag} wfi={}.{}%({}.{}%) sleeps={} (slow={} volt={}) wakes=k:{}/b:{} late={}us",
+        "power: {} slow={slow_tag} deep={}s wfi={}.{}%({}.{}%) sleeps={} (slow={} volt={}) wakes=k:{}/b:{} late={}us",
         mode(&p),
+        p.deep_idle_s,
         a / 10,
         a % 10,
         b / 10,
