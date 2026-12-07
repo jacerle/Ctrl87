@@ -5176,8 +5176,15 @@ SHA-256 `4069f59cd56c57e636a62e8f8eefd92ccaff36429e22ac037b9b812bacf933d4`, `0x6
     - `2.4G awake`: dropped `37.79 mA` → **`31.04 mA`** (`−6.75 mA`).
     - `2.4G + slow=volt` (15 s): dropped `25.08 mA` → **`19.13 mA`** (`−5.95 mA`, within `0.34 mA` of BLE's `18.79 mA`;
       `wfi=87.6 %`, `178/178` voltage-lowered sleeps, `late=2 µs`, `5/5` live 2.4 GHz dongle battery queries succeeded).
-- **Next:** measure the true **Option B** (dumb charger, no USB host / HS USB PHY suspended) floor on M4 0.47 (since Option A's
-  `18.1–19.1 mA` includes the active 480 MHz USB 2.0 PHY).
+- **Option B dumb-charger check (`19:07–19:09`, 100 % full, `5.089 V`, `D+/D− = 3.29/3.29 V`):**
+  - Measured `26.17 mA` (and `25.51 mA` after `Fn+PgDn`), which is `5.45 mA` below Option A awake (`30.96 mA`) — i.e.
+    **160 MHz awake without active HS USB**, not sleeping.
+  - **Cause (inference, confirmed by the numbers):** moving from the PC to a dumb wall charger without rebooting kept
+    `USB_RESET = true`, while the charger's `3.3 V / 3.3 V` on `D+/D−` cleared `SUSPENDED`, so `usb_active()` stayed
+    true and blocked `power auto`. Subtracting the measured `−12.16 mA` `power slow idle` delta gives an inferred
+    unplugged connected-idle floor of **`~13.3 mA`** (~25 days on 8000 mAh).
+- **Next:** fix the `USB_RESET`/dumb-charger `usb_active()` bug, confirm the direct Option B `slow=idle` floor, and
+  explore `AON +0x00 = 2` long-idle deep power-down (starting with an AON timer wake-up safety net).
 
 ## Open questions
 
