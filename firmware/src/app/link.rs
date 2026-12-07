@@ -1308,7 +1308,7 @@ pub async fn ble_command(args: &str) {
 pub async fn ble_command_rmk(args: &str) {
     match args.split_ascii_whitespace().next() {
         None => {
-            let (mode, addr, adv_ev, conn_ev, crx, sok, serr, skips, rx, tx, err, ci_seen, ci_ok, ci_rej, disc, ll_op, rx_stat, rx_hdr, drops, cdiag) = with_ble(|b| {
+            let (mode, addr, adv_ev, conn_ev, crx, sok, serr, skips, rx, tx, err, ci_seen, ci_ok, ci_rej, disc, _ll_op, rx_stat, rx_hdr, drops, cdiag) = with_ble(|b| {
                 (
                     b.ble.mode,
                     b.ble.addr,
@@ -1345,7 +1345,7 @@ pub async fn ble_command_rmk(args: &str) {
                 "ble: {m} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} rmk=p{}/{:?} adv={adv_ev} conn={conn_ev} crx={crx} ({sok}ok/{serr}err/sk={skips:#x}) rx={rx} tx={tx}",
                 addr[5], addr[4], addr[3], addr[2], addr[1], addr[0], ble_st.profile, ble_st.state
             );
-            let (r_last, r_min, r_max, es, ec, et, el, em, dlast, dmax) = with_ble(|b| {
+            let (r_last, _r_min, _r_max, es, ec, et, el, em, dlast, dmax) = with_ble(|b| {
                 (
                     b.ble.last_rssi,
                     b.ble.min_rssi,
@@ -1359,22 +1359,18 @@ pub async fn ble_command_rmk(args: &str) {
                     b.ble.max_anchor_delta,
                 )
             });
-            if let Some((iv_hs, lat, chs, rwin)) = cdiag {
-                let (chm0, chm1, chm2, evc) = with_ble(|b| b.ble.conn_chm_diag());
+            if let Some((iv_hs, lat, chs, _)) = cdiag {
                 outln!(
-                    "ble: iv={}.{:02}ms lat={lat} csa={} rwin={rwin:#x} ev={evc} d={dlast}/{dmax} chm={chm2:02x}{chm1:04x}{chm0:04x} ci={ci_seen}/{ci_ok} disc={disc:#x}/{gatt_disc:#x} ll={ll_op:#x}",
+                    "ble: iv={}.{:02}ms lat={lat} ch={} d={dlast}/{dmax} disc={disc:#x}/{gatt_disc:#x} rssi={r_last:#04x} err={es}/{ec}/{et}/{el}/{em}",
                     (iv_hs * 3125) / 10000,
                     ((iv_hs * 3125) % 10000) / 100,
                     chs + 1,
                 );
             } else {
                 outln!(
-                    "ble: ci={ci_seen}/{ci_ok} rej={ci_rej:#x} disc={disc:#x}/{gatt_disc:#x} ll={ll_op:#x} d={dlast}/{dmax} rx={rx_stat:#x}:{rx_hdr:#06x} err={err:#x} drop={drops} smp={smp_err:#x}"
+                    "ble: ci={ci_seen}/{ci_ok} rej={ci_rej:#x} disc={disc:#x}/{gatt_disc:#x} smp={smp_err:#x} rx={rx_stat:#x}:{rx_hdr:#06x} err={err:#x} drop={drops}"
                 );
             }
-            outln!(
-                "ble: rssi={r_last:#04x}({r_min:#04x}..{r_max:#04x}) rxerr=sync:{es} crc:{ec} time:{et} len:{el} mic:{em}"
-            );
         }
         Some("off") => {
             ble_off();

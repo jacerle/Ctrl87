@@ -5289,6 +5289,23 @@ SHA-256 `4069f59cd56c57e636a62e8f8eefd92ccaff36429e22ac037b9b812bacf933d4`, `0x6
     (power-on)`, `up 7217 ms`, `AON +04 = 0x1 +88 = 0x17f`), re-enumerated USB cleanly with default `deep=600s` active,
     `keymap crc 6aee5372`, `0` storage errors.
 
+## 2026-12-07 20:55–21:05 — M4 0.52: SAR ADC analog power-down check & wireless mode persistence across deep sleep
+
+- **SAR ADC analog power-down (`firmware/src/battery.rs`):**
+  - Added `battery::power_down()` matching fw 1.13 `0x13028E48` (clears `0xB500_0038/3C/40/44` analog rails and gates
+    off `CLK_SAR`), called before `soc::deep_sleep()`.
+  - **Verified on silicon (`21:00`, Option A via FNB48P, `deepsleep 8`):** `4.31–4.51 mA` (identical to M4 0.49's
+    `4.27–4.58 mA`), confirming `AON +0x00 = 2` already powers down the SAR ADC analog domain and the ~4.3 mA on Option A
+    is external board / 5 V USB power-path quiescent draw. Kept `battery::power_down()` for cleanliness.
+- **Wireless mode persistence across `AON +0x00 = 2` (`firmware/src/soc.rs`, `firmware/src/bin/rmk/main.rs`):**
+  - Confirmed on silicon that `AON +0x2C` does not survive cold-boot wake (`bit 31 = 0`).
+  - Implemented an append-only 1-byte wireless-mode log (`0xF0 | mode`, `0`=2.4G, `1..=3`=`BT1..BT3`) in the unused tail
+    of `settings_sector()` slot 0 (`0x6F180..0x6F200`, 128 bytes; untouched by `backlight`'s `0x000..0x110` and `C87P`'s
+    `0xF20..0x1000`, zero sector erases, only writes on mode change).
+  - **Verified on silicon (`21:04`, M4 0.52 `24b3535e…29fd`):** switched to `BT3` → `deepsleep 5` → woke directly into
+    `output: BT3` (skipping 2.4 GHz startup), with `backlight` record 5 of 8 and `keymap crc 6aee5372` untouched;
+    restored `2.4G` afterwards.
+
 ## Open questions
 
 Highest priority first:

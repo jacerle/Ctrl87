@@ -351,3 +351,12 @@ pub fn level(mv: u32) -> u32 {
     }
     (level_tenths(mv) * 100 / level_tenths(SETTLED_MV)).min(100)
 }
+
+/// Power down the SAR ADC analog rails and clock before `AON +0x00 = 2` deep sleep (fw 1.13 `0x13028E48`).
+pub fn power_down() {
+    modify(ANA + 0x38, |v| v & !0x55);
+    modify(ANA + 0x40, |v| v & 0xE8FF_FF0F | 0x0100_0001);
+    modify(ANA + 0x44, |v| v & 0xA8FF_FF0F | 0x0200_0031);
+    modify(ANA + 0x3C, |v| v & 0xBEFF_FFFF);
+    soc::clock_off(soc::CLK_SAR);
+}

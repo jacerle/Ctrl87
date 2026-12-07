@@ -447,3 +447,32 @@ pub fn deep_sleep(timer_seconds: u32, wake_lo: u32, pol_lo: u32, wake_hi: u32, p
         core::hint::spin_loop();
     }
 }
+
+/// Append-only wireless mode log in the unused tail of `settings_sector()` slot 0 (`0x6F180..0x6F200`, 128 bytes;
+/// untouched by `backlight` `0x000..0x110` and `C87P` `0xF20..0x1000`). Each byte is `0xF0 | mode` (`0`=2.4G, `1..=3`=BT1..BT3).
+const WIRELESS_LOG_OFF: u32 = 0x180;
+const WIRELESS_LOG_LEN: usize = 128;
+
+pub fn save_wireless_mode(mode: u8) {
+    let Some(sector) = crate::flash::settings_sector() else { return };
+    let mut buf = [0xFFu8; WIRELESS_LOG_LEN];
+    if crate::flash::read_raw(sector + WIRELESS_LOG_OFF, &mut buf).is_err() {
+        return;
+    }
+    let tag = 0xF0 | (mode & 3);
+    let idx = buf.iter().position(|&b| b == 0xFF).unwrap_or(WIRELESS_LOG_LEN);
+    if idx > 0 && buf[idx - 1] == tag {
+        return;
+    }
+    if idx < WIRELESS_LOG_LEN {
+        let _ = crate::flash::program(sector + WIRELESS_LOG_OFF + idx as u32, &[tag]);
+    }
+}
+
+pub fn saved_wireless_mode() -> Option<u8> {
+    let sector = crate::flash::settings_sector()?;
+    let mut buf = [0xFFu8; WIRELESS_LOG_LEN];
+    crate::flash::read_raw(sector + WIRELESS_LOG_OFF, &mut buf).ok()?;
+    let last = buf.iter().rev().copied().find(|&b| b != 0xFF)?;
+    (last & 0xFC == 0xF0).then_some(last & 3)
+}

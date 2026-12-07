@@ -54,7 +54,7 @@ use rmk::usb::UsbTransport;
 use rmk::{KeymapData, initialize_keymap_and_storage, run_all};
 use static_cell::StaticCell;
 
-const VERSION: &str = "M4 0.51 (RMK 0.9 + BLE)";
+const VERSION: &str = "M4 0.52 (RMK 0.9 + BLE)";
 
 /// Row 6 of the matrix has no keys (docs/layout.md).
 const ROW: usize = 6;
@@ -531,6 +531,7 @@ async fn run(high_speed: bool) -> Request {
                 req @ (2 | 9) => {
                     pending_ble_start = None;
                     last_wireless = Wireless::SmartRf;
+                    soc::save_wireless_mode(0);
                     BLE_LEDS.store(0, Ordering::Relaxed);
                     BLE_LED_STATES.store(0, Ordering::Relaxed);
                     link::ble_off();
@@ -559,6 +560,7 @@ async fn run(high_speed: bool) -> Request {
                     let pair = req >= 6;
                     let slot = if pair { req - 6 } else { req - 3 };
                     last_wireless = Wireless::Ble(slot);
+                    soc::save_wireless_mode(1 + slot);
                     BLE_SLOT.store(slot, Ordering::Relaxed);
                     BLE_PAIRING.store(pair, Ordering::Relaxed);
                     BLE_LEDS.store(0, Ordering::Relaxed);
@@ -739,7 +741,9 @@ fn main_xip() -> ! {
     }
     console::log_line(&l);
 
-    if let Some(l) = link::switch_output(true, Why::Startup) {
+    if let Some(m @ 1..=3) = soc::saved_wireless_mode() {
+        PENDING_OUTPUT.store(3 + (m - 1), Ordering::Relaxed);
+    } else if let Some(l) = link::switch_output(true, Why::Startup) {
         console::log_line(&l);
     }
 
@@ -757,6 +761,7 @@ fn main_xip() -> ! {
             link::ble_off();
             link::stop_radio();
             soc::safe_pins();
+            ctrl87_fw::battery::power_down();
             let (mut wake_lo, wake_hi, pol_hi) = matrix::prepare_deep_sleep();
             if battery::pins().is_some_and(|(vbus, _)| !vbus) {
                 soc::pad_bit15(2, true);

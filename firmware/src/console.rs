@@ -544,13 +544,7 @@ async fn cmd_crash(a1: Option<&str>, a2: Option<&str>) {
         _ => return outln!("usage: crash [clear]"),
     }
     let i = crash::info();
-    outln!(
-        "crash record: start {}{}, {} automatic restart(s) since it began, alert {}",
-        i.boot,
-        if i.fresh { " (began at this start: power-on)" } else { "" },
-        i.crashes,
-        i.alert
-    );
+    outln!("crash: start {}{} crashes={} alert={}", i.boot, if i.fresh { " (por)" } else { "" }, i.crashes, i.alert);
     let mut l = Line::new();
     let _ = write!(l, "latest: ");
     crash::describe(&mut l, &i.last);
