@@ -5179,8 +5179,12 @@ SHA-256 `4069f59cd56c57e636a62e8f8eefd92ccaff36429e22ac037b9b812bacf933d4`, `0x6
     - `2.4G + slow=volt` (15 s): `25.08 mA` (flash `#1`) → **`19.13 mA`** (`−5.95 mA`, within `0.34 mA` of BLE's
       `18.79 mA`; `wfi=87.6 %`, `178/178` voltage-lowered sleeps, `late=2 µs`, `5/5` live 2.4 GHz dongle battery queries
       succeeded; couch-length typing verified subjectively good by the user).
-    - **Open:** check long-run 2.4 GHz `radio` counters (`events ok/failed`, `retries`, `AFH`) after daily use to verify
-      whether `synth_hold(true)` in `clock_ungate()` needs a short settling delay.
+    - **Couch-session radio counters (`19:30`, M4 0.47):** sleep worked (`sleeps=17048`, `slow=9525`, `volt=4417`,
+      `wakes=k:2009`, `late=20 us`) and key latency stayed low (`mean 546 us`, `max 581 us`), **but** background 2.4 GHz
+      stability degraded: `3298 ok / 113 failed` (`3.3 %`), `10648 retries`, **`5 link losses`** (every ~550 events /
+      ~55 s, vs `1790 ok / 0 failed / 0 link losses` earlier with `synth_gate` off). Confirms the review concern that
+      re-enabling `synth_hold(true)` in `clock_ungate()` needs a short settling delay (e.g. `50–100 µs`, or a `B404`
+      lock-bit wait) before `tx_start`/`rx_start`. Next session: test settling delay + `radio synth on|off` A/B.
 - **Option B dumb-charger check (`19:07–19:09`, 100 % full, `5.089 V`, `D+/D− = 3.29/3.29 V`):**
   - Measured `26.17 mA` (and `25.51 mA` after `Fn+PgDn`), which is `5.45 mA` below Option A awake (`30.96 mA`).
   - **Hypothesis (supported by the numbers; code path not yet traced):** moving from the PC to a dumb wall charger without

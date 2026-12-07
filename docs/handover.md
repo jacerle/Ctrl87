@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-07 19:12 (branch `main`; **M4 0.47** flashed in bank A; FNB48P USB power measurements complete: `kscan` confirmed at `0.28 mA`, 2.4 GHz `synth_hold` ~6.5 mA leak fixed in `radio::stop()` + `radio::clock_gate()`, verified on silicon; post-`JP1` `LED82` chain-break repair pending). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-07 19:32 (branch `main`; **M4 0.47** flashed in bank A; FNB48P USB power measurements complete: `kscan` confirmed at `0.28 mA`, 2.4 GHz `synth_hold` ~6.5 mA leak fixed, couch-session `radio` counters logged showing 5 link losses — next session: add `synth_hold` settling delay + dumb-charger `usb_active()` fix; post-`JP1` `LED82` chain-break repair pending). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
@@ -9,7 +9,7 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 - **Firmware branch:** `main` (**M4 0.47**: 2.4 GHz `synth_hold` gating & stop-path power fix, on top of M4 0.46 2.4 GHz pairing and M4 0.44 BLE power management).
 
-- **State (2026-12-07 19:12): keyboard on M4 0.47 (`BT1`/`BT2` PC + `BT3` phone paired; 2.4 GHz dongle paired & connected; battery 100 % full; currently on Option B dumb charger / daily use).**
+- **State (2026-12-07 19:32): keyboard on M4 0.47 (`BT1`/`BT2` PC + `BT3` phone paired; 2.4 GHz dongle paired; plugged into Linux PC on USB `1209:0001`).**
   - **Keyboard:** running **M4 0.47 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.47/ctrl87-rmk-abin.bin`, SHA-256
     `d777f3df8a09f726563601abf8f7a1a551c7ccf3178f80985b7cc0427832ccd1`, `0x6c000` B, `entry 0x10002040`,
     `bin_boot_ver 2`) in bank A, vendor 1.13 in bank B; currently on 2.4 GHz (`output: 2.4G; radio: connected`), `power
@@ -58,9 +58,12 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
     (`LED81`, index 80) and earlier LEDs, all key presses, and the tilt motor work (deep scratch through `JP1`
     `3V3`/`GND` beside `LED82`; `RF1` antenna and matching network intact).
   - **Exact next steps:**
-    1. **Daily use on M4 0.47:** watch 2.4 GHz typing feel / range with `synth_gate` (couch-length typing already tested
-       well) and check console `radio` counters (`events ok/failed`, `retries`, `AFH`) on the next PC plug-in to verify
-       whether `synth_hold(true)` in `clock_ungate()` needs a short settling delay.
+    1. **Fix `synth_gate` 2.4 GHz link losses (M4 0.48):** couch-session counters on M4 0.47 (`19:30`) showed great sleep
+       (`sleeps=17048`, `slow=9525`, `volt=4417`, `wakes=k:2009`, `late=20 us`) and crisp typing latency (`mean 546 us`,
+       `max 581 us`), **but** `3298 ok / 113 failed` (`3.3 %`), `10648 retries`, and **`5 link losses`** (every ~550
+       events / ~55 s, vs `1790 ok / 0 failed / 0 link losses` with `synth_gate` off). Add a short PLL settling delay
+       (e.g. `50–100 µs`, or check for a lock bit in `B404`) right after `synth_hold(true)` in `Radio::clock_ungate()`
+       and add a console `radio synth on|off` toggle to A/B-test `0` link losses while keeping the `~6.5 mA` savings.
     2. **Fix dumb-charger wake-from-suspend bug (`power.rs` / `usb.rs`):** moving from a PC to a dumb wall charger
        (`D+/D− = 3.3 V / 3.3 V`) without rebooting leaves `USB_RESET = true` and clears `SUSPENDED`, keeping `usb_active()`
        true and blocking `power auto` sleep (`25.51 mA` awake on Option B). Fix `usb_active()` / `USB_RESET` handling on
