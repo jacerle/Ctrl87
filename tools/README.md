@@ -642,7 +642,8 @@ sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hi
      active 480 MHz USB 2.0 PHY stays powered and `power auto` stays awake unless `power test` is used.
    - **Option B (true no-USB-host sleep floor):** connect a dumb 5 V USB wall charger or power bank to **`IN`**, and the
      keyboard to **`OUT`**. `D+/D−` read ~3.3 V (no USB host), so `power auto` enters `power slow idle` naturally while
-     the PC still reads live 100 Hz telemetry over the `PC` port.
+     the PC still reads live 100 Hz telemetry over the `PC` port. **Caveat:** plug in fresh / reboot after moving from a
+     PC until the `usb_active()` dumb-charger wake bug is fixed (otherwise `USB_RESET` stays set and blocks sleep).
 
 ### Usage & battery caveats
 

@@ -58,8 +58,9 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
     (`LED81`, index 80) and earlier LEDs, all key presses, and the tilt motor work (deep scratch through `JP1`
     `3V3`/`GND` beside `LED82`; `RF1` antenna and matching network intact).
   - **Exact next steps:**
-    1. **Daily use on M4 0.47:** watch 2.4 GHz typing feel / range with `synth_gate` (add a small settle delay in
-       `clock_ungate()` if any missed keys or extra retries appear).
+    1. **Daily use on M4 0.47:** watch 2.4 GHz typing feel / range with `synth_gate` (couch-length typing already tested
+       well) and check console `radio` counters (`events ok/failed`, `retries`, `AFH`) on the next PC plug-in to verify
+       whether `synth_hold(true)` in `clock_ungate()` needs a short settling delay.
     2. **Fix dumb-charger wake-from-suspend bug (`power.rs` / `usb.rs`):** moving from a PC to a dumb wall charger
        (`D+/D− = 3.3 V / 3.3 V`) without rebooting leaves `USB_RESET = true` and clears `SUSPENDED`, keeping `usb_active()`
        true and blocking `power auto` sleep (`25.51 mA` awake on Option B). Fix `usb_active()` / `USB_RESET` handling on

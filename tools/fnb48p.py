@@ -35,8 +35,10 @@ def send_cmd(fd: int, cmd: int, checksum: int) -> None:
     os.write(fd, pkt)
 
 
-def sample_fnb48p(dev: str, seconds: float, settle: float = 0.0) -> list[tuple[float, float, float, float, float]]:
-    """Return list of (voltage_v, current_ma, dp_v, dn_v, temp_c) samples at ~100 Hz."""
+def sample_fnb48p(
+    dev: str, seconds: float, settle: float = 0.0
+) -> tuple[list[tuple[float, float, float, float, float]], float, int]:
+    """Return (samples, actual_seconds, dropped_packets) at ~100 Hz."""
     fd = os.open(dev, os.O_RDWR)
     try:
         send_cmd(fd, 0x81, 0x8E)
@@ -47,6 +49,9 @@ def sample_fnb48p(dev: str, seconds: float, settle: float = 0.0) -> list[tuple[f
         t_end = t_measure + seconds
         last_keepalive = t_start
         samples: list[tuple[float, float, float, float, float]] = []
+        t_first: float | None = None
+        t_last: float | None = None
+        dropped = 0
 
         while True:
             now = time.monotonic()
@@ -60,15 +65,22 @@ def sample_fnb48p(dev: str, seconds: float, settle: float = 0.0) -> list[tuple[f
             if not ready:
                 continue
             data = os.read(fd, 64)
+            rx_t = time.monotonic()
             if len(data) < 62 or data[0] != 0xAA or data[1] != 0x04:
+                if rx_t >= t_measure:
+                    dropped += 1
                 continue
-            if time.monotonic() < t_measure:
+            if rx_t < t_measure:
                 continue
+            if t_first is None:
+                t_first = rx_t
+            t_last = rx_t
             for i in range(4):
                 off = 2 + 15 * i
                 v_raw, i_raw, dp_raw, dn_raw, _unk, t_raw = struct.unpack_from("<IIHHBH", data, off)
                 samples.append((v_raw / 1e5, i_raw / 1e2, dp_raw / 1e3, dn_raw / 1e3, t_raw / 10.0))
-        return samples
+        elapsed = (t_last - t_first) if (t_first is not None and t_last is not None) else 0.0
+        return samples, elapsed, dropped
     finally:
         os.close(fd)
 
@@ -82,8 +94,19 @@ def main() -> int:
     ap.add_argument("--csv", default=None, help="optional path to write raw samples as CSV")
     args = ap.parse_args()
 
-    dev = args.dev or find_fnb48p()
-    samples = sample_fnb48p(dev, args.seconds, args.settle)
+    try:
+        dev = args.dev or find_fnb48p()
+        samples, elapsed, dropped = sample_fnb48p(dev, args.seconds, args.settle)
+    except FileNotFoundError as e:
+        print(f"error: {e} (check that the Micro-USB 'PC' port is plugged in)", file=sys.stderr)
+        return 1
+    except PermissionError as e:
+        print(
+            f"error: {e} — install tools/udev/70-fnirsi-fnb48p.rules and run "
+            "'sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw'",
+            file=sys.stderr,
+        )
+        return 1
     if not samples:
         print("error: no samples received", file=sys.stderr)
         return 1
@@ -105,13 +128,14 @@ def main() -> int:
     mean_p = statistics.fmean(ps)
 
     prefix = f"[{args.label}] " if args.label else ""
+    drop_note = f"  dropped={dropped}" if dropped else ""
     print(
-        f"{prefix}n={n} ({args.seconds:.1f}s) "
+        f"{prefix}n={n} ({elapsed:.1f}s) "
         f"V={mean_v:.4f}V  "
         f"I_avg={mean_c:.2f}mA (med={med_c:.2f}, p10={p10:.2f}, p90={p90:.2f}, min={cs_sorted[0]:.2f}, max={cs_sorted[-1]:.2f})  "
         f"P={mean_p:.1f}mW  "
         f"D+/D-={statistics.fmean(dps):.2f}/{statistics.fmean(dns):.2f}V  "
-        f"T={statistics.fmean(ts):.1f}C"
+        f"T={statistics.fmean(ts):.1f}C{drop_note}"
     )
 
     if args.csv:

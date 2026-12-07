@@ -281,6 +281,8 @@ pub struct Radio {
     pub gate: bool,
     /// The PHY clock is gated now.
     gated: core::cell::Cell<bool>,
+    /// True while SmartRF has been started and not yet stopped (`stop()`).
+    running: core::cell::Cell<bool>,
     /// Also release `synth_hold` (`B404 + 0x80/0x94/0x84 = 0`) when gating the PHY clock between transfers.
     pub synth_gate: bool,
 }
@@ -397,6 +399,7 @@ impl Radio {
             rate: 0,
             gate: false,
             gated: core::cell::Cell::new(false),
+            running: core::cell::Cell::new(false),
             synth_gate: false,
         }
     }
@@ -406,6 +409,16 @@ impl Radio {
         self
     }
 
+    pub const fn with_synth_gate(mut self, synth_gate: bool) -> Self {
+        self.synth_gate = synth_gate;
+        self
+    }
+
+    /// Switch `synth_hold` gating between transfers on or off.
+    pub fn set_synth_gate(&mut self, on: bool) {
+        self.synth_gate = on;
+    }
+
     /// The vendor's SmartRF PHY start and PHY init (`0x130125F4`, `0x130121DA`) at `rate` Mbit/s (2 or 4) on
     /// `channel` (0–80), with the defaults of its configuration block: packet format 4, CRC initial value `0x555555`,
     /// the board's receive timeout and output power. `rx` sets the direction bits (`0xB4060004` bit 10, `0xA020000C`
@@ -413,8 +426,8 @@ impl Radio {
     /// keyboard's starts have them clear. Ends idle (no reception).
     pub fn start(&mut self, rate: u32, channel: u8, rx: bool, board: Board) {
         self.rate = rate;
-        self.synth_gate = false;
         clock_on();
+        self.running.set(true);
         self.gated.set(false);
         self.rf_init(rate);
         self.saved_clock = read(CLK_RADIO);
@@ -464,7 +477,9 @@ impl Radio {
         modify(SRF + 0x1C, |v| v & !0x3E | 2);
         modify(SRF + 0x14, |v| v | 0x7F_FFFF);
         write(SRF_DMA + 0x04, 0);
-        self.clock_gate();
+        // Keep `start()`'s write sequence identical to fw 1.13 (`compare-radio.py`); transfers release `synth_hold`
+        // once `clock_gate()` runs after the first TX/RX.
+        self.clock_gate_inner(false);
     }
 
     /// Switch the PHY clock gating between transfers on or off (`gate`); off ungates at once.
@@ -475,10 +490,14 @@ impl Radio {
         }
     }
 
-    /// The PHY clock gated, if `gate` is on (fw 1.13 `0x3000B8B4(0)`).
+    /// The PHY clock gated, if `gate` is on (fw 1.13 `0x3000B8B4(0)`), optionally releasing `synth_hold`.
     fn clock_gate(&self) {
+        self.clock_gate_inner(self.synth_gate);
+    }
+
+    fn clock_gate_inner(&self, release_synth: bool) {
         if self.gate {
-            if self.synth_gate {
+            if release_synth {
                 self.synth_hold(false);
             }
             write(CLK_RADIO_EN, 0);
@@ -817,6 +836,9 @@ impl Radio {
 
     /// Stop the engine and the DMA, release `synth_hold`, and switch the radio clock off.
     pub fn stop(&self) {
+        if !self.running.replace(false) {
+            return;
+        }
         if self.gated.get() {
             self.clock_ungate();
         }

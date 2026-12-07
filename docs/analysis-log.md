@@ -5161,28 +5161,33 @@ SHA-256 `4069f59cd56c57e636a62e8f8eefd92ccaff36429e22ac037b9b812bacf933d4`, `0x6
   - `Slow 24 MHz` (`slow=xtal`): `19.83 mA` (`−10.44 mA`).
   - `Slow 24 MHz PLL-off` (`slow=pll`): `18.60 mA` (`−11.67 mA`).
   - `Slow 24 MHz PLL-off + lowV` (`slow=volt`): `18.11 mA` (`−12.16 mA`).
-- **Confirmed bug & fix — 2.4 GHz `synth_hold` ~6.5 mA continuous leak (`firmware/src/radio.rs`):**
-  - Before the fix: `USB awake (after 2.4G)` drew `36.93 mA` vs `30.27 mA` after BLE (`+6.66 mA`), and `2.4G + slow=volt`
-    drew `25.08 mA` vs `BLE + slow=volt` `18.79 mA` (`+6.29 mA`; `radio gate off` added another `+0.98 mA` → `26.06 mA`).
-  - **Root cause:** `Radio::start()` calls `synth_hold(true)` (writing `0x7AA` to `0xB4040080`, `0xB4040094`, `0xB4040084`,
-    holding the analog RF synthesizer on), and neither `Radio::stop()` nor `Radio::clock_gate()` ever called
-    `synth_hold(false)`. BLE's `ble_rf_init()` clears `0xB4040080` bit 0 so the RivieraWaves hardware sequencer only enables
-    the synthesizer during TX/RX bursts.
+- **Confirmed current drop & fix — 2.4 GHz `synth_hold` ~6.0–6.9 mA leak (`firmware/src/radio.rs`):**
+  - Before the fix (flash `#1` session): `USB awake (after 2.4G)` drew `36.93 mA` vs `30.27 mA` after BLE (`+6.66 mA`),
+    and `2.4G + slow=volt` drew `25.08 mA` vs `BLE + slow=volt` `18.79 mA` (`+6.29 mA`; `radio gate off` added another
+    `+0.98 mA` → `26.06 mA`).
+  - **Mechanism (hypothesis; current drop confirmed):** `Radio::start()` calls `synth_hold(true)` (writing `0x7AA` to
+    `0xB4040080`, `0xB4040094`, `0xB4040084`, hypothesized to hold the analog RF synthesizer on), and neither
+    `Radio::stop()` nor `Radio::clock_gate()` ever called `synth_hold(false)`. BLE's `ble_rf_init()` clears `0xB4040080`
+    bit 0 (and loads `0x0084_07AA` into `BLE + 0x2F0` so the RivieraWaves sequencer controls it per burst).
   - **Fix (M4 0.47):** `Radio::stop()` now calls `synth_hold(false)` before `clock_off()`, and `Radio::clock_gate()` /
-    `clock_ungate()` release/re-assert `synth_hold` between 2.4 GHz transfers (`synth_gate = true` enabled in `app/link.rs`
-    after `Radio::start()`, keeping `start()`'s 92,040 writes identical to fw 1.13).
-  - **Verified on silicon (flash `#2`, 100 % full):**
-    - `USB awake after 2.4G`: dropped `37.79 mA` → **`30.88 mA`** (`−6.91 mA`).
-    - `2.4G awake`: dropped `37.79 mA` → **`31.04 mA`** (`−6.75 mA`).
-    - `2.4G + slow=volt` (15 s): dropped `25.08 mA` → **`19.13 mA`** (`−5.95 mA`, within `0.34 mA` of BLE's `18.79 mA`;
-      `wfi=87.6 %`, `178/178` voltage-lowered sleeps, `late=2 µs`, `5/5` live 2.4 GHz dongle battery queries succeeded).
+    `clock_ungate()` release/re-assert `synth_hold` between 2.4 GHz transfers (`with_synth_gate(true)` in `app/link.rs`;
+    `Radio::start()` uses `clock_gate_inner(false)` so `start()`'s 92,040 writes stay identical to fw 1.13).
+  - **Verified on silicon (flash `#2` session, 100 % full):**
+    - `2.4G awake (synth_gate off)` `37.79 mA` → `USB awake after 2.4G (fixed stop)` **`30.88 mA`** (`−6.91 mA` within
+      the flash `#2` session; compare flash `#1`'s `36.93` → `30.27 mA` after BLE).
+    - `2.4G awake`: `37.79 mA` → **`31.04 mA`** (`−6.75 mA`; M4 0.47 clean build measured `30.96 mA`).
+    - `2.4G + slow=volt` (15 s): `25.08 mA` (flash `#1`) → **`19.13 mA`** (`−5.95 mA`, within `0.34 mA` of BLE's
+      `18.79 mA`; `wfi=87.6 %`, `178/178` voltage-lowered sleeps, `late=2 µs`, `5/5` live 2.4 GHz dongle battery queries
+      succeeded; couch-length typing verified subjectively good by the user).
+    - **Open:** check long-run 2.4 GHz `radio` counters (`events ok/failed`, `retries`, `AFH`) after daily use to verify
+      whether `synth_hold(true)` in `clock_ungate()` needs a short settling delay.
 - **Option B dumb-charger check (`19:07–19:09`, 100 % full, `5.089 V`, `D+/D− = 3.29/3.29 V`):**
-  - Measured `26.17 mA` (and `25.51 mA` after `Fn+PgDn`), which is `5.45 mA` below Option A awake (`30.96 mA`) — i.e.
-    **160 MHz awake without active HS USB**, not sleeping.
-  - **Cause (inference, confirmed by the numbers):** moving from the PC to a dumb wall charger without rebooting kept
-    `USB_RESET = true`, while the charger's `3.3 V / 3.3 V` on `D+/D−` cleared `SUSPENDED`, so `usb_active()` stayed
-    true and blocked `power auto`. Subtracting the measured `−12.16 mA` `power slow idle` delta gives an inferred
-    unplugged connected-idle floor of **`~13.3 mA`** (~25 days on 8000 mAh).
+  - Measured `26.17 mA` (and `25.51 mA` after `Fn+PgDn`), which is `5.45 mA` below Option A awake (`30.96 mA`).
+  - **Hypothesis (supported by the numbers; code path not yet traced):** moving from the PC to a dumb wall charger without
+    rebooting kept `USB_RESET = true`, while the charger's `3.3 V / 3.3 V` on `D+/D−` cleared `SUSPENDED`, so
+    `usb_active()` stayed true and blocked `power auto` (leaving the CPU awake at 160 MHz without active HS USB).
+    Subtracting the measured `−12.16 mA` `power slow idle` delta gives an inferred unplugged connected-idle floor of
+    **`~13.3 mA`** (~25 days on 8000 mAh).
 - **Next:** fix the `USB_RESET`/dumb-charger `usb_active()` bug, confirm the direct Option B `slow=idle` floor, and
   explore `AON +0x00 = 2` long-idle deep power-down (starting with an AON timer wake-up safety net).
 

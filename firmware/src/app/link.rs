@@ -66,7 +66,7 @@ static BLE: Mutex<RefCell<BlePair>> = Mutex::new(RefCell::new(BlePair {
 }));
 
 static LINK: Mutex<RefCell<Link>> = Mutex::new(RefCell::new(Link {
-    radio: radio::Radio::new().with_gate(true),
+    radio: radio::Radio::new().with_gate(true).with_synth_gate(true),
     device: srf::Device::new(),
     afh: afh::Controller::new(srf::CHANNEL_MAP_VENDOR),
     early_done: false,
@@ -175,7 +175,6 @@ fn radio_on() -> Result<srf::PairInfo, srf::KvError> {
         }
         l.radio.start(2, 24, false, Board::Keyboard);
         l.radio.start(4, 24, false, Board::Keyboard);
-        l.radio.synth_gate = true;
         l.device.start(&l.radio, pair);
     });
     power::radio_started();
@@ -203,7 +202,6 @@ pub fn start_pairing(why: Why) -> Line {
             }
             lnk.radio.start(2, 24, false, Board::Keyboard);
             lnk.radio.start(4, 24, false, Board::Keyboard);
-            lnk.radio.synth_gate = true;
         }
         lnk.device.start_pairing(&lnk.radio, addr);
     });
