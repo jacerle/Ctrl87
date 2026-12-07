@@ -1,23 +1,33 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-05 12:56 (branch `main`; **M4 0.46** flashed in bank A; 2.4 GHz dongle pairing via `Fn+4` 3 s hold / `radio pair` + `C87P` flash storage at `0x6FF20..0x70000` + `process_user` deadlock fix verified on silicon; post-`JP1` `LED82` chain-break repair pending). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-07 18:50 (branch `main`; **M4 0.47** flashed in bank A; FNB48P USB power measurements complete: `kscan` confirmed at `0.28 mA`, 2.4 GHz `synth_hold` ~6.5 mA leak fixed in `radio::stop()` + `radio::clock_gate()`, verified on silicon; post-`JP1` `LED82` chain-break repair pending). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **Firmware branch:** `main` (**M4 0.46**: 2.4 GHz SmartRF dongle pairing + `process_user` deadlock fix, on top of M4 0.44 BLE power management).
+- **Firmware branch:** `main` (**M4 0.47**: 2.4 GHz `synth_hold` gating & stop-path power fix, on top of M4 0.46 2.4 GHz pairing and M4 0.44 BLE power management).
 
-- **State (2026-12-05 12:56): keyboard on M4 0.46 (`BT1`/`BT2` PC + `BT3` phone paired; 2.4 GHz dongle pairing verified on silicon).**
-  - **Keyboard:** running **M4 0.46 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.46/ctrl87-rmk-abin.bin`, SHA-256
-    `0d89787df76d369c51f58a2f05013b9bbf9ea2767c34d76391b9a74965196438`, `0x6c000` B, `entry 0x10002040`,
-    `bin_boot_ver 2`) in bank A, vendor 1.13 in bank B; USB-C cable plugged into the Linux PC (`1209:0001`), currently on
-    2.4 GHz (`output: 2.4G; radio: Connected ch 16`), `power slow idle` active.
+- **State (2026-12-07 18:50): keyboard on M4 0.47 (`BT1`/`BT2` PC + `BT3` phone paired; 2.4 GHz dongle paired & connected; battery 100 % full).**
+  - **Keyboard:** running **M4 0.47 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.47/ctrl87-rmk-abin.bin`, SHA-256
+    `d777f3df8a09f726563601abf8f7a1a551c7ccf3178f80985b7cc0427832ccd1`, `0x6c000` B, `entry 0x10002040`,
+    `bin_boot_ver 2`) in bank A, vendor 1.13 in bank B; USB-C cable plugged through FNB48P into the Linux PC (`1209:0001`),
+    currently on 2.4 GHz (`output: 2.4G; radio: connected`), `power slow idle` active, `30.96 mA` awake on Option A (was
+    `37.79 mA` on M4 0.46).
     **Press `Fn+5` for USB, `Fn+4` for 2.4 GHz dongle (hold 3 s: pair, then replug dongle), `Fn+1`/`Fn+2`/`Fn+3` for `BT1`/`BT2`/`BT3` (hold 3 s: pair).**
     `keymap crc 6aee5372` untouched (`0` erases, `0` flash errors); `stack 14332/57660 free` idle.
-  - **Dongle:** vendor fw `1.05` plugged into the Linux PC (`36b0:2002`), freshly paired with M4 0.46 (`host ed31ac4a, prefix 5d`, `C87P` saved at `0x6FF20`).
-  - **What was completed today (M4 0.44–0.46):**
+  - **Dongle:** vendor fw `1.05` plugged into the Linux PC (`36b0:2002`), paired with M4 0.47 (`host ed31ac4a, prefix 5d`, `C87P` saved at `0x6FF20`).
+  - **What was completed today (2026-12-07, M4 0.47):**
+    - Added `tools/fnb48p.py` (100 Hz live reader for FNIRSI FNB48P `2e3c:0049` over its PC Micro-USB HID port).
+    - Measured exact absolute currents at 100 % full (`0 mA` charging, Option A): `kscan` draws only `0.28 mA` total
+      (`≤ 0.10 mA` from period/clock tweaks); sleep stages drop `30.27` → `24.89` (`WFI`) → `19.83` (`24 MHz`) → `18.60`
+      (`PLL off`) → `18.11 mA` (`lowV`).
+    - Found and fixed a **~6.5 mA continuous 2.4 GHz `synth_hold` leak** in `firmware/src/radio.rs`: `Radio::stop()` now
+      releases `synth_hold(false)` before `clock_off()` (USB awake `37.79` → `30.88 mA`), and `Radio::clock_gate()` /
+      `clock_ungate()` gate `synth_hold` between 2.4 GHz transfers (`2.4G + slow=volt`: `25.08` → `19.13 mA`, within
+      `0.34 mA` of BLE's `18.79 mA`; `5/5` live 2.4 GHz dongle queries succeeded).
+  - **What was completed earlier (M4 0.44–0.46):**
     - **M4 0.45–0.46 (2.4 GHz dongle pairing):**
       - `Fn+4` held 3 s or `radio pair` sends 25-byte pair requests on channel 4 pipe 6 (`0xF5D7F4F2` / `0xF4`) every
         20 ms for 60 s, persists `C87P` in `0x6FF20..0x70000` (with fallback to vendor KV `0xEE000`, never touching
@@ -37,7 +47,8 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
       - Verified on phone `BT3` (`11:16`–`11:30`): `power test 15` hit **100.0 % sync** (`625/625`, `wfi=60.6 %`,
         `wakes=k:43/b:365`, `late=3 us`); unplugged `slow=idle` (`9038` slow / `2983` volt sleeps), `slow=pll` (`6320` slow),
         and `slow=off` all delivered identical **91–92 % sync**, `sk=0x0`, `time:0`, `mic:0`, `late=19 us`, and crisp typing.
-  - **Way back:** `work/fwbuild/rmk-0.44/ctrl87-rmk-abin.bin` (`4069f59c…33d4`),
+  - **Way back:** `work/fwbuild/rmk-0.46/ctrl87-rmk-abin.bin` (`0d89787d…6438`),
+    `work/fwbuild/rmk-0.44/ctrl87-rmk-abin.bin` (`4069f59c…33d4`),
     `work/fwbuild/rmk-0.43/ctrl87-rmk-abin.bin` (`b6239039…5931`),
     `work/fwbuild/rmk-0.42/ctrl87-rmk-abin.bin` (`07d96f11…cfdc`),
     `work/fwbuild/rmk-0.41/ctrl87-rmk-abin.bin` (`ba60f8cf…c6837`),

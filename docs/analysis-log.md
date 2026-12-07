@@ -5143,6 +5143,42 @@ SHA-256 `4069f59cd56c57e636a62e8f8eefd92ccaff36429e22ac037b9b812bacf933d4`, `0x6
     `radio: pair saved (host ed31ac4a, prefix 5d)` → `radio: paired, connecting` → `radio: connected` (`requests 451 → 452`,
     `output: 2.4G; radio: Connected ch 16`), typing over 2.4 GHz worked smoothly with no freeze.
 
+## 2026-12-07 16:50–18:35 — FNB48P USB power measurements: `kscan`, sleep stages, and the 2.4 GHz `synth_hold` leak (M4 0.47)
+
+- **Meter setup (`tools/fnb48p.py`):** FNIRSI FNB48P USB power meter (`2e3c:0049`) read directly over its dedicated PC
+  Micro-USB HID port at 100 Hz (0.01 mA resolution). All absolute readings below taken at **100 % full (`4208 mV`, 0 mA
+  charging, `4.97–4.98 V` bus)** on Option A (PC → FNB48P → keyboard, USB high-speed active, all LEDs off), using a
+  temporary `power testf` flag to allow `slow_sleep` during short windows with USB active.
+- **Confirmed: `kscan` draws only `0.28 mA` total (USB awake 160 MHz, after 2.4 GHz):**
+  - Default `kscan` (`8 MHz`, `20 µs` / 50 kHz): `36.93 mA`.
+  - `kscan` slowed to `1000 µs` (1 kHz): `36.89 mA` (`−0.04 mA`).
+  - `kscan` on ~65 kHz low-power clock (`ID_KSCAN` bit 0 = 0): `36.83 mA` (`−0.10 mA`).
+  - `kscan` stopped & `CLK_KSCAN` gated off: `36.65 mA` (`−0.28 mA`).
+  - Conclusion: slowing or re-clocking `kscan` has negligible effect on battery life.
+- **Confirmed: sleep stage savings (clean USB after BLE, 0 mA charging, Option A):**
+  - Awake `160 MHz`: `30.27 mA`.
+  - `WFI 160 MHz` (`slow=off`): `24.89 mA` (`−5.38 mA`).
+  - `Slow 24 MHz` (`slow=xtal`): `19.83 mA` (`−10.44 mA`).
+  - `Slow 24 MHz PLL-off` (`slow=pll`): `18.60 mA` (`−11.67 mA`).
+  - `Slow 24 MHz PLL-off + lowV` (`slow=volt`): `18.11 mA` (`−12.16 mA`).
+- **Confirmed bug & fix — 2.4 GHz `synth_hold` ~6.5 mA continuous leak (`firmware/src/radio.rs`):**
+  - Before the fix: `USB awake (after 2.4G)` drew `36.93 mA` vs `30.27 mA` after BLE (`+6.66 mA`), and `2.4G + slow=volt`
+    drew `25.08 mA` vs `BLE + slow=volt` `18.79 mA` (`+6.29 mA`; `radio gate off` added another `+0.98 mA` → `26.06 mA`).
+  - **Root cause:** `Radio::start()` calls `synth_hold(true)` (writing `0x7AA` to `0xB4040080`, `0xB4040094`, `0xB4040084`,
+    holding the analog RF synthesizer on), and neither `Radio::stop()` nor `Radio::clock_gate()` ever called
+    `synth_hold(false)`. BLE's `ble_rf_init()` clears `0xB4040080` bit 0 so the RivieraWaves hardware sequencer only enables
+    the synthesizer during TX/RX bursts.
+  - **Fix (M4 0.47):** `Radio::stop()` now calls `synth_hold(false)` before `clock_off()`, and `Radio::clock_gate()` /
+    `clock_ungate()` release/re-assert `synth_hold` between 2.4 GHz transfers (`synth_gate = true` enabled in `app/link.rs`
+    after `Radio::start()`, keeping `start()`'s 92,040 writes identical to fw 1.13).
+  - **Verified on silicon (flash `#2`, 100 % full):**
+    - `USB awake after 2.4G`: dropped `37.79 mA` → **`30.88 mA`** (`−6.91 mA`).
+    - `2.4G awake`: dropped `37.79 mA` → **`31.04 mA`** (`−6.75 mA`).
+    - `2.4G + slow=volt` (15 s): dropped `25.08 mA` → **`19.13 mA`** (`−5.95 mA`, within `0.34 mA` of BLE's `18.79 mA`;
+      `wfi=87.6 %`, `178/178` voltage-lowered sleeps, `late=2 µs`, `5/5` live 2.4 GHz dongle battery queries succeeded).
+- **Next:** measure the true **Option B** (dumb charger, no USB host / HS USB PHY suspended) floor on M4 0.47 (since Option A's
+  `18.1–19.1 mA` includes the active 480 MHz USB 2.0 PHY).
+
 ## Open questions
 
 Highest priority first:
@@ -5236,9 +5272,13 @@ Highest priority first:
      on` + `power slow idle`) already drops to 24 MHz, PLL off, and voltage level 6 between connected 100 ms intervals;
      step (b) (`AON +0x00 = 2` + SRAM warm-wake via `0xB071002C` + pin wake) fits long-idle disconnect/sleep (minutes of
      inactivity, waking on keypress to reconnect).
-   - **The radio block between events:** our radio clock (`CLK_RADIO`, `CLK_RADIO_EN`) stays on from the start to
-     `Radio::stop` (confirmed in `radio.rs`), the PHY idle; what that costs is not known.
-   - **The matrix in sleep:** fw 1.13's `kscan` suspend makes the 7 rows wake pins, its resume re-initialises the block.
-   Needed first: a current measurement. The user is getting a USB-C power meter (2026-11-25). **Step (a) done in M3
-   0.44** (`power slow xtal|pll|volt`, analysis-log 2026-11-25 18:00): works on the keyboard; savings not measured.
-   Slow sleeps only happen without an active USB host, so measure through the meter on a USB charger, cell full.
+   - **The radio block between events (measured 2026-12-07):** `radio gate` saves `~1.0 mA`, and releasing `synth_hold`
+     (`0xB4040080/0x94/0x84 = 0`) in `Radio::clock_gate()` and `Radio::stop()` (M4 0.47) saves **`~6.0–6.9 mA`**, bringing
+     2.4 GHz `slow=volt` (`19.1 mA` on Option A) within `0.34 mA` of BLE (`18.8 mA`).
+   - **The matrix in sleep (measured 2026-12-07):** `kscan` + its 8 MHz clock draw only **`0.28 mA`** total; slowing it
+     or switching to the ~65 kHz clock saves `≤ 0.10 mA`.
+   - **Sleep stages (measured 2026-12-07, Option A, 100 % full):** `30.3 mA` awake → `24.9 mA` (`WFI`) → `19.8 mA`
+     (`24 MHz`) → `18.6 mA` (`PLL off`) → `18.1 mA` (`lowV`, `−12.2 mA` total).
+   - **Open:** measure the true **Option B** (dumb charger, no active USB host) floor on M4 0.47 (to separate the active
+     USB HS PHY draw from the remaining `18.1 mA`), and compare against vendor fw 1.13 to decide whether `AON +0x00 = 2`
+     long-idle deep sleep is worthwhile.

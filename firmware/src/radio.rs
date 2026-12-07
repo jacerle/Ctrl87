@@ -281,6 +281,8 @@ pub struct Radio {
     pub gate: bool,
     /// The PHY clock is gated now.
     gated: core::cell::Cell<bool>,
+    /// Also release `synth_hold` (`B404 + 0x80/0x94/0x84 = 0`) when gating the PHY clock between transfers.
+    pub synth_gate: bool,
 }
 
 /// The bits of the radio clock register that stay on while the PHY clock is gated (fw 1.13 `0x3000B8B4`).
@@ -395,6 +397,7 @@ impl Radio {
             rate: 0,
             gate: false,
             gated: core::cell::Cell::new(false),
+            synth_gate: false,
         }
     }
 
@@ -410,6 +413,7 @@ impl Radio {
     /// keyboard's starts have them clear. Ends idle (no reception).
     pub fn start(&mut self, rate: u32, channel: u8, rx: bool, board: Board) {
         self.rate = rate;
+        self.synth_gate = false;
         clock_on();
         self.gated.set(false);
         self.rf_init(rate);
@@ -474,6 +478,9 @@ impl Radio {
     /// The PHY clock gated, if `gate` is on (fw 1.13 `0x3000B8B4(0)`).
     fn clock_gate(&self) {
         if self.gate {
+            if self.synth_gate {
+                self.synth_hold(false);
+            }
             write(CLK_RADIO_EN, 0);
             write(CLK_RADIO, self.saved_clock & CLK_RADIO_GATED);
             self.gated.set(true);
@@ -484,6 +491,9 @@ impl Radio {
     fn clock_ungate(&self) {
         write(CLK_RADIO_EN, 1);
         write(CLK_RADIO, self.saved_clock);
+        if self.synth_gate {
+            self.synth_hold(true);
+        }
         self.gated.set(false);
     }
 
@@ -805,8 +815,12 @@ impl Radio {
         self.clock_gate();
     }
 
-    /// Stop the engine and the DMA, and switch the radio clock off (the vendor's PHY stop `0x130125C0`).
+    /// Stop the engine and the DMA, release `synth_hold`, and switch the radio clock off.
     pub fn stop(&self) {
+        if self.gated.get() {
+            self.clock_ungate();
+        }
+        self.synth_hold(false);
         modify(SRF + 0x0C, |v| v & 0xFF80_0000);
         write(SRF_DMA + 0x04, 0);
         clock_off();

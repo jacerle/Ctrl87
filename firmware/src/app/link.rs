@@ -175,6 +175,7 @@ fn radio_on() -> Result<srf::PairInfo, srf::KvError> {
         }
         l.radio.start(2, 24, false, Board::Keyboard);
         l.radio.start(4, 24, false, Board::Keyboard);
+        l.radio.synth_gate = true;
         l.device.start(&l.radio, pair);
     });
     power::radio_started();
@@ -202,6 +203,7 @@ pub fn start_pairing(why: Why) -> Line {
             }
             lnk.radio.start(2, 24, false, Board::Keyboard);
             lnk.radio.start(4, 24, false, Board::Keyboard);
+            lnk.radio.synth_gate = true;
         }
         lnk.device.start_pairing(&lnk.radio, addr);
     });
