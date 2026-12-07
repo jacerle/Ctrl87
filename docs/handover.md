@@ -1,28 +1,28 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-07 19:58 (branch `main`; **M4 0.48** flashed in bank A; 2.4 GHz `synth_gate` TX→RX keep-on + `80 µs` settling fix verified `0` link losses on silicon, dumb-charger `usb_active()` VBUS-loss fix verified on Option B at **`14.36 mA`** `slow=idle` without rebooting; next: `AON +0x00 = 2` long-idle deep power-down & post-`JP1` `LED82` chain-break repair). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-07 20:12 (branch `main`; **M4 0.49** flashed in bank A; Phase 1 `AON +0x00 = 2` deep power-down verified on silicon via `deepsleep 10` at **`4.4 mA` / `21.8 mW`** with automatic 10 s AON timer cold-boot wake; M4 0.48's 2.4 GHz `synth=on/80us` logged `7268 ok / 0 link losses` over 20 min and `14.36 mA` on Option B; next: Phase 2 matrix/VBUS pin wake + auto-idle timeout, and post-`JP1` `LED82` chain-break repair). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **Firmware branch:** `main` (**M4 0.48**: 2.4 GHz `synth_gate` TX→RX keep-on + `80 µs` settling fix, `radio synth [on|off|US]`/`reset` console commands, and dumb-charger `usb_active()` VBUS-loss fix, on top of M4 0.47).
+- **Firmware branch:** `main` (**M4 0.49**: Phase 1 `AON +0x00 = 2` deep power-down with AON ~32 kHz sleep timer cold-boot wake via manual `deepsleep [S]` command, on top of M4 0.48).
 
-- **State (2026-12-07 19:58): keyboard on M4 0.48 (`BT1`/`BT2` PC + `BT3` phone paired; 2.4 GHz dongle paired; plugged into Option B dumb wall charger via FNB48P at `14.36 mA` `slow=idle`).**
-  - **Keyboard:** running **M4 0.48 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.48/ctrl87-rmk-abin.bin`, SHA-256
-    `11d26f308dfa1855568251e17966011c0845085da098399ab38977927f4cafd5`, `0x6c000` B, `entry 0x10002040`,
-    `bin_boot_ver 2`) in bank A, vendor 1.13 in bank B; on 2.4 GHz (`output: 2.4G; radio: Connected`, `synth=on/80us`),
-    `power auto slow=idle` active at **`14.36 mA`** (`73.2 mW`, Option B dumb charger, 100 % full).
+- **State (2026-12-07 20:12): keyboard on M4 0.49 (`BT1`/`BT2` PC + `BT3` phone paired; 2.4 GHz dongle paired; plugged into Linux PC via FNB48P Option A on USB `1209:0001`).**
+  - **Keyboard:** running **M4 0.49 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.49/ctrl87-rmk-abin.bin`, SHA-256
+    `0b0c72148765c9c9d33dfd73355b066551622cca1d1682fa27989c008cf2aa12`, `0x6c000` B, `entry 0x10002040`,
+    `bin_boot_ver 2`) in bank A, vendor 1.13 in bank B; `power auto slow=idle` active (`14.36 mA` Option B), manual
+    `deepsleep [S]` verified at **`4.4 mA` (`21.8 mW`)** with automatic AON timer wake.
     **Press `Fn+5` for USB, `Fn+4` for 2.4 GHz dongle (hold 3 s: pair, then replug dongle), `Fn+1`/`Fn+2`/`Fn+3` for `BT1`/`BT2`/`BT3` (hold 3 s: pair).**
-    `keymap crc 6aee5372` untouched (`0` erases, `0` flash errors); `stack 14332/57660 free` idle.
-  - **Dongle:** vendor fw `1.05` plugged into the Linux PC (`36b0:2002`), paired with M4 0.48 (`host ed31ac4a, prefix 5d`, `C87P` saved at `0x6FF20`).
-  - **What was completed today (2026-12-07, M4 0.47–0.48):**
-    - **M4 0.48:** fixed 2.4 GHz `synth_gate` link losses (`done_poll_keep()` across lead → TX → RX + `80 µs` settling
-      delay on `synth_hold(true)` + no `synth_hold` pulse in `set_channel()`/`stop()`); silicon A/B test matched
-      `synth=off` baseline (`232 ok / 3 fail / 0 losses` at `80 µs` with `power test 20` vs `198 ok / 7 fail / 0 losses`
-      at `synth=off`). Fixed dumb-charger `usb_active()` wake bug by clearing `USB_RESET` on physical VBUS `high → low`,
-      verified on Option B without rebooting: **`14.36 mA`** (`73.2 mW`, down from `25.51 mA` stuck-awake on M4 0.47).
+    `keymap crc 6aee5372` untouched (`0` erases, `0` flash errors); `stack 14076/57404 free` idle.
+  - **Dongle:** vendor fw `1.05` plugged into the Linux PC (`36b0:2002`), paired with M4 0.49 (`host ed31ac4a, prefix 5d`, `C87P` saved at `0x6FF20`).
+  - **What was completed today (2026-12-07, M4 0.47–0.49):**
+    - **M4 0.49 (Phase 1 deep sleep):** added `soc::deep_sleep_timer(s)` (`AON +0x00 = 2`, `0xB072_0000` AON sleep timer,
+      cold-boot wake) and manual `deepsleep [S]` command. Verified `deepsleep 10` on silicon: dropped to **`4.4 mA`
+      (`21.8 mW`)** for ~10.0 s, woke automatically via AON timer, cold-booted cleanly with `keymap crc 6aee5372` intact.
+    - **M4 0.48:** fixed 2.4 GHz `synth_gate` link losses (`7268 ok / 0 link losses` over 20 min with `synth=on/80us`)
+      and fixed dumb-charger `usb_active()` wake bug (`14.36 mA` Option B `slow=idle` without rebooting).
     - **M4 0.47:** added `tools/fnb48p.py`, measured `kscan` (`0.28 mA`) and sleep stages (`30.27 → 18.11 mA` Option A),
       and fixed the ~6.5 mA 2.4 GHz `synth_hold` leak (`2.4G + slow=volt`: `25.08 → 19.13 mA`, within `0.34 mA` of BLE).
   - **What was completed earlier (M4 0.44–0.46):**
@@ -45,7 +45,7 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
       - Verified on phone `BT3` (`11:16`–`11:30`): `power test 15` hit **100.0 % sync** (`625/625`, `wfi=60.6 %`,
         `wakes=k:43/b:365`, `late=3 us`); unplugged `slow=idle` (`9038` slow / `2983` volt sleeps), `slow=pll` (`6320` slow),
         and `slow=off` all delivered identical **91–92 % sync**, `sk=0x0`, `time:0`, `mic:0`, `late=19 us`, and crisp typing.
-  - **Way back:** `work/fwbuild/rmk-0.47/ctrl87-rmk-abin.bin` (`d777f3df…ccd1`), `work/fwbuild/rmk-0.46/ctrl87-rmk-abin.bin` (`0d89787d…6438`),
+  - **Way back:** `work/fwbuild/rmk-0.48/ctrl87-rmk-abin.bin` (`11d26f30…afd5`), `work/fwbuild/rmk-0.47/ctrl87-rmk-abin.bin` (`d777f3df…ccd1`), `work/fwbuild/rmk-0.46/ctrl87-rmk-abin.bin` (`0d89787d…6438`),
     `work/fwbuild/rmk-0.44/ctrl87-rmk-abin.bin` (`4069f59c…33d4`),
     `work/fwbuild/rmk-0.43/ctrl87-rmk-abin.bin` (`b6239039…5931`),
     `work/fwbuild/rmk-0.42/ctrl87-rmk-abin.bin` (`07d96f11…cfdc`),
@@ -56,9 +56,9 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
     (`LED81`, index 80) and earlier LEDs, all key presses, and the tilt motor work (deep scratch through `JP1`
     `3V3`/`GND` beside `LED82`; `RF1` antenna and matching network intact).
   - **Exact next steps:**
-    1. **Long-idle deep power-down (`AON +0x00 = 2`, user approved to explore next):** implement SRAM-retaining deep
-       sleep for long inactivity (disconnected standby, dropping from `14.36 mA` to sub-mA), **testing with a short AON
-       timer wake-up first** so a wake-pin bug cannot leave the keyboard stuck asleep.
+    1. **Long-idle deep power-down Phase 2 & 3 (`AON +0x00 = 2`):** add matrix row active-low pin wake + VBUS pin 2
+       active-high wake (tested with AON timer safety net first), check if any board GPIO cuts the remaining ~4.3 mA
+       external rail quiescent draw, then enable automatic long-idle timeout (e.g. 10 min unplugged).
     2. **Repair the `LED81`→`LED82` chain break** once the multimeter and soldering supplies arrive (USB unplugged, power
        switch off, `CON1` disconnected; continuity-test `LED81 DOUT → LED82 DIN` and power/ground pads, jumper cut trace
        or replace `LED82`, then seal exposed copper at `3V3` and `C11`).

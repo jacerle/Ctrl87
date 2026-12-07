@@ -5225,6 +5225,27 @@ SHA-256 `4069f59cd56c57e636a62e8f8eefd92ccaff36429e22ac037b9b812bacf933d4`, `0x6
     `15.0 s`, `n=1500`; **`−11.15 mA`**), confirming both the `usb_active()` fix and the direct no-USB-host 2.4 GHz
     connected-idle floor (`~23 days` continuous standby on 8000 mAh, `4.77 mA` below Option A's `19.13 mA`).
 
+## 2026-12-07 20:00–20:12 — M4 0.49: Phase 1 `AON +0x00 = 2` deep power-down with AON timer wake-up
+
+- **Implementation (`firmware/src/soc.rs`, `firmware/src/console.rs`, `firmware/src/bin/rmk/main.rs`):**
+  - Added `soc::CLK_AON_TIMER` (clock ID `0x0E`, `0xB060_00B0`, descriptor `0x0350_B00E`) and `soc::deep_sleep_timer(s)`
+    in SRAM (`.sram.text.soc`): stops watchdog, configures AON sleep timer `0xB072_0000` for `s * 32_000` ticks (~32 kHz
+    RC), clears `SYS +0x10` bit 8 and `SYS +0x28` bit 20 (RF PA rail), sets `AON +0x14 = 4` (timer wake), clears
+    `AON +0x60..+0x7C` and `AON +0x2C` bit 31 (cold-boot wake), flushes dcache, writes `AON +0x00 = 2`, and enters `wfi`.
+  - Added manual `deepsleep [S]` (`1..=60` s, default 10 s) command in `console.rs` sharing `finish_and_request` with
+    `reboot`/`loader`; removed unused BLE bring-up `rx`/`ch` subcommands from `ble_command_rmk` to free ~1 KiB XIP flash.
+  - Also observed M4 0.48's 20-minute 2.4 GHz run right before flashing M4 0.49: **`7268 ok / 225 fail`, `0 link losses`**
+    with `synth=on/80us`.
+- **Verified on silicon (`20:09`, Option A via FNB48P, `deepsleep 10`):**
+  - Keyboard disconnected USB cleanly, entered `AON +0x00 = 2`, and dropped to **`4.27–4.58 mA` (~4.4 mA, `21.8 mW`,
+    `min 3.65 mA`)** for ~10.0 s (down 3.3× from `14.36 mA` `slow=idle`, ~75 days on 8000 mAh; remaining ~4.3 mA is
+    external board/LED rail quiescent draw).
+  - Woke automatically via the AON sleep timer at `t+11.84 s`, cold-booted cleanly (`stack 14076/57404 free`, `keymap crc
+    6aee5372`, `0` storage errors), and re-enumerated USB. Confirmed that `AON +0x00 = 2` with `AON +0x2C` bit 31 = 0
+    powers down SRAM (`crash record: start 1, none in SRAM before (power-on)`).
+  - **Next (Phase 2):** add matrix row active-low pin wake + VBUS pin 2 active-high wake (keeping the AON timer safety
+    net during testing) and check whether any GPIO cuts external LED/board rail quiescent current below `4.3 mA`.
+
 ## Open questions
 
 Highest priority first:

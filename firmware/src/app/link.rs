@@ -915,6 +915,11 @@ pub async fn radio_command(args: &str) {
 }
 
 /// Compact radio status for `ctrl87-rmk`.
+/// Immediately stop the SmartRF radio hardware (used before `AON +0x00 = 2` deep power-down).
+pub fn stop_radio() {
+    with_link(|l| l.radio.stop());
+}
+
 pub async fn radio_status_rmk() {
     let out = if RADIO_OUTPUT.load(Ordering::Relaxed) {
         "2.4G"
@@ -1371,38 +1376,10 @@ pub async fn ble_command_rmk(args: &str) {
                 "ble: rssi={r_last:#04x}({r_min:#04x}..{r_max:#04x}) rxerr=sync:{es} crc:{ec} time:{et} len:{el} mic:{em}"
             );
         }
-        Some("rx") => {
-            let (ring, pos) = with_ble(|b| (b.ble.rx_ring, b.ble.rx_ring_pos));
-            let mut line = Line::new();
-            let _ = write!(line, "ble rx ({pos}):");
-            for i in 0..8usize {
-                let (st, hdr) = ring[(pos.wrapping_sub(8) as usize + i) & 7];
-                let _ = write!(line, " {st:x}:{hdr:04x}");
-            }
-            console::out_line(&line).await;
-        }
-        Some("ch") => {
-            if args.split_ascii_whitespace().nth(1) == Some("clear") {
-                with_ble(|b| b.ble.clear_ch_stats());
-                outln!("ble: ch/rssi/rxerr counters cleared");
-                return;
-            }
-            let (ok, err) = with_ble(|b| (b.ble.ch_ok, b.ble.ch_err));
-            for row in 0..4usize {
-                let mut line = Line::new();
-                let start = row * 10;
-                let end = (start + 10).min(37);
-                let _ = write!(line, "ch {start:02}-{:02}:", end - 1);
-                for ch in start..end {
-                    let _ = write!(line, " {}/{}", ok[ch], err[ch]);
-                }
-                console::out_line(&line).await;
-            }
-        }
         Some("off") => {
             ble_off();
             outln!("ble: off");
         }
-        Some(_) => outln!("usage: ble [on|off|rx|ch|slot 1-3|pair [1-3]]"),
+        Some(_) => outln!("usage: ble [on|off|slot 1-3|pair [1-3]]"),
     }
 }

@@ -4,6 +4,7 @@
 pub const CLOCK_BASE: usize = 0xB060_0000;
 pub const SYS_BASE: usize = 0xB070_0000;
 pub const AON_BASE: usize = 0xB071_0000;
+const AON_TIMER: usize = 0xB072_0000;
 const PAD_BASE: usize = 0xB073_0100;
 const PINMUX_EXT: usize = 0xB090_0000;
 const PINMUX_FUNC: usize = 0xB091_0000;
@@ -125,6 +126,8 @@ pub const CLK_WDT: Clock = Clock { offset: 0xA4, bit30: true, bit31: false };
 /// Clock ID 0x0A, the PWM/timer channels at `0xB0101000` (descriptor `0x3F0_A00A`; `clock::pwm_clock_on` also sets its
 /// source and divider).
 pub const CLK_PWM: Clock = Clock { offset: 0xA0, bit30: true, bit31: false };
+/// Clock ID 0x0E, the AON sleep timer at `0xB0720000` (descriptor `0x0350_B00E`).
+pub const CLK_AON_TIMER: Clock = Clock { offset: 0xB0, bit30: true, bit31: false };
 
 /// Gate a clock on, the way the vendor's `0x30003CCE(id, 1)` does: bit 28 or 29 by the source in bit 0, then bits 30
 /// and 31 from the clock's descriptor, one read-modify-write each.
@@ -356,6 +359,57 @@ pub fn system_reset(boot_mode: Option<u32>) -> ! {
             "csrr {t}, 0x7e1", "andi {t}, {t}, -4", "ori {t}, {t}, 2", "csrw 0x7e1, {t}",
             t = out(reg) _,
         );
+    }
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+/// Enter `AON +0x00 = 2` deep power-down with cold-boot wake (`AON +0x2C` bit 31 clear) after `seconds` on the
+/// AON ~32 kHz sleep timer (`0xB072_0000`, clock ID `0x0E`, wake source `AON +0x14 = 4`).
+/// Stops the watchdog first and notes a clean reset in the crash record. Not inlined: stays in SRAM (`check-xip.py`).
+#[inline(never)]
+#[unsafe(link_section = ".sram.text.soc")]
+pub fn deep_sleep_timer(seconds: u32) -> ! {
+    // SAFETY: masks interrupts before power-down.
+    unsafe { core::arch::asm!("csrci mstatus, 8") };
+    crate::crash::note_reset(false);
+    crate::wdt::stop_for_loader();
+
+    // Configure AON sleep timer (`0xB072_0000`, fw 1.13 `0x1301A704`).
+    clock_on(CLK_AON_TIMER);
+    write(AON_TIMER + 0x0C, 0);
+    modify(AON_TIMER + 0x0C, |v| v | 4);
+    write(AON_TIMER + 0x08, 0);
+    for _ in 0..2 {
+        let t = read(AON_TIMER + 0x00);
+        let mut spins = 0u32;
+        while read(AON_TIMER + 0x00) == t && spins < 200_000 {
+            modify(AON_TIMER + 0x0C, |v| v | 4);
+            spins += 1;
+        }
+    }
+    let ticks = seconds.max(1).saturating_mul(32_000);
+    let now = read(AON_TIMER + 0x00);
+    write(AON_TIMER + 0x04, now.wrapping_add(ticks));
+    modify(AON_TIMER + 0x0C, |v| v | 1);
+
+    // Power-down prep (`0x1301A704` + `0x13026B08` + `0x1301A9B8`):
+    // clear SYS +0x10 bit 8 and SYS +0x28 bit 20 (RF PA rail), arm AON timer wake (AON +0x14 = 4),
+    // clear pin-wake masks (+0x60..+0x7C) and warm-wake bit (AON +0x2C bit 31 = 0 -> cold boot on wake).
+    modify(SYS_BASE + 0x10, |v| v & !0x100);
+    modify(SYS_BASE + 0x28, |v| v & !0x10_0000);
+    write(AON_BASE + 0x14, 4);
+    for off in [0x60usize, 0x64, 0x68, 0x6C, 0x70, 0x74, 0x7C] {
+        write(AON_BASE + off, 0);
+    }
+    modify(AON_BASE + 0x2C, |v| v & !0x8000_0000);
+
+    // SAFETY: flush dcache (`th.dcache.call`), trigger AON power-down (`AON +0x00 = 2`), and wait in `wfi`.
+    unsafe {
+        core::arch::asm!("fence", "fence", ".word 0x0010000b", "fence", "fence");
+        write(AON_BASE + 0x00, 2);
+        core::arch::asm!("wfi");
     }
     loop {
         core::hint::spin_loop();
