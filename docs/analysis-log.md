@@ -5246,6 +5246,30 @@ SHA-256 `4069f59cd56c57e636a62e8f8eefd92ccaff36429e22ac037b9b812bacf933d4`, `0x6
   - **Next (Phase 2):** add matrix row active-low pin wake + VBUS pin 2 active-high wake (keeping the AON timer safety
     net during testing) and check whether any GPIO cuts external LED/board rail quiescent current below `4.3 mA`.
 
+## 2026-12-07 20:15–20:35 — M4 0.50: Phase 2 `AON +0x00 = 2` matrix keypress & VBUS pin wake verified on silicon
+
+- **Implementation & embedded code review (`firmware/src/soc.rs`, `firmware/src/matrix.rs`, `firmware/src/kscan.rs`, `firmware/src/bin/rmk/main.rs`):**
+  - Upgraded `soc::deep_sleep(timer_seconds, wake_lo, pol_lo, wake_hi, pol_hi)` and added `matrix::prepare_deep_sleep()`.
+  - Pre-flash embedded code review caught and fixed 4 issues: (P1) write `AON +0x18/+0x24/+0x28` polarities *before*
+    enabling `AON_WAKE_MUX` (`0xB073_0000 + 4·pin = 1`), (P1) add `50 µs` row pull-up settle delay, (P2) guard against
+    zero wake sources (`system_reset(None)` fallback), (P3) call `kscan::disable()` before gating `CLK_KSCAN`. Gated
+    `crash test` out of `rmk` in `console.rs` to free ~600 B XIP headroom.
+  - **Two register discoveries during silicon bring-up (confirmed against Ghidra `0x3000730C` + `0x13026B08` + `0x1303212A`):**
+    1. `AON +0x14` bit 1 (`0x02`) is the GPIO pin-wake master enable (and `AON +0x10 = 0x7F`, `+0x1C = 0x3FFFFF`,
+       `+0x20 = 0x1FFFFF` clear stale wake status flags).
+    2. Pin-wake mask registers are **`AON +0x68`** (pins 0–21, `0x2000BDAC = param_1[3]`) and **`AON +0x6C`** (pins
+       24–44, `0x2000BDB0 = param_1[4]`) — off by 4 bytes from the earlier `docs/hardware.md` note (`+0x6C/+0x70`, fixed).
+    3. Matching fw 1.13 `0x1303212A`, arming **both** all 7 rows active-low (`pol = 1`, `Pull::Mode3`, `pad_bit15 = 1`)
+       and all 16 columns active-high (`pol = 0`, `Pull::Mode4`, driven low) wakes reliably across the pull-up/pull-down
+       divider; VBUS pin 2 (`1 << 2`, active-high) is additionally armed when unplugged (`!vbus`).
+- **Verified on silicon (`20:33`, M4 0.50 `f2235eca…7df7`, Option A via FNB48P, `deepsleep 20`):**
+  - Slept cleanly at **`3.42–4.04 mA`** (`17.1–20.2 mW`) with zero spurious wakes.
+  - Keypress at `t+6 s` woke the keyboard **instantly** (13 s ahead of the 20 s AON timer; re-enumerated at `t+8.59 s`),
+    with `crash` confirming **`AON +04 = 0x2`** (GPIO pin wake, not `0x4` timer), `stack 13804/57148 free`,
+    `keymap crc 6aee5372`, `0` storage errors.
+  - **Next (Phase 3):** wire up automatic long-idle deep power-down (e.g. 10 min with no keypresses and no active USB
+    host, `timer_seconds = 0`, waking on keypress or USB VBUS plug-in).
+
 ## Open questions
 
 Highest priority first:

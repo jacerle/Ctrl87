@@ -462,3 +462,38 @@ pub fn scan(mut on_event: impl FnMut(Event)) -> u32 {
         m.expire(now, false, &mut on_event).0
     })
 }
+
+/// Prepare the key matrix for `AON +0x00 = 2` deep power-down, matching fw 1.13 (`0x1303212A` + `0x13031E7A`):
+/// disable `kscan`, drive all 16 columns low with pull-down (armed active-high, polarity 0), and configure all 7 rows
+/// (pins 29–38) as pulled-up active-low wake inputs (`pad_bit15 = 1`, polarity 1).
+/// Returns `(wake_lo, wake_hi, pol_hi)` for `soc::deep_sleep`.
+pub fn prepare_deep_sleep() -> (u32, u32, u32) {
+    if kscan::is_on() {
+        kscan::disable();
+    }
+    soc::clock_off(soc::CLK_KSCAN);
+    soc::clock_on(soc::CLK_GPIO);
+    let (mut wake_lo, mut wake_hi, mut pol_hi) = (0u32, 0u32, 0u32);
+    for &col in &COL_PINS_SRAM {
+        let c = col as usize;
+        soc::pad_config(c, Pull::Mode4);
+        soc::gpio_output_low(c);
+        if c < 22 {
+            wake_lo |= 1 << c;
+        } else if c >= 24 {
+            wake_hi |= 1 << (c - 24);
+        }
+    }
+    for &row in &ROW_PINS_SRAM {
+        let r = row as usize;
+        soc::pinmux(r, 3);
+        soc::pad_config(r, Pull::Mode3);
+        soc::gpio_make_input(r);
+        soc::pad_bit15(r, true);
+        let bit = 1 << (r - 24);
+        wake_hi |= bit;
+        pol_hi |= bit;
+    }
+    rt::delay_us(50);
+    (wake_lo, wake_hi, pol_hi)
+}

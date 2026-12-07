@@ -205,8 +205,8 @@ pub fn stop() {
     });
 }
 
-/// `0x130324DA`
-fn disable() {
+/// `0x130324DA`: stop `kscan` DMA and scanning before gating `CLK_KSCAN`.
+pub fn disable() {
     write(BASE + 0x1004, 0);
     modify(BASE + 0x28, |v| v & !1);
 }

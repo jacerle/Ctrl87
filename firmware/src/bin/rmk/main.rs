@@ -54,7 +54,7 @@ use rmk::usb::UsbTransport;
 use rmk::{KeymapData, initialize_keymap_and_storage, run_all};
 use static_cell::StaticCell;
 
-const VERSION: &str = "M4 0.49 (RMK 0.9 + BLE)";
+const VERSION: &str = "M4 0.50 (RMK 0.9 + BLE)";
 
 /// Row 6 of the matrix has no keys (docs/layout.md).
 const ROW: usize = 6;
@@ -756,7 +756,12 @@ fn main_xip() -> ! {
         Request::DeepSleep => {
             link::ble_off();
             link::stop_radio();
-            soc::deep_sleep_timer(console::DEEP_SLEEP_S.load(Ordering::Relaxed))
+            let (mut wake_lo, wake_hi, pol_hi) = matrix::prepare_deep_sleep();
+            if battery::pins().is_some_and(|(vbus, _)| !vbus) {
+                soc::pad_bit15(2, true);
+                wake_lo |= 1 << 2;
+            }
+            soc::deep_sleep(console::DEEP_SLEEP_S.load(Ordering::Relaxed), wake_lo, 0, wake_hi, pol_hi)
         }
         Request::FullSpeed => {
             console::log(b"full-speed link: restarting with full-speed descriptors\r\n");

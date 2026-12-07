@@ -522,6 +522,7 @@ async fn cmd_crash(a1: Option<&str>, a2: Option<&str>) {
             let n = crash::dismiss();
             outln!("crash alert dismissed ({n} automatic restart(s))");
         }
+        #[cfg(not(feature = "rmk"))]
         (Some("test"), Some(kind @ ("trap" | "panic" | "hang"))) => {
             if kind == "hang" && !wdt::running() {
                 return outln!("crash test hang: the watchdog is not running, so only a power-off would end it; refused");
@@ -534,7 +535,7 @@ async fn cmd_crash(a1: Option<&str>, a2: Option<&str>) {
                 _ => crash::test_hang(),
             }
         }
-        _ => return outln!("usage: crash [clear | test trap|panic|hang]"),
+        _ => return outln!("usage: crash [clear]"),
     }
     let i = crash::info();
     outln!(

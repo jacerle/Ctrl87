@@ -974,8 +974,10 @@ as `0x3000728E` uses it for `+0xB8`) and `*(gp-0x420)` = `0xB0700000` (as `0x300
   - `kscan` (PM device `0x2000D658`, wake lock `kscan` at `0x2000E664`): suspend `0x13031E7A` sets pad bit 15 on the
     row pins (`0x13010AB4(pin, 1)` → `0xB0730100 + 4·pin |= 0x8000`); resume `0x13031F5C` re-initialises the block
     completely (clock `0x17` at 8 MHz, registers, DMA buffers, interrupt 45). Pin wake is configured by `0x1301AA26` →
-    `0x13026CD0` (rejects pins 22, 23, 35; maps pins 0–21 to `AON +0x6C`/`+0x24` bit `pin`, pins 24–38 and 40–44 to
-    `AON +0x70`/`+0x28` bit `pin − 24`, polarity bit 1 = active-low; also writes `1` to `0xB0730000 + 4·pin`).
+    `0x13026CD0` (rejects pins 22, 23, 35; maps pins 0–21 to `AON +0x68`/`+0x24` bit `pin`, pins 24–38 and 40–44 to
+    `AON +0x6C`/`+0x28` bit `pin − 24`, polarity bit 1 = active-low; master enable `AON +0x14` bit 1 = `0x02`, status
+    `AON +0x04` bit 1 = `0x02`, clear `+0x10`/`+0x1C`/`+0x20`; also writes `1` to `0xB0730000 + 4·pin`; verified on
+    silicon 2026-12-07 in M4 0.50).
   - **SmartRF link layer (`0x13031118`) and `app_kb` (`0x13020668` → `0x1301DA4E`) — confirmed statically (2026-11-25)
     that fw 1.13 does NOT power down between 100 ms connected SmartRF events:**
     - Decoding the app event callback `0x30008E46` (strings `0x130516B0`–`0x1305174C`) identifies the `SRF_EVENT_*`
