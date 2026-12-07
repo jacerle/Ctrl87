@@ -618,3 +618,42 @@ sudo udevadm control --reload
 ```
 
 The rule applies the next time the loader enumerates.
+
+## FNIRSI FNB48P USB power meter (`fnb48p.py`)
+
+`tools/fnb48p.py` reads live 100 Hz voltage, current, power, D+/D−, and temperature samples from an FNIRSI FNB48P
+(`2e3c:0049`) over its dedicated **Micro-USB `PC` port** (standard library only, via `/dev/hidraw*`). No button press
+is needed on the meter.
+
+### One-time udev rule (Linux)
+
+```sh
+sudo cp tools/udev/70-fnirsi-fnb48p.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw
+```
+
+### Wiring (keep the meter's `PD COM` switch **OFF**)
+
+1. **Telemetry link (always):** Micro-USB data cable from the Linux PC to the FNB48P's side **`PC`** port (powers the
+   meter separately so its own screen draw does not bias the reading).
+2. **Measurement path (`IN` → `OUT` → keyboard):**
+   - **Option A (interactive console / flashing / A-B tests):** connect the PC to the FNB48P's **`IN`** port (USB-A male
+     plug or USB-C `IN`), and the keyboard to **`OUT`**. Both `c87-console.py` and `xloader.py` work normally, but the
+     active 480 MHz USB 2.0 PHY stays powered and `power auto` stays awake unless `power test` is used.
+   - **Option B (true no-USB-host sleep floor):** connect a dumb 5 V USB wall charger or power bank to **`IN`**, and the
+     keyboard to **`OUT`**. `D+/D−` read ~3.3 V (no USB host), so `power auto` enters `power slow idle` naturally while
+     the PC still reads live 100 Hz telemetry over the `PC` port.
+
+### Usage & battery caveats
+
+```sh
+python3 tools/fnb48p.py --seconds 15 --label "M4-0.47 2.4G idle"
+python3 tools/fnb48p.py --seconds 30 --settle 2.0 --csv work/power.csv
+```
+
+- **Wait for 100 % full (0 mA charging):** the keyboard's 8000 mAh Li-ion charger draws up to ~350–500 mA while
+  charging, and its constant-voltage top-off tail tapers slowly (`99 %, charging`). Unplugging and re-plugging resets
+  the charger IC's termination latch, triggering a brief (~5–10 min) top-off even at 100 %.
+- When comparing modes while charging is still tapering, bracket tests with a start and end baseline and subtract the
+  linear taper slope (mA/min). Once `battery` / `tools/vendor-battery.py` reports `100 %, full`, bus current drops to
+  the exact steady-state board draw (~18–38 mA with LEDs off).
