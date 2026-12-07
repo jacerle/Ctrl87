@@ -285,6 +285,10 @@ pub struct Radio {
     running: core::cell::Cell<bool>,
     /// Also release `synth_hold` (`B404 + 0x80/0x94/0x84 = 0`) when gating the PHY clock between transfers.
     pub synth_gate: bool,
+    /// True while `synth_hold` (`0x7AA`) is currently asserted.
+    synth_on: core::cell::Cell<bool>,
+    /// Settling delay (µs) after re-asserting `synth_hold(true)` before TX/RX starts.
+    pub synth_settle_us: u16,
 }
 
 /// The bits of the radio clock register that stay on while the PHY clock is gated (fw 1.13 `0x3000B8B4`).
@@ -401,6 +405,8 @@ impl Radio {
             gated: core::cell::Cell::new(false),
             running: core::cell::Cell::new(false),
             synth_gate: false,
+            synth_on: core::cell::Cell::new(false),
+            synth_settle_us: 80,
         }
     }
 
@@ -414,9 +420,22 @@ impl Radio {
         self
     }
 
-    /// Switch `synth_hold` gating between transfers on or off.
+    /// Switch `synth_hold` gating between transfers on or off. Turning it off while SmartRF is running restores
+    /// `synth_hold(true)` immediately so the synthesizer is already locked before the next transfer.
     pub fn set_synth_gate(&mut self, on: bool) {
         self.synth_gate = on;
+        if !on && self.running.get() && !self.synth_on.get() {
+            let was_gated = self.gated.get();
+            self.clock_ungate_inner(true);
+            if was_gated {
+                self.clock_gate_inner(false);
+            }
+        }
+    }
+
+    /// Set the synthesizer settling delay (µs) after re-asserting `synth_hold(true)`.
+    pub fn set_synth_settle(&mut self, us: u16) {
+        self.synth_settle_us = us;
     }
 
     /// The vendor's SmartRF PHY start and PHY init (`0x130125F4`, `0x130121DA`) at `rate` Mbit/s (2 or 4) on
@@ -506,14 +525,24 @@ impl Radio {
         }
     }
 
-    /// The PHY clock on with its value after the set-up (fw 1.13 `0x3000B8B4(1)`).
-    fn clock_ungate(&self) {
-        write(CLK_RADIO_EN, 1);
-        write(CLK_RADIO, self.saved_clock);
-        if self.synth_gate {
-            self.synth_hold(true);
+    /// The PHY clock on with its value after the set-up (fw 1.13 `0x3000B8B4(1)`), optionally re-asserting
+    /// `synth_hold(true)` and waiting `synth_settle_us` if the synthesizer was released.
+    fn clock_ungate_inner(&self, enable_synth: bool) {
+        if self.gated.get() {
+            write(CLK_RADIO_EN, 1);
+            write(CLK_RADIO, self.saved_clock);
+            self.gated.set(false);
         }
-        self.gated.set(false);
+        if enable_synth && !self.synth_on.get() {
+            self.synth_hold(true);
+            if self.synth_settle_us != 0 {
+                crate::rt::delay_us(self.synth_settle_us as u32);
+            }
+        }
+    }
+
+    fn clock_ungate(&self) {
+        self.clock_ungate_inner(self.synth_gate);
     }
 
     /// `0x3000674C(0, rate, 1)`: the whole RF set-up of mode 0 with both calibrations.
@@ -712,11 +741,11 @@ impl Radio {
         modify(SRF + 0x134, |v| v & !0xFF | ch as u32);
         let gated = self.gated.get();
         if gated {
-            self.clock_ungate();
+            self.clock_ungate_inner(false);
         }
         load_synth(self.synth.table[ch as usize]);
         if gated {
-            self.clock_gate();
+            self.clock_gate_inner(false);
         }
     }
 
@@ -726,6 +755,7 @@ impl Radio {
         write(B404 + 0x80, v);
         write(B404 + 0x94, v);
         write(B404 + 0x84, v);
+        self.synth_on.set(on);
     }
 
     /// The base address and pipe prefixes for reception, as the paired dongle sets them (`0x13012190`, `0x13012770`,
@@ -767,7 +797,7 @@ impl Radio {
         write(SRF + 0x48, 1 << (pipe & 7));
         modify(SRF + 0x20, |v| v & 0xFF00_FFFF | (data.len() as u32 & 0xFF) << 16);
         modify(SRF + 0x18C, |v| v & 0xFFFF_8000 | flag as u32 | (pid as u32 & 3) << 1);
-        self.clock_ungate();
+        self.clock_ungate_inner(true);
         soc::dcache_clean(data.as_ptr() as usize, data.len());
         write(SRF_DMA + 0x18, data.as_ptr() as u32 & 0x0FFF_FFFF);
         write(SRF_DMA + 0x1C, data.len() as u32 & 0xFF);
@@ -777,15 +807,22 @@ impl Radio {
         write(SRF + 0x08, 2);
     }
 
-    /// The status of a finished transmission or reception (bit 5), acknowledged, with the DMA stopped; `None` while the
-    /// engine is busy.
-    pub fn done_poll(&self) -> Option<u32> {
+    /// The status of a finished transmission or reception (bit 5), acknowledged, with the DMA stopped, keeping the
+    /// PHY clock and `synth_hold` on for an immediately-following RX (`exchange_pipe`).
+    pub fn done_poll_keep(&self) -> Option<u32> {
         let status = read(SRF + 0x10);
         if status & 0x20 == 0 {
             return None;
         }
         modify(SRF + 0x14, |v| v | status);
         write(SRF_DMA + 0x04, 0);
+        Some(status)
+    }
+
+    /// The status of a finished transmission or reception (bit 5), acknowledged, with the DMA stopped and the PHY
+    /// clock gated; `None` while the engine is busy.
+    pub fn done_poll(&self) -> Option<u32> {
+        let status = self.done_poll_keep()?;
         self.clock_gate();
         Some(status)
     }
@@ -794,7 +831,7 @@ impl Radio {
     /// set-up, then the engine and its DMA. The buffer's cache lines are cleaned and invalidated first.
     pub fn rx_start(&self, buf: &mut RxBuf) {
         soc::dcache_clean_invalidate(buf.0.as_ptr() as usize, buf.0.len());
-        self.clock_ungate();
+        self.clock_ungate_inner(true);
         write(SRF + 0x04, 1);
         write(SRF + 0x08, 1);
         write(SRF_DMA + 0x18, buf.0.as_mut_ptr() as u32 & 0x0FFF_FFFF);
@@ -840,7 +877,7 @@ impl Radio {
             return;
         }
         if self.gated.get() {
-            self.clock_ungate();
+            self.clock_ungate_inner(false);
         }
         self.synth_hold(false);
         modify(SRF + 0x0C, |v| v & 0xFF80_0000);

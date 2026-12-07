@@ -923,29 +923,48 @@ pub async fn radio_status_rmk() {
     } else {
         "USB"
     };
+    let (st, ch, sgate, settle, s) = with_link(|l| {
+        (l.device.state(), l.device.channel(), l.radio.synth_gate, l.radio.synth_settle_us, l.device.stats)
+    });
+    let synth = if sgate { "on" } else { "off" };
     if RADIO_ON.load(Ordering::Relaxed) {
-        let (st, ch) = with_link(|l| (l.device.state(), l.device.channel()));
-        outln!("output: {out}; radio: {st:?} ch {ch}");
+        outln!(
+            "output: {out}; radio: {st:?} ch {ch} synth={synth}/{settle}us ok={} fail={} ret={} loss={}",
+            s.events_ok,
+            s.events_failed,
+            s.retries,
+            s.link_losses
+        );
     } else {
-        outln!("output: {out}; radio: off");
+        outln!("output: {out}; radio: off synth={synth}/{settle}us");
     }
 }
 
-/// Compact `radio [on|off|pair]` handler for `ctrl87-rmk` (leaves out bring-up/AFH subcommands to save flash).
+/// Compact `radio [on|off|pair|synth [on|off|US]|reset]` handler for `ctrl87-rmk`.
 pub async fn radio_command_rmk(args: &str) {
     let mut words = args.split_ascii_whitespace();
-    match (words.next(), words.next()) {
-        (Some(w @ ("on" | "off")), None) => {
+    match (words.next(), words.next(), words.next()) {
+        (Some(w @ ("on" | "off")), None, _) => {
             if let Some(l) = switch_output(w == "on", Why::Console) {
                 console::out_line(&l).await;
             }
         }
-        (Some("pair"), None) => {
+        (Some("pair"), None, _) => {
             let l = start_pairing(Why::Console);
             console::out_line(&l).await;
         }
-        (None, _) => {}
-        _ => return outln!("usage: radio [on|off|pair]"),
+        (Some("reset"), None, _) => with_link(|l| l.device.reset_stats()),
+        (Some("synth"), None, _) => {}
+        (Some("synth"), Some(w @ ("on" | "off")), None) => with_link(|l| l.radio.set_synth_gate(w == "on")),
+        (Some("synth"), Some(n), None) => match n.parse::<u16>() {
+            Ok(us @ 0..=500) => with_link(|l| {
+                l.radio.set_synth_settle(us);
+                l.radio.set_synth_gate(true);
+            }),
+            _ => return outln!("synth: on|off|0..500"),
+        },
+        (None, _, _) => {}
+        _ => return outln!("radio [on|off|pair|synth [on|off|US]|reset]"),
     }
     radio_status_rmk().await;
 }

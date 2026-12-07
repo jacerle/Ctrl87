@@ -5195,6 +5195,36 @@ SHA-256 `4069f59cd56c57e636a62e8f8eefd92ccaff36429e22ac037b9b812bacf933d4`, `0x6
 - **Next:** fix the `USB_RESET`/dumb-charger `usb_active()` bug, confirm the direct Option B `slow=idle` floor, and
   explore `AON +0x00 = 2` long-idle deep power-down (starting with an AON timer wake-up safety net).
 
+## 2026-12-07 19:35–20:00 — M4 0.48: `synth_gate` TX→RX keep-on + 80 µs settling fix & dumb-charger `usb_active()` fix
+
+- **2.4 GHz `synth_gate` link-loss root cause & fix (`firmware/src/radio.rs`, `firmware/src/srf.rs`):**
+  - Static inspection found three bugs in M4 0.47's `synth_gate`: (1) `done_poll()` released `synth_hold(false)` between
+    TX and RX inside `exchange_pipe()` (`~1–2 µs` before `rx_start()`), power-cycling the RF synthesizer right in the
+    dongle's turnaround window; (2) `clock_ungate()` re-asserted `synth_hold(true)` with `0 µs` settling delay before
+    `tx_start()`/`rx_start()`; (3) `set_channel()` pulsed `synth_hold` on/off when tuning ahead of an event.
+  - **Fix (M4 0.48, `11d26f30…afd5`):** track `synth_on` and wait `synth_settle_us` (default `80 µs`, `rt::delay_us`) on
+    `false → true` transitions in `clock_ungate_inner(true)`; add `Radio::done_poll_keep()` for `send_lead()` and
+    `exchange_pipe()` TX so `synth_hold` stays asserted across lead → TX → RX and releases once `rx_poll()`/`abort()`
+    finishes; keep `set_channel()` and `stop()` from pulsing `synth_hold(true)`. Added `radio synth [on|off|US]` and
+    `radio reset` + compact stats (`ok/fail/ret/loss`) to `ctrl87-rmk`.
+  - **Verified on silicon (`19:48–19:50`, 20 s per condition, RF map `16 28 60 72`):**
+    - `synth=on/80us` (awake, incl. AFH probe): `199 ok / 7 fail` (`3.4 %`), `450 retries`, **`0` link losses**.
+    - `synth=on/80us` (`power test 20`, `81.4 %` WFI): `232 ok / 3 fail` (`1.3 %`), `470 retries`, **`0` link losses**.
+    - `synth=off` (baseline, awake): `198 ok / 7 fail` (`3.4 %`), `517 retries`, **`0` link losses**.
+    - Restored to `synth=on/80us`. Matches baseline stability with `0` link losses while keeping the `~6.5 mA` savings.
+- **Dumb-charger `usb_active()` fix (`firmware/src/app/power.rs`):**
+  - Confirmed code path: DWC2 lacks hardware VBUS sensing on Sagitta, so physical unplug only fires `Event::Suspend`
+    (leaving `USB_RESET = true`); plugging into a dumb charger (`D+/D− = 3.30/3.30 V`) fires `Event::Resume`
+    (`SUSPENDED = false`), making `usb_active()` true without a host.
+  - **Fix:** track `VBUS_SEEN_HIGH` from `battery::pins()` (pin 2); once VBUS drops `high → low` on physical unplug,
+    `usb_active()` clears `USB_RESET = false` and returns `false` (PC S3 suspend keeps VBUS high so remote wake-up stays
+    intact; `emu-vendor.py` never sees pin 2 high so emulator tests are unaffected).
+  - **Verified on silicon (`19:57`, Option B dumb wall charger without rebooting, 100 % full, `5.0985 V`, `D+/D− = 3.29/3.29 V`):**
+    after the brief replug top-off terminated, `power auto slow=idle` dropped directly from M4 0.47's stuck-awake
+    `25.51 mA` to **`14.36 mA`** (`73.2 mW`, `med 14.23`, `p10 13.64`, `p90 15.09`, `min 12.95`, `max 20.46 mA`,
+    `15.0 s`, `n=1500`; **`−11.15 mA`**), confirming both the `usb_active()` fix and the direct no-USB-host 2.4 GHz
+    connected-idle floor (`~23 days` continuous standby on 8000 mAh, `4.77 mA` below Option A's `19.13 mA`).
+
 ## Open questions
 
 Highest priority first:

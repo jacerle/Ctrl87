@@ -820,6 +820,10 @@ impl Device {
         self.state
     }
 
+    pub fn reset_stats(&mut self) {
+        self.stats = Stats::new();
+    }
+
     pub fn pair(&self) -> PairInfo {
         self.pair
     }
@@ -1527,10 +1531,10 @@ impl Device {
     }
 
     /// Transmit the first `len` bytes of `tx` on `pipe` with `pid` and the flag set, and wait until the engine is done.
-    fn transmit_pipe(&mut self, r: &Radio, len: usize, pipe: u8, pid: u8) -> Result<(), Try> {
+    fn transmit_pipe(&mut self, r: &Radio, len: usize, pipe: u8, pid: u8, keep_on: bool) -> Result<(), Try> {
         r.tx_start(&self.tx[..len], pipe, pid, true);
         let start = radio::timer();
-        while r.done_poll().is_none() {
+        while (if keep_on { r.done_poll_keep() } else { r.done_poll() }).is_none() {
             if radio::timer().wrapping_sub(start) > TX_LIMIT_US {
                 r.abort();
                 self.stats.engine_timeouts += 1;
@@ -1541,13 +1545,13 @@ impl Device {
     }
 
     fn transmit(&mut self, r: &Radio, len: usize, pid: u8) -> Result<(), Try> {
-        self.transmit_pipe(r, len, 0, pid)
+        self.transmit_pipe(r, len, 0, pid, true)
     }
 
     /// One exchange on `pipe` as the keyboard does it: transmit, then receive at once (the 200 µs window).
     fn exchange_pipe(&mut self, r: &Radio, len: usize, pipe: u8, pid: u8) -> Result<RxInfo, Try> {
         self.last_tx = radio::timer();
-        self.transmit_pipe(r, len, pipe, pid)?;
+        self.transmit_pipe(r, len, pipe, pid, true)?;
         r.rx_start(&mut self.rx);
         let start = radio::timer();
         loop {

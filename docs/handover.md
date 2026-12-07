@@ -1,32 +1,30 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-07 19:32 (branch `main`; **M4 0.47** flashed in bank A; FNB48P USB power measurements complete: `kscan` confirmed at `0.28 mA`, 2.4 GHz `synth_hold` ~6.5 mA leak fixed, couch-session `radio` counters logged showing 5 link losses — next session: add `synth_hold` settling delay + dumb-charger `usb_active()` fix; post-`JP1` `LED82` chain-break repair pending). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-07 19:58 (branch `main`; **M4 0.48** flashed in bank A; 2.4 GHz `synth_gate` TX→RX keep-on + `80 µs` settling fix verified `0` link losses on silicon, dumb-charger `usb_active()` VBUS-loss fix verified on Option B at **`14.36 mA`** `slow=idle` without rebooting; next: `AON +0x00 = 2` long-idle deep power-down & post-`JP1` `LED82` chain-break repair). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **Firmware branch:** `main` (**M4 0.47**: 2.4 GHz `synth_hold` gating & stop-path power fix, on top of M4 0.46 2.4 GHz pairing and M4 0.44 BLE power management).
+- **Firmware branch:** `main` (**M4 0.48**: 2.4 GHz `synth_gate` TX→RX keep-on + `80 µs` settling fix, `radio synth [on|off|US]`/`reset` console commands, and dumb-charger `usb_active()` VBUS-loss fix, on top of M4 0.47).
 
-- **State (2026-12-07 19:32): keyboard on M4 0.47 (`BT1`/`BT2` PC + `BT3` phone paired; 2.4 GHz dongle paired; plugged into Linux PC on USB `1209:0001`).**
-  - **Keyboard:** running **M4 0.47 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.47/ctrl87-rmk-abin.bin`, SHA-256
-    `d777f3df8a09f726563601abf8f7a1a551c7ccf3178f80985b7cc0427832ccd1`, `0x6c000` B, `entry 0x10002040`,
-    `bin_boot_ver 2`) in bank A, vendor 1.13 in bank B; currently on 2.4 GHz (`output: 2.4G; radio: connected`), `power
-    slow idle` active, `30.96 mA` awake on Option A (was `37.79 mA` on M4 0.46), `25.51 mA` awake on Option B dumb
-    charger (`~5.45 mA` active HS USB draw; inferred `~13.3 mA` unplugged `power slow idle` floor).
+- **State (2026-12-07 19:58): keyboard on M4 0.48 (`BT1`/`BT2` PC + `BT3` phone paired; 2.4 GHz dongle paired; plugged into Option B dumb wall charger via FNB48P at `14.36 mA` `slow=idle`).**
+  - **Keyboard:** running **M4 0.48 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.48/ctrl87-rmk-abin.bin`, SHA-256
+    `11d26f308dfa1855568251e17966011c0845085da098399ab38977927f4cafd5`, `0x6c000` B, `entry 0x10002040`,
+    `bin_boot_ver 2`) in bank A, vendor 1.13 in bank B; on 2.4 GHz (`output: 2.4G; radio: Connected`, `synth=on/80us`),
+    `power auto slow=idle` active at **`14.36 mA`** (`73.2 mW`, Option B dumb charger, 100 % full).
     **Press `Fn+5` for USB, `Fn+4` for 2.4 GHz dongle (hold 3 s: pair, then replug dongle), `Fn+1`/`Fn+2`/`Fn+3` for `BT1`/`BT2`/`BT3` (hold 3 s: pair).**
     `keymap crc 6aee5372` untouched (`0` erases, `0` flash errors); `stack 14332/57660 free` idle.
-  - **Dongle:** vendor fw `1.05` plugged into the Linux PC (`36b0:2002`), paired with M4 0.47 (`host ed31ac4a, prefix 5d`, `C87P` saved at `0x6FF20`).
-  - **What was completed today (2026-12-07, M4 0.47):**
-    - Added `tools/fnb48p.py` (100 Hz live reader for FNIRSI FNB48P `2e3c:0049` over its PC Micro-USB HID port).
-    - Measured exact absolute currents at 100 % full (`0 mA` charging, Option A): `kscan` draws only `0.28 mA` total
-      (`≤ 0.10 mA` from period/clock tweaks); sleep stages drop `30.27` → `24.89` (`WFI`) → `19.83` (`24 MHz`) → `18.60`
-      (`PLL off`) → `18.11 mA` (`lowV`).
-    - Found and fixed a **~6.5 mA continuous 2.4 GHz `synth_hold` leak** in `firmware/src/radio.rs`: `Radio::stop()` now
-      releases `synth_hold(false)` before `clock_off()` (USB awake `37.79` → `30.88 mA`), and `Radio::clock_gate()` /
-      `clock_ungate()` gate `synth_hold` between 2.4 GHz transfers (`2.4G + slow=volt`: `25.08` → `19.13 mA`, within
-      `0.34 mA` of BLE's `18.79 mA`; `5/5` live 2.4 GHz dongle queries succeeded).
+  - **Dongle:** vendor fw `1.05` plugged into the Linux PC (`36b0:2002`), paired with M4 0.48 (`host ed31ac4a, prefix 5d`, `C87P` saved at `0x6FF20`).
+  - **What was completed today (2026-12-07, M4 0.47–0.48):**
+    - **M4 0.48:** fixed 2.4 GHz `synth_gate` link losses (`done_poll_keep()` across lead → TX → RX + `80 µs` settling
+      delay on `synth_hold(true)` + no `synth_hold` pulse in `set_channel()`/`stop()`); silicon A/B test matched
+      `synth=off` baseline (`232 ok / 3 fail / 0 losses` at `80 µs` with `power test 20` vs `198 ok / 7 fail / 0 losses`
+      at `synth=off`). Fixed dumb-charger `usb_active()` wake bug by clearing `USB_RESET` on physical VBUS `high → low`,
+      verified on Option B without rebooting: **`14.36 mA`** (`73.2 mW`, down from `25.51 mA` stuck-awake on M4 0.47).
+    - **M4 0.47:** added `tools/fnb48p.py`, measured `kscan` (`0.28 mA`) and sleep stages (`30.27 → 18.11 mA` Option A),
+      and fixed the ~6.5 mA 2.4 GHz `synth_hold` leak (`2.4G + slow=volt`: `25.08 → 19.13 mA`, within `0.34 mA` of BLE).
   - **What was completed earlier (M4 0.44–0.46):**
     - **M4 0.45–0.46 (2.4 GHz dongle pairing):**
       - `Fn+4` held 3 s or `radio pair` sends 25-byte pair requests on channel 4 pipe 6 (`0xF5D7F4F2` / `0xF4`) every
@@ -47,7 +45,7 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
       - Verified on phone `BT3` (`11:16`–`11:30`): `power test 15` hit **100.0 % sync** (`625/625`, `wfi=60.6 %`,
         `wakes=k:43/b:365`, `late=3 us`); unplugged `slow=idle` (`9038` slow / `2983` volt sleeps), `slow=pll` (`6320` slow),
         and `slow=off` all delivered identical **91–92 % sync**, `sk=0x0`, `time:0`, `mic:0`, `late=19 us`, and crisp typing.
-  - **Way back:** `work/fwbuild/rmk-0.46/ctrl87-rmk-abin.bin` (`0d89787d…6438`),
+  - **Way back:** `work/fwbuild/rmk-0.47/ctrl87-rmk-abin.bin` (`d777f3df…ccd1`), `work/fwbuild/rmk-0.46/ctrl87-rmk-abin.bin` (`0d89787d…6438`),
     `work/fwbuild/rmk-0.44/ctrl87-rmk-abin.bin` (`4069f59c…33d4`),
     `work/fwbuild/rmk-0.43/ctrl87-rmk-abin.bin` (`b6239039…5931`),
     `work/fwbuild/rmk-0.42/ctrl87-rmk-abin.bin` (`07d96f11…cfdc`),
@@ -58,24 +56,15 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
     (`LED81`, index 80) and earlier LEDs, all key presses, and the tilt motor work (deep scratch through `JP1`
     `3V3`/`GND` beside `LED82`; `RF1` antenna and matching network intact).
   - **Exact next steps:**
-    1. **Fix `synth_gate` 2.4 GHz link losses (M4 0.48):** couch-session counters on M4 0.47 (`19:30`) showed great sleep
-       (`sleeps=17048`, `slow=9525`, `volt=4417`, `wakes=k:2009`, `late=20 us`) and crisp typing latency (`mean 546 us`,
-       `max 581 us`), **but** `3298 ok / 113 failed` (`3.3 %`), `10648 retries`, and **`5 link losses`** (every ~550
-       events / ~55 s, vs `1790 ok / 0 failed / 0 link losses` with `synth_gate` off). Add a short PLL settling delay
-       (e.g. `50–100 µs`, or check for a lock bit in `B404`) right after `synth_hold(true)` in `Radio::clock_ungate()`
-       and add a console `radio synth on|off` toggle to A/B-test `0` link losses while keeping the `~6.5 mA` savings.
-    2. **Fix dumb-charger wake-from-suspend bug (`power.rs` / `usb.rs`):** moving from a PC to a dumb wall charger
-       (`D+/D− = 3.3 V / 3.3 V`) without rebooting leaves `USB_RESET = true` and clears `SUSPENDED`, keeping `usb_active()`
-       true and blocking `power auto` sleep (`25.51 mA` awake on Option B). Fix `usb_active()` / `USB_RESET` handling on
-       suspend/VBUS loss, then measure the direct Option B `slow=idle` floor with `tools/fnb48p.py`.
-    3. **Long-idle deep power-down (`AON +0x00 = 2`, user approved to explore next):** implement SRAM-retaining deep
-       sleep for long inactivity (disconnected standby, dropping from ~13 mA to sub-mA), **testing with a short AON
+    1. **Long-idle deep power-down (`AON +0x00 = 2`, user approved to explore next):** implement SRAM-retaining deep
+       sleep for long inactivity (disconnected standby, dropping from `14.36 mA` to sub-mA), **testing with a short AON
        timer wake-up first** so a wake-pin bug cannot leave the keyboard stuck asleep.
-    4. **Repair the `LED81`→`LED82` chain break** once the multimeter and soldering supplies arrive (USB unplugged, power
+    2. **Repair the `LED81`→`LED82` chain break** once the multimeter and soldering supplies arrive (USB unplugged, power
        switch off, `CON1` disconnected; continuity-test `LED81 DOUT → LED82 DIN` and power/ground pads, jumper cut trace
        or replace `LED82`, then seal exposed copper at `3V3` and `C11`).
-    5. **PC Bluetooth antenna (host hardware):** attach an external antenna to the motherboard's Wi-Fi/BT SMA ports (or
+    3. **PC Bluetooth antenna (host hardware):** attach an external antenna to the motherboard's Wi-Fi/BT SMA ports (or
        use a USB BT dongle outside the metal case) for full-strength PC BLE.
+
   (Earlier: M4 0.13 `93f49689…676e` verified 2026-11-28: vendor `0xA1001084 & 8` SSI disable handshake, 900/900
   cold-XIP runs passed, `resync_xip` dropped; M4 0.12 `b323fc46…eecf` verified 2026-11-27/28: storage kept, remote
   wake-up, Vial macros with delays, held-key Vial edit, USB suspend flag cleared after remote wake-up, idle sleep

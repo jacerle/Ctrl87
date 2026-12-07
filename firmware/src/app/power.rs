@@ -30,7 +30,7 @@
 use core::cell::RefCell;
 use core::fmt::Write;
 use core::hint::black_box;
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use critical_section::Mutex;
 use crate::console::{self, Line};
@@ -192,8 +192,22 @@ fn ticks_per_us() -> u64 {
     rt::ticks_per_us()
 }
 
+/// Set once charger pin 2 (VBUS) has been observed high; distinguishes a real hardware unplug from the emulator's
+/// unmodelled GPIO (where pin 2 always reads low).
+static VBUS_SEEN_HIGH: AtomicBool = AtomicBool::new(false);
+
 /// A USB host is active: it has reset the bus (enumerating or configured) and the bus is not suspended.
+/// Clearing `USB_RESET` on physical VBUS loss (pin 2 high → low) prevents a later dumb wall charger
+/// (`D+/D− = 3.3 V/3.3 V` triggering `Event::Resume`) from keeping `usb_active()` true without a host.
 fn usb_active() -> bool {
+    if let Some((vbus, _)) = super::battery::pins() {
+        if vbus {
+            VBUS_SEEN_HIGH.store(true, Ordering::Relaxed);
+        } else if VBUS_SEEN_HIGH.load(Ordering::Relaxed) {
+            USB_RESET.store(false, Ordering::Relaxed);
+            return false;
+        }
+    }
     USB_RESET.load(Ordering::Relaxed) && !SUSPENDED.load(Ordering::Relaxed)
 }
 
