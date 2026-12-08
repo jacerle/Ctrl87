@@ -326,6 +326,17 @@ fn radio_off() {
     });
 }
 
+pub fn set_initial_afh_map(map: [u8; 5]) {
+    with_link(|l| {
+        l.afh.set_initial_map(map);
+        l.device.set_channel_map(map);
+    });
+}
+
+pub fn afh_active_map() -> [u8; 5] {
+    with_link(|l| l.afh.active_map())
+}
+
 /// Make the radio the key output (a no-op if it is): `radio_on`, restarted if the radio is still closing.
 fn output_radio(why: Why) -> Result<srf::PairInfo, srf::KvError> {
     if RADIO_OUTPUT.load(Ordering::Relaxed) {
@@ -1065,7 +1076,7 @@ pub fn poll_step(test: &mut SelfTest) {
             if let srf::Event::Paired(p) = e {
                 let res = match p.save_append() {
                     Ok(true) => Ok(()),
-                    Ok(false) => super::backlight::rewrite_sector(Some(p), None),
+                    Ok(false) => super::backlight::rewrite_sector(Some(p), None, None),
                     Err(err) => Err(err),
                 };
                 let mut l = Line::new();

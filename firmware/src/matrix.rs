@@ -207,12 +207,13 @@ pub fn loader_if_esc_held() {
     if !key_closed(0, 0) {
         return;
     }
-    if soc::read(soc::AON_BASE + 0x04) & 2 != 0 {
-        for _ in 0..ESC_WAKE_HOLD_MS / 10 {
-            rt::delay_us(10_000);
-            if !key_closed(0, 0) {
-                return;
-            }
+    // Always require a 1.5 s hold before entering the ROM loader: unplugged keypress wakes from deep sleep
+    // can report AON +0x04 = 0x1 (power-on) rather than 0x2 (pin wake), so a brief Esc wake tap must never
+    // drop into the loader while holding Esc on plug-in still enters it cleanly.
+    for _ in 0..ESC_WAKE_HOLD_MS / 10 {
+        rt::delay_us(10_000);
+        if !key_closed(0, 0) {
+            return;
         }
     }
     soc::system_reset(Some(3));

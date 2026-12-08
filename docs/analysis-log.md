@@ -5350,6 +5350,25 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
   - a backlight slot wrap keeps the mode.
 - **Still open:** whether the AON pin wake triggers on level or on edge.
 
+## 2026-12-08 16:16–16:54 — M4 0.52 overnight deep-sleep & 2.4 GHz lag check, M4 0.54 built
+
+- **Overnight deep sleep & battery (M4 0.52 on silicon):**
+  - Auto deep sleep triggered on schedule (`crash record: start 104, the previous run asked for a reset after 600.129 s`).
+  - Woke by keypresses (unplugged) at **`4095 mV`** (`4 of 4 readings`, matching stored cell `4095 mV`, slot 146/256 — **99–100 %**, negligible overnight drain); `4098 mV, 99%, charging` after plugging in USB.
+  - **Important wake-flag observation:** unplugged keypress wake reported `this start: AON +04 0x1 +78 0x2 +88 0x21` (bit 0 set, bit 1 clear — unlike M4 0.50's plugged-in keypress wake `AON +04 = 0x2`).
+- **2.4 GHz rubber-banding / lag diagnosis (M4 0.52 console log + `nmcli dev wifi list`):**
+  - Two local 2.4 GHz APs sit on **Wi-Fi ch 9 (`2452 MHz`, 20 MHz span `2441–2463 MHz`)**, overlapping SmartRF channels **`44` (`2446 MHz`)** and **`56` (`2458 MHz`)**.
+  - After waking on default map `16 44 68`, AFH switched `16 44 68` → `16 28 56 68` → `24 56 64 76` (probed during a quiet moment on ch 9: `new 1`).
+  - While locked in the 60 s cooldown on `24 56 64 76`, heavy typing hit bursty ch 9 traffic: **`151/730` failed events (~21 %), `11,929` retries, mean latency `26.5 ms`, max `432.4 ms`**, 36 reports spilling onto event boundaries. Once the cooldown expired, `ch 56` (`14/49`) triggered a probe and AFH switched to `8 20 32 64` (`prev 189 -> new 0`).
+- **M4 0.54 flashed and verified on silicon (`17:08`, `work/fwbuild/rmk-0.54/ctrl87-rmk-abin.bin`, SHA-256 `2915273d…498d`):**
+  - `xloader.py write 0x2000` verified OK (`CRC-32 0x21F73A45`); booted cleanly (`start 105`, `stack 14860/57916 free`, `keymap crc 6aee5372`, `0` storage erases/errors, `backlight` record 5 of 8 untouched, `battery: 4098 mV, 100%, full`, `power: auto slow=idle deep=600s`).
+  - **General-purpose AFH improvements (`firmware/src/afh.rs`, `firmware/src/app/backlight.rs`, `firmware/src/app/link.rs`, `firmware/src/bin/rmk/main.rs`):**
+    1. **Severe-loss cooldown bypass:** bypasses the 60 s cooldown (respecting a ~10 s `EMERGENCY_FLOOR_MS = 25_000` floor from `probe_started_ms`) when a channel hits `>= 6` failures & `>= 25 %` fail rate, overall window hits `>= 12` failures & `>= 20 %` fail rate, or link is lost (`on_link_lost`).
+    2. **Degraded-channel probe penalty (`BAD_SLOT_PENALTY = 120`):** carries a soft penalty into the triggered probe for slots that degraded in the monitoring window, so bursty interference that pauses during the 15 s probe is not immediately re-picked (and `prev_mean` reflects the degradation so AFH switches away).
+    3. **Persist settled AFH map across deep sleep:** append-only 4-byte log (`AFH_LOG` at `0x6F380..0x6F400`, 32 entries of `0xA5 << 24 | mask`, preserved across `erase_and_write`) written in `Request::DeepSleep` after `link::stop_radio()` and restored at startup before `link::switch_output()`.
+  - **Unconditional 1.5 s Esc-hold guard (`firmware/src/matrix.rs`):** removed the `AON +0x04 & 2` condition in `loader_if_esc_held()` so unplugged keypress wakes (`AON +0x04 = 0x1`) with Esc cannot accidentally drop into the ROM loader.
+  - **XIP space:** compacted `keymap_status` and `ble` slot parsing in `rmk/main.rs` to fit cleanly (`__xip_end 0x1306DF98`, `104 B` headroom; `check-xip` 101/101 SRAM functions clean; `14860 B` emulated stack headroom; all `build-firmware.sh rmk` emulator checks passed).
+
 ## Open questions
 
 Highest priority first:

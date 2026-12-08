@@ -21,8 +21,13 @@ const PROBE_EVENTS: u16 = 148;
 const PROBE_TIMEOUT_MS: u64 = 30_000;
 /// Minimum cooldown after a successful switch (ms).
 const COOLDOWN_MS: u64 = 60_000;
+/// Minimum spacing from `probe_started_ms` (~10 s after a switch) before severe loss or link loss can bypass cooldown.
+const EMERGENCY_FLOOR_MS: u64 = 25_000;
 /// Longer cooldown when a probe did not find a sufficiently better map (ms).
 const BACKOFF_COOLDOWN_MS: u64 = 180_000;
+/// Soft penalty (milli-penalty) carried into the next probe for channels that just degraded, so bursty interference
+/// that pauses during the 15 s probe does not immediately get re-picked.
+const BAD_SLOT_PENALTY: u32 = 120;
 /// Preferred typing-idle pause before disconnecting to switch maps (ms).
 const IDLE_SWITCH_MS: u64 = 2_000;
 /// Maximum wait for a full 2 s pause before accepting a brief pause during continuous typing (ms).
@@ -174,6 +179,7 @@ pub struct Controller {
     wait_since_ms: u64,
     probe_started_ms: u64,
     cooldown_until_ms: u64,
+    last_bad_mask: u32,
     window: [SlotStats; SLOTS],
     window_events: u16,
     probe: [SlotStats; SLOTS],
@@ -200,6 +206,7 @@ impl Controller {
             wait_since_ms: 0,
             probe_started_ms: 0,
             cooldown_until_ms: 0,
+            last_bad_mask: 0,
             window: [SlotStats::ZERO; SLOTS],
             window_events: 0,
             probe: [SlotStats::ZERO; SLOTS],
@@ -221,6 +228,12 @@ impl Controller {
 
     pub fn active_map(&self) -> [u8; 5] {
         self.active_map
+    }
+
+    pub fn set_initial_map(&mut self, map: [u8; 5]) {
+        self.active_map = map;
+        self.prev_map = map;
+        self.target_map = map;
     }
 
     pub fn probes(&self) -> u32 {
@@ -257,6 +270,7 @@ impl Controller {
         };
         if self.phase != Phase::Applying {
             self.phase = Phase::Monitoring;
+            self.last_bad_mask = 0;
             self.window = [SlotStats::ZERO; SLOTS];
             self.window_events = 0;
         }
@@ -271,6 +285,7 @@ impl Controller {
         self.active_map = map;
         self.prev_map = map;
         self.target_map = map;
+        self.last_bad_mask = 0;
         self.window = [SlotStats::ZERO; SLOTS];
         self.window_events = 0;
     }
@@ -280,6 +295,7 @@ impl Controller {
     pub fn on_stop(&mut self) -> [u8; 5] {
         self.forced = false;
         self.phase = Phase::Monitoring;
+        self.last_bad_mask = 0;
         self.window = [SlotStats::ZERO; SLOTS];
         self.window_events = 0;
         self.active_map
@@ -300,8 +316,13 @@ impl Controller {
     }
 
     pub fn on_link_lost(&mut self, now_ms: u64) {
-        if self.enabled && self.phase == Phase::Monitoring && now_ms >= self.cooldown_until_ms {
+        if self.enabled
+            && self.phase == Phase::Monitoring
+            && (now_ms >= self.cooldown_until_ms
+                || now_ms >= self.probe_started_ms.saturating_add(EMERGENCY_FLOOR_MS))
+        {
             self.prev_map = self.active_map;
+            self.last_bad_mask = 0;
             self.reason = Reason::LinkLost;
             self.wait_since_ms = now_ms;
             self.phase = Phase::WantProbe;
@@ -326,18 +347,26 @@ impl Controller {
                     || (s.events >= 10 && s.failed >= 4)
                     || s.failed >= 8;
 
-                let (mut tot_ev, mut tot_fail, mut tot_extra) = (0u32, 0u32, 0u32);
-                for st in &self.window {
+                let (mut tot_ev, mut tot_fail, mut tot_extra, mut bad_mask) = (0u32, 0u32, 0u32, 0u32);
+                for (i, st) in self.window.iter().enumerate() {
                     tot_ev += st.events as u32;
                     tot_fail += st.failed as u32;
                     tot_extra += st.extra_tries as u32;
+                    if st.failed >= 4 || (st.events >= 15 && st.failed as u32 * 10 >= st.events as u32) {
+                        bad_mask |= 1 << i;
+                    }
                 }
                 let overall_score = (tot_fail * 1000 + tot_extra * 20) / tot_ev.max(1);
                 let win_bad = (tot_ev >= 100 && (tot_fail * 25 >= tot_ev * 2 || overall_score >= 100)) || tot_fail >= 16;
 
                 if ch_bad || win_bad {
-                    if now_ms >= self.cooldown_until_ms {
+                    let severe = (s.failed >= 6 && s.failed as u32 * 4 >= s.events as u32)
+                        || (tot_fail >= 12 && tot_fail * 5 >= tot_ev);
+                    let can_probe = now_ms >= self.cooldown_until_ms
+                        || (severe && now_ms >= self.probe_started_ms.saturating_add(EMERGENCY_FLOOR_MS));
+                    if can_probe {
                         self.prev_map = self.active_map;
+                        self.last_bad_mask = bad_mask | if ch_bad { 1 << slot } else { 0 };
                         self.reason = if ch_bad {
                             Reason::ChannelDegraded { rf: ev.channel, failed: s.failed, events: s.events }
                         } else {
@@ -379,6 +408,7 @@ impl Controller {
                 self.cooldown_until_ms = now_ms + if self.improved { COOLDOWN_MS } else { BACKOFF_COOLDOWN_MS };
                 self.window = [SlotStats::ZERO; SLOTS];
                 self.window_events = 0;
+                self.last_bad_mask = 0;
                 self.forced = false;
                 self.probes = self.probes.saturating_add(1);
                 if changed {
@@ -454,6 +484,7 @@ impl Controller {
                 self.cooldown_until_ms = ctx.now_ms.saturating_add(BACKOFF_COOLDOWN_MS);
                 self.window = [SlotStats::ZERO; SLOTS];
                 self.window_events = 0;
+                self.last_bad_mask = 0;
                 self.forced = false;
                 self.phase = Phase::Monitoring;
                 None
@@ -465,7 +496,7 @@ impl Controller {
     fn finish_probe(&mut self, now_ms: u64) {
         self.last_probe = self.probe;
         self.has_probe = true;
-        let (target, improved, prev_mean, new_mean) = select_channels(&self.probe, self.prev_map);
+        let (target, improved, prev_mean, new_mean) = select_channels(&self.probe, self.prev_map, self.last_bad_mask);
         self.target_map = target;
         self.improved = improved;
         self.prev_mean = prev_mean;
@@ -477,11 +508,11 @@ impl Controller {
 
 /// Select the optimal 3- or 4-channel well-spaced set (`>= 8 MHz` apart) from probe statistics.
 /// Returns `(chosen_map, improved_over_prev, prev_mean_score, candidate_mean_score)`.
-fn select_channels(probe: &[SlotStats; SLOTS], prev_map: [u8; 5]) -> ([u8; 5], bool, u32, u32) {
+fn select_channels(probe: &[SlotStats; SLOTS], prev_map: [u8; 5], bad_mask: u32) -> ([u8; 5], bool, u32, u32) {
     let mut base = [u32::MAX / 2; SLOTS];
     for s in 0..SLOTS {
         if probe[s].events > 0 {
-            base[s] = probe[s].base_score();
+            base[s] = probe[s].base_score() + if bad_mask >> s & 1 != 0 { BAD_SLOT_PENALTY } else { 0 };
         }
     }
 

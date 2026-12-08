@@ -54,7 +54,7 @@ use rmk::usb::UsbTransport;
 use rmk::{KeymapData, initialize_keymap_and_storage, run_all};
 use static_cell::StaticCell;
 
-const VERSION: &str = "M4 0.53 (RMK 0.9 + BLE)";
+const VERSION: &str = "M4 0.54 (RMK 0.9 + BLE)";
 
 /// Row 6 of the matrix has no keys (docs/layout.md).
 const ROW: usize = 6;
@@ -172,33 +172,32 @@ impl App for M4 {
     async fn command_args(&self, cmd: &str, args: &str) -> bool {
         if cmd == "ble" {
             let mut parts = args.split_ascii_whitespace();
+            let slot_arg = |p: Option<&str>| match p {
+                Some("1") => Some(0u8),
+                Some("2") => Some(1),
+                Some("3") => Some(2),
+                _ => None,
+            };
             match parts.next() {
                 Some("on") => {
                     let slot = BLE_SLOT.load(Ordering::Relaxed).min(2);
                     PENDING_OUTPUT.store(3 + slot, Ordering::Relaxed);
-                    outln!("ble: switching output to BT{}", slot + 1);
+                    outln!("ble: BT{}", slot + 1);
                     return true;
                 }
                 Some("slot") => {
-                    if let Some(n) = parts.next().and_then(|s| s.parse::<u8>().ok()) {
-                        if (1..=3).contains(&n) {
-                            PENDING_OUTPUT.store(3 + (n - 1), Ordering::Relaxed);
-                            outln!("ble: switching output to BT{n}");
-                            return true;
-                        }
+                    if let Some(slot) = slot_arg(parts.next()) {
+                        PENDING_OUTPUT.store(3 + slot, Ordering::Relaxed);
+                        outln!("ble: BT{}", slot + 1);
+                    } else {
+                        outln!("usage: ble slot 1|2|3");
                     }
-                    outln!("usage: ble slot 1|2|3");
                     return true;
                 }
                 Some("pair") => {
-                    let slot = parts
-                        .next()
-                        .and_then(|s| s.parse::<u8>().ok())
-                        .filter(|n| (1..=3).contains(n))
-                        .map(|n| n - 1)
-                        .unwrap_or_else(|| BLE_SLOT.load(Ordering::Relaxed).min(2));
+                    let slot = slot_arg(parts.next()).unwrap_or_else(|| BLE_SLOT.load(Ordering::Relaxed).min(2));
                     PENDING_OUTPUT.store(6 + slot, Ordering::Relaxed);
-                    outln!("ble: clearing bond & pairing on BT{}", slot + 1);
+                    outln!("ble: pair BT{}", slot + 1);
                     return true;
                 }
                 _ => {}
@@ -230,31 +229,23 @@ impl App for M4 {
 
 async fn keymap_status() {
     let s = store::status();
-    match s.partition {
-        Some((start, end)) => outln!("storage partition {start:#x}..{end:#x} (RMK storage)"),
-        None => outln!("storage partition: none (unknown boot bank), changes are not saved"),
-    }
-    if s.unreadable {
-        outln!("storage UNREADABLE at start-up: kept as it is, defaults in use, changes not saved (`keymap reset`)");
-    }
+    let (start, end) = s.partition.unwrap_or((0, 0));
     outln!(
-        "start-up: {} sectors erased, {} writes, {} reads in {} ms",
+        "storage: {start:#x}..{end:#x}{} crc {:08x} err {}",
+        if s.unreadable { " UNREADABLE" } else { "" },
+        s.keymap_crc,
+        s.errors
+    );
+    outln!(
+        "start: {}e/{}w/{}r ({} ms); since: {}e/{}w/{}r",
         s.startup_erases,
         s.startup_writes,
         s.startup_reads,
-        s.startup_ms
-    );
-    outln!(
-        "since then: {} sectors erased, {} writes, {} reads",
+        s.startup_ms,
         s.erases - s.startup_erases,
         s.writes - s.startup_writes,
         s.reads - s.startup_reads
     );
-    match s.last_error {
-        Some(e) => outln!("{} flash errors; last: {e}", s.errors),
-        None => outln!("no flash error"),
-    }
-    outln!("keymap crc {:08x} at start-up", s.keymap_crc);
 }
 
 /// Erase the storage partition from here, then reboot. `store::erase_all` first stops the storage task's own flash
@@ -741,6 +732,9 @@ fn main_xip() -> ! {
     }
     console::log_line(&l);
 
+    if let Some(map) = backlight::saved_afh_map() {
+        link::set_initial_afh_map(map);
+    }
     if let Some(m @ 1..=3) = backlight::saved_wireless_mode() {
         PENDING_OUTPUT.store(3 + (m - 1), Ordering::Relaxed);
     } else if let Some(l) = link::switch_output(true, Why::Startup) {
@@ -762,6 +756,7 @@ fn main_xip() -> ! {
             unsafe { core::arch::asm!("csrci mstatus, 8") };
             link::ble_off();
             link::stop_radio();
+            backlight::save_afh_map(link::afh_active_map());
             soc::safe_pins();
             ctrl87_fw::battery::power_down();
             let (mut wake_lo, wake_hi, pol_hi) = matrix::prepare_deep_sleep();

@@ -896,7 +896,7 @@ fn save() {
     let erase = slot >= SLOTS;
     let slot = if erase { 0 } else { slot };
     let result = if erase {
-        erase_and_write(sector, Some(&record), None, None)
+        erase_and_write(sector, Some(&record), None, None, None)
     } else {
         flash::program(sector + slot * SLOT, &record)
     };
@@ -932,30 +932,36 @@ fn save() {
     console::log_line(&l);
 }
 
-/// Erase `settings_sector()` and write back the current lighting state (if one was saved before), `pair` and `mode`
-/// (`None`: what the sector holds now). For `srf` when all 7 pairing slots are full, and for `save_wireless_mode` when
-/// its log is full.
-pub(crate) fn rewrite_sector(pair: Option<crate::srf::PairInfo>, mode: Option<u8>) -> Result<(), flash::Error> {
+/// Erase `settings_sector()` and write back the current lighting state (if one was saved before), `pair`, `mode` and
+/// `afh` (`None`: what the sector holds now). For `srf` when all 7 pairing slots are full, and for
+/// `save_wireless_mode`/`save_afh_map` when their logs are full.
+pub(crate) fn rewrite_sector(
+    pair: Option<crate::srf::PairInfo>,
+    mode: Option<u8>,
+    afh_word: Option<u32>,
+) -> Result<(), flash::Error> {
     let Some(sector) = flash::settings_sector() else {
         return Err(flash::Error::OutOfBounds);
     };
     let record = with_state(|s| (s.next_slot.unwrap_or(0) > 0).then(|| encode(s)));
-    let result = erase_and_write(sector, record.as_ref().map(|r| &r[..]), pair, mode);
+    let result = erase_and_write(sector, record.as_ref().map(|r| &r[..]), pair, mode, afh_word);
     // After an error, the next save starts over on an erased sector (as in `save`).
     with_state(|s| s.next_slot = Some(if result.is_ok() { record.is_some() as u32 } else { SLOTS }));
     result
 }
 
-/// Erase `sector`, then write `record` (a lighting record) at slot 0, `pair` (at `0x6FF20`) and `mode` (the wireless
-/// mode log's first entry); `None` for `pair` or `mode` keeps what the sector held.
+/// Erase `sector`, then write `record` (a lighting record) at slot 0, `pair` (at `0x6FF20`), `mode` (the wireless
+/// mode log's first entry) and `afh_word` (the AFH map log's first entry); `None` keeps what the sector held.
 fn erase_and_write(
     sector: u32,
     record: Option<&[u8]>,
     pair: Option<crate::srf::PairInfo>,
     mode: Option<u8>,
+    afh_word: Option<u32>,
 ) -> Result<(), flash::Error> {
     let pair = pair.or_else(crate::srf::PairInfo::from_store);
     let mode = mode.or_else(saved_wireless_mode);
+    let afh_word = afh_word.or_else(|| afh_log().map(|(_, _, w)| w).filter(|&w| w >> 24 == 0xA5));
     flash::erase_sector(sector)?;
     if let Some(r) = record {
         flash::program(sector, r)?;
@@ -963,10 +969,13 @@ fn erase_and_write(
     if let Some(p) = pair {
         p.write_at_slot0(sector)?;
     }
-    match mode {
-        Some(m) => flash::program(sector + MODE_LOG, &[mode_tag(m)]),
-        None => Ok(()),
+    if let Some(m) = mode {
+        flash::program(sector + MODE_LOG, &[mode_tag(m)])?;
     }
+    if let Some(w) = afh_word {
+        flash::program(sector + AFH_LOG, &w.to_le_bytes())?;
+    }
+    Ok(())
 }
 
 /// Append-only wireless mode log in the unused tail of slot 0 (`0x6F180..0x6F200`, after the longest record
@@ -1005,7 +1014,55 @@ pub fn save_wireless_mode(mode: u8) {
     let _ = if next < MODE_LOG_LEN {
         flash::program(sector + MODE_LOG + next as u32, &[tag])
     } else {
-        rewrite_sector(None, Some(mode))
+        rewrite_sector(None, Some(mode), None)
+    };
+}
+
+/// Append-only AFH channel-map log in the unused tail of slot 1 (`0x6F380..0x6F400`): 32 entries of 4 bytes
+/// (`0xA5 << 24 | mask`, 18-bit slot mask from `afh::map_to_slots`, little-endian); the last valid one counts.
+const AFH_LOG: u32 = SLOT + 0x180;
+const AFH_LOG_ENTRIES: usize = 32;
+const _: () = assert!(RECORD_1 as u32 <= 0x180 && 0x180 + (AFH_LOG_ENTRIES * 4) as u32 <= SLOT);
+
+#[inline(never)]
+fn afh_log() -> Option<(u32, usize, u32)> {
+    let sector = flash::settings_sector()?;
+    let mut log = [0xFFu8; AFH_LOG_ENTRIES * 4];
+    flash::read_raw(sector + AFH_LOG, &mut log).ok()?;
+    let (mut next, mut last) = (0usize, u32::MAX);
+    for c in log.chunks_exact(4) {
+        let w = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+        if w == u32::MAX {
+            break;
+        }
+        last = w;
+        next += 1;
+    }
+    Some((sector, next, last))
+}
+
+/// The last settled AFH channel map saved before deep sleep, if any.
+pub fn saved_afh_map() -> Option<[u8; 5]> {
+    let (_, _, last) = afh_log()?;
+    let mask = last & 0x3_FFFF;
+    (last >> 24 == 0xA5 && mask.count_ones() >= 2).then(|| crate::afh::slots_to_map(mask))
+}
+
+/// Persist the settled AFH channel map for the next wake, unless it is wide/invalid or already the last entry.
+pub fn save_afh_map(map: [u8; 5]) {
+    let mask = crate::afh::map_to_slots(map);
+    if map == crate::srf::CHANNEL_MAP_WIDE || mask.count_ones() < 2 {
+        return;
+    }
+    let Some((sector, next, last)) = afh_log() else { return };
+    let word = 0xA500_0000 | mask;
+    if last == word {
+        return;
+    }
+    let _ = if next < AFH_LOG_ENTRIES {
+        flash::program(sector + AFH_LOG + (next * 4) as u32, &word.to_le_bytes())
+    } else {
+        rewrite_sector(None, None, Some(word))
     };
 }
 
