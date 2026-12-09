@@ -144,37 +144,40 @@ if [[ "$have_emu" == "1" ]]; then
   fi
   emu() { "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" \
     --trap "0x$(cat "$out/$name.trap")" --max-insns 400000000 --log "$@"; }
-  emu_pids=()
   emu_logs=()
   emu_names=()
   emu_jobs="${CTRL87_EMU_JOBS:-$(nproc 2>/dev/null || echo 4)}"
+  emu_running=0
   run_emu_group() {
     local label="$1"
     shift
-    while (( $(jobs -pr | wc -l) >= emu_jobs )); do
-      sleep 0.2
+    while (( emu_running >= emu_jobs )); do
+      wait -n || true
+      (( emu_running -= 1 ))
     done
     local log="$out/emu-$app-group-$label.log"
+    rm -f "$log.rc"
     (
       set -euo pipefail
+      trap 'printf "%s\n" "$?" > "'"$log"'.rc"' EXIT
       "$@"
     ) >"$log" 2>&1 &
-    emu_pids+=("$!")
     emu_logs+=("$log")
     emu_names+=("$label")
+    (( emu_running += 1 ))
   }
   wait_emu_groups() {
+    while (( emu_running > 0 )); do
+      wait -n || true
+      (( emu_running -= 1 ))
+    done
     local failed=0 i rc
-    for i in "${!emu_pids[@]}"; do
-      if wait "${emu_pids[$i]}"; then
-        rc=0
-      else
-        rc=$?
-        failed=1
-      fi
+    for i in "${!emu_logs[@]}"; do
+      rc="$(cat "${emu_logs[$i]}.rc" 2>/dev/null || echo 1)"
       cat "${emu_logs[$i]}"
       if (( rc != 0 )); then
         echo "emulator group '${emu_names[$i]}' FAILED (exit $rc)" >&2
+        failed=1
       fi
     done
     return "$failed"
@@ -243,7 +246,7 @@ PY
           "$out/emu-$app-nomarker.txt" || fail "$out/emu-$app-nomarker.txt"
       echo "emulated storage: set up and read back (keymap crc $defaults); an undecodable item kept untouched; no marker set up again"
     }
-    run_emu_group storage emu_group_storage
+    # Scheduled longest-first below alongside the other groups.
   fi
   if [[ "$app" == m3 || "$app" == rmk ]]; then
     # The battery history's first entry (src/app/battery.rs, at the first pass of the polling loop) against the SAR
@@ -295,7 +298,7 @@ print("crash record: trap recorded (mepc in crash::test_trap) and reset, panic r
       "the watchdog started, the restart picture sent")
 PY
     }
-    run_emu_group crash emu_group_crash
+    # Launch groups longest-first (LPT) so the 4-run backlight chain doesn't sit at the tail.
     emu_group_low_battery() {
     # Low battery (src/app/screen.rs): on battery (charger pin 2 reads low) with a battery code of 2050 (about 3600
     # mV, 6 %), the first history entry must switch the red low gauge on (its log line) and an LED frame must start;
@@ -308,7 +311,7 @@ PY
       { grep "log: battery" "$out/emu-$app-low.txt"; echo "low battery check FAILED" >&2; exit 1; }
     echo "low battery: the red gauge goes on at $(grep -o 'battery low ([0-9]* %)' "$out/emu-$app-low.txt") on battery"
     }
-    run_emu_group low-battery emu_group_low_battery
+    # (launched below)
     emu_group_stored_cell() {
     # The stored cell reading (src/app/battery.rs): the smoke test above ran with USB power from an erased flash, so
     # nothing may be stored. On battery the first history entry must store its reading as record 1 at 0x6E000 (magic,
@@ -337,7 +340,7 @@ print(f"stored cell: {sys.argv[2]} mV stored on battery as record 1 at 0x6e000 (
       "with USB power")
 PY
     }
-    run_emu_group stored-cell emu_group_stored_cell
+    # (launched below)
     emu_group_backlight() {
       local sym
     # The lighting (src/app/backlight.rs, format 2): the smoke test above started from an erased flash,
@@ -399,7 +402,7 @@ PY
       { grep "backlight\|display" "$out/emu-$app-backlight-v2.txt"; echo "backlight check FAILED: format 2 not read" >&2; exit 1; }
     echo "backlight: format-1 and legacy format-2 records decode cleanly"
     }
-    run_emu_group backlight emu_group_backlight
+    # (launched below)
     emu_group_tilt() {
       local sym
     # The tilt motor (src/app/tilt.rs, ctrl87_fw::motor): the smoke test must never drive the motor's enables (pins 40
@@ -445,6 +448,13 @@ print(f"tilt: a run up drove both enables and PWM channel 1 (period 24, compare 
       f"after {m.group(1)} ms (pin low, enables low)")
 PY
     }
+    run_emu_group backlight emu_group_backlight
+    run_emu_group crash emu_group_crash
+    if [[ "$app" == rmk ]]; then
+      run_emu_group storage emu_group_storage
+    fi
+    run_emu_group stored-cell emu_group_stored_cell
+    run_emu_group low-battery emu_group_low_battery
     run_emu_group tilt emu_group_tilt
     wait_emu_groups || exit 1
   fi
