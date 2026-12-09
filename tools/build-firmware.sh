@@ -157,7 +157,7 @@ if [[ "$have_emu" == "1" ]]; then
     shift
     while (( emu_running >= emu_jobs )); do
       wait -n || true
-      (( emu_running -= 1 ))
+      emu_running=$(( emu_running - 1 ))
     done
     local log="$out/emu-$app-group-$label.log"
     rm -f "$log.rc"
@@ -168,12 +168,12 @@ if [[ "$have_emu" == "1" ]]; then
     ) >"$log" 2>&1 &
     emu_logs+=("$log")
     emu_names+=("$label")
-    (( emu_running += 1 ))
+    emu_running=$(( emu_running + 1 ))
   }
   wait_emu_groups() {
     while (( emu_running > 0 )); do
       wait -n || true
-      (( emu_running -= 1 ))
+      emu_running=$(( emu_running - 1 ))
     done
     local failed=0 i rc
     for i in "${!emu_logs[@]}"; do
