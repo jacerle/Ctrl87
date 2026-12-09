@@ -10,14 +10,12 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 if [[ "${CTRL87_USE_HOST_RUST:-0}" == "1" ]]; then
-  if ! command -v llvm-objcopy >/dev/null 2>&1; then
-    sysroot="$(rustc --print sysroot)"
-    host="$(rustc -vV | awk '/^host:/ { print $2 }')"
-    llvm_bin="$sysroot/lib/rustlib/$host/bin"
-    [[ -d "$llvm_bin" ]] || { echo "llvm-tools not found under $llvm_bin" >&2; exit 1; }
-    export PATH="$llvm_bin:$PATH"
-  fi
   cd "$root/firmware"
+  sysroot="$(rustc --print sysroot)"
+  host="$(rustc -vV | awk '/^host:/ { print $2 }')"
+  llvm_bin="$sysroot/lib/rustlib/$host/bin"
+  [[ -x "$llvm_bin/llvm-objcopy" ]] || { echo "llvm-tools not found under $llvm_bin" >&2; exit 1; }
+  export PATH="$llvm_bin:$PATH"
   exec "$@"
 fi
 

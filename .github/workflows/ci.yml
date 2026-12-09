@@ -20,11 +20,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          fetch-tags: true
+          fetch-depth: 0
 
       - name: Install pinned Rust toolchain
         working-directory: firmware
-        run: rustup show active-toolchain
+        run: rustup toolchain install
 
       - name: Cache Cargo registry and target
         uses: actions/cache@v4
@@ -34,11 +34,12 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             firmware/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('firmware/rust-toolchain.toml', 'firmware/Cargo.lock', 'firmware/patches/*.patch') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('firmware/rust-toolchain.toml') }}-${{ hashFiles('firmware/Cargo.lock', 'firmware/patches/*.patch') }}
           restore-keys: |
             ${{ runner.os }}-cargo-${{ hashFiles('firmware/rust-toolchain.toml') }}-
 
       - name: Set up Python
+        id: setup-python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -48,7 +49,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: work/venv
-          key: ${{ runner.os }}-py312-emu-${{ hashFiles('tools/requirements-emu.txt') }}
+          key: ${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-emu-${{ hashFiles('tools/requirements-emu.txt') }}
 
       - name: Install Unicorn emulator
         if: steps.cache-venv.outputs.cache-hit != 'true'
@@ -57,11 +58,8 @@ jobs:
           work/venv/bin/pip install --upgrade pip
           work/venv/bin/pip install -r tools/requirements-emu.txt
 
-      - name: Run Python unit tests
-        run: |
-          python3 tools/test-abin-entry.py
-          python3 tools/test-release-manifest.py
-
+      - name: Run release-manifest unit tests
+        run: python3 tools/test-release-manifest.py
       - name: Build and verify ctrl87-rmk
         env:
           CTRL87_USE_HOST_RUST: "1"

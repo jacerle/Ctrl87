@@ -148,9 +148,16 @@ def main():
         )
         assert res.returncode != 0, "must reject invalid commit SHA"
 
-        # 5. Also verify against the real repo files.
-        res = run_cli("verify-tag", "--tag", "v0.55.0")
+        # 5. Also verify against the real repo files without hardcoding a specific version.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("release_manifest", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _, repo_semver = mod.parse_firmware_version(mod.DEFAULT_MAIN_RS)
+        res = run_cli("verify-tag", "--tag", f"v{repo_semver}")
         assert res.returncode == 0, res.stderr
+        res = run_cli("verify-tag", "--tag", "v999.0.0")
+        assert res.returncode != 0, "mismatched tag against real main.rs must fail"
 
     print("test-release-manifest: OK")
 

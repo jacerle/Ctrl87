@@ -8,7 +8,7 @@ Each GitHub Release triggered by a `v<major>.<minor>.<patch>[-<prerelease>]` tag
 
 | Asset | Purpose |
 | --- | --- |
-| `ctrl87-rmk-<tag>-abin.bin` | Wrapped M4 (RMK) Bank A `ABIN` image, validated by `check-xip.py`, `abin.py`, `test-abin-entry.py`, and the Unicorn emulator test suite. |
+| `ctrl87-rmk-<tag>-abin.bin` | Wrapped M4 (RMK) Bank A `ABIN` image, validated in CI by `check-xip.py`, `abin.py wrap`, `test-abin-entry.py`, and the non-vendor-dump Unicorn emulator tests (boot, RMK storage, SAR ADC battery, crash/watchdog). |
 | `manifest.json` | **Release Manifest** (schema v1) describing the image and its **Asset Partition** compatibility. |
 | `SHA256SUMS` | Standard `sha256sum` file covering `ctrl87-rmk-<tag>-abin.bin` and `manifest.json`. |
 
