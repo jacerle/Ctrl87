@@ -584,7 +584,7 @@ impl core::fmt::Display for Text<'_> {
     }
 }
 
-const USAGE: &str = "usage: display [on|off|slot 0-N|level 0-4|speed 0-4|colour 0-7|rainbow|labels on|off]";
+const USAGE: &str = "usage: display [on|off|slot 0-N|level 0-4|speed 0-4|colour 0-7|colour rainbow|labels on|off]";
 
 /// Console `display`: show settings and loaded slot count, or change one.
 pub async fn command(args: &str) {

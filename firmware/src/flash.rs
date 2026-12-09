@@ -8,12 +8,12 @@
 //!   restored around every command, so the XIP window keeps working. Commands that send more than their opcode hold
 //!   the chip select low in software (`0xA1001080` = 2), as the vendor's page program does, so a FIFO underrun cannot
 //!   end the transaction early.
-//! - **Writes are limited to the boot bank's last 40 KiB**: the storage partition, its last 32 KiB (bank A
-//!   `0x70000`–`0x78000`, bank B `0xE6000`–`0xEE000`; RMK's storage), the settings sector, the 4 KiB before it
-//!   (`0x6F000`, `0xE5000`; M3's backlight), and the battery sector, the 4 KiB before that (`0x6E000`, `0xE4000`; M3's
-//!   last cell reading). All of it is erased in the vendor layout. The bootloader, `BENV`, the other bank and the
-//!   vendor's settings (`0xEE000`+) cannot be erased or programmed through this module.
-//!   Every erase and program is read back and compared.
+//! - **Writes are strictly limited to Bank A's last 40 KiB (`0x6E000`–`0x78000`)**: the storage partition, its last
+//!   32 KiB (`0x70000`–`0x78000`; RMK's storage), the settings sector, the 4 KiB before it (`0x6F000`; M3's backlight),
+//!   and the battery sector, the 4 KiB before that (`0x6E000`; M3's last cell reading). All of it is erased in the
+//!   vendor layout. There is no Bank B write path in firmware (`0x78000`–`0xED000` holds the read-only Asset
+//!   Partition). The bootloader, `BENV`, Bank B, and the vendor's settings (`0xEE000`+) cannot be erased or programmed
+//!   through this module. Every erase and program is read back and compared.
 //!
 //! **Code placement:** while a command reconfigures the controller, and while the flash is busy with an erase or a
 //! program, the XIP window cannot be read. So `command_read`, `command_write`, `erase_sector` and `program`, and
@@ -80,8 +80,8 @@ const CACHE_LINE: usize = 32;
 
 /// The copied `ABIN` header's word `0x38`: the bootloader stores the flash offset of the bank it booted there.
 const HEADER_BANK_OFFSET: usize = 0x2000_2038;
-/// Bank A and bank B as the CTRL87's `BENV` lists them; both are `0x76000` bytes long (bank B ends where the vendor
-/// settings start, `0xEE000`).
+/// Bank A as the CTRL87's `BENV` lists it (`0x2000`..`0x78000`, `0x76000` bytes).
+const BANK_A: u32 = 0x2000;
 const BANK_SIZE: u32 = 0x76000;
 pub const PARTITION_SIZE: u32 = 0x8000;
 
@@ -129,13 +129,10 @@ impl core::fmt::Display for Error {
     }
 }
 
-/// The flash offset of the bank this firmware was booted from, if it is one of the two known banks.
+/// The flash offset of Bank A (`0x2000`) if this firmware was booted from it; `None` otherwise.
+/// Runtime flash writes are strictly restricted to Bank A (`0x6E000`–`0x78000`); no Bank B write path exists.
 pub fn boot_bank() -> Option<u32> {
-    match read(HEADER_BANK_OFFSET) {
-        0x2000 => Some(0x2000),
-        0x78000 => Some(0x78000),
-        _ => None,
-    }
+    (read(HEADER_BANK_OFFSET) == BANK_A).then_some(BANK_A)
 }
 
 /// The storage partition: the last `PARTITION_SIZE` bytes of the boot bank.

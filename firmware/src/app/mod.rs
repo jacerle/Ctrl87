@@ -103,7 +103,7 @@ pub const HELP: &[u8] = b"\
                    enables low; led delay N: IODMA clocks per sample - 1 (default 3); led: state. Off until asked,\r\n\
                    RAM only\r\n\
   led text R G B LINE [LINE] up to 2 lines of 4 characters on the display (A-Z, 0-9, . - : % / + ! ? = _ < >)\r\n\
-  led image N R G B fw 1.13's display image N (0 to 95), read from bank B\r\n\
+  led image N R G B Key Label N (0 to 95) from the Bank B Asset Partition\r\n\
   backlight [on|off]  the key lighting (default off; as Fn+Backspace); without an argument the state of both zones,\r\n\
                    idle, Caps Lock and the saves\r\n\
   backlight level N|mode N|custom|speed N|colour N|rainbow   level 0-5 (Fn+Up/Down), mode 0 (dark) to 20 or\r\n\
