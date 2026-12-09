@@ -23,9 +23,9 @@ Usage:
   tools/xloader.py probe                          # ROM handshake, INFO and ID only; no upload
   tools/xloader.py dump 0 0x100000 flash.bin      # upload the loader, then read flash (keyboard: 1 MiB)
   tools/xloader.py dump 0 0x40000 dongle.bin      # dongle: 256 KiB (dumped 2026-11-14)
-  tools/xloader.py write 0xD0000 data.bin         # erase + program, then read back and compare
+  tools/xloader.py write 0xED000 data.bin         # erase + program, then read back and compare
   tools/xloader.py restore flash.bin              # rewrite only the 4 KiB sectors that differ, then verify
-  tools/xloader.py restore flash.bin --range 0xD0000:0xD1000
+  tools/xloader.py restore flash.bin --range 0xED000:0xEE000
   tools/xloader.py write 0x2000 fw.bin --yes --reboot   # afterwards stage 2 resets the chip (no RST tap)
   tools/xloader.py run work/fwbuild/ctrl87-probe.bin    # run our RAM probe instead of stage 2; no flash access
 
