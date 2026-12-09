@@ -12,7 +12,7 @@ Each GitHub Release triggered by a `v<major>.<minor>.<patch>[-<prerelease>]` tag
 | `manifest.json` | **Release Manifest** (schema v1) describing the image and its **Asset Partition** compatibility. |
 | `SHA256SUMS` | Standard `sha256sum` file covering `ctrl87-rmk-<tag>-abin.bin` and `manifest.json`. |
 
-GitHub Artifact Attestation (`actions/attest-build-provenance`) is also attached to `ctrl87-rmk-<tag>-abin.bin`.
+GitHub Artifact Attestation (`actions/attest-build-provenance`) is also attached to `ctrl87-rmk-<tag>-abin.bin` when the repository is public.
 
 ## `manifest.json` schema (v1)
 

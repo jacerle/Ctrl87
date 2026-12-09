@@ -96,7 +96,7 @@ jobs:
           retention-days: 30
 
       - name: Attest build provenance
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.event.repository.private == false
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: dist/ctrl87-rmk-${{ steps.meta.outputs.tag }}-abin.bin
