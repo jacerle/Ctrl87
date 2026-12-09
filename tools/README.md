@@ -555,7 +555,7 @@ Standard library only (usbfs).
 tools/fetch-sagitta-boot.py                       # once: download bootx v1.13.9, extract the loader into work/nationalchip/
 tools/xloader.py probe                            # ROM handshake, INFO and ID only; nothing is uploaded
 tools/xloader.py dump 0 0x100000 work/xloader/flash.bin
-tools/xloader.py write 0xED000 data.bin           # WRITES: erase + program, then read back and compare
+tools/xloader.py write 0xED000 ff-4k.bin          # WRITES: <= 4 KiB only (>4 KiB spills into 0xEE000 vendor KV)
 tools/xloader.py restore work/xloader/flash-1.bin # WRITES: only the 4 KiB sectors that differ, then verify
 tools/xloader.py restore work/xloader/flash-1.bin --range 0xED000:0xEE000
 tools/xloader.py dump 0 0x40000 work/xloader/dongle-flash-1.bin    # dongle (256 KiB, dumped 2026-11-14)

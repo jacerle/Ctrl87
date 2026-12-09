@@ -48,12 +48,12 @@ through the same driver ([firmware/README.md](../firmware/README.md#settings-sto
 all 8 sectors and writes about 1160 small items (tested in the emulator only, not yet on the keyboard).
 The driver (`firmware/src/flash.rs`) limits the risk:
 
-- It erases and programs only inside a 32 KiB partition at the end of the bank it was booted from: `0x70000`–`0x78000` for
-  bank A, `0xE6000`–`0xEE000` for bank B (both erased in the backup), and (since M3 0.25) the 4 KiB settings sector just
-  before it, `0x6F000` or `0xE5000` (M3's backlight; also erased in the backup; never written across into the
-  partition). The bank offset comes from the header word the bootloader sets (`0x38`); any value other than `0x2000`
-  or `0x78000` disables writing. The bootloader, `BENV`, the other bank and the vendor settings (`0xEE000`+) are
-  outside every range it accepts. Images must end below the settings sector (`link.x`: `XIP_END_LIMIT`).
+- It erases and programs strictly inside Bank A's last 40 KiB (`0x6E000`–`0x78000`): the 32 KiB storage partition
+  (`0x70000`–`0x78000`), the 4 KiB settings sector (`0x6F000`, M3/M4 lighting and display settings), and the 4 KiB battery
+  sector (`0x6E000`; all erased in the backup, never written across into the storage partition). There is no Bank B write
+  path in firmware (`0x78000`–`0xED000` holds the read-only Asset Partition). The bank offset comes from the header word
+  the bootloader sets (`0x38`); any value other than `0x2000` disables writing. The bootloader, `BENV`, Bank B, and the
+  vendor settings (`0xEE000`+) are outside every range it accepts. Images must end below `0x6E000` (`link.x`: `XIP_END_LIMIT`).
 - It sends only these opcodes: `9F`, `05`, `35`, `15` (reads), `06`/`04` (write enable/disable), `20` (4 KiB sector erase),
   `02` (page program). No status-register write (`01`), block or chip erase.
 - Every erase and program is read back through the XIP window and compared.
@@ -127,6 +127,8 @@ clears it after every successful `download`.** If the loader was entered this wa
   `python3 -c "import sys; sys.stdout.buffer.write(b'\xff' * 4096)" > work/xloader/ff-4k.bin`, then
   `tools/xloader.py write 0xED000 work/xloader/ff-4k.bin --yes`;
 - then tap `RST`, and check that the app (or our firmware) starts.
+
+> **Note on `write 0x2000 ff-4k.bin`:** Erasing Bank A's first sector with `tools/xloader.py write 0x2000 work/xloader/ff-4k.bin --yes --reboot` only falls back to Bank B while vendor firmware is still in Bank B. Once Bank B has been migrated to an **Asset Partition** (`C87A`, non-`ABIN`), erasing Bank A leaves no bootable bank and `BINH` will hang; restore vendor firmware with `tools/xloader.py restore work/xloader/flash-1.bin` (or flash a valid image to Bank A) instead.
 
 Use only the values the vendor uses: 3 (app) and 0 (stage 2). The ROM also knows 1, 2 and 10
 ([hardware.md](hardware.md#reset-and-boot-mode-fw-113-2026-11-13-night)); 2 (UART only) would need the `JP1` UART pins to get out.

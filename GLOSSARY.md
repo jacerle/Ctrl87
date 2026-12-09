@@ -9,7 +9,7 @@ The region of flash in Bank B that stores the **Lighting Tables**, **Key Labels*
 _Avoid_: Media bank, bank B image, resource blob
 
 **Lighting Tables**:
-The lookup tables (hue wheel, breathing curve, key grid, effect paths, and palette) used by the keyboard's backlight effects.
+The lookup tables (hue wheel, breathing curve, key grid, and effect paths) used by the keyboard's backlight effects.
 _Avoid_: Effect data, LED config
 
 **Display Slot**:

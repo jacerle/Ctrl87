@@ -90,7 +90,7 @@ When present, `display_slots_off` points to a 4-byte table header followed by `s
 | `0x04` | 4 | `u32` | `data_off` | Offset from partition start to contiguous frame pixel data. |
 | `0x08` | 2 | `u16` | `default_delay_ms` | Uniform per-frame delay in ms when `delays_off == 0` (`0` = static). |
 | `0x0A` | 2 | `u16` | `order_len` | Number of entries in optional frame-order table (`0` = play `0..frame_count` sequentially). |
-| `0x0C` | 4 | `u32` | `delays_off` | Offset from partition start to per-step `u16` LE delays (`0` if using `default_delay_ms`). |
+| `0x0C` | 4 | `u32` | `delays_off` | Offset from partition start to per-step `u16` LE delays (`0` if using `default_delay_ms`; a `0` entry falls back to `default_delay_ms`). |
 | `0x10` | 4 | `u32` | `order_off` | Offset from partition start to `order_len × u16` LE frame indices (`0` if `order_len == 0`). |
 | `0x14` | 4 | `u32` | `reserved` | Zero-filled (`0x00`). |
 
@@ -104,6 +104,11 @@ When present, `display_slots_off` points to a 4-byte table header followed by `s
 
 - **`MONO_GRADIENT` (`0x01`):** valid only on `Mono` slots. Renders fw 1.13's blinking-eyes vertical breathing gradient (fixed colour) or scrolling rainbow rows (rainbow mode).
 - **`REACTIVE_SPEED` (`0x02`):** renders fw 1.13's code-rain typing-reactive speedup (starts at `default_delay_ms`, speeds up by 2 ms per key press down to 20 ms, slows back down by 2 ms per 100 ms idle, and suppresses key-label overlays).
+
+### Frame Timing
+
+- Single-step slots (`step_count == 1`) are static pictures.
+- For multi-step animations (`step_count > 1`), if `delays_off != 0` and a step's delay entry is `0 ms`, it falls back to `default_delay_ms`. If both the per-step delay (or absent `delays_off`) and `default_delay_ms` are `0 ms`, the firmware clamps the step delay to `16 ms` so playback never freezes.
 
 ### Descriptor Validation Rules
 

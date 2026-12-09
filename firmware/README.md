@@ -37,7 +37,7 @@ The board support is a library (`src/lib.rs`); each application is a binary on t
 | `src/clock.rs` | Core voltage (PMU, eFuse trims, the regulator change in `wfi`), PLL and clock selectors for 160 MHz |
 | `src/matrix.rs` | Matrix scan (columns drive, rows read) with the vendor's debounce |
 | `src/keymap.rs` | The vendor's default layers 0 and 1 (Fn) as actions: key, consumer usage, Fn, vendor function |
-| `src/flash.rs` | SPI NOR flash through the DWC_ssi controller ([docs/hardware.md](../docs/hardware.md#spi-flash-controller-dwc_ssi-2026-11-14)): reads through the cached XIP window, status/erase/program commands with the XIP set-up saved and restored, writes only inside the boot bank's last 32 KiB (the storage partition), the 4 KiB before it (the settings sector, M3 0.25) and the 4 KiB before that (the battery sector, M3 0.36), every write read back. The commands run from SRAM and block while the flash is busy |
+| `src/flash.rs` | SPI NOR flash through the DWC_ssi controller ([docs/hardware.md](../docs/hardware.md#spi-flash-controller-dwc_ssi-2026-11-14)): reads through the cached XIP window, status/erase/program commands with the XIP set-up saved and restored, writes strictly limited to Bank A's last 40 KiB (`0x6E000`–`0x78000`: storage partition `0x70000`–`0x78000`, settings sector `0x6F000`, battery sector `0x6E000`; no Bank B write path), every write read back. The commands run from SRAM and block while the flash is busy |
 | `src/console.rs` | Log ring buffer (3.75 KiB in `.lowram`), the console commands, the CDC-ACM console task; applications add commands through `console::App` |
 | `src/usb.rs` | Wraps `embassy-usb-synopsys-otg` 0.4.0: DWC2 core reset and PHY set-up, endpoint numbers from GHWCFG1/2 (this core has IN-only endpoints 1–6 and OUT-only 7–12), OUT endpoints re-armed with EPENA, high-speed `bInterval` encoding, full speed unless the clock switch succeeded. Back-ports two upstream fixes made after 0.4.0: queued IN transfers are stopped properly on a bus reset (and when an endpoint is disabled or stalled), and control-transfer stages end on a bus reset. Logs bus events to the console |
 | `src/app/` | Shared application layer for M3 and M4 (0.53 / M4 0.7): `link` (2.4 GHz SmartRF link, AFH, host battery, `radio gate on` default), `power` (`wfi` idle sleep + `power slow idle` default), `battery`, `backlight`, `dotmatrix`, `screen`, `alert`, `tilt`, and console helpers/selftests |
@@ -136,10 +136,10 @@ All on the Fn layer (Fn held) unless noted; the lighting keys are fw 1.13's.
 | Fn+' | Next colour for the lights next to Esc | 0.27 |
 | Fn+= / Fn+- | Brightness of the lights next to Esc up / down | 0.27 |
 | Fn+] / Fn+[ | Lights next to Esc faster / slower | 0.27 |
-| Fn+PgDn | Display modes on/off | 0.35 |
-| Display button (below the display's lower left corner) | Next display mode: 1 eyes, 2 dinosaur, 3 code rain, 4 custom picture, 5 GIF, 0 dark | 0.35 |
-| Fn+display button | Key labels on the display on/off | 0.35 |
-| Fn+PgUp | Next display colour (modes 1 and the labels) | 0.35 |
+| Fn+PgDn | Display on/off | 0.35 |
+| Display button (below the display's lower left corner) | Next display slot: `1..=N` from the Bank B Asset Partition, `0` dark | 0.35 |
+| Fn+display button | Key Labels on the display on/off | 0.35 |
+| Fn+PgUp | Next display colour (monochrome Display Slots and Key Labels) | 0.35 |
 | Fn+Ins / Fn+Del | Display brightness up / down (levels 0–4) | 0.35 |
 | Fn+Home / Fn+End | Display faster / slower (speed 0–4) | 0.35 |
 
@@ -743,7 +743,7 @@ starts and stops it as fw 1.13 does, `src/bin/m3/tilt.rs` decides when.
 | `led I[-J]\|all\|group\|keys\|display R G B`, `led pixel ROW COL R G B`, `led off`, `led delay N`, `led` | (M3 0.15 / M4 0.7): the LED chain through IODMA (`src/led.rs`; [docs/hardware.md](../docs/hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15)): LEDs 0–4 five lights next to Esc, 5–88 keys, 89–280 display (`pixel`: row 0–11, column 0–15); each channel `0..=0x50` | pins 3, 4, 17, clock ID `0x16`, IODMA (RAM only) |
 | `led text R G B LINE [LINE]`, `led image N R G B` | (M3 0.20 / M4 0.7): pictures on the display (`src/display.rs`), in one colour (`0..=0x50`), reading Key Labels from the Bank B `C87A` Asset Partition | as `led` |
 | `backlight ...` | (M3 0.25 / M4 0.7): key + logo lighting (`on\|off\|level N\|mode N\|custom\|speed N\|colour N\|rainbow`, `logo ...`, `logo dither on\|off`, `paint R G B`, per-LED colours) saved in sector `0x6f000` | sector `0x6f000` (5 s later; not `logo dither`) |
-| `display on\|off\|slot 0-N\|level 0-4\|speed 0-4\|colour 0-7\|rainbow\|labels on\|off`, `display` | (M3 0.35 / M4 0.7): dynamic Display Slots from the Bank B `C87A` Asset Partition (`0` dark, `1..=N` loaded slots) | sector `0x6f000` (5 s later) |
+| `display on\|off\|slot 0-N\|level 0-4\|speed 0-4\|colour 0-7\|colour rainbow\|labels on\|off`, `display` | (M3 0.35 / M4 0.7): dynamic Display Slots from the Bank B `C87A` Asset Partition (`0` dark, `1..=N` loaded slots) | sector `0x6f000` (5 s later) |
 | `radio [on\|off]`, `radio log`, `radio timer`, `radio delay [US]`, `radio lead [off\|US]`, `radio gate [on\|off]`, `radio afh ...` | (M3 0.7 / M4 0.7; `gate on` default since 0.53 / M4 0.7): the 2.4 GHz link through the vendor dongle ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); without an argument the output, radio state, AFH state, and counters | radio registers/clock, `0xB0700028`, reads KV store (RAM only) |
 | `tilt up\|down [MS]`, `tilt stop`, `tilt travel UP_MS DOWN_MS`, `tilt forget`, `tilt` | (M3 0.32 / M4 0.7): run or stop the tilt motor (PWM channel 1 + pins 40/43) with estimated travel limits | **yes: motor moves** (`up`/`down`) |
 | `keymap` | M4 only: the storage partition, whether it was unreadable at start-up, flash operations at start-up and since, errors, the keymap's CRC | no |
