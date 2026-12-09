@@ -12,14 +12,16 @@ on:
         type: string
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
-  release:
-    name: Build, verify & release M4 (RMK)
+  build:
+    name: Build & smoke test M4 (RMK)
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      firmware_version: ${{ steps.meta.outputs.firmware_version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -73,16 +75,102 @@ jobs:
       - name: Run release-manifest unit tests
         run: python3 tools/test-release-manifest.py
 
-      - name: Build and verify ctrl87-rmk
+      - name: Build ctrl87-rmk and run smoke test
         env:
           CTRL87_USE_HOST_RUST: "1"
           CTRL87_REQUIRE_EMU: "1"
+          CTRL87_EMU_GROUPS: "smoke"
         run: tools/build-firmware.sh rmk
+
+      - name: Upload emulator test inputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-build-inputs
+          path: |
+            work/fwbuild/ctrl87-rmk-abin.bin
+            work/fwbuild/ctrl87-rmk.trap
+            work/fwbuild/ctrl87-rmk.bss_end
+            work/fwbuild/ctrl87-rmk.nm
+            work/fwbuild/emu-rmk.txt
+            work/fwbuild/emu-flash.bin
+          retention-days: 1
+
+  emu:
+    name: Emulator (${{ matrix.label }})
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: backlight
+            groups: backlight
+          - label: crash
+            groups: crash
+          - label: storage
+            groups: storage
+          - label: battery & tilt
+            groups: stored-cell,low-battery,tilt
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        id: setup-python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache Unicorn venv
+        id: cache-venv
+        uses: actions/cache@v4
+        with:
+          path: work/venv
+          key: ${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-emu-${{ hashFiles('tools/requirements-emu.txt') }}
+
+      - name: Install Unicorn emulator
+        if: steps.cache-venv.outputs.cache-hit != 'true'
+        run: |
+          python3 -m venv work/venv
+          work/venv/bin/pip install --upgrade pip
+          work/venv/bin/pip install -r tools/requirements-emu.txt
+
+      - name: Download build inputs
+        uses: actions/download-artifact@v4
+        with:
+          name: release-build-inputs
+          path: work/fwbuild
+
+      - name: Run Unicorn emulator group(s)
+        env:
+          CTRL87_SKIP_BUILD: "1"
+          CTRL87_REQUIRE_EMU: "1"
+          CTRL87_EMU_JOBS: "1"
+          CTRL87_EMU_GROUPS: ${{ matrix.groups }}
+        run: tools/build-firmware.sh rmk
+
+  publish:
+    name: Package & publish release
+    needs: [build, emu]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download build inputs
+        uses: actions/download-artifact@v4
+        with:
+          name: release-build-inputs
+          path: work/fwbuild
 
       - name: Package release artifacts
         run: |
           python3 tools/release-manifest.py build \
-            --tag "${{ steps.meta.outputs.tag }}" \
+            --tag "${{ needs.build.outputs.tag }}" \
             --commit "$GITHUB_SHA" \
             --bin work/fwbuild/ctrl87-rmk-abin.bin \
             --out-dir dist
@@ -91,7 +179,7 @@ jobs:
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ctrl87-release-${{ steps.meta.outputs.tag }}
+          name: ctrl87-release-${{ needs.build.outputs.tag }}
           path: dist/*
           retention-days: 30
 
@@ -99,15 +187,15 @@ jobs:
         if: github.event_name == 'push' && github.event.repository.private == false
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: dist/ctrl87-rmk-${{ steps.meta.outputs.tag }}-abin.bin
+          subject-path: dist/ctrl87-rmk-${{ needs.build.outputs.tag }}-abin.bin
 
       - name: Publish GitHub Release
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.meta.outputs.tag }}
-          FW_VERSION: ${{ steps.meta.outputs.firmware_version }}
-          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          TAG: ${{ needs.build.outputs.tag }}
+          FW_VERSION: ${{ needs.build.outputs.firmware_version }}
+          IS_PRERELEASE: ${{ needs.build.outputs.prerelease }}
         run: |
           args=(
             release create "$TAG"

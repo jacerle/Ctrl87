@@ -51,15 +51,16 @@ unpack_patched() {
   echo "$stamp" > "$dir/.ctrl87-patch"
   echo "work/$name: $name with firmware/patches/$name.patch"
 }
-unpack_patched rmk-0.9.0 b6e673c9d3f508dfed96a3eba93de67b7b5ad3de8b48068fdeb73334b4de06ec
-unpack_patched rmk-types-0.4.0 e99d79529fd045848d7692504eb733fb4dd7407f2ba1cf11397508cc68125140
-
 bin="ctrl87-$app"
 name="$bin"
 elf=target/riscv32imafc-unknown-none-elf/$profile/$bin
 
-"$root/tools/rust-env.sh" bash -ec "
-  cargo build --profile $profile --bin $bin $features
+if [[ "${CTRL87_SKIP_BUILD:-0}" != "1" ]]; then
+  unpack_patched rmk-0.9.0 b6e673c9d3f508dfed96a3eba93de67b7b5ad3de8b48068fdeb73334b4de06ec
+  unpack_patched rmk-types-0.4.0 e99d79529fd045848d7692504eb733fb4dd7407f2ba1cf11397508cc68125140
+
+  "$root/tools/rust-env.sh" bash -ec "
+    cargo build --profile $profile --bin $bin $features
   llvm-objcopy -O binary -j .text -j .rodata -j .data -j .xip -j .xip.rodata $elf ../work/fwbuild/$name.bin
   llvm-nm $elf | awk '\$3 == \"_image_end_load\" { print \$1 }' > ../work/fwbuild/$name.copy_end
   llvm-nm -S -C -n --defined-only $elf > ../work/fwbuild/$name.nm
@@ -109,15 +110,16 @@ if [[ "$app" == probe ]]; then
   sha256sum "$out/$name.bin"
   exit 0
 fi
-# The code is linked for the 0x3000 view of SRAM; the bootloader enters through the 0x1000 view.
-entry=$(printf '0x%08x' $((0x$(cat "$out/$name.entry") - 0x20000000)))
-require=(--require "<ctrl87_fw::xip::Hot<.*> as core::future::future::Future>::poll")
-python3 "$root/tools/check-xip.py" "$out/$name.asm" "$out/$name.nm" "${require[@]}"
-python3 "$root/tools/abin.py" wrap "$out/$name.bin" "$out/$name-abin.bin" --entry "$entry" --boot-ver 2 \
-  --copy-end "0x$(cat "$out/$name.copy_end")"
-python3 "$root/tools/test-abin-entry.py"
-if [[ -f "$root/work/xloader/flash-1.bin" ]]; then
-  python3 "$root/tools/abin.py" select "$root/work/xloader/flash-1.bin" --bank-a "$out/$name-abin.bin"
+  # The code is linked for the 0x3000 view of SRAM; the bootloader enters through the 0x1000 view.
+  entry=$(printf '0x%08x' $((0x$(cat "$out/$name.entry") - 0x20000000)))
+  require=(--require "<ctrl87_fw::xip::Hot<.*> as core::future::future::Future>::poll")
+  python3 "$root/tools/check-xip.py" "$out/$name.asm" "$out/$name.nm" "${require[@]}"
+  python3 "$root/tools/abin.py" wrap "$out/$name.bin" "$out/$name-abin.bin" --entry "$entry" --boot-ver 2 \
+    --copy-end "0x$(cat "$out/$name.copy_end")"
+  python3 "$root/tools/test-abin-entry.py"
+  if [[ -f "$root/work/xloader/flash-1.bin" ]]; then
+    python3 "$root/tools/abin.py" select "$root/work/xloader/flash-1.bin" --bank-a "$out/$name-abin.bin"
+  fi
 fi
 have_emu=0
 if [[ -x "$root/work/venv/bin/python" ]] && "$root/work/venv/bin/python" -c 'import unicorn' 2>/dev/null; then
@@ -135,9 +137,11 @@ elif [[ "${CTRL87_REQUIRE_EMU:-0}" == "1" ]]; then
   exit 1
 fi
 if [[ "$have_emu" == "1" ]]; then
-  "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")" \
-    --bss-end "0x$(cat "$out/$name.bss_end")" --max-insns 400000000 --log --flash-out "$out/emu-flash.bin" > "$out/emu-$app.txt" || { tail -40 "$out/emu-$app.txt"; echo "emulator smoke test FAILED" >&2; exit 1; }
-  grep -E "^deepest|settled" "$out/emu-$app.txt"
+  if [[ "${CTRL87_SKIP_BUILD:-0}" != "1" ]]; then
+    "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")" \
+      --bss-end "0x$(cat "$out/$name.bss_end")" --max-insns 400000000 --log --flash-out "$out/emu-flash.bin" > "$out/emu-$app.txt" || { tail -40 "$out/emu-$app.txt"; echo "emulator smoke test FAILED" >&2; exit 1; }
+    grep -E "^deepest|settled" "$out/emu-$app.txt"
+  fi
   base_flash=()
   if [[ "$app" == rmk ]]; then
     base_flash=(--flash "$out/emu-flash.bin")
@@ -448,17 +452,31 @@ print(f"tilt: a run up drove both enables and PWM channel 1 (period 24, compare 
       f"after {m.group(1)} ms (pin low, enables low)")
 PY
     }
-    run_emu_group backlight emu_group_backlight
-    run_emu_group crash emu_group_crash
-    if [[ "$app" == rmk ]]; then
-      run_emu_group storage emu_group_storage
+    emu_groups="${CTRL87_EMU_GROUPS:-all}"
+    if [[ "$emu_groups" == "all" ]]; then
+      if [[ "$app" == rmk ]]; then
+        emu_groups="backlight,crash,storage,stored-cell,low-battery,tilt"
+      else
+        emu_groups="backlight,crash,stored-cell,low-battery,tilt"
+      fi
     fi
-    run_emu_group stored-cell emu_group_stored_cell
-    run_emu_group low-battery emu_group_low_battery
-    run_emu_group tilt emu_group_tilt
-    wait_emu_groups || exit 1
+    if [[ "$emu_groups" != "smoke" ]]; then
+      IFS=',' read -ra selected_groups <<< "$emu_groups"
+      for g in "${selected_groups[@]}"; do
+        case "$g" in
+          backlight) run_emu_group backlight emu_group_backlight ;;
+          crash) run_emu_group crash emu_group_crash ;;
+          storage) [[ "$app" == rmk ]] && run_emu_group storage emu_group_storage ;;
+          stored-cell) run_emu_group stored-cell emu_group_stored_cell ;;
+          low-battery) run_emu_group low-battery emu_group_low_battery ;;
+          tilt) run_emu_group tilt emu_group_tilt ;;
+          *) echo "unknown CTRL87_EMU_GROUPS entry: $g" >&2; exit 2 ;;
+        esac
+      done
+      wait_emu_groups || exit 1
+    fi
   fi
-  if [[ ( "$app" == m3 || "$app" == rmk ) && -f "$root/work/xloader/flash-1.bin" ]]; then
+  if [[ "${CTRL87_EMU_GROUPS:-all}" == "all" && ( "$app" == m3 || "$app" == rmk ) && -f "$root/work/xloader/flash-1.bin" ]]; then
     # The SmartRF device role against the modelled dongle (emu-vendor.py --srf-host): firmware in bank A of a copy of
     # the keyboard's flash dump (the vendor's KV store there holds the pairing record; for rmk, also with pre-formatted
     # RMK storage at 0x70000..0x78000 so boot does not format 8 sectors), so firmware starts the radio as its key
