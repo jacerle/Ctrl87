@@ -5383,6 +5383,10 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
   - Widened active Display Slot persistence in `0x6F000` (`firmware/src/app/backlight.rs`, format 3) to 8 bits (`0..=255`) with backward-compatible decoding of legacy format 2 (3-bit mode) and format 1 records, plus fallback to slot 1 (or 0 when empty) when saved slot > `slot_count`.
   - Reclaimed 1 KiB of XIP by removing duplicate `CRC_TABLE` in `firmware/src/bin/rmk/store.rs` (sharing `backlight::crc32_update`): image fits in `0x6c000` B (`<= 0x6E000`), `check-xip` 101/101 SRAM functions clean, `14860 B` stack headroom.
   - Verified in Unicorn emulator (`tools/build-firmware.sh`): Key Label 17, Display Slot 2 (`Rgb888` dinosaur), Display Slot 4 (`Rgb565` custom picture with `0xFC000` erased), format-3/2/1 settings persistence, out-of-range slot 50 → slot 1 fallback, and graceful degradation on empty (`0xFF`), bad-CRC, bad-length, and bad-version Bank B images.
+- **Versioned stock extractor registry & local Asset Library (Issue #13, `ctrl87-flasher` `8c0a535`):**
+  - Added `ctrl87-core::assets::extractor` (`StockExtractorProfile` trait, `ExtractorRegistry`, and built-in `Fw113Profile` extracting **Lighting Tables**, **Key Labels**, stock **Display Slots** `stock-eyes`/`stock-dino`/`stock-rain`, and optional legacy `0xFC000`/`0xFD000` custom picture/GIF).
+  - Added `ctrl87-core::asset_library` (portable directory + versioned `manifest.json` + relative binary payloads, untouched 1 MiB **Stock Backup** saving, `backup_and_extract_from_device`, and clean non-1.13 warning + fallback to custom-only library or supplying a 1.13 firmware file).
+  - Added 6 end-to-end `MockLoader` + temp-filesystem integration tests in `crates/ctrl87-core/tests/asset_library.rs` (`cargo test -p ctrl87-core -p ctrl87-cli`: 56 passed; `cargo clippy -p ctrl87-core -p ctrl87-cli --all-targets -- -D warnings`: clean).
 
 ## Open questions
 
