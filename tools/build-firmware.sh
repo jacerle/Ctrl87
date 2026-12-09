@@ -138,25 +138,65 @@ if [[ "$have_emu" == "1" ]]; then
   "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")" \
     --bss-end "0x$(cat "$out/$name.bss_end")" --max-insns 400000000 --log --flash-out "$out/emu-flash.bin" > "$out/emu-$app.txt" || { tail -40 "$out/emu-$app.txt"; echo "emulator smoke test FAILED" >&2; exit 1; }
   grep -E "^deepest|settled" "$out/emu-$app.txt"
+  base_flash=()
   if [[ "$app" == rmk ]]; then
-    emu=("$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")"
-      --log --max-insns 400000000)
-    crc() { grep -o "storage: .*" "$1" | grep -o "keymap crc [0-9a-f]*" | cut -d' ' -f3; }
-    fail() { tail -20 "$@"; echo "emulated storage test FAILED" >&2; exit 1; }
-    # The smoke test above started from an erased flash: RMK set up its storage there.
-    grep -q "log: storage: 8 sectors erased, [0-9]* writes, [0-9]* reads, 0 errors" "$out/emu-$app.txt" || fail "$out/emu-$app.txt"
-    defaults=$(crc "$out/emu-$app.txt")
-    # A second start reads the storage back: no erase, no write, the same keymap.
-    "${emu[@]}" --flash "$out/emu-flash.bin" > "$out/emu-$app-load.txt" &&
-      grep -q "log: storage: 0 sectors erased, 0 writes, [0-9]* reads, 0 errors.*keymap crc $defaults" "$out/emu-$app-load.txt" ||
-      fail "$out/emu-$app-load.txt"
-    # Two damaged copies of that storage (sequential-storage's item format: a word-sized page marker, then items of an
-    # 8-byte header (data CRC-32C with initial value 0xEEEEEEEE, length, length CRC-16) and the postcard key and value
-    # padded to 4 bytes). "unreadable": the first item (LayoutConfig, written first) gets an unknown value variant
-    # and a matching CRC, so it no longer decodes. RMK must keep the storage untouched and run with the defaults.
-    # "nomarker": the valid marker (StorageConfig, written last) is removed (its CRC zeroed, as by an interrupted
-    # set-up): RMK must set the storage up again.
-    python3 - "$out/emu-flash.bin" "$out/emu-flash-unreadable.bin" "$out/emu-flash-nomarker.bin" <<'PY' || fail "$out/emu-$app-load.txt"
+    base_flash=(--flash "$out/emu-flash.bin")
+  fi
+  emu() { "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" \
+    --trap "0x$(cat "$out/$name.trap")" --max-insns 400000000 --log "$@"; }
+  emu_pids=()
+  emu_logs=()
+  emu_names=()
+  emu_jobs="${CTRL87_EMU_JOBS:-$(nproc 2>/dev/null || echo 4)}"
+  run_emu_group() {
+    local label="$1"
+    shift
+    while (( $(jobs -pr | wc -l) >= emu_jobs )); do
+      sleep 0.2
+    done
+    local log="$out/emu-$app-group-$label.log"
+    (
+      set -euo pipefail
+      "$@"
+    ) >"$log" 2>&1 &
+    emu_pids+=("$!")
+    emu_logs+=("$log")
+    emu_names+=("$label")
+  }
+  wait_emu_groups() {
+    local failed=0 i rc
+    for i in "${!emu_pids[@]}"; do
+      if wait "${emu_pids[$i]}"; then
+        rc=0
+      else
+        rc=$?
+        failed=1
+      fi
+      cat "${emu_logs[$i]}"
+      if (( rc != 0 )); then
+        echo "emulator group '${emu_names[$i]}' FAILED (exit $rc)" >&2
+      fi
+    done
+    return "$failed"
+  }
+  if [[ "$app" == rmk ]]; then
+    emu_group_storage() {
+      crc() { grep -o "storage: .*" "$1" | grep -o "keymap crc [0-9a-f]*" | cut -d' ' -f3; }
+      fail() { tail -20 "$@"; echo "emulated storage test FAILED" >&2; exit 1; }
+      # The smoke test above started from an erased flash: RMK set up its storage there.
+      grep -q "log: storage: 8 sectors erased, [0-9]* writes, [0-9]* reads, 0 errors" "$out/emu-$app.txt" || fail "$out/emu-$app.txt"
+      defaults=$(crc "$out/emu-$app.txt")
+      # A second start reads the storage back: no erase, no write, the same keymap.
+      emu --flash "$out/emu-flash.bin" > "$out/emu-$app-load.txt" &&
+        grep -q "log: storage: 0 sectors erased, 0 writes, [0-9]* reads, 0 errors.*keymap crc $defaults" "$out/emu-$app-load.txt" ||
+        fail "$out/emu-$app-load.txt"
+      # Two damaged copies of that storage (sequential-storage's item format: a word-sized page marker, then items of an
+      # 8-byte header (data CRC-32C with initial value 0xEEEEEEEE, length, length CRC-16) and the postcard key and value
+      # padded to 4 bytes). "unreadable": the first item (LayoutConfig, written first) gets an unknown value variant
+      # and a matching CRC, so it no longer decodes. RMK must keep the storage untouched and run with the defaults.
+      # "nomarker": the valid marker (StorageConfig, written last) is removed (its CRC zeroed, as by an interrupted
+      # set-up): RMK must set the storage up again.
+      python3 - "$out/emu-flash.bin" "$out/emu-flash-unreadable.bin" "$out/emu-flash-nomarker.bin" <<'PY' || fail "$out/emu-$app-load.txt"
 import struct, sys
 
 def crc32c(data):
@@ -191,21 +231,19 @@ at, _ = found[0]
 struct.pack_into("<I", nomarker, at, 0)
 open(sys.argv[3], "wb").write(nomarker)
 PY
-    "${emu[@]}" --flash "$out/emu-flash-unreadable.bin" --flash-out "$out/emu-flash-unreadable-out.bin" \
-      > "$out/emu-$app-unreadable.txt" &&
-      grep -q "log: storage: 0 sectors erased, 0 writes, [0-9]* reads, 0 errors.*keymap crc $defaults; UNREADABLE" \
-        "$out/emu-$app-unreadable.txt" &&
-      cmp -s <(dd if="$out/emu-flash-unreadable.bin" bs=4096 skip=112 count=8 2>/dev/null) \
-        <(dd if="$out/emu-flash-unreadable-out.bin" bs=4096 skip=112 count=8 2>/dev/null) ||
-      fail "$out/emu-$app-unreadable.txt"
-    "${emu[@]}" --flash "$out/emu-flash-nomarker.bin" > "$out/emu-$app-nomarker.txt" &&
-      grep -q "log: storage: 8 sectors erased, [0-9]* writes, [0-9]* reads, 0 errors.*keymap crc $defaults" \
-        "$out/emu-$app-nomarker.txt" || fail "$out/emu-$app-nomarker.txt"
-    echo "emulated storage: set up and read back (keymap crc $defaults); an undecodable item kept untouched; no marker set up again"
-  fi
-  base_flash=()
-  if [[ "$app" == rmk ]]; then
-    base_flash=(--flash "$out/emu-flash.bin")
+      emu --flash "$out/emu-flash-unreadable.bin" --flash-out "$out/emu-flash-unreadable-out.bin" \
+        > "$out/emu-$app-unreadable.txt" &&
+        grep -q "log: storage: 0 sectors erased, 0 writes, [0-9]* reads, 0 errors.*keymap crc $defaults; UNREADABLE" \
+          "$out/emu-$app-unreadable.txt" &&
+        cmp -s <(dd if="$out/emu-flash-unreadable.bin" bs=4096 skip=112 count=8 2>/dev/null) \
+          <(dd if="$out/emu-flash-unreadable-out.bin" bs=4096 skip=112 count=8 2>/dev/null) ||
+        fail "$out/emu-$app-unreadable.txt"
+      emu --flash "$out/emu-flash-nomarker.bin" > "$out/emu-$app-nomarker.txt" &&
+        grep -q "log: storage: 8 sectors erased, [0-9]* writes, [0-9]* reads, 0 errors.*keymap crc $defaults" \
+          "$out/emu-$app-nomarker.txt" || fail "$out/emu-$app-nomarker.txt"
+      echo "emulated storage: set up and read back (keymap crc $defaults); an undecodable item kept untouched; no marker set up again"
+    }
+    run_emu_group storage emu_group_storage
   fi
   if [[ "$app" == m3 || "$app" == rmk ]]; then
     # The battery history's first entry (src/app/battery.rs, at the first pass of the polling loop) against the SAR
@@ -224,10 +262,10 @@ PY
     # crash::test_trap, then panics on purpose (CRASH_SELFTEST = 2) and must request a reset too. Run 3 must report the
     # panic and an alert of 2, start the watchdog (the model's counter runs), and start an LED frame: the restart
     # picture (`RST` / `PANC`, M3 0.23's screen.rs) through the IODMA block.
-    emu() { "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" \
-      --trap "0x$(cat "$out/$name.trap")" --max-insns 400000000 --log "$@"; }
-    sym=$(awk '$4 == "CRASH_SELFTEST" { print $1 }' "$out/$name.nm")
-    emu "${base_flash[@]}" --allow-trap --expect-reset --poke "0x$sym=1" --noinit-out "$out/emu-crash-1.bin" > "$out/emu-$app-crash-1.txt" ||
+    emu_group_crash() {
+      local sym
+      sym=$(awk '$4 == "CRASH_SELFTEST" { print $1 }' "$out/$name.nm")
+      emu "${base_flash[@]}" --allow-trap --expect-reset --poke "0x$sym=1" --noinit-out "$out/emu-crash-1.bin" > "$out/emu-$app-crash-1.txt" ||
       { tail -20 "$out/emu-$app-crash-1.txt"; echo "crash check FAILED: no reset after the trap" >&2; exit 1; }
     emu "${base_flash[@]}" --allow-trap --expect-reset --poke "0x$sym=2" --noinit-in "$out/emu-crash-1.bin" \
       --noinit-out "$out/emu-crash-2.bin" > "$out/emu-$app-crash-2.txt" ||
@@ -256,6 +294,9 @@ if missing or not re.search(r"write 0xb0d00004 = 0x00000001", three):
 print("crash record: trap recorded (mepc in crash::test_trap) and reset, panic recorded and reset, alert 2 reported, "
       "the watchdog started, the restart picture sent")
 PY
+    }
+    run_emu_group crash emu_group_crash
+    emu_group_low_battery() {
     # Low battery (src/app/screen.rs): on battery (charger pin 2 reads low) with a battery code of 2050 (about 3600
     # mV, 6 %), the first history entry must switch the red low gauge on (its log line) and an LED frame must start;
     # with the default code (about 3920 mV, 76 %) and USB power neither.
@@ -266,6 +307,9 @@ PY
       ! grep -q "log: battery low" "$out/emu-$app.txt" ||
       { grep "log: battery" "$out/emu-$app-low.txt"; echo "low battery check FAILED" >&2; exit 1; }
     echo "low battery: the red gauge goes on at $(grep -o 'battery low ([0-9]* %)' "$out/emu-$app-low.txt") on battery"
+    }
+    run_emu_group low-battery emu_group_low_battery
+    emu_group_stored_cell() {
     # The stored cell reading (src/app/battery.rs): the smoke test above ran with USB power from an erased flash, so
     # nothing may be stored. On battery the first history entry must store its reading as record 1 at 0x6E000 (magic,
     # mV, zero, zlib's CRC-32; the rest of the sector erased), and a start with USB power from that flash must read
@@ -292,6 +336,10 @@ if f[0x6E000:0x6E010] != want or f[0x6E010:0x6F000] != b"\xff" * 0xFF0:
 print(f"stored cell: {sys.argv[2]} mV stored on battery as record 1 at 0x6e000 (CRC-32 ok), read back at a start "
       "with USB power")
 PY
+    }
+    run_emu_group stored-cell emu_group_stored_cell
+    emu_group_backlight() {
+      local sym
     # The lighting (src/app/backlight.rs, format 2): the smoke test above started from an erased flash,
     # so the settings sector must be reported empty and nothing lit (no LED frame). BACKLIGHT_SELFTEST = 1 turns the
     # keys on in the custom mode at level 3 with LED 5 in 0xFF 0x80 0x00 and saves at once: the settings sector
@@ -350,6 +398,10 @@ PY
         "$out/emu-$app-backlight-v2.txt" ||
       { grep "backlight\|display" "$out/emu-$app-backlight-v2.txt"; echo "backlight check FAILED: format 2 not read" >&2; exit 1; }
     echo "backlight: format-1 and legacy format-2 records decode cleanly"
+    }
+    run_emu_group backlight emu_group_backlight
+    emu_group_tilt() {
+      local sym
     # The tilt motor (src/app/tilt.rs, ctrl87_fw::motor): the smoke test must never drive the motor's enables (pins 40
     # and 43: GPIO port 1 bits 8 and 11, drive-high register 0xB0201018), and must find no position kept from before
     # (the emulated SRAM starts zeroed). TILT_SELFTEST = 1 runs the motor up for 2 ms as its button would: both enables
@@ -392,6 +444,9 @@ if not m or not 2 <= int(m.group(1)) <= 3:
 print(f"tilt: a run up drove both enables and PWM channel 1 (period 24, compare 21), and its limit stopped it "
       f"after {m.group(1)} ms (pin low, enables low)")
 PY
+    }
+    run_emu_group tilt emu_group_tilt
+    wait_emu_groups || exit 1
   fi
   if [[ ( "$app" == m3 || "$app" == rmk ) && -f "$root/work/xloader/flash-1.bin" ]]; then
     # The SmartRF device role against the modelled dongle (emu-vendor.py --srf-host): firmware in bank A of a copy of
