@@ -46,6 +46,8 @@ const LABEL_MS: u64 = 2000;
 /// A frame at most this often (50 fps).
 const FRAME_MS: u64 = 20;
 const MAX_CATCH_UP_MS: u64 = 100;
+/// Fallback delay (ms) for multi-frame slots whose per-step and default delays are both 0.
+const MIN_STEP_DELAY_MS: u16 = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Settings {
@@ -119,10 +121,18 @@ fn ticks(ms: u64) -> u64 {
     ms * (rt::mtime_hz() / 1000) as u64
 }
 
-fn scaled_delay_ms(nominal_ms: u16, speed: u8) -> u32 {
-    if nominal_ms == 0 {
-        return 0;
+fn step_delay_ms(desc: &assets::SlotDescriptor, step: u16) -> u16 {
+    let d = assets::slot_step_delay_ms(desc, step);
+    if d != 0 {
+        d
+    } else if desc.default_delay_ms != 0 {
+        desc.default_delay_ms
+    } else {
+        MIN_STEP_DELAY_MS
     }
+}
+
+fn scaled_delay_ms(nominal_ms: u16, speed: u8) -> u32 {
     ((nominal_ms as u32) * (speed.max(1) as u32) / 2).max(1)
 }
 
@@ -140,7 +150,7 @@ impl State {
         self.reactive_slow = 0;
         self.label = None;
         if let Some(desc) = self.desc {
-            self.cur_delay_ms = assets::slot_step_delay_ms(&desc, 0);
+            self.cur_delay_ms = step_delay_ms(&desc, 0);
             self.reactive_interval = desc.default_delay_ms.max(REACTIVE_FASTEST);
         } else {
             self.cur_delay_ms = 0;
@@ -197,14 +207,12 @@ impl State {
 
         if steps > 1 {
             let target = scaled_delay_ms(self.cur_delay_ms, self.set.speed);
-            if target > 0 {
-                self.step_ms = self.step_ms.saturating_add(1);
-                if self.step_ms >= target {
-                    self.step_ms = 0;
-                    self.step = (self.step + 1) % steps;
-                    self.cur_delay_ms = assets::slot_step_delay_ms(&desc, self.step);
-                    self.dirty = true;
-                }
+            self.step_ms = self.step_ms.saturating_add(1);
+            if self.step_ms >= target {
+                self.step_ms = 0;
+                self.step = (self.step + 1) % steps;
+                self.cur_delay_ms = step_delay_ms(&desc, self.step);
+                self.dirty = true;
             }
         }
     }
@@ -222,7 +230,7 @@ impl State {
         if desc.flags & FLAG_MONO_GRADIENT != 0 && self.set.rainbow {
             return true;
         }
-        desc.step_count() > 1 && self.cur_delay_ms > 0
+        desc.step_count() > 1
     }
 }
 
@@ -285,7 +293,7 @@ pub fn restore(stored: Option<(u16, Option<u8>)>) {
     console::log_line(&l);
 }
 
-/// For the emulator's check (`LED_SELFTEST` 9 and 11 in `app/mod.rs`): display on in `slot` at level 4 with its first
+/// For the emulator's check (`LED_SELFTEST` 9/11/13/15 in `app/mod.rs`): display on in `slot` at level 4 with its first
 /// frame drawn at once, at full idle brightness (RAM only, nothing saved).
 #[inline(never)]
 pub fn selftest(slot: u8) {

@@ -425,8 +425,10 @@ for p in rain_ptrs:
         rain_data.extend((raw[i + 2], raw[i + 1], raw[i]))
 # Slot 4: Rgb565 custom picture (from 0xFC000 in flash-1.bin)
 custom_rgb565 = bytes(dump[0xFC000:0xFC180])
+# Exercise per-frame delays_off (including a 0 ms entry on step 0 -> fallback to default_delay_ms = 120 ms).
+eyes_delays = struct.pack("<13H", 0, *([120] * 12))
 slots_spec = [
-    (0, 0x01, 7, 120, eyes_data, eyes_order, b""),
+    (0, 0x01, 7, 120, eyes_data, eyes_order, eyes_delays),
     (2, 0x00, 24, 60, bytes(dino_data), b"", b""),
     (2, 0x02, 30, 140, bytes(rain_data), b"", b""),
     (1, 0x00, 1, 0, custom_rgb565, b"", b""),
@@ -463,9 +465,10 @@ PY
       srf_off="2500000-4500000"; srf_d1=4800000; srf_d2=5000000; srf_d3=5150000; srf_d4=5300000
       srf_poke3=115000000; srf_max=120000000
       # The pokes count instructions (20 per us of the block's model), the key changes run from the block's enable
-      # (14.3 M instructions in M4 0.10; 16.6 M in M4 0.18 under opt-level = "z"): the log poke after the enable,
-      # `scan gpio` after key 0x1F's release (400 ms), `scan hw` before key 0x23 (560 ms).
-      kscan_p1=18000000; kscan_p3=26500000; kscan_p5=27500000; kscan_max=33000000; bounce_max=31000000
+      # (14.3 M instructions in M4 0.10; 16.6 M in M4 0.18 under opt-level = "z"; ~18.4 M with Bank B Asset Partition
+      # CRC-32 validation): the log poke after the enable, `scan gpio` after key 0x1F's release (400 ms), `scan hw`
+      # before key 0x23 (560 ms).
+      kscan_p1=19800000; kscan_p3=27800000; kscan_p5=28800000; kscan_max=34800000; bounce_max=32800000
       led_poke=23500000; led_max=26000000
     else
       srf_off="1500000-3500000"; srf_d1=3800000; srf_d2=4000000; srf_d3=4150000; srf_d4=4300000
@@ -748,7 +751,7 @@ if bad or not pins or len(data) != 281 * 24 or wrong:
 print("LED: IODMA start as fw 1.13 (1686 words from the frame; delay 3, as silicon needs), pins 4 and 17 high, frame G-R-B MSB first "
       "with 0x0F/0x03 per bit (LEDs 5 and 280 set, the rest dark)")
 PY
-    for sel in 3 5 7 9 11; do
+    for sel in 3 5 7 9 11 13 15; do
       "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
         --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
         --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
@@ -836,6 +839,34 @@ def rgb565(raw):
     vs = struct.unpack("<192H", raw)
     return [(v >> 8 & 0xF8, (v >> 5 << 2) & 0xFF, (v << 3) & 0xFF) for v in vs]
 check_rgb(11, [rgb565(orig_flash[0xFC000:0xFC180])], "slot 4 (custom picture Rgb565 from Bank B Asset Partition)")
+wheel = fw[0x46420:0x46420 + 768]
+text13 = open(f"{out}/emu-{app}-display-13.txt").read()
+m13 = re.search(r"^dump 0x[0-9a-f]+: (.*)$", text13, re.M)
+data13 = bytes.fromhex(m13.group(1).replace(" ", "")) if m13 else b""
+eyes_match = None
+for f in range(7):
+    eyes_raw = fw[0x46E3C + f * 24:0x46E3C + (f + 1) * 24]
+    for phase in range(256):
+        px = []
+        for r in range(12):
+            bits = eyes_raw[2 * r] | (eyes_raw[2 * r + 1] << 8)
+            wi = (phase + r * 8) & 0xFF
+            w = wheel[wi * 3:wi * 3 + 3]
+            for c in range(16):
+                px.append((w[0], w[1], w[2]) if (bits >> c) & 1 else (0, 0, 0))
+        want = [led((0, 0, 0))] * 89 + [scaled(p) for p in px]
+        if len(data13) == 281 * 24 and all(data13[24 * i:24 * i + 24] == want[i] for i in range(281)):
+            eyes_match = (f, phase)
+            break
+    if eyes_match:
+        break
+if not eyes_match or eyes_match[0] == fw[0x432C4] or eyes_match[1] == 0:
+    sys.exit(f"display: slot 1 (eyes Mono): unexpected match {eyes_match}")
+print(f"display: slot 1 (eyes Mono + MONO_GRADIENT + order + 0ms delay fallback) (frame {eyes_match[0]}, phase {eyes_match[1]}) on LEDs 89-280 at level 4, the rest dark")
+rain_ptrs = struct.unpack("<30I", fw[0x46F44:0x46F44 + 120])
+rain = [[(fw[a + 3 * i + 2], fw[a + 3 * i + 1], fw[a + 3 * i]) for i in range(192)]
+        for a in (p - 0x13002000 for p in rain_ptrs)]
+check_rgb(15, rain, "slot 3 (code rain Rgb888, REACTIVE_SPEED)")
 PY
     # Negative Bank B Asset Partition checks: empty (0xFF), CRC-corrupted, truncated, incompatible version, and
     # out-of-range saved slot fallback (format-3 slot 50 with 4 slots in Bank B -> resets to slot 1).

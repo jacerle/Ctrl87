@@ -588,9 +588,10 @@ the hue wheel). **Off by default.** fw 1.13's lighting is described in [docs/lig
 - **Logo mode 5** (0.28, ours; fw 1.13 has none like it): the five lights show Esc's colour as the keys show it (its
   effect or custom colour, dark while the keys are off), at the logo's own level.
 - **Modes** (`effects.rs`, 0.27): fw 1.13's 20 key modes and 4 logo modes, re-implemented from the analysis (none of
-  its code); the tables (hue wheel, breathing curve, key grid, serpentines, rings, spokes) are read from fw 1.13 in bank
-  B at start-up after the `ABIN` header check, and every LED number in them is checked. Without them (bank B not
-  1.13) modes 1–20 stay dark and the custom mode works. The effects step once per elapsed millisecond (at most 100 per
+  its code); the **Lighting Tables** (hue wheel, breathing curve, key grid, serpentines, rings, spokes) are read at
+  start-up from the validated Bank B `C87A` **Asset Partition** (`src/assets.rs`, [docs/asset-partition.md](../docs/asset-partition.md)),
+  and every LED number in them is checked. Without a valid Asset Partition, modes 1–20 stay dark and the custom mode
+  still works. The effects step once per elapsed millisecond (at most 100 per
   pass), each mode every speed + 2 ms as in fw 1.13. The reactive modes (5, 6, 14–16, 18, 20) take every key press,
   also over the radio. **Difference:** fw 1.13's intensity effects peak at `0x50`/256 of the colour; here at the full
   colour, so all modes are equally bright at a level. **Logo modes, 0.28:** fw 1.13 jumps from step to step (every 15
@@ -633,10 +634,11 @@ the hue wheel). **Off by default.** fw 1.13's lighting is described in [docs/lig
   speeds.
 - **Stored in flash:** both zones and the custom colours, 5 s after the last change, on a pass with the radio's next
   deadline at least 25 ms away. The settings sector is the 4 KiB before RMK's storage (bank A `0x6F000`,
-  `flash::settings_sector`), an append log of 8 records of `0x200` bytes. Format 2 (0.27): `C87L`, 2, flags (bit 0 keys
-  on, 1 keys wheel, 2 logo on, 3 logo wheel), per zone level, mode, speed and colour, two zero bytes, 84 × R G B (the
-  custom colours of LEDs 5–88), zlib's CRC-32 of all that. Format 1 (0.25/0.26: `C87L`, 1, the level, two zero bytes,
-  89 × R G B, the CRC) is read as the custom mode at its level. At start-up the last valid record counts; the sector is
+  `flash::settings_sector`), an append log of 8 records of `0x200` bytes. Format 3 (`C87L`, 3, `274 B`): flags (bit 0
+  keys on, 1 keys wheel, 2 logo on, 3 logo wheel), per-zone level/mode/speed/colour, 2-byte display flags (bits 1–3
+  legacy 3-bit slot), 8-bit Display Slot index (`0..=255`, byte 16), 84 × R G B (custom colours of LEDs 5–88), and
+  zlib CRC-32. Format 2 (0.27: 3-bit display mode in bytes 14–15) and format 1 (0.25/0.26: `C87L`, 1, level, two zero
+  bytes, 89 × R G B, CRC) are decoded for backward compatibility. At start-up the last valid record counts; the sector is
   erased when all 8 slots are used, and after a failed save (retried 60 s later). A power loss during that erase loses
   the settings (the lighting starts off), during a program only the change being written. RMK's storage
   (`0x70000`–`0x78000`) is not touched.
@@ -654,30 +656,31 @@ the hue wheel). **Off by default.** fw 1.13's lighting is described in [docs/lig
   of the vendor file (every mode and speed for 10 minutes with random key events, overflow checks on, no panic) and
   rendered every mode's first 10 s for a look.
 
-### The display's modes (M3 0.35)
+### Display Slots and Key Labels (`dotmatrix.rs`)
 
-`src/bin/m3/dotmatrix.rs`: fw 1.13's five display modes and its key labels, drawn as fw 1.13 draws them
-([docs/display-fw113.md](../docs/display-fw113.md)). The pictures are read at run time from fw 1.13 in bank B
-(`display::vendor_bytes`, after the `ABIN` header check) and from the vendor's settings area (the custom picture at
-`0xFC000`, the GIF frames at `0xFD000` and their count in `0xF0000`), so nothing of the vendor's is in our image.
+`src/app/dotmatrix.rs`: dynamic **Display Slots** (`0..=slot_count`) and **Key Labels**, read exclusively from the
+validated Bank B `C87A` **Asset Partition** (`src/assets.rs`, [docs/asset-partition.md](../docs/asset-partition.md)).
+Nothing of the vendor firmware is in our image, and the firmware never reads `0xFC000`–`0x100000` or raw fw 1.13 `ABIN`
+banks.
 
-- **Modes:** 0 dark, 1 blinking eyes, 2 dinosaur breathing fire, 3 code rain (each key press makes it 2 ms faster,
-  down to 20 ms a frame; it slows by 2 ms per 100 ms with no key held, up to 140 ms), 4 the custom picture (set with
-  the vendor's web driver under fw 1.13; a heart by default), 5 the GIF (one pink frame by default).
+- **Slots:** `0` dark, `1..=slot_count` loaded from the Bank B Asset Partition (`Mono` with optional `MONO_GRADIENT`,
+  `Rgb565`, or `Rgb888`, per-frame millisecond delays with 0 ms fallback for multi-frame animations, optional `u16`
+  frame-order table, and `REACTIVE_SPEED` typing speedup).
 - **Keys** (fw 1.13's): Fn+PgDn on/off; the **display button** (capless, below the display's lower left corner,
-  matrix (3,12)) next mode, only while on; Fn+PgUp next colour (8 colours, then the rainbow; not in modes 0 and 3);
-  Fn+Ins / Fn+Del brightness (levels 0–4 = fw 1.13's 0–80); Fn+Home / Fn+End faster / slower (fw 1.13's speed value
-  0–4, a display tick of max(value, 1) ms); Fn+display button key labels on/off.
-- **Key labels** (off by default, the user's choice of 2026-11-18): a key press shows fw 1.13's picture for that key
-  index for 2 s from the first press, not in mode 3.
-- **Sharing:** `screen.rs`'s pictures show over the modes, the crash alert keeps its pixel, and the idle dim and dark
+  matrix (3,12)) next slot (`0..=slot_count`), only while on; Fn+PgUp next colour (8 colours, then the rainbow;
+  suppressed in `REACTIVE_SPEED` slots); Fn+Ins / Fn+Del brightness (levels 0–4 = fw 1.13's 0–80); Fn+Home / Fn+End
+  faster / slower (speed 0–4, default 2 = 1× nominal); Fn+display button key labels on/off.
+- **Key labels** (off by default, the user's choice of 2026-11-18): a key press shows the Asset Partition's Key Label
+  picture for that key index for 2 s from the first press (suppressed in `REACTIVE_SPEED` slots).
+- **Sharing:** `screen.rs`'s pictures show over the slots, the crash alert keeps its pixel, and the idle dim and dark
   of the lighting apply. Frames go out at most every 20 ms, only when the picture changed.
-- **Stored** in bytes 14–15 of the lighting's record (zero before 0.35, which reads as the defaults: off, mode 1,
-  level 2, speed 2, rainbow, labels off); `display` on the console shows and sets them.
-- **Cost:** the per-frame and per-key code is in XIP; the per-pass check `dotmatrix::poll` (62 bytes) is in SRAM.
-  `.bss` now ends 416 bytes below the 16 KiB stack limit (0.34: 1.4 KiB).
-- **Checks:** `tools/build-firmware.sh m3`: `LED_SELFTEST` 9 draws mode 2 and 11 mode 4 in the emulator; the frame
-  must equal fw 1.13's dinosaur frame (B, G, R) and the heart at `0xFC000` (RGB565) scaled to level 4, the rest dark.
+- **Stored** in the lighting's format-3 record in `0x6F000` (bytes 14–15 flags, byte 16 8-bit slot index; format 2/1
+  records decode cleanly, and an out-of-range saved slot falls back to slot 1 or 0 when no slots are loaded); `display`
+  on the console shows and sets them.
+- **Cost:** the per-frame and per-key code is in XIP; the per-pass check `dotmatrix::poll` is in SRAM.
+- **Checks:** `tools/build-firmware.sh rmk`: `LED_SELFTEST` 9/11/13/15 render Rgb888, Rgb565 (with `0xFC000`–`0x100000`
+  erased), Mono+`MONO_GRADIENT`+order+delays, and `REACTIVE_SPEED` slots from Bank B; negative Bank B checks verify
+  graceful boot on empty, bad-CRC, bad-length, and bad-version partitions plus out-of-range slot fallback.
 
 ### The tilt (M3 0.32, 0.33)
 
@@ -738,9 +741,9 @@ starts and stops it as fw 1.13 does, `src/bin/m3/tilt.rs` decides when.
 | `battery` | (M3 0.10 / M4 0.7): one battery reading through the SAR ADC with the vendor's percentage, reference, trim, calibration, charger pins 2/25, and history state ([above](#battery-voltage-and-its-history-m3-010)) | no (sets up ADC + pins 2/25 on first entry) |
 | `battery history [clear]` | (M3 0.10 / M4 0.7): the history, one entry a minute since start-up, oldest first; `clear` empties it | `clear`: the history (RAM) |
 | `led I[-J]\|all\|group\|keys\|display R G B`, `led pixel ROW COL R G B`, `led off`, `led delay N`, `led` | (M3 0.15 / M4 0.7): the LED chain through IODMA (`src/led.rs`; [docs/hardware.md](../docs/hardware.md#led-chain-and-iodma-fw-113-static-2026-11-15)): LEDs 0–4 five lights next to Esc, 5–88 keys, 89–280 display (`pixel`: row 0–11, column 0–15); each channel `0..=0x50` | pins 3, 4, 17, clock ID `0x16`, IODMA (RAM only) |
-| `led text R G B LINE [LINE]`, `led image N R G B` | (M3 0.20 / M4 0.7): pictures on the display (`src/display.rs`), in one colour (`0..=0x50`), reading fw 1.13 images from bank B (`0xC6BA8`) | as `led` |
+| `led text R G B LINE [LINE]`, `led image N R G B` | (M3 0.20 / M4 0.7): pictures on the display (`src/display.rs`), in one colour (`0..=0x50`), reading Key Labels from the Bank B `C87A` Asset Partition | as `led` |
 | `backlight ...` | (M3 0.25 / M4 0.7): key + logo lighting (`on\|off\|level N\|mode N\|custom\|speed N\|colour N\|rainbow`, `logo ...`, `logo dither on\|off`, `paint R G B`, per-LED colours) saved in sector `0x6f000` | sector `0x6f000` (5 s later; not `logo dither`) |
-| `display on\|off\|mode N\|level N\|speed N\|colour N\|colour rainbow\|labels on\|off`, `display` | (M3 0.35 / M4 0.7): the display's modes (`1` eyes, `2` dinosaur, `3` code rain, `4` custom picture, `5` GIF, `0` dark) | sector `0x6f000` (5 s later) |
+| `display on\|off\|slot 0-N\|level 0-4\|speed 0-4\|colour 0-7\|rainbow\|labels on\|off`, `display` | (M3 0.35 / M4 0.7): dynamic Display Slots from the Bank B `C87A` Asset Partition (`0` dark, `1..=N` loaded slots) | sector `0x6f000` (5 s later) |
 | `radio [on\|off]`, `radio log`, `radio timer`, `radio delay [US]`, `radio lead [off\|US]`, `radio gate [on\|off]`, `radio afh ...` | (M3 0.7 / M4 0.7; `gate on` default since 0.53 / M4 0.7): the 2.4 GHz link through the vendor dongle ([above](#24-ghz-through-the-vendor-dongle-m3-08-09)); without an argument the output, radio state, AFH state, and counters | radio registers/clock, `0xB0700028`, reads KV store (RAM only) |
 | `tilt up\|down [MS]`, `tilt stop`, `tilt travel UP_MS DOWN_MS`, `tilt forget`, `tilt` | (M3 0.32 / M4 0.7): run or stop the tilt motor (PWM channel 1 + pins 40/43) with estimated travel limits | **yes: motor moves** (`up`/`down`) |
 | `keymap` | M4 only: the storage partition, whether it was unreadable at start-up, flash operations at start-up and since, errors, the keymap's CRC | no |

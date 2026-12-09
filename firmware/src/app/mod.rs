@@ -206,9 +206,14 @@ pub fn step_led_selftest() {
             led::show();
             LED_SELFTEST.store(8, Ordering::Relaxed);
         }
-        v @ (9 | 11) => {
-            // The display's modes (dotmatrix.rs): mode 2's first frame, or mode 4's custom picture.
-            dotmatrix::selftest(if v == 9 { 2 } else { 4 });
+        v @ (9 | 11 | 13 | 15) => {
+            // Display Slots (dotmatrix.rs): 9 = slot 2 (dino), 11 = slot 4 (custom), 13 = slot 1 (mono), 15 = slot 3 (reactive).
+            dotmatrix::selftest(match v {
+                9 => 2,
+                11 => 4,
+                13 => 1,
+                _ => 3,
+            });
             LED_SELFTEST.store(v + 1, Ordering::Relaxed);
         }
         _ => {}
