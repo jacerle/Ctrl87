@@ -115,3 +115,17 @@ Backups outside the repo, `~/Documents/ctrl87-backup/` (with `SHA256SUMS`): `ctr
 - The Ghidra decompiler is x64-only but runs under Windows' x64 emulation.
 - There is no Python or Node on the host. Use PowerShell/.NET or Ghidra Java scripts.
 - In PowerShell 5.1, avoid `&&`/`||`. Native tools writing to stderr show up as errors even on success (e.g. `git clone`).
+
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues on `jacerle/Ctrl87` via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five canonical labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context (`GLOSSARY.md` + `docs/adr/`). See `docs/agents/domain.md`.

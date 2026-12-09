@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-and-test:
+    name: Build & verify M4 (RMK)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-tags: true
+
+      - name: Install pinned Rust toolchain
+        working-directory: firmware
+        run: rustup show active-toolchain
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            firmware/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('firmware/rust-toolchain.toml', 'firmware/Cargo.lock', 'firmware/patches/*.patch') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ hashFiles('firmware/rust-toolchain.toml') }}-
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache Unicorn venv
+        id: cache-venv
+        uses: actions/cache@v4
+        with:
+          path: work/venv
+          key: ${{ runner.os }}-py312-emu-${{ hashFiles('tools/requirements-emu.txt') }}
+
+      - name: Install Unicorn emulator
+        if: steps.cache-venv.outputs.cache-hit != 'true'
+        run: |
+          python3 -m venv work/venv
+          work/venv/bin/pip install --upgrade pip
+          work/venv/bin/pip install -r tools/requirements-emu.txt
+
+      - name: Run Python unit tests
+        run: |
+          python3 tools/test-abin-entry.py
+          python3 tools/test-release-manifest.py
+
+      - name: Build and verify ctrl87-rmk
+        env:
+          CTRL87_USE_HOST_RUST: "1"
+          CTRL87_REQUIRE_EMU: "1"
+        run: tools/build-firmware.sh rmk
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ctrl87-rmk-abin
+          path: work/fwbuild/ctrl87-rmk-abin.bin
+          retention-days: 14
+
+      - name: Check unreleased version reminder
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: python3 tools/release-manifest.py check-unreleased >> "$GITHUB_STEP_SUMMARY"

@@ -27,3 +27,7 @@ _Avoid_: Dump file, vendor image
 **Asset Library**:
 The local folder on the user's computer managed by the flasher, holding the extracted **Lighting Tables**, **Key Labels**, stock **Display Slots**, and any custom pictures or animations ready to be packed into the **Asset Partition**.
 _Avoid_: Asset cache, media folder, workspace
+
+**Release Manifest**:
+The versioned JSON metadata file published on each GitHub Release alongside the firmware image and checksums, declaring the image hash, firmware version, and **Asset Partition** format version for `ctrl87-flasher`.
+_Avoid_: Release metadata, update json, firmware index

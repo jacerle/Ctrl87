@@ -60,14 +60,14 @@ elf=target/riscv32imafc-unknown-none-elf/$profile/$bin
 
 "$root/tools/rust-env.sh" bash -ec "
   cargo build --profile $profile --bin $bin $features
-  llvm-objcopy -O binary -j .text -j .rodata -j .data -j .xip -j .xip.rodata $elf /src/work/fwbuild/$name.bin
-  llvm-nm $elf | awk '\$3 == \"_image_end_load\" { print \$1 }' > /src/work/fwbuild/$name.copy_end
-  llvm-nm -S -C -n --defined-only $elf > /src/work/fwbuild/$name.nm
-  llvm-nm $elf | awk '\$3 == \"_entry\" { print \$1 }' > /src/work/fwbuild/$name.entry
-  llvm-nm $elf | awk '\$3 == \"_trap\" { print \$1 }' > /src/work/fwbuild/$name.trap
-  llvm-nm $elf | awk '\$3 == \"__bss_end\" { print \$1 }' > /src/work/fwbuild/$name.bss_end
+  llvm-objcopy -O binary -j .text -j .rodata -j .data -j .xip -j .xip.rodata $elf ../work/fwbuild/$name.bin
+  llvm-nm $elf | awk '\$3 == \"_image_end_load\" { print \$1 }' > ../work/fwbuild/$name.copy_end
+  llvm-nm -S -C -n --defined-only $elf > ../work/fwbuild/$name.nm
+  llvm-nm $elf | awk '\$3 == \"_entry\" { print \$1 }' > ../work/fwbuild/$name.entry
+  llvm-nm $elf | awk '\$3 == \"_trap\" { print \$1 }' > ../work/fwbuild/$name.trap
+  llvm-nm $elf | awk '\$3 == \"__bss_end\" { print \$1 }' > ../work/fwbuild/$name.bss_end
   llvm-size -A $elf | awk '\$1 ~ /^\\.(xip(\\.rodata)?|text|rodata|data|bss)\$/ { printf \"%s %d  \", \$1, \$2 } END { print \"\" }'
-  llvm-objdump -d --no-show-raw-insn $elf > /src/work/fwbuild/$name.asm
+  llvm-objdump -d --no-show-raw-insn $elf > ../work/fwbuild/$name.asm
 "
 
 if [[ "$app" == probe ]]; then
@@ -119,7 +119,22 @@ python3 "$root/tools/test-abin-entry.py"
 if [[ -f "$root/work/xloader/flash-1.bin" ]]; then
   python3 "$root/tools/abin.py" select "$root/work/xloader/flash-1.bin" --bank-a "$out/$name-abin.bin"
 fi
+have_emu=0
 if [[ -x "$root/work/venv/bin/python" ]] && "$root/work/venv/bin/python" -c 'import unicorn' 2>/dev/null; then
+  have_emu=1
+  want_unicorn="$(sed -n 's/^unicorn==\([^[:space:]]*\)/\1/p' "$root/tools/requirements-emu.txt" | head -1)"
+  got_unicorn="$("$root/work/venv/bin/python" -c 'import unicorn; print(unicorn.__version__)')"
+  if [[ -n "$want_unicorn" && "$got_unicorn" != "$want_unicorn" ]]; then
+    echo "warning: work/venv has unicorn $got_unicorn, expected $want_unicorn (tools/requirements-emu.txt)" >&2
+    if [[ "${CTRL87_REQUIRE_EMU:-0}" == "1" ]]; then
+      exit 1
+    fi
+  fi
+elif [[ "${CTRL87_REQUIRE_EMU:-0}" == "1" ]]; then
+  echo "CTRL87_REQUIRE_EMU=1 but unicorn is not installed in work/venv" >&2
+  exit 1
+fi
+if [[ "$have_emu" == "1" ]]; then
   "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")" \
     --bss-end "0x$(cat "$out/$name.bss_end")" --max-insns 400000000 --log --flash-out "$out/emu-flash.bin" > "$out/emu-$app.txt" || { tail -40 "$out/emu-$app.txt"; echo "emulator smoke test FAILED" >&2; exit 1; }
   grep -E "^deepest|settled" "$out/emu-$app.txt"

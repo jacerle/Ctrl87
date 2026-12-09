@@ -10,6 +10,7 @@ What we know about the Focus Lab CTRL87 and its vendor firmware.
 | [firmware-image.md](firmware-image.md) | Vendor firmware files and the `ABIN` image format. |
 | [flash-map.md](flash-map.md) | Flash layout, flash driver, and where the firmware update is (not) written. |
 | [asset-partition.md](asset-partition.md) | Shared versioned binary contract for the Bank B **Asset Partition** (`0x78000`–`0xED000`, 468 KiB). |
+| [release-manifest.md](release-manifest.md) | GitHub Release contract and v1 **Release Manifest** schema for `ctrl87-flasher`. |
 | [xloader-protocol.md](xloader-protocol.md) | NationalChip Sagitta USB boot ROM protocol (`JP1` BOOT mode) and flash dump. |
 | [update-protocol.md](update-protocol.md) | How the vendor web driver updates the keyboard over WebHID. |
 | [layout.md](layout.md) | Key matrix (firmware 7 × 16 key index, default keymap) and the vendor web driver's layout. |

@@ -1,0 +1,132 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Semver tag to simulate for dry-run (e.g. v0.55.0); uploads workflow artifacts without publishing a GitHub Release"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    name: Build, verify & release M4 (RMK)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify tag matches firmware VERSION
+        id: meta
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+        run: |
+          python3 tools/release-manifest.py verify-tag --tag "$RELEASE_TAG" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Install pinned Rust toolchain
+        working-directory: firmware
+        run: rustup show active-toolchain
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            firmware/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('firmware/rust-toolchain.toml', 'firmware/Cargo.lock', 'firmware/patches/*.patch') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ hashFiles('firmware/rust-toolchain.toml') }}-
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache Unicorn venv
+        id: cache-venv
+        uses: actions/cache@v4
+        with:
+          path: work/venv
+          key: ${{ runner.os }}-py312-emu-${{ hashFiles('tools/requirements-emu.txt') }}
+
+      - name: Install Unicorn emulator
+        if: steps.cache-venv.outputs.cache-hit != 'true'
+        run: |
+          python3 -m venv work/venv
+          work/venv/bin/pip install --upgrade pip
+          work/venv/bin/pip install -r tools/requirements-emu.txt
+
+      - name: Run Python unit tests
+        run: |
+          python3 tools/test-abin-entry.py
+          python3 tools/test-release-manifest.py
+
+      - name: Build and verify ctrl87-rmk
+        env:
+          CTRL87_USE_HOST_RUST: "1"
+          CTRL87_REQUIRE_EMU: "1"
+        run: tools/build-firmware.sh rmk
+
+      - name: Package release artifacts
+        run: |
+          python3 tools/release-manifest.py build \
+            --tag "${{ steps.meta.outputs.tag }}" \
+            --commit "$GITHUB_SHA" \
+            --bin work/fwbuild/ctrl87-rmk-abin.bin \
+            --out-dir dist
+          (cd dist && sha256sum -c SHA256SUMS)
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ctrl87-release-${{ steps.meta.outputs.tag }}
+          path: dist/*
+          retention-days: 30
+
+      - name: Attest build provenance
+        if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/ctrl87-rmk-${{ steps.meta.outputs.tag }}-abin.bin
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          FW_VERSION: ${{ steps.meta.outputs.firmware_version }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          args=(
+            release create "$TAG"
+            "dist/ctrl87-rmk-${TAG}-abin.bin"
+            "dist/manifest.json"
+            "dist/SHA256SUMS"
+            --title "CTRL87 Firmware ${TAG}"
+            --generate-notes
+            --notes "$(cat <<EOF
+          **Firmware:** \`${FW_VERSION}\` (Bank A ABIN image)
+
+          > **Before flashing:** make sure you have a verified **Stock Backup** of your keyboard's flash and a secure USB-C connection. Flash with \`ctrl87-flasher\` (which verifies \`manifest.json\` and \`SHA256SUMS\` automatically).
+
+          ### Checksums (\`SHA256SUMS\`)
+          \`\`\`
+          $(cat dist/SHA256SUMS)
+          \`\`\`
+          EOF
+          )"
+          )
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}"
