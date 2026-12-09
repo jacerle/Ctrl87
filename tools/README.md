@@ -139,22 +139,29 @@ tools/c87-display-images.py render work/xloader/flash-1.bin work/display-flash1 
 
 ## Open firmware: build and offline smoke test (Linux)
 
-The firmware in [`firmware/`](../firmware/README.md) is Rust for `riscv32imafc-unknown-none-elf`. The host and the GNOME SDK
-have no usable RISC-V toolchain, so `rust-env.sh` runs cargo in a podman image (`localhost/ctrl87-rust`, built on first use
-from `docker.io/library/rust:1-slim` plus the target and `llvm-tools`). The cargo registry cache is `work/cargo`.
+The firmware in [`firmware/`](../firmware/README.md) is Rust for `riscv32imafc-unknown-none-elf`, pinned in
+`firmware/rust-toolchain.toml` (`1.100.0`). Locally, `rust-env.sh` builds and runs a podman image
+(`localhost/ctrl87-rust:<channel>` from `docker.io/library/rust:<channel>-slim` plus the target and `llvm-tools`,
+caching crates in `work/cargo`); setting `CTRL87_USE_HOST_RUST=1` runs host `rustup`/`llvm-tools` directly (used in CI).
 
 ```sh
 tools/rust-env.sh cargo build --release      # any command, run in firmware/
 tools/build-firmware.sh m3                   # M3 -> work/fwbuild/ctrl87-m3-abin.bin, check the bank choice, smoke test
 tools/build-firmware.sh rmk                  # M4 (RMK) -> work/fwbuild/ctrl87-rmk-abin.bin
 tools/build-firmware.sh probe                # RAM probe -> work/fwbuild/ctrl87-probe.bin (raw, for xloader.py run)
-python3 -m venv work/venv && work/venv/bin/pip install unicorn   # once, for the smoke test
+python3 -m venv work/venv && work/venv/bin/pip install -r tools/requirements-emu.txt   # once, pinned unicorn
 ```
 
-`build-firmware.sh` runs `cargo build` (profile `release`),
-`llvm-objcopy` (SRAM part and XIP part), `check-xip.py`, `abin.py wrap` (entry = `_entry` in the `0x1000` view; copy
-length = the SRAM part, `--copy-end`), `abin.py select` against the flash backup, and `emu-firmware.py`. It prints the section sizes. The build is reproducible (the header has no time stamp).
-For both `m3` and `rmk`, it also runs the shared hardware and 2.4 GHz link checks (`emu-vendor.py`, [below](#m3s-24-ghz-link-in-the-emulator), using `--idle-blocks 20000000` so `rmk`'s XIP storage scan does not trip the idle-block limit).
+`build-firmware.sh` runs `cargo build` (profile `release`), `llvm-objcopy` (SRAM + XIP), `check-xip.py`,
+`abin.py wrap` (entry = `_entry` in the `0x1000` view; `--copy-end` = SRAM part), `test-abin-entry.py`, `abin.py select`
+against `work/xloader/flash-1.bin` when present, and the `emu-firmware.py` test groups (parallelized by default up to
+`CTRL87_EMU_JOBS`, default `nproc`). Optional env vars for CI/selective runs: `CTRL87_REQUIRE_EMU=1` (fail if `unicorn`
+is missing or mismatches `tools/requirements-emu.txt`), `CTRL87_SKIP_BUILD=1` (reuse `work/fwbuild/`), and
+`CTRL87_EMU_GROUPS=all|smoke|<comma-list>` (`backlight`, `crash`, `storage`, `stored-cell`, `low-battery`, `tilt`).
+For packaging GitHub Releases, `tools/release-manifest.py` verifies `v<semver>` tags against `VERSION` in
+`firmware/src/bin/rmk/main.rs` and generates `manifest.json` + `SHA256SUMS` (see [docs/release-manifest.md](../docs/release-manifest.md));
+run its regression tests with `python3 tools/test-release-manifest.py`.
+For both `m3` and `rmk`, when `work/xloader/flash-1.bin` exists it also runs the shared hardware and 2.4 GHz link checks (`emu-vendor.py`, [below](#m3s-24-ghz-link-in-the-emulator), using `--idle-blocks 20000000` so `rmk`'s XIP storage scan does not trip the idle-block limit).
 `probe` builds the RAM probe ([firmware/README.md](../firmware/README.md#ram-probe)) with `firmware/link-ram.x`: a raw
 image for `0x20002980` without an `ABIN` header, no XIP check and no bank check. Its emulator run uses `--ram` and
 `--allow-writes` (below), so the build fails if the probe writes a register outside the USB start-up. A second run pokes

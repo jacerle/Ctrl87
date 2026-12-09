@@ -19,6 +19,26 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  lint:
+    name: Lint workflows & scripts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check bash syntax & shellcheck
+        run: |
+          bash -n tools/*.sh
+          shellcheck -S error tools/rust-env.sh tools/build-firmware.sh
+
+      - name: Lint GitHub Actions workflows (actionlint)
+        run: |
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash) 1.7.7
+          ./actionlint
+
+      - name: Run release-manifest unit tests
+        run: python3 tools/test-release-manifest.py
+
   build:
     name: Build & smoke test M4 (RMK)
     runs-on: ubuntu-latest
