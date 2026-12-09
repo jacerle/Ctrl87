@@ -1,6 +1,6 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-08 17:10 (branch `main`; keyboard runs **M4 0.54** in bank A (`work/fwbuild/rmk-0.54/ctrl87-rmk-abin.bin`, `2915273d…498d`, flashed & verified 17:08, includes M4 0.53's 9 deep-sleep fixes + general AFH improvements + unconditional 1.5 s Esc-hold guard); next: verify Esc wake & AFH in daily use, then the post-`JP1` `LED82` chain-break repair & PC BT antenna). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-09 18:55 (branch `main`; keyboard hardware still runs **M4 0.54** in bank A; offline in repo: **Issues #10, #11, #12** complete — loader-exit sector moved to `0xED000`, `C87A` v1 Asset Partition spec + `ctrl87-core` codec committed in `ctrl87-flasher` `37e4a82`, and M4 firmware cut over to Bank B Asset Partition + dynamic Display Slots + format-3 8-bit slot persistence, verified in Unicorn emulator; next: **Issues #13–#16** in `ctrl87-flasher` — versioned stock extractor & Asset Library, custom media importer, Bank B WritePlan & CLI, and GTK UI). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.

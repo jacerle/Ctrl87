@@ -1,10 +1,9 @@
 //! fw 1.13's backlight effects, our own implementation of what docs/lighting-fw113.md describes: the 20 key modes and
 //! the 4 modes of the five lights next to Esc (the vendor's "logo"), stepped once per millisecond as fw 1.13 does.
 //!
-//! The effects need fw 1.13's tables (hue wheel, breathing curve, the key grid and the paths the modes draw along).
-//! None of them is in our image: `load_tables` reads them from fw 1.13 in bank B, after the same `ABIN` header check
-//! as `display::vendor_image`, and checks that every LED number in them is a key LED. Without them every effect stays
-//! dark.
+//! The effects need the **Lighting Tables** (hue wheel, breathing curve, key grid, and effect paths).
+//! None of them is in our image: `load_tables` reads them from the validated Bank B **Asset Partition** (`assets.rs`)
+//! and checks that every LED number in them is a key LED. Without them every effect stays dark.
 //!
 //! The colours are at full brightness: the caller scales them to the zone's level. fw 1.13 scales by its brightness
 //! inside each effect, and its intensity effects (the reactive and ripple modes) reach only `0x50`/256 of the colour;
@@ -18,8 +17,7 @@
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::display::{VENDOR_BANK, VENDOR_HEADER};
-use crate::{flash, led};
+use crate::{assets, led};
 
 /// The key LEDs 5–88.
 pub const KEYS: usize = led::BACKLIGHT_LEDS - led::FIRST_KEY;
@@ -73,9 +71,8 @@ const CORNERS: [u8; 4] = [5, 78, 20, 88];
 const RIPPLE_START: u8 = 59;
 const CENTRE: u8 = 46;
 
-/// fw 1.13's image is linked at this address; bank B holds it from its header on.
-const VENDOR_BASE: u32 = 0x1300_2000;
 
+#[repr(C)]
 struct Tables {
     /// `0x13048420`: 256 hues, fully saturated.
     wheel: [[u8; 3]; 256],
@@ -95,6 +92,8 @@ struct Tables {
     /// `0x13048D20`: rings around R and around ], the innermost first.
     fountains: [[u8; FOUNTAIN_SLOTS]; FOUNTAIN_LEVELS],
 }
+
+const _: () = assert!(core::mem::size_of::<Tables>() == assets::LIGHTING_TABLES_LEN as usize);
 
 struct TableCell(UnsafeCell<Tables>);
 
@@ -122,9 +121,9 @@ fn tables() -> Option<&'static Tables> {
 
 #[derive(Clone, Copy)]
 pub enum Error {
-    /// Bank B does not hold fw 1.13 (its header differs), so its tables are not where we expect them.
-    NoVendorFirmware,
-    Flash(flash::Error),
+    /// Bank B does not hold a valid Asset Partition with a Lighting Tables section.
+    NoLightingTables,
+    Assets(assets::Error),
     /// A table holds something other than key LEDs (or the grid or serpentine misses a key).
     BadTable(&'static str),
 }
@@ -132,17 +131,12 @@ pub enum Error {
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Error::NoVendorFirmware => write!(f, "bank B does not hold fw 1.13"),
-            Error::Flash(e) => write!(f, "flash: {e}"),
-            Error::BadTable(name) => write!(f, "unexpected {name} table"),
+            Error::NoLightingTables => f.write_str("no lighting tables"),
+            Error::Assets(e) => f.write_str(e.as_str()),
+            Error::BadTable(name) => write!(f, "bad {name}"),
         }
     }
 }
-
-fn read(addr: u32, buf: &mut [u8]) -> Result<(), Error> {
-    flash::read_raw(VENDOR_BANK + (addr - VENDOR_BASE), buf).map_err(Error::Flash)
-}
-
 fn is_key(led: u8) -> bool {
     (led::FIRST_KEY..led::BACKLIGHT_LEDS).contains(&(led as usize))
 }
@@ -166,27 +160,22 @@ fn all_keys_once(t: &[u8], name: &'static str) -> Result<(), Error> {
     if seen.iter().all(|&s| s) { Ok(()) } else { Err(Error::BadTable(name)) }
 }
 
-/// Read fw 1.13's effect tables from bank B (once; later calls only report). Until this succeeds the effects are dark.
+/// Read the Lighting Tables from the validated Bank B Asset Partition (once; later calls only report).
+/// Until this succeeds the effects stay dark.
 pub fn load_tables() -> Result<(), Error> {
     if tables_loaded() {
         return Ok(());
     }
-    let mut header = [0u8; 16];
-    flash::read_raw(VENDOR_BANK, &mut header).map_err(Error::Flash)?;
-    if header != VENDOR_HEADER {
-        return Err(Error::NoVendorFirmware);
+    let Some(info) = assets::info() else {
+        return Err(Error::NoLightingTables);
+    };
+    if info.lighting_off == 0 {
+        return Err(Error::NoLightingTables);
     }
-    // SAFETY: `LOADED` is false, so nothing reads the tables (see `TableCell`); start-up calls this once.
+    // SAFETY: `LOADED` is false, so nothing reads the tables; `Tables` is `#[repr(C)]` of `u8` arrays, size 1756.
     let t = unsafe { &mut *TABLES.0.get() };
-    read(0x1304_8420, t.wheel.as_flattened_mut())?;
-    read(0x1304_8964, &mut t.breath)?;
-    read(0x1304_8720, &mut t.grid)?;
-    read(0x1304_8884, &mut t.snake)?;
-    read(0x1304_89E4, &mut t.snake_up)?;
-    read(0x1304_8CB8, &mut t.order)?;
-    read(0x1304_8B80, t.rings.as_flattened_mut())?;
-    read(0x1304_8BEC, t.spokes.as_flattened_mut())?;
-    read(0x1304_8D20, t.fountains.as_flattened_mut())?;
+    let raw = unsafe { core::slice::from_raw_parts_mut(t as *mut Tables as *mut u8, core::mem::size_of::<Tables>()) };
+    assets::read_bytes(info.lighting_off, raw).map_err(Error::Assets)?;
     all_keys_once(&t.grid, "grid")?;
     all_keys_once(&t.snake, "serpentine")?;
     all_keys_once(&t.snake_up, "serpentine")?;

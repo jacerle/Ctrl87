@@ -93,12 +93,14 @@ const RETRY_MS: u64 = 60_000;
 const PAINT_MS: u64 = 60_000;
 
 const MAGIC: [u8; 4] = *b"C87L";
-/// Format 2: magic, format, flags (bit 0 keys on, 1 keys rainbow, 2 logo on, 3 logo rainbow), then per zone (keys,
-/// logo) level, mode, speed and colour index, two zero bytes; the custom colours, R G B for LEDs 5–88; the CRC-32
-/// (zlib's) of everything before it.
-const FORMAT: u8 = 2;
-const HEADER: usize = 16;
+/// Format 3: magic, format (3), flags (bit 0 keys on, 1 keys rainbow, 2 logo on, 3 logo rainbow), per zone (keys,
+/// logo) level, mode, speed and colour index, display flags u16 (14..16), display slot u8 (16), reserved (17),
+/// custom colours R G B for LEDs 5–88 (18..270), CRC-32 (270..274).
+const FORMAT: u8 = 3;
+const HEADER: usize = 18;
+const HEADER_2: usize = 16;
 const RECORD: usize = HEADER + 3 * KEYS + 4;
+const RECORD_2: usize = HEADER_2 + 3 * KEYS + 4;
 /// Format 1 (0.25, 0.26): magic, 1, the level, two zero bytes; R G B for LEDs 0–88; the CRC-32.
 const RECORD_1: usize = 8 + 3 * N + 4;
 const SLOT: u32 = 0x200;
@@ -389,16 +391,20 @@ fn dither(rgb: [u8; 3], cap: u32, rest: &mut [u8; 3]) -> [u8; 3] {
     })
 }
 
-/// zlib's CRC-32 (also the battery sector's records, `battery.rs`).
-pub(crate) fn crc32(data: &[u8]) -> u32 {
-    let mut crc = !0u32;
+/// Streaming IEEE 802.3 CRC-32 update (`!crc32_update(!0, data)` = zlib CRC-32).
+pub fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
     for &b in data {
         crc ^= b as u32;
         for _ in 0..8 {
             crc = if crc & 1 != 0 { crc >> 1 ^ 0xEDB8_8320 } else { crc >> 1 };
         }
     }
-    !crc
+    crc
+}
+
+/// zlib's CRC-32 (also the battery sector's records, `battery.rs`).
+pub(crate) fn crc32(data: &[u8]) -> u32 {
+    !crc32_update(!0, data)
 }
 
 fn encode(s: &State) -> [u8; RECORD] {
@@ -409,7 +415,10 @@ fn encode(s: &State) -> [u8; RECORD] {
     for (i, z) in [s.keys, s.logo].iter().enumerate() {
         r[6 + 4 * i..10 + 4 * i].copy_from_slice(&[z.level, z.mode, z.speed, z.colour]);
     }
-    r[14..16].copy_from_slice(&super::dotmatrix::packed().to_le_bytes());
+    let (d_flags, d_slot) = super::dotmatrix::packed();
+    r[14..16].copy_from_slice(&d_flags.to_le_bytes());
+    r[16] = d_slot;
+    r[17] = 0;
     for (i, c) in s.custom.iter().enumerate() {
         r[HEADER + 3 * i..HEADER + 3 * i + 3].copy_from_slice(c);
     }
@@ -418,34 +427,43 @@ fn encode(s: &State) -> [u8; RECORD] {
     r
 }
 
-/// The settings a record holds: both zones, the custom colours and the display's settings (bytes 14–15, zero before
-/// 0.35; `dotmatrix::packed`).
-type Stored = (Zone, Zone, [[u8; 3]; KEYS], u16);
+/// The settings a record holds: both zones, the custom colours, and the display's settings (`(flags, Some(slot))` for
+/// format 3, `(flags, None)` for legacy format 2 where bits 1–3 hold the 3-bit mode).
+type Stored = (Zone, Zone, [[u8; 3]; KEYS], (u16, Option<u8>));
 
 fn crc_ok(r: &[u8]) -> bool {
     let (data, crc) = r.split_at(r.len() - 4);
     crc.try_into().is_ok_and(|c| crc32(data) == u32::from_le_bytes(c))
 }
 
-/// A record of format 2, or of format 1 (0.25/0.26) read as the custom mode at its level, on if the level was.
+/// A record of format 3, format 2 (legacy 3-bit display mode), or format 1 (0.25/0.26).
 fn decode(r: &[u8; RECORD_1]) -> Option<Stored> {
     if r[..4] != MAGIC {
         return None;
     }
     let mut custom = [WHITE; KEYS];
+    let decode_zones = |r: &[u8]| {
+        let zone = |i: usize, on: bool, rainbow: bool, modes: u8| {
+            let [level, mode, speed, colour] = [r[6 + 4 * i], r[7 + 4 * i], r[8 + 4 * i], r[9 + 4 * i]];
+            (level <= LEVELS && mode <= modes && speed < SPEEDS && colour < 8)
+                .then_some(Zone { on, level, mode, speed, rainbow, colour })
+        };
+        let keys = zone(0, r[5] & 1 != 0, r[5] & 2 != 0, CUSTOM)?;
+        let logo = zone(1, r[5] & 4 != 0, r[5] & 8 != 0, LOGO_FOLLOW)?;
+        Some((keys, logo))
+    };
     match r[4] {
-        FORMAT if crc_ok(&r[..RECORD]) => {
-            let zone = |i: usize, on: bool, rainbow: bool, modes: u8| {
-                let [level, mode, speed, colour] = [r[6 + 4 * i], r[7 + 4 * i], r[8 + 4 * i], r[9 + 4 * i]];
-                (level <= LEVELS && mode <= modes && speed < SPEEDS && colour < 8)
-                    .then_some(Zone { on, level, mode, speed, rainbow, colour })
-            };
-            let keys = zone(0, r[5] & 1 != 0, r[5] & 2 != 0, CUSTOM)?;
-            let logo = zone(1, r[5] & 4 != 0, r[5] & 8 != 0, LOGO_FOLLOW)?;
-            for (i, c) in custom.iter_mut().enumerate() {
-                c.copy_from_slice(&r[HEADER + 3 * i..HEADER + 3 * i + 3]);
+        f @ (FORMAT | 2) => {
+            let (rec_len, hdr_len, slot) =
+                if f == FORMAT { (RECORD, HEADER, Some(r[16])) } else { (RECORD_2, HEADER_2, None) };
+            if !crc_ok(&r[..rec_len]) {
+                return None;
             }
-            Some((keys, logo, custom, u16::from_le_bytes([r[14], r[15]])))
+            let (keys, logo) = decode_zones(r)?;
+            for (i, c) in custom.iter_mut().enumerate() {
+                c.copy_from_slice(&r[hdr_len + 3 * i..hdr_len + 3 * i + 3]);
+            }
+            Some((keys, logo, custom, (u16::from_le_bytes([r[14], r[15]]), slot)))
         }
         1 if crc_ok(r) && r[5] <= LEVELS => {
             for (i, c) in custom.iter_mut().enumerate() {
@@ -453,20 +471,26 @@ fn decode(r: &[u8; RECORD_1]) -> Option<Stored> {
                 c.copy_from_slice(&r[at..at + 3]);
             }
             let keys = Zone { on: r[5] > 0, level: r[5].max(1), mode: CUSTOM, ..KEYS_DEFAULT };
-            Some((keys, LOGO_DEFAULT, custom, 0))
+            Some((keys, LOGO_DEFAULT, custom, (0, None)))
         }
         _ => None,
     }
 }
 
-/// At start-up: fw 1.13's effect tables from bank B, the last valid record of the settings sector, and where the next
-/// one goes. Logs what it found.
+/// At start-up: validate the Bank B Asset Partition, load the Lighting Tables, read the last valid record of the
+/// settings sector, and log what was found.
 #[inline(never)]
 pub fn load() {
     let mut l = Line::new();
+    let _ = match crate::assets::init() {
+        Ok(info) => write!(l, "assets: bank B valid ({} B, {} display slot(s))", info.total_len, info.slot_count),
+        Err(e) => write!(l, "assets: bank B unavailable ({})", e.as_str()),
+    };
+    console::log_line(&l);
+    let mut l = Line::new();
     let _ = match effects::load_tables() {
-        Ok(()) => write!(l, "lighting: fw 1.13's effect tables read from bank B"),
-        Err(e) => write!(l, "lighting: no effect tables ({e}): modes 1-20 stay dark, custom works"),
+        Ok(()) => l.write_str("lighting: effect tables loaded from bank B asset partition"),
+        Err(e) => write!(l, "lighting: no effect tables ({e})"),
     };
     console::log_line(&l);
     let now = rt::mtime();

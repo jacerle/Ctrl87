@@ -190,7 +190,7 @@ pub fn step_led_selftest() {
             let (image, rgb) = if v == 3 {
                 (display::text(&["M3", "0.20"]), [0x10, 0, 0])
             } else {
-                (display::vendor_image(17), [0, 0x10, 0])
+                (display::key_label(17), [0, 0x10, 0])
             };
             if let Ok(image) = image {
                 let _ = led::set_display(&image, rgb);
@@ -313,7 +313,7 @@ pub async fn led_command(args: &str) {
             Ok(image) => Some((Draw::Picture(image), 1)),
             Err(e) => return outln!("led text: {e}"),
         },
-        ["image", i, _, _, _] => match number(i).map(|i| display::vendor_image(i as usize)) {
+        ["image", i, _, _, _] => match number(i).map(|i| display::key_label(i as usize)) {
             Some(Ok(image)) => Some((Draw::Picture(image), 2)),
             Some(Err(e)) => return outln!("led image: {e}"),
             None => return outln!("{LED_USAGE}"),

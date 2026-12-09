@@ -253,26 +253,4 @@ pub fn erase_all() -> Result<(), flash::Error> {
     Ok(())
 }
 
-const CRC_TABLE: [u32; 256] = {
-    let mut table = [0u32; 256];
-    let mut i = 0;
-    while i < 256 {
-        let mut c = i as u32;
-        let mut k = 0;
-        while k < 8 {
-            c = if c & 1 != 0 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 };
-            k += 1;
-        }
-        table[i] = c;
-        i += 1;
-    }
-    table
-};
-
-/// CRC-32 as zlib computes it, in two steps: `crc32_update(!0, ..)` and then `!state`.
-fn crc32_update(mut state: u32, data: &[u8]) -> u32 {
-    for &b in data {
-        state = CRC_TABLE[((state ^ b as u32) & 0xFF) as usize] ^ state >> 8;
-    }
-    state
-}
+use ctrl87_fw::app::backlight::crc32_update;

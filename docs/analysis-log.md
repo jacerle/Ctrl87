@@ -5369,6 +5369,21 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
   - **Unconditional 1.5 s Esc-hold guard (`firmware/src/matrix.rs`):** removed the `AON +0x04 & 2` condition in `loader_if_esc_held()` so unplugged keypress wakes (`AON +0x04 = 0x1`) with Esc cannot accidentally drop into the ROM loader.
   - **XIP space:** compacted `keymap_status` and `ble` slot parsing in `rmk/main.rs` to fit cleanly (`__xip_end 0x1306DF98`, `104 B` headroom; `check-xip` 101/101 SRAM functions clean; `14860 B` emulated stack headroom; all `build-firmware.sh rmk` emulator checks passed).
 
+## 2026-12-09 — Bank B Asset Partition contract & M4 cutover (Issues #10, #11, #12)
+
+- **Loader-exit scratch sector moved to `0xED000`–`0xEE000` (Issue #10):**
+  - Updated `docs/flash-map.md`, `docs/safety.md`, and `ctrl87-flasher` (`flashmap::LOADER_EXIT_SECTOR = 0xED000..0xEE000`, `ASSET_PARTITION = 0x78000..0xED000`, CLI/error messages, `MockLoader` read-only dump + loader-exit safety tests; committed in `ctrl87-flasher` `37e4a82`, 50 tests passing, clippy clean).
+- **Shared versioned binary Asset Partition v1 specification (`docs/asset-partition.md`, Issue #10):**
+  - Magic `C87A` (non-`ABIN` so `BINH` always boots Bank A), format version `1`, 64-byte header with header CRC-32 (`0x3C`) and payload CRC-32 (`0x0C`), max 468 KiB (`0x75000`), section directory for **Lighting Tables** (1,756 B), **Key Labels** (96 × 24 B = 2,304 B), and **Display Slots** (0..=255 slots, `Mono` / `Rgb565` / `Rgb888`, `MONO_GRADIENT` & `REACTIVE_SPEED` flags, per-frame ms delays, optional `u16` frame-order table).
+  - Implemented packer, parser, and validation tests in `ctrl87-core::asset_partition` (`ctrl87-flasher` `37e4a82`).
+- **M4 firmware cutover & dynamic Display Slots (Issues #11 & #12, offline emulator verified):**
+  - Added `firmware/src/assets.rs` (`no_std` boot-time validator for Bank B `C87A` v1).
+  - Cut over `firmware/src/effects.rs` (`#[repr(C)] Tables`, single 1,756 B read with LED-index validation) and `firmware/src/display.rs` (`key_label(n)`) exclusively to the Bank B Asset Partition; removed all raw fw 1.13 `ABIN` Bank B readers and hardcoded fw 1.13 addresses.
+  - Rewrote `firmware/src/app/dotmatrix.rs` for dynamic `0..=slot_count` Display Slots (`Mono` with `MONO_GRADIENT`, `Rgb565`, `Rgb888`, per-frame ms delays, `order_off`, `REACTIVE_SPEED`) and removed all reads from `0xFC000`–`0x100000` / `0xF0000`.
+  - Widened active Display Slot persistence in `0x6F000` (`firmware/src/app/backlight.rs`, format 3) to 8 bits (`0..=255`) with backward-compatible decoding of legacy format 2 (3-bit mode) and format 1 records, plus fallback to slot 1 (or 0 when empty) when saved slot > `slot_count`.
+  - Reclaimed 1 KiB of XIP by removing duplicate `CRC_TABLE` in `firmware/src/bin/rmk/store.rs` (sharing `backlight::crc32_update`): image fits in `0x6c000` B (`<= 0x6E000`), `check-xip` 101/101 SRAM functions clean, `14860 B` stack headroom.
+  - Verified in Unicorn emulator (`tools/build-firmware.sh`): Key Label 17, Display Slot 2 (`Rgb888` dinosaur), Display Slot 4 (`Rgb565` custom picture with `0xFC000` erased), format-3/2/1 settings persistence, out-of-range slot 50 → slot 1 fallback, and graceful degradation on empty (`0xFF`), bad-CRC, bad-length, and bad-version Bank B images.
+
 ## Open questions
 
 Highest priority first:

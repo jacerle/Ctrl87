@@ -1,27 +1,23 @@
-//! The display's modes (0.35): fw 1.13's five display modes and its key labels on the 16 × 12 display, drawn as fw
-//! 1.13 draws them (docs/display-fw113.md), from fw 1.13's own data in bank B and the user's pictures in the vendor's
-//! settings area, read at run time, so nothing of the vendor's is in our image. Off by default.
+//! Dynamic **Display Slots** playback and **Key Labels** on the 16 × 12 display, read exclusively from the validated
+//! Bank B **Asset Partition** (`assets.rs`, `docs/asset-partition.md`).
 //!
-//! - **Modes:** 0 dark, 1 blinking eyes (mono frames, the fixed colour as a vertical breathing gradient or rows of
-//!   scrolling hues), 2 dinosaur breathing fire, 3 code rain (each key press makes it 2 ms faster, down to 20 ms a
-//!   frame; it slows again while no key is held), 4 the custom picture (flash `0xFC000`, set with the vendor's web
-//!   driver; a heart by default), 5 the GIF (`0xFD000`, `C1FF` frames).
-//! - **Keys** (fw 1.13's): Fn+PgDn on/off, the display button (3,12) next mode (1–5, then 0, then 1; only while on),
-//!   Fn+PgUp next colour (8 fixed colours, then rainbow; not in modes 0 and 3), Fn+Ins/Fn+Del brightness (levels 0–4
-//!   = fw 1.13's 0–80 in steps of 20), Fn+Home/Fn+End speed (fw 1.13's speed value 0–4: a display tick of
-//!   max(value, 1) ms), Fn+display button key labels on/off.
-//! - **Key labels** (off by default, the user's choice): while on, a key press shows the key's label (fw 1.13's image
-//!   n = key index n) for 2 s from its first press, except in mode 3.
-//! - **Sharing the chain:** the pictures of `screen.rs` show over the modes, and the crash alert keeps its pixel. The
-//!   idle dimming and dark of `backlight.rs` apply here too.
-//! - **Stored** in two bytes of the lighting's record (`backlight::encode`; `packed`/`restore`).
+//! - **Slots:** `0` = dark/off, `1..=slot_count` = loaded **Display Slots** (`Mono`, `Rgb565`, or `Rgb888`) with
+//!   per-frame millisecond delays, optional frame-order tables, `MONO_GRADIENT` (vertical breathing gradient /
+//!   scrolling rainbow rows), and `REACTIVE_SPEED` (typing-reactive speedup that suppresses key labels).
+//! - **Keys:** Fn+PgDn on/off, display button (3,12) next slot (`0..=slot_count`), Fn+PgUp next colour (8 fixed
+//!   colours + rainbow), Fn+Ins/Fn+Del brightness (levels 0–4), Fn+Home/Fn+End speed (0–4, default 2 = 1× nominal),
+//!   Fn+display button key labels on/off.
+//! - **Persistence:** stored in the lighting settings record (`0x6F000`, format 3) with an 8-bit slot index (up to 255
+//!   slots) and backward-compatible decoding of format 2's 3-bit mode field.
 
 use core::cell::RefCell;
 use core::fmt::Write;
 
 use critical_section::Mutex;
+
+use crate::assets::{self, FLAG_MONO_GRADIENT, FLAG_REACTIVE_SPEED, SlotDescriptor, SlotEncoding};
 use crate::console::{self, Line};
-use crate::display::{self, VENDOR_IMAGE_COUNT};
+use crate::display::{self, KEY_LABEL_COUNT};
 use crate::effects::{self, COLOURS};
 use crate::keymap::{
     VENDOR_DISPLAY_COLOUR, VENDOR_DISPLAY_DOWN, VENDOR_DISPLAY_FASTER, VENDOR_DISPLAY_LABELS, VENDOR_DISPLAY_MODE,
@@ -29,49 +25,32 @@ use crate::keymap::{
 };
 use crate::led::{self, DISPLAY_COLS, DISPLAY_ROWS};
 use crate::matrix::Event;
-use crate::{flash, rt};
+use crate::rt;
 
 use super::{alert, backlight, screen};
 
 const PIXELS: usize = DISPLAY_ROWS * DISPLAY_COLS;
 type Pixels = [[u8; 3]; PIXELS];
 
-pub const MODES: u8 = 5;
 const LEVELS: u8 = 4;
 const SPEEDS: u8 = 5;
 
-/// fw 1.13's data (its own addresses; docs/display-fw113.md).
-const EYES: u32 = 0x1304_8E3C;
-const EYES_ORDER: u32 = 0x1304_52C4;
-const EYES_STEPS: u8 = 13;
-const DINO_PTRS: u32 = 0x1304_8EE4;
-const DINO_FRAMES: u8 = 24;
-const RAIN_PTRS: u32 = 0x1304_8F44;
-const RAIN_FRAMES: u8 = 30;
-const BGR_LEN: usize = PIXELS * 3;
-/// The user's pictures (flash offsets): the custom picture's record sector, the GIF frames, and the settings record
-/// whose byte 59 counts the GIF frames.
-const CUSTOM_SECTOR: u32 = 0xFC000;
-const GIF: u32 = 0xFD000;
 const RGB565_LEN: usize = PIXELS * 2;
-const GIF_MAX: u8 = 32;
-const SETTINGS_SECTOR: u32 = 0xF0000;
-const SETTINGS_LEN: u32 = 0x40;
-const GIF_COUNT_AT: u32 = 59;
+const RGB888_LEN: usize = PIXELS * 3;
+const MONO_LEN: usize = DISPLAY_ROWS * 2;
 
-/// Mode 3's frame interval (ms): start and slowest, fastest, and the step per key press and per `RAIN_SLOW_MS` idle.
-const RAIN_SLOWEST: u8 = 140;
-const RAIN_FASTEST: u8 = 20;
-const RAIN_SLOW_MS: u8 = 100;
+/// `REACTIVE_SPEED` minimum interval (ms) and idle slow-down period (ms).
+const REACTIVE_FASTEST: u16 = 20;
+const REACTIVE_SLOW_MS: u8 = 100;
 const LABEL_MS: u64 = 2000;
-/// A frame at most this often (fw 1.13: every 20 ms).
+/// A frame at most this often (50 fps).
 const FRAME_MS: u64 = 20;
 const MAX_CATCH_UP_MS: u64 = 100;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Settings {
     on: bool,
-    mode: u8,
+    slot: u8,
     level: u8,
     speed: u8,
     rainbow: bool,
@@ -79,32 +58,30 @@ struct Settings {
     labels: bool,
 }
 
-/// fw 1.13's defaults (`C1E2`–`C1E9`), but off, and without labels.
-const DEFAULT: Settings = Settings { on: false, mode: 1, level: 2, speed: 2, rainbow: true, colour: 0, labels: false };
+const DEFAULT: Settings = Settings { on: false, slot: 1, level: 2, speed: 2, rainbow: true, colour: 0, labels: false };
 
 struct State {
     set: Settings,
-    /// `mtime` up to which time has been counted (whole ms), the ms within the current display tick, ticks since the
-    /// mode's last step.
+    slot_count: u8,
+    desc: Option<SlotDescriptor>,
+    /// `mtime` up to which time has been counted (whole ms).
     stepped: u64,
-    ms_in_tick: u8,
-    ticks: u16,
-    /// Mode 1: hue phase, the step within a picture, the place in the order; modes 2, 3, 5: the frame.
+    /// Elapsed ms on the current animation step, and current step's nominal delay (ms).
+    step_ms: u32,
+    cur_delay_ms: u16,
+    /// Current playback step (`0..step_count`).
+    step: u16,
+    /// `MONO_GRADIENT` rainbow scroll tick accumulator (ms) and hue phase.
+    phase_ms: u8,
     phase: u8,
-    hold: u8,
-    frame: u8,
-    /// Mode 3: the interval, ms since the last frame, ms of the current slow-down step; keys held.
-    rain_interval: u8,
-    rain_ms: u8,
-    rain_slow: u8,
+    /// `REACTIVE_SPEED` current interval (ms), idle slow-down counter (ms), and held-key count.
+    reactive_interval: u16,
+    reactive_slow: u8,
     held: u8,
-    /// The label: the image, the `mtime` it goes, and the hue turn (one more per press).
+    /// Key label overlay: `(key_index, expire_mtime)` and hue turn counter.
     label: Option<(u8, u64)>,
     label_turn: u8,
-    /// The user's pictures: the custom picture's record offset, the number of GIF frames.
-    custom_at: Option<u32>,
-    gif_frames: u8,
-    /// A changed picture waits; the last frame's `mtime` and idle level; anything lit; a screen picture showed.
+    /// Render bookkeeping.
     dirty: bool,
     last_frame: u64,
     shown_level: u32,
@@ -114,20 +91,19 @@ struct State {
 
 static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     set: DEFAULT,
+    slot_count: 0,
+    desc: None,
     stepped: 0,
-    ms_in_tick: 0,
-    ticks: 0,
+    step_ms: 0,
+    cur_delay_ms: 0,
+    step: 0,
+    phase_ms: 0,
     phase: 0,
-    hold: 0,
-    frame: 0,
-    rain_interval: RAIN_SLOWEST,
-    rain_ms: 0,
-    rain_slow: 0,
+    reactive_interval: 140,
+    reactive_slow: 0,
     held: 0,
     label: None,
     label_turn: 0,
-    custom_at: None,
-    gif_frames: 0,
     dirty: true,
     last_frame: 0,
     shown_level: 0,
@@ -143,12 +119,33 @@ fn ticks(ms: u64) -> u64 {
     ms * (rt::mtime_hz() / 1000) as u64
 }
 
+fn scaled_delay_ms(nominal_ms: u16, speed: u8) -> u32 {
+    if nominal_ms == 0 {
+        return 0;
+    }
+    ((nominal_ms as u32) * (speed.max(1) as u32) / 2).max(1)
+}
+
 impl State {
-    /// fw 1.13's mode set-up (`0x1301DDC2`).
+    fn load_slot_descriptor(&mut self) {
+        self.desc = if self.set.slot == 0 { None } else { assets::slot_descriptor(self.set.slot) };
+    }
+
     fn restart(&mut self) {
-        (self.ticks, self.ms_in_tick, self.phase, self.hold, self.frame) = (0, 0, 0, 0, 0);
-        (self.rain_interval, self.rain_ms, self.rain_slow) = (RAIN_SLOWEST, 0, 0);
+        self.load_slot_descriptor();
+        self.step_ms = 0;
+        self.step = 0;
+        self.phase_ms = 0;
+        self.phase = 0;
+        self.reactive_slow = 0;
         self.label = None;
+        if let Some(desc) = self.desc {
+            self.cur_delay_ms = assets::slot_step_delay_ms(&desc, 0);
+            self.reactive_interval = desc.default_delay_ms.max(REACTIVE_FASTEST);
+        } else {
+            self.cur_delay_ms = 0;
+            self.reactive_interval = 140;
+        }
         self.dirty = true;
     }
 
@@ -157,157 +154,144 @@ impl State {
         backlight::save_soon();
     }
 
-    /// One millisecond of fw 1.13's display counters (display tick = max(speed, 1) ms) and its mode steps.
+    fn is_reactive(&self) -> bool {
+        self.desc.is_some_and(|d| d.flags & FLAG_REACTIVE_SPEED != 0)
+    }
+
+    /// Advance animation timers by 1 ms.
     fn step_ms(&mut self) {
-        if self.set.mode == 3 {
-            self.rain_ms = self.rain_ms.saturating_add(1);
-            if self.rain_ms >= self.rain_interval {
-                self.rain_ms = 0;
-                self.frame = (self.frame + 1) % RAIN_FRAMES;
+        let Some(desc) = self.desc else {
+            return;
+        };
+        let steps = desc.step_count();
+
+        if desc.flags & FLAG_REACTIVE_SPEED != 0 {
+            self.step_ms = self.step_ms.saturating_add(1);
+            if self.step_ms >= self.reactive_interval as u32 {
+                self.step_ms = 0;
+                if steps > 1 {
+                    self.step = (self.step + 1) % steps;
+                }
                 self.dirty = true;
             } else if self.held == 0 {
-                self.rain_slow += 1;
-                if self.rain_slow >= RAIN_SLOW_MS {
-                    self.rain_slow = 0;
-                    self.rain_interval = (self.rain_interval + 2).min(RAIN_SLOWEST);
+                self.reactive_slow += 1;
+                if self.reactive_slow >= REACTIVE_SLOW_MS {
+                    self.reactive_slow = 0;
+                    let slowest = desc.default_delay_ms.max(REACTIVE_FASTEST);
+                    self.reactive_interval = (self.reactive_interval + 2).min(slowest);
                 }
             }
             return;
         }
-        self.ms_in_tick += 1;
-        if self.ms_in_tick < self.set.speed.max(1) {
-            return;
+
+        // Scroll rainbow rows for Mono gradient slots (every 6 display ticks = 6 * max(speed, 1) ms).
+        if desc.flags & FLAG_MONO_GRADIENT != 0 && self.set.rainbow {
+            self.phase_ms = self.phase_ms.saturating_add(1);
+            let tick_ms = 6u8.saturating_mul(self.set.speed.max(1));
+            if self.phase_ms >= tick_ms {
+                self.phase_ms = 0;
+                self.phase = self.phase.wrapping_sub(1);
+                self.dirty = true;
+            }
         }
-        self.ms_in_tick = 0;
-        self.ticks += 1;
-        match self.set.mode {
-            1 if self.ticks >= 6 => {
-                self.ticks = 0;
-                if self.set.rainbow {
-                    self.phase = self.phase.wrapping_sub(1);
+
+        if steps > 1 {
+            let target = scaled_delay_ms(self.cur_delay_ms, self.set.speed);
+            if target > 0 {
+                self.step_ms = self.step_ms.saturating_add(1);
+                if self.step_ms >= target {
+                    self.step_ms = 0;
+                    self.step = (self.step + 1) % steps;
+                    self.cur_delay_ms = assets::slot_step_delay_ms(&desc, self.step);
+                    self.dirty = true;
                 }
-                if self.hold + 1 < 10 {
-                    self.hold += 1;
-                } else {
-                    self.hold = 0;
-                    self.frame = (self.frame + 1) % EYES_STEPS;
-                }
-                self.dirty = true;
             }
-            2 if self.ticks >= 30 => {
-                self.ticks = 0;
-                self.frame = (self.frame + 1) % DINO_FRAMES;
-                self.dirty = true;
-            }
-            5 if self.gif_frames > 1 && self.ticks >= 30 => {
-                self.ticks = 0;
-                self.frame = if self.frame + 1 >= self.gif_frames { 0 } else { self.frame + 1 };
-                self.dirty = true;
-            }
-            _ => {}
         }
     }
 
     fn animated(&self) -> bool {
-        self.set.on
-            && self.set.level > 0
-            && match self.set.mode {
-                1 | 2 | 3 => true,
-                5 => self.gif_frames > 1,
-                _ => false,
-            }
+        if !self.set.on || self.set.level == 0 {
+            return false;
+        }
+        let Some(desc) = self.desc else {
+            return false;
+        };
+        if desc.flags & FLAG_REACTIVE_SPEED != 0 {
+            return true;
+        }
+        if desc.flags & FLAG_MONO_GRADIENT != 0 && self.set.rainbow {
+            return true;
+        }
+        desc.step_count() > 1 && self.cur_delay_ms > 0
     }
 }
 
-/// The settings as stored in the lighting's record: bit 15 set (written by 0.35 or later), 0 on, 1–3 mode, 4–6 level,
-/// 7 rainbow, 8–10 speed, 11–13 colour, 14 labels.
+/// Settings for the lighting record (format 3):
+/// - `u16` flags: bit 15 set, 0 on, 1–3 legacy 3-bit slot (clamped to 0..7), 4–6 level, 7 rainbow, 8–10 speed,
+///   11–13 colour, 14 labels;
+/// - `u8` slot: full 8-bit active Display Slot index (`0..=255`).
 #[inline(never)]
-pub fn packed() -> u16 {
+pub fn packed() -> (u16, u8) {
     with_state(|s| {
         let t = s.set;
-        1 << 15
+        let flags = 1 << 15
             | t.on as u16
-            | (t.mode as u16) << 1
+            | ((t.slot.min(7)) as u16) << 1
             | (t.level as u16) << 4
             | (t.rainbow as u16) << 7
             | (t.speed as u16) << 8
             | (t.colour as u16) << 11
-            | (t.labels as u16) << 14
+            | (t.labels as u16) << 14;
+        (flags, t.slot)
     })
 }
 
-/// At start-up, from the lighting's record (`None`: no record, or one from before 0.35): the settings, and where the
-/// user's pictures are. Logs what it found.
+/// At start-up, restore display settings from the lighting record (`None`: no record, or format 1) and clamp the
+/// active slot to the validated Bank B Asset Partition's `slot_count`.
 #[inline(never)]
-pub fn restore(stored: Option<u16>) {
-    let set = stored.filter(|v| v & 1 << 15 != 0).and_then(|v| {
+pub fn restore(stored: Option<(u16, Option<u8>)>) {
+    let slot_count = assets::slot_count();
+    let set = stored.filter(|(v, _)| v & (1 << 15) != 0).and_then(|(v, slot_opt)| {
         let f = |shift: u16, bits: u16| (v >> shift & ((1 << bits) - 1)) as u8;
+        let slot = slot_opt.unwrap_or_else(|| f(1, 3));
         let t = Settings {
             on: f(0, 1) != 0,
-            mode: f(1, 3),
+            slot,
             level: f(4, 3),
             rainbow: f(7, 1) != 0,
             speed: f(8, 3),
             colour: f(11, 3),
             labels: f(14, 1) != 0,
         };
-        (t.mode <= MODES && t.level <= LEVELS && t.speed < SPEEDS).then_some(t)
+        (t.level <= LEVELS && t.speed < SPEEDS).then_some(t)
     });
-    let custom_at = last_record(CUSTOM_SECTOR, RGB565_LEN as u32);
-    let gif_frames = last_record(SETTINGS_SECTOR, SETTINGS_LEN)
-        .and_then(|at| {
-            let mut n = [0u8];
-            flash::read_raw(SETTINGS_SECTOR + at + GIF_COUNT_AT, &mut n).ok().map(|_| n[0])
-        })
-        .filter(|&n| n != 0xFF)
-        .map_or(0, |n| n.min(GIF_MAX));
+
+    let mut restored = set.unwrap_or(DEFAULT);
+    // If saved slot exceeds available slots in the new Asset Partition, fall back to slot 1 (or 0 if none).
+    if slot_count == 0 {
+        restored.slot = 0;
+    } else if restored.slot > slot_count {
+        restored.slot = 1;
+    }
+
     with_state(|s| {
-        s.set = set.unwrap_or(DEFAULT);
-        s.custom_at = custom_at;
-        s.gif_frames = gif_frames;
+        s.slot_count = slot_count;
+        s.set = restored;
         s.stepped = rt::mtime();
         s.restart();
     });
     let mut l = Line::new();
-    let _ = write!(l, "display: {}; custom picture ", Text(&with_state(|s| s.set)));
-    let _ = match custom_at {
-        Some(at) => write!(l, "at {:#x}", CUSTOM_SECTOR + at),
-        None => write!(l, "none"),
-    };
-    let _ = write!(l, ", {gif_frames} GIF frame(s)");
+    let _ = write!(l, "display: {} ({slot_count} slot(s) in bank B)", Text(&with_state(|s| s.set)));
     console::log_line(&l);
 }
 
-/// The offset of the last written record of an append-log sector of fw 1.13 (`size`-byte records from its start).
-fn last_record(sector: u32, size: u32) -> Option<u32> {
-    let mut last = None;
-    let mut head = [0u8; 4];
-    let mut at = 0;
-    while at + size <= flash::SECTOR {
-        // A record is written whole; its first bytes tell (a picture's first pixels may be white `FF FF`, so check
-        // the whole record when they read erased).
-        flash::read_raw(sector + at, &mut head).ok()?;
-        let used = head != [0xFF; 4] || {
-            let mut buf = [0u8; 64];
-            (0..size).step_by(64).any(|o| {
-                let n = (size - o).min(64) as usize;
-                flash::read_raw(sector + at + o, &mut buf[..n]).is_ok() && buf[..n].iter().any(|&b| b != 0xFF)
-            })
-        };
-        if used {
-            last = Some(at);
-        }
-        at += size;
-    }
-    last
-}
-
-/// For the emulator's check (`LED_SELFTEST` 9 and 11 in main.rs): the display on in `mode` at level 4 with its first
+/// For the emulator's check (`LED_SELFTEST` 9 and 11 in `app/mod.rs`): display on in `slot` at level 4 with its first
 /// frame drawn at once, at full idle brightness (RAM only, nothing saved).
 #[inline(never)]
-pub fn selftest(mode: u8) {
+pub fn selftest(slot: u8) {
     with_state(|s| {
-        s.set = Settings { on: true, mode, level: LEVELS, ..DEFAULT };
+        s.slot_count = assets::slot_count();
+        s.set = Settings { on: true, slot, level: LEVELS, ..DEFAULT };
         s.restart();
         s.dirty = false;
         s.last_frame = rt::mtime();
@@ -315,12 +299,12 @@ pub fn selftest(mode: u8) {
     render(256);
 }
 
-/// Something of the display is lit by the modes.
+/// Something of the display is lit by the Display Slots or Key Labels.
 pub fn lit() -> bool {
     with_state(|s| s.lit)
 }
 
-/// Every matrix event: the key labels and mode 3's speed.
+/// Every matrix event: Key Labels and `REACTIVE_SPEED` speedup.
 #[inline(never)]
 pub fn key_event(e: &Event) {
     let index = e.row as usize * DISPLAY_COLS + e.col as usize;
@@ -333,12 +317,12 @@ pub fn key_event(e: &Event) {
         if !e.down || !s.set.on {
             return;
         }
-        if s.set.mode == 3 {
-            if s.rain_interval > RAIN_FASTEST + 1 {
-                s.rain_interval -= 2;
+        if s.is_reactive() {
+            if s.reactive_interval > REACTIVE_FASTEST + 1 {
+                s.reactive_interval -= 2;
             }
-            s.rain_slow = 0;
-        } else if s.set.labels && index < VENDOR_IMAGE_COUNT {
+            s.reactive_slow = 0;
+        } else if s.set.labels && index < KEY_LABEL_COUNT {
             let now = rt::mtime();
             let until = match s.label {
                 Some((_, until)) if now < until => until,
@@ -356,6 +340,8 @@ pub fn key_event(e: &Event) {
 pub fn vendor_key(func: u8, down: bool) {
     let mut l = Line::new();
     with_state(|s| {
+        let max_slot = s.slot_count;
+        let reactive = s.is_reactive();
         let t = &mut s.set;
         let before = *t;
         match (func, down) {
@@ -365,8 +351,10 @@ pub fn vendor_key(func: u8, down: bool) {
                     t.level = LEVELS;
                 }
             }
-            (VENDOR_DISPLAY_MODE, false) if t.on => t.mode = if t.mode >= MODES { 0 } else { t.mode + 1 },
-            (VENDOR_DISPLAY_COLOUR, true) if t.on && t.mode != 0 && t.mode != 3 => {
+            (VENDOR_DISPLAY_MODE, false) if t.on => {
+                t.slot = if max_slot == 0 || t.slot >= max_slot { 0 } else { t.slot + 1 };
+            }
+            (VENDOR_DISPLAY_COLOUR, true) if t.on && t.slot != 0 && !reactive => {
                 if t.rainbow {
                     (t.rainbow, t.colour) = (false, 0);
                 } else if t.colour >= 7 {
@@ -386,7 +374,7 @@ pub fn vendor_key(func: u8, down: bool) {
         if after == before {
             return;
         }
-        if after.mode != before.mode || after.on != before.on {
+        if after.slot != before.slot || after.on != before.on {
             s.restart();
         }
         s.changed();
@@ -434,8 +422,6 @@ pub fn poll() {
     }
 }
 
-/// Count the elapsed milliseconds, and send a changed picture at most every `FRAME_MS` when the chain is ready and no
-/// screen picture covers the display. In XIP like the effects: it runs only while the display is in use.
 #[inline(never)]
 fn step() {
     let now = rt::mtime();
@@ -475,21 +461,19 @@ fn step() {
     }
 }
 
-/// Compose and send the display's picture now (`level`: the idle brightness in 256ths).
 #[inline(never)]
 fn render(level: u32) {
     let mut px: Pixels = [[0; 3]; PIXELS];
     let s = with_state(|s| Snapshot {
         set: s.set,
+        desc: s.desc,
         phase: s.phase,
-        frame: s.frame,
+        step: s.step,
         label: s.label.map(|(n, _)| n),
         turn: s.label_turn,
-        custom_at: s.custom_at,
     });
     if s.set.on && level > 0 {
         compose(&s, &mut px);
-        // fw 1.13's display brightness (0–80) and the idle dimming.
         let bri = 20 * s.set.level as u32 * level / 256;
         for p in px.iter_mut() {
             *p = p.map(|c| (c as u32 * bri >> 8) as u8);
@@ -507,129 +491,116 @@ fn render(level: u32) {
 
 struct Snapshot {
     set: Settings,
+    desc: Option<SlotDescriptor>,
     phase: u8,
-    frame: u8,
+    step: u16,
     label: Option<u8>,
     turn: u8,
-    custom_at: Option<u32>,
 }
 
-/// The picture at full brightness (fw 1.13's values 0–255; scaled by the caller).
 fn compose(s: &Snapshot, px: &mut Pixels) {
     let fixed = COLOURS[s.set.colour as usize % 8];
     if let Some(n) = s.label {
-        // `0x3000800A`: the fixed colour, or a hue per pixel from column · 16, moving 12 on with each press.
-        if let Ok(image) = display::vendor_image(n as usize) {
-            mono(&image, px, |_, c| {
-                if s.set.rainbow { effects::wheel((c as u8 * 16).wrapping_add(s.turn.wrapping_mul(12))) } else { fixed }
-            });
+        if let Ok(image) = display::key_label(n as usize) {
+            draw_mono(&image, px, s.set.rainbow, false, s.turn.wrapping_mul(12), true, fixed);
         }
         return;
     }
-    match s.set.mode {
-        1 => {
-            let mut order = [0u8; 1];
-            if display::vendor_bytes(EYES_ORDER + s.frame as u32, &mut order).is_err() {
-                return;
+    let Some(desc) = s.desc else {
+        return;
+    };
+    let frame_idx = assets::slot_frame_index(&desc, s.step) as u32;
+    let frame_off = desc.data_off + frame_idx * desc.encoding.frame_bytes();
+    let mut buf = [0u8; RGB888_LEN];
+    let len = desc.encoding.frame_bytes() as usize;
+    if assets::read_bytes(frame_off, &mut buf[..len]).is_err() {
+        return;
+    }
+    match desc.encoding {
+        SlotEncoding::Mono => {
+            let mut image = [0u16; DISPLAY_ROWS];
+            for (row, pair) in image.iter_mut().zip(buf[..MONO_LEN].chunks_exact(2)) {
+                *row = u16::from_le_bytes([pair[0], pair[1]]);
             }
-            let Ok(image) = display::vendor_mono(EYES + 24 * order[0] as u32) else { return };
-            mono(&image, px, |r, _| {
-                if s.set.rainbow {
-                    effects::wheel(s.phase.wrapping_add(8 * r as u8))
-                } else {
-                    // fw 1.13: the breathing curve at 4 · row (wrapping after 126), as `p` stays 0 without the wheel.
-                    let b = effects::breath((4 * r as u8) % 127) as u32;
-                    fixed.map(|c| (c as u32 * b >> 8) as u8)
-                }
-            });
+            draw_mono(&image, px, s.set.rainbow, desc.flags & FLAG_MONO_GRADIENT != 0, s.phase, false, fixed);
         }
-        2 => bgr(DINO_PTRS, s.frame, px),
-        3 => bgr(RAIN_PTRS, s.frame, px),
-        4 => {
-            if let Some(at) = s.custom_at {
-                rgb565(CUSTOM_SECTOR + at, px);
+        SlotEncoding::Rgb565 => {
+            for (o, i) in px.iter_mut().zip(buf[..RGB565_LEN].chunks_exact(2)) {
+                let v = u16::from_le_bytes([i[0], i[1]]);
+                *o = [(v >> 8) as u8 & 0xF8, (v >> 5 << 2) as u8, (v << 3) as u8];
             }
         }
-        5 => rgb565(GIF + s.frame as u32 * RGB565_LEN as u32, px),
-        _ => {}
+        SlotEncoding::Rgb888 => {
+            for (o, i) in px.iter_mut().zip(buf.chunks_exact(3)) {
+                *o = [i[0], i[1], i[2]];
+            }
+        }
     }
 }
 
-fn mono(image: &display::Image, px: &mut Pixels, colour: impl Fn(usize, usize) -> [u8; 3]) {
+#[inline(never)]
+fn draw_mono(
+    image: &display::Image,
+    px: &mut Pixels,
+    rainbow: bool,
+    gradient: bool,
+    phase: u8,
+    by_col: bool,
+    fixed: [u8; 3],
+) {
     for (r, bits) in image.iter().enumerate() {
         for c in 0..DISPLAY_COLS {
             if bits >> c & 1 != 0 {
-                px[r * DISPLAY_COLS + c] = colour(r, c);
+                px[r * DISPLAY_COLS + c] = if rainbow {
+                    let step = if by_col { (c as u8) * 16 } else { (r as u8) * 8 };
+                    effects::wheel(phase.wrapping_add(step))
+                } else if gradient {
+                    let b = effects::breath((4 * r as u8) % 127) as u32;
+                    fixed.map(|v| (v as u32 * b >> 8) as u8)
+                } else {
+                    fixed
+                };
             }
         }
     }
 }
 
-/// A frame of 576 bytes, B, G, R per pixel, behind pointer `n` of the table at `ptrs`.
-fn bgr(ptrs: u32, n: u8, px: &mut Pixels) {
-    let mut p = [0u8; 4];
-    if display::vendor_bytes(ptrs + 4 * n as u32, &mut p).is_err() {
-        return;
-    }
-    let mut buf = [0u8; BGR_LEN];
-    if display::vendor_bytes(u32::from_le_bytes(p), &mut buf).is_err() {
-        return;
-    }
-    for (o, i) in px.iter_mut().zip(buf.chunks_exact(3)) {
-        *o = [i[2], i[1], i[0]];
-    }
-}
-
-/// A picture of 192 RGB565 pixels (u16 LE) at flash offset `at`, expanded as fw 1.13 does.
-fn rgb565(at: u32, px: &mut Pixels) {
-    let mut buf = [0u8; RGB565_LEN];
-    if flash::read_raw(at, &mut buf).is_err() {
-        return;
-    }
-    for (o, i) in px.iter_mut().zip(buf.chunks_exact(2)) {
-        let v = u16::from_le_bytes([i[0], i[1]]);
-        *o = [(v >> 8) as u8 & 0xF8, (v >> 5 << 2) as u8, (v << 3) as u8];
-    }
-}
-
-/// The settings for the log and the console.
 struct Text<'a>(&'a Settings);
 
 impl core::fmt::Display for Text<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let t = self.0;
-        write!(f, "{}, mode {} level {} speed {} colour ", if t.on { "on" } else { "off" }, t.mode, t.level, t.speed)?;
+        write!(f, "{}, slot {} level {} speed {} colour ", if t.on { "on" } else { "off" }, t.slot, t.level, t.speed)?;
         if t.rainbow { write!(f, "rainbow")? } else { write!(f, "{}", t.colour)? }
         write!(f, ", labels {}", if t.labels { "on" } else { "off" })
     }
 }
 
-const USAGE: &str =
-    "usage: display [on|off|mode 0-5|level 0-4|speed 0-4|colour 0-7|colour rainbow|labels on|off]";
+const USAGE: &str = "usage: display [on|off|slot 0-N|level 0-4|speed 0-4|colour 0-7|rainbow|labels on|off]";
 
-/// Console `display`: the settings, or change one (as the keys do; saved like them).
+/// Console `display`: show settings and loaded slot count, or change one.
 pub async fn command(args: &str) {
     let mut w = args.split_ascii_whitespace();
     let (a, b) = (w.next(), w.next());
-    let num = |max: u8| b.and_then(|v| v.parse::<u8>().ok()).filter(|&v| v <= max);
+    let n = b.and_then(|v| v.parse::<u8>().ok());
     let ok = with_state(|s| {
+        let max_slot = s.slot_count;
         let before = s.set;
         let t = &mut s.set;
-        match (a, b) {
-            (None, _) => {}
-            (Some("on"), None) => t.on = true,
-            (Some("off"), None) => t.on = false,
-            (Some("mode"), _) if num(MODES).is_some() => t.mode = num(MODES).unwrap_or(0),
-            (Some("level"), _) if num(LEVELS).is_some() => t.level = num(LEVELS).unwrap_or(0),
-            (Some("speed"), _) if num(SPEEDS - 1).is_some() => t.speed = num(SPEEDS - 1).unwrap_or(0),
-            (Some("colour"), Some("rainbow")) => t.rainbow = true,
-            (Some("colour"), _) if num(7).is_some() => (t.rainbow, t.colour) = (false, num(7).unwrap_or(0)),
-            (Some("labels"), Some(v @ ("on" | "off"))) => t.labels = v == "on",
+        match (a, b, n) {
+            (None, _, _) => {}
+            (Some("on"), None, _) => t.on = true,
+            (Some("off"), None, _) => t.on = false,
+            (Some("mode" | "slot"), _, Some(v)) if v <= max_slot => t.slot = v,
+            (Some("level"), _, Some(v)) if v <= LEVELS => t.level = v,
+            (Some("speed"), _, Some(v)) if v < SPEEDS => t.speed = v,
+            (Some("colour"), Some("rainbow"), _) => t.rainbow = true,
+            (Some("colour"), _, Some(v)) if v <= 7 => (t.rainbow, t.colour) = (false, v),
+            (Some("labels"), Some(v @ ("on" | "off")), _) => t.labels = v == "on",
             _ => return false,
         }
-        let after = s.set;
-        if after != before {
-            if after.mode != before.mode || after.on != before.on {
+        if s.set != before {
+            if s.set.slot != before.slot || s.set.on != before.on {
                 s.restart();
             }
             s.changed();
@@ -639,10 +610,6 @@ pub async fn command(args: &str) {
     if !ok {
         return outln!("{USAGE}");
     }
-    let (set, at, n) = with_state(|s| (s.set, s.custom_at, s.gif_frames));
-    outln!("display: {}", Text(&set));
-    match at {
-        Some(at) => outln!("custom picture at {:#x}, {n} GIF frame(s) at {GIF:#x}", CUSTOM_SECTOR + at),
-        None => outln!("no custom picture, {n} GIF frame(s) at {GIF:#x}"),
-    }
+    let (set, slots) = with_state(|s| (s.set, s.slot_count));
+    outln!("display: {} ({slots} slot(s) in bank B)", Text(&set));
 }

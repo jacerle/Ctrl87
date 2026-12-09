@@ -290,30 +290,37 @@ PY
       grep -q "log: backlight: saved (record 1 of 8, " "$out/emu-$app-backlight-1.txt" ||
       { grep "backlight" "$out/emu-$app-backlight-1.txt"; echo "backlight check FAILED: no save" >&2; exit 1; }
     emu --flash "$out/emu-flash-backlight.bin" > "$out/emu-$app-backlight-2.txt" &&
-      grep -q "log: backlight: record 1 of 8 (format 2) in the settings sector 0x6f000: keys on, mode custom level 3" \
+      grep -q "log: backlight: record 1 of 8 (format 3) in the settings sector 0x6f000: keys on, mode custom level 3" \
         "$out/emu-$app-backlight-2.txt" &&
       grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app-backlight-2.txt" ||
       { grep "backlight" "$out/emu-$app-backlight-2.txt"; echo "backlight check FAILED: not read back" >&2; exit 1; }
-    python3 - "$out/emu-flash-backlight.bin" "$out/emu-flash-backlight-v1.bin" "$app" "$out/emu-flash.bin" <<'PY' || { echo "backlight check FAILED: the record" >&2; exit 1; }
+    python3 - "$out/emu-flash-backlight.bin" "$out/emu-flash-backlight-v1.bin" "$out/emu-flash-backlight-v2.bin" "$app" "$out/emu-flash.bin" <<'PY' || { echo "backlight check FAILED: the record" >&2; exit 1; }
 import sys, zlib
 
 f = open(sys.argv[1], "rb").read()
-rec = f[0x6F000:0x6F000 + 16 + 3 * 84 + 4]
+rec = f[0x6F000:0x6F000 + 18 + 3 * 84 + 4]
 custom = [bytes([0xFF, 0x80, 0x00]) if i == 0 else b"\xff\xff\xff" for i in range(84)]
-# Keys on and rainbow, logo off and rainbow; keys level 3, mode 21 (custom), speed 1, colour 0; logo 3, 1, 3, 0; the
-# display's defaults (0.35, dotmatrix::packed: off, mode 1, level 2, rainbow, speed 2, colour 0, labels off) = 0x82A2.
-want = b"C87L" + bytes([2, 0x0B, 3, 21, 1, 0, 3, 1, 3, 0, 0xA2, 0x82]) + b"".join(custom)
+# Keys on and rainbow, logo off and rainbow; keys level 3, mode 21 (custom), speed 1, colour 0; logo 3, 1, 3, 0;
+# display defaults with 0 slots in empty bank B: off, slot 0, level 2, rainbow, speed 2, colour 0, labels off -> flags 0x82A0, slot 0.
+want = b"C87L" + bytes([3, 0x0B, 3, 21, 1, 0, 3, 1, 3, 0, 0xA0, 0x82, 0, 0]) + b"".join(custom)
 want += zlib.crc32(want).to_bytes(4, "little")
 rest = f[0x6F000 + 0x200:0x70000]
 if rec != want or rest != b"\xff" * len(rest):
-    sys.exit(f"backlight: record {rec[:24].hex()}... differs, or more than one slot used")
+    sys.exit(f"backlight: record {rec[:24].hex()}... differs from {want[:24].hex()}..., or more than one slot used")
 # A format-1 record as 0.25/0.26 wrote it: level 5, LED 5 orange, the rest white.
-old = bytearray(open(sys.argv[4], "rb").read()) if sys.argv[3] == "rmk" else bytearray(b"\xff" * 0x100000)
+base = bytearray(open(sys.argv[5], "rb").read()) if sys.argv[4] == "rmk" else bytearray(b"\xff" * 0x100000)
+old = bytearray(base)
 v1 = b"C87L" + bytes([1, 5, 0, 0]) + b"".join(bytes([0xFF, 0x80, 0x00]) if i == 5 else b"\xff\xff\xff" for i in range(89))
 v1 += zlib.crc32(v1).to_bytes(4, "little")
 old[0x6F000:0x6F000 + len(v1)] = v1
 open(sys.argv[2], "wb").write(old)
-print("backlight: off at the first start; the custom mode with LED 5's colour saved as a format-2 record at 0x6f000 "
+# A legacy format-2 record (3-bit display mode = 2, off, level 2, rainbow, speed 2 -> 0x82A4).
+old2 = bytearray(base)
+v2 = b"C87L" + bytes([2, 0x0B, 3, 21, 1, 0, 3, 1, 3, 0, 0xA4, 0x82]) + b"".join(custom)
+v2 += zlib.crc32(v2).to_bytes(4, "little")
+old2[0x6F000:0x6F000 + len(v2)] = v2
+open(sys.argv[3], "wb").write(old2)
+print("backlight: off at the first start; the custom mode with LED 5's colour saved as a format-3 record at 0x6f000 "
       "(CRC-32 ok), read back at the next start and lit")
 PY
     emu --flash "$out/emu-flash-backlight-v1.bin" > "$out/emu-$app-backlight-v1.txt" &&
@@ -321,7 +328,13 @@ PY
         "$out/emu-$app-backlight-v1.txt" &&
       grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app-backlight-v1.txt" ||
       { grep "backlight" "$out/emu-$app-backlight-v1.txt"; echo "backlight check FAILED: format 1 not read" >&2; exit 1; }
-    echo "backlight: a format-1 record (0.25/0.26) is read as the custom mode at its level"
+    emu --flash "$out/emu-flash-backlight-v2.bin" > "$out/emu-$app-backlight-v2.txt" &&
+      grep -q "log: backlight: record 1 of 8 (format 2) in the settings sector 0x6f000: keys on, mode custom level 3" \
+        "$out/emu-$app-backlight-v2.txt" &&
+      grep -q "log: display: off, slot 0 level 2 speed 2 colour rainbow, labels off (0 slot(s) in bank B)" \
+        "$out/emu-$app-backlight-v2.txt" ||
+      { grep "backlight\|display" "$out/emu-$app-backlight-v2.txt"; echo "backlight check FAILED: format 2 not read" >&2; exit 1; }
+    echo "backlight: format-1 and legacy format-2 records decode cleanly"
     # The tilt motor (src/app/tilt.rs, ctrl87_fw::motor): the smoke test must never drive the motor's enables (pins 40
     # and 43: GPIO port 1 bits 8 and 11, drive-high register 0xB0201018), and must find no position kept from before
     # (the emulated SRAM starts zeroed). TILT_SELFTEST = 1 runs the motor up for 2 ms as its button would: both enables
@@ -372,14 +385,76 @@ PY
     # output at start-up; the self-test poked on (SRF_SELFTEST = 1) adds test reports between connection events
     # (keyboard and consumer), and 3 at the end switches the output back to USB as Fn+5 does (releases, disconnect
     # request).
-    python3 - "$root/work/xloader/flash-1.bin" "$out/$name-abin.bin" "$out/emu-$app-flash-srf.bin" "$app" "$out/emu-flash.bin" <<'PY'
-import sys
+    python3 - "$root/work/xloader/flash-1.bin" "$out/$name-abin.bin" "$out/emu-$app-flash-srf.bin" "$app" "$out/emu-flash.bin" "$root/work/fw/c87_keyboard_0113.bin" <<'PY'
+import struct, sys, zlib
 dump = bytearray(open(sys.argv[1], "rb").read())
 image = open(sys.argv[2], "rb").read()
 dump[0x2000:0x2000 + len(image)] = image
 if sys.argv[4] == "rmk":
     rmk_flash = open(sys.argv[5], "rb").read()
     dump[0x70000:0x78000] = rmk_flash[0x70000:0x78000]
+# Build a valid v1 C87A Asset Partition in Bank B (0x78000..0xED000) and keep 0xED000..0xEE000 erased.
+fw = open(sys.argv[6], "rb").read()
+def fw_slice(addr, n):
+    off = addr - 0x13002000
+    return fw[off:off + n]
+lighting = (
+    fw_slice(0x13048420, 768) + fw_slice(0x13048964, 128) + fw_slice(0x13048720, 102)
+    + fw_slice(0x13048884, 102) + fw_slice(0x130489E4, 102) + fw_slice(0x13048CB8, 102)
+    + fw_slice(0x13048B80, 108) + fw_slice(0x13048BEC, 204) + fw_slice(0x13048D20, 140)
+)
+assert len(lighting) == 1756
+key_labels = fw_slice(0x13050BA8, 96 * 24)
+assert len(key_labels) == 2304
+# Slot 1: Mono blinking eyes (7 frames, 13-step order, MONO_GRADIENT)
+eyes_data = fw_slice(0x13048E3C, 7 * 24)
+eyes_order = struct.pack("<13H", *fw_slice(0x130452C4, 13))
+# Slot 2: Rgb888 dinosaur (24 frames, converted BGR -> RGB)
+dino_ptrs = struct.unpack("<24I", fw_slice(0x13048EE4, 96))
+dino_data = bytearray()
+for p in dino_ptrs:
+    raw = fw_slice(p, 576)
+    for i in range(0, 576, 3):
+        dino_data.extend((raw[i + 2], raw[i + 1], raw[i]))
+# Slot 3: Rgb888 code rain (30 frames, REACTIVE_SPEED)
+rain_ptrs = struct.unpack("<30I", fw_slice(0x13048F44, 120))
+rain_data = bytearray()
+for p in rain_ptrs:
+    raw = fw_slice(p, 576)
+    for i in range(0, 576, 3):
+        rain_data.extend((raw[i + 2], raw[i + 1], raw[i]))
+# Slot 4: Rgb565 custom picture (from 0xFC000 in flash-1.bin)
+custom_rgb565 = bytes(dump[0xFC000:0xFC180])
+slots_spec = [
+    (0, 0x01, 7, 120, eyes_data, eyes_order, b""),
+    (2, 0x00, 24, 60, bytes(dino_data), b"", b""),
+    (2, 0x02, 30, 140, bytes(rain_data), b"", b""),
+    (1, 0x00, 1, 0, custom_rgb565, b"", b""),
+]
+buf = bytearray(64)
+lighting_off = len(buf); buf.extend(lighting)
+key_labels_off = len(buf); buf.extend(key_labels)
+slots_off = len(buf)
+slots_len = 4 + len(slots_spec) * 24
+buf.extend(struct.pack("<B3x", len(slots_spec)))
+buf.extend(b"\x00" * (len(slots_spec) * 24))
+for i, (enc, fl, fc, dms, fdata, f_ord, f_del) in enumerate(slots_spec):
+    data_off = len(buf); buf.extend(fdata)
+    order_off = len(buf) if f_ord else 0; buf.extend(f_ord)
+    delays_off = len(buf) if f_del else 0; buf.extend(f_del)
+    desc = struct.pack("<BBHIHHII4x", enc, fl, fc, data_off, dms, len(f_ord) // 2, delays_off, order_off)
+    pos = slots_off + 4 + i * 24
+    buf[pos:pos + 24] = desc
+total_len = len(buf)
+assert total_len <= 0x75000
+pcrc = zlib.crc32(buf[64:]) & 0xFFFFFFFF
+hdr = struct.pack("<4sHHIIIIIIII20x", b"C87A", 1, 0, total_len, pcrc, lighting_off, len(lighting), key_labels_off, len(key_labels), slots_off, slots_len)
+buf[0:60] = hdr
+buf[60:64] = struct.pack("<I", zlib.crc32(hdr) & 0xFFFFFFFF)
+dump[0x78000:0xEE000] = b"\xff" * 0x76000
+dump[0x78000:0x78000 + total_len] = buf
+# Erase legacy 0xFC000..0x100000 to verify M4 reads Display Slots exclusively from Bank B Asset Partition.
+dump[0xFC000:0x100000] = b"\xff" * 0x4000
 open(sys.argv[3], "wb").write(dump)
 PY
     kscan_ev="120000:+0x12,180000:-0x12,220000:+0x1C,225000:-0x1C,226000:+0x1C,300000:-0x1C,350000:+0x1F,400000:-0x1F,560000:+0x23,600000:-0x23"
@@ -391,7 +466,7 @@ PY
       # (14.3 M instructions in M4 0.10; 16.6 M in M4 0.18 under opt-level = "z"): the log poke after the enable,
       # `scan gpio` after key 0x1F's release (400 ms), `scan hw` before key 0x23 (560 ms).
       kscan_p1=18000000; kscan_p3=26500000; kscan_p5=27500000; kscan_max=33000000; bounce_max=31000000
-      led_poke=20500000; led_max=23000000
+      led_poke=23500000; led_max=26000000
     else
       srf_off="1500000-3500000"; srf_d1=3800000; srf_d2=4000000; srf_d3=4150000; srf_d4=4300000
       srf_poke3=95000000; srf_max=100000000
@@ -681,11 +756,11 @@ PY
         --poke "0x$sym=$sel@$led_poke" --kscan "" --dump "$frame:$(printf '%x' $((281 * 24)))" --log \
         --idle-blocks 20000000 --max-insns "$led_max" > "$out/emu-$app-display-$sel.txt"
     done
-    python3 - "$out" "$app" "$root/work/fw/c87_keyboard_0113.bin" <<'PY' || { echo "display check FAILED (see $out/emu-$app-display-*.txt)" >&2; exit 1; }
+    python3 - "$out" "$app" "$root/work/fw/c87_keyboard_0113.bin" "$root/work/xloader/flash-1.bin" <<'PY' || { echo "display check FAILED (see $out/emu-$app-display-*.txt)" >&2; exit 1; }
 import re
 import sys
 
-out, app, vendor = sys.argv[1:4]
+out, app, vendor, orig_flash_path = sys.argv[1:5]
 
 def led(rgb):
     r, g, b = rgb
@@ -755,13 +830,57 @@ fw = open(vendor, "rb").read()
 ptrs = struct.unpack("<24I", fw[0x46EE4:0x46EE4 + 96])
 dino = [[(fw[a + 3 * i + 2], fw[a + 3 * i + 1], fw[a + 3 * i]) for i in range(192)]
         for a in (p - 0x13002000 for p in ptrs)]
-check_rgb(9, dino, "mode 2 (dinosaur)")
-flash = open(f"{out}/emu-{app}-flash-srf.bin", "rb").read()
+check_rgb(9, dino, "slot 2 (dinosaur Rgb888)")
+orig_flash = open(orig_flash_path, "rb").read()
 def rgb565(raw):
     vs = struct.unpack("<192H", raw)
     return [(v >> 8 & 0xF8, (v >> 5 << 2) & 0xFF, (v << 3) & 0xFF) for v in vs]
-check_rgb(11, [rgb565(flash[0xFC000:0xFC180])], "mode 4 (custom picture at 0xfc000)")
+check_rgb(11, [rgb565(orig_flash[0xFC000:0xFC180])], "slot 4 (custom picture Rgb565 from Bank B Asset Partition)")
 PY
+    # Negative Bank B Asset Partition checks: empty (0xFF), CRC-corrupted, truncated, incompatible version, and
+    # out-of-range saved slot fallback (format-3 slot 50 with 4 slots in Bank B -> resets to slot 1).
+    python3 - "$out/emu-flash.bin" "$out/emu-$app-flash-srf.bin" "$out" "$app" <<'PY'
+import struct, sys, zlib
+base = bytearray(open(sys.argv[1], "rb").read())
+srf = open(sys.argv[2], "rb").read()
+base[0x78000:0xEE000] = srf[0x78000:0xEE000]
+out, app = sys.argv[3], sys.argv[4]
+# 1. Empty Bank B
+f = bytearray(base); f[0x78000:0xED000] = b"\xff" * 0x75000
+open(f"{out}/emu-{app}-bankb-empty.bin", "wb").write(f)
+# 2. Payload CRC corrupted
+f = bytearray(base); f[0x78040] ^= 0xFF
+open(f"{out}/emu-{app}-bankb-badcrc.bin", "wb").write(f)
+# 3. Truncated (length > 468 KiB)
+f = bytearray(base)
+f[0x78008:0x7800C] = struct.pack("<I", 0x75004)
+f[0x7803C:0x78040] = struct.pack("<I", zlib.crc32(f[0x78000:0x7803C]) & 0xFFFFFFFF)
+open(f"{out}/emu-{app}-bankb-badlen.bin", "wb").write(f)
+# 4. Incompatible version (v2)
+f = bytearray(base)
+f[0x78004:0x78006] = struct.pack("<H", 2)
+f[0x7803C:0x78040] = struct.pack("<I", zlib.crc32(f[0x78000:0x7803C]) & 0xFFFFFFFF)
+open(f"{out}/emu-{app}-bankb-badver.bin", "wb").write(f)
+# 5. Saved format-3 slot 50 with 4 valid slots -> fallback to slot 1
+f = bytearray(base)
+custom = b"\xff" * (3 * 84)
+rec = b"C87L" + bytes([3, 0x0A, 3, 21, 1, 0, 3, 1, 3, 0, 0xAE, 0x82, 50, 0]) + custom
+rec += struct.pack("<I", zlib.crc32(rec) & 0xFFFFFFFF)
+f[0x6F000:0x6F000 + len(rec)] = rec
+open(f"{out}/emu-{app}-bankb-slotfallback.bin", "wb").write(f)
+PY
+    for case in empty badcrc badlen badver; do
+      emu --flash "$out/emu-$app-bankb-$case.bin" > "$out/emu-$app-bankb-$case.txt" &&
+        grep -q "log: assets: bank B unavailable" "$out/emu-$app-bankb-$case.txt" &&
+        grep -q "log: lighting: no effect tables" "$out/emu-$app-bankb-$case.txt" ||
+        { grep "assets:\|lighting:" "$out/emu-$app-bankb-$case.txt"; echo "bank B $case check FAILED" >&2; exit 1; }
+    done
+    emu --flash "$out/emu-$app-bankb-slotfallback.bin" > "$out/emu-$app-bankb-slotfallback.txt" &&
+      grep -q "log: assets: bank B valid .*4 display slot(s)" "$out/emu-$app-bankb-slotfallback.txt" &&
+      grep -q "log: lighting: effect tables loaded from bank B asset partition" "$out/emu-$app-bankb-slotfallback.txt" &&
+      grep -q "log: display: off, slot 1 level 2 speed 2 colour rainbow, labels off (4 slot(s) in bank B)" "$out/emu-$app-bankb-slotfallback.txt" ||
+      { grep "assets:\|lighting:\|display:" "$out/emu-$app-bankb-slotfallback.txt"; echo "bank B slot fallback check FAILED" >&2; exit 1; }
+    echo "assets: empty, bad-CRC, bad-length, bad-version Bank B degrade gracefully; out-of-range slot 50 falls back to slot 1"
   fi
 fi
 sha256sum "$out/$name-abin.bin"

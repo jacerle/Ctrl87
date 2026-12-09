@@ -123,9 +123,9 @@ clears it (confirmed on the bus-powered dongle, 2026-11-14; untested on the keyb
 clears it after every successful `download`.** If the loader was entered this way and nothing is written:
 
 - run a `tools/xloader.py write` or `restore` that actually writes. `restore` skips identical sectors, so when nothing
-  differs, rewrite the erased sector `0xD0000` with `0xFF` instead:
+  differs, rewrite the reserved erased sector `0xED000` (final 4 KiB sector of bank B, outside the Asset Partition) with `0xFF` instead:
   `python3 -c "import sys; sys.stdout.buffer.write(b'\xff' * 4096)" > work/xloader/ff-4k.bin`, then
-  `tools/xloader.py write 0xD0000 work/xloader/ff-4k.bin --yes`;
+  `tools/xloader.py write 0xED000 work/xloader/ff-4k.bin --yes`;
 - then tap `RST`, and check that the app (or our firmware) starts.
 
 Use only the values the vendor uses: 3 (app) and 0 (stage 2). The ROM also knows 1, 2 and 10

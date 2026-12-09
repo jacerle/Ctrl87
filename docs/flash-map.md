@@ -16,9 +16,10 @@ flash offsets. The CPU sees raw flash at `0x13000000` + offset; the app remaps i
 | `0x6E000`–`0x6F000` | 4 KiB | Inside bank A, before the settings sector: **M3's battery sector** (the last cell reading without USB power, since M3 0.36; [firmware/README.md](../firmware/README.md)). Bank B's would be `0xE4000`. Our images may reach up to `0x6E000` since then. | Our choice (2026-11-18) |
 | `0x6F000`–`0x70000` | 4 KiB | Inside bank A, just before the settings storage: **M3's settings sector** (the lighting's settings and custom colours, since M3 0.25; [firmware/README.md](../firmware/README.md#the-lighting-m3-025-027)). Bank B's would be `0xE5000`. | Our choice (2026-11-17) |
 | `0x70000`–`0x78000` | 32 KiB | Inside bank A, after any image: **our firmware's settings storage** when it runs from bank A (keymap records in M4 0.2/0.3, RMK's storage from 0.4 on, see [firmware/README.md](../firmware/README.md#settings-storage-m4-04)) | Our choice; in use since 2026-11-14 |
-| `0x78000`–`0xC99A4` | ~327 KiB | **Bank B**: firmware 1.13 (`ABIN`, payload identical to the vendor file, `bin_boot_ver` 1, active) | Confirmed (dump) |
-| `0xC99A4`–`0xEE000` | | Erased | Confirmed (dump) |
-| `0xE6000`–`0xEE000` | 32 KiB | Inside bank B: our firmware's keymap store if it ever runs from bank B (the last 32 KiB of the boot bank) | Our choice (2026-11-14) |
+| `0x78000`–`0xC99A4` | ~327 KiB | **Bank B (stock)**: firmware 1.13 (`ABIN`, payload identical to the vendor file, `bin_boot_ver` 1, active). When repurposed per [ADR 0001](adr/0001-bank-b-asset-partition.md), `0x78000`–`0xED000` (468 KiB) holds the **Asset Partition** ([asset-partition.md](asset-partition.md)). | Confirmed (dump) / ADR 0001 |
+| `0xC99A4`–`0xED000` | | Erased on stock; part of the 468 KiB **Asset Partition** (`0x78000`–`0xED000`) once migrated. | Confirmed (dump) / ADR 0001 |
+| `0xED000`–`0xEE000` | 4 KiB | **ROM-loader exit scratch sector** (`LOADER_EXIT_SECTOR`), permanently reserved erased (`0xFF`) so leaving the loader after a read-only dump never overwrites user assets in `0x78000`–`0xED000` (moved from `0xD0000`, ADR 0001). | Our choice (2026-12-09) |
+| `0xE6000`–`0xEE000` | 32 KiB | Legacy note: our firmware's keymap store if it ever ran from bank B (superseded by Bank B Asset Partition, ADR 0001). | Our choice (2026-11-14) |
 | `0xEE000`–`0xF0000` | 8 KiB | **EasyFlash KV store** (settings/NVS), RAM-cached at `0x20018D00` | Confirmed (`ef_port_load`/`sync`, address `0xEE000`, cache size `0x2000`) |
 | `0xF0000`–`0xFD000` | 13 × 4 KiB | **Settings records, one sector per record type**, see below. | Confirmed (loader `0x13024AD6`, dump) |
 | `0xFA000` | 0x400 | Config block, magic `AA 55` (older note; the sector is erased in the 2026-11-13 dump) | Weak |

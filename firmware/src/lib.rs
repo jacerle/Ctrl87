@@ -10,6 +10,7 @@ pub mod rt;
 pub mod console;
 pub mod afh;
 pub mod app;
+pub mod assets;
 pub mod battery;
 pub mod ble_ll;
 pub mod clock;
