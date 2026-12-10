@@ -278,6 +278,10 @@ mod tests {
                 2, 3, 6, 13, 14, 15, 16, 17, 18, 19, 20, 22, 24, 28, 31, 32, 33, 35, 39, 40, 41
             ]
         );
+        let mut from_map: Vec<u16> = MODE_TO_VIAL.iter().copied().filter(|&id| id != 0).collect();
+        from_map.sort_unstable();
+        from_map.dedup();
+        assert_eq!(collected, from_map);
     }
 
     #[test]

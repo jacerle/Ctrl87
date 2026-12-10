@@ -62,6 +62,8 @@ const FULL: u32 = 256;
 pub const LEVELS: u8 = 5;
 /// The brightest channel value at levels 1 to `LEVELS`.
 const CAPS: [u8; LEVELS as usize] = [0x08, 0x10, 0x20, 0x38, led::MAX_LEVEL];
+/// The static solid-colour mode (mode 4 in fw 1.13).
+const STAT: u8 = 4;
 /// The custom mode (our per-key colours), after fw 1.13's modes 1–20 (fw 1.13 numbers its custom modes `0xFD`).
 const CUSTOM: u8 = MODES + 1;
 /// The logo's mode of our own (0.28), after fw 1.13's 1–4: the five lights show Esc's colour, at the logo's level.
@@ -109,6 +111,7 @@ const RECORD_1: usize = 8 + 3 * N + 4;
 const SLOT: u32 = 0x200;
 const SLOTS: u32 = flash::SECTOR / SLOT;
 const _: () = assert!(RECORD as u32 <= SLOT && RECORD_1 as u32 <= SLOT && RECORD <= RECORD_1);
+const _: () = assert!(crate::vialrgb::MAX_BRIGHTNESS == led::MAX_LEVEL);
 
 fn brightness_for_level(level: u8) -> u8 {
     if level == 0 { 0 } else { CAPS[level.min(LEVELS) as usize - 1] }
@@ -154,6 +157,12 @@ impl Zone {
     fn set_level(&mut self, level: u8) {
         self.level = level.min(LEVELS);
         self.brightness = brightness_for_level(self.level);
+    }
+
+    fn set_preset_colour(&mut self, colour: u8) {
+        self.colour = colour % 8;
+        self.custom_hsv = false;
+        self.hsv = crate::vialrgb::preset_hsv(self.colour);
     }
 
     fn look(&self) -> Look {
@@ -388,7 +397,7 @@ impl State {
         }
         match self.keys.mode {
             CUSTOM => self.custom[k],
-            4 if !effects::tables_loaded() => self.keys.look().colour,
+            STAT if !effects::tables_loaded() => self.keys.look().colour,
             m if (1..=MODES).contains(&m) => self.fx_keys.colours()[k],
             _ => [0; 3],
         }
@@ -722,14 +731,13 @@ fn step(v: u8, up: bool, max: u8) -> (u8, bool) {
 fn next_colour(z: &mut Zone) {
     if z.rainbow {
         z.rainbow = false;
-        z.colour = 0;
+        z.set_preset_colour(0);
     } else if z.colour >= 7 {
         z.rainbow = true;
+        z.set_preset_colour(z.colour);
     } else {
-        z.colour += 1;
+        z.set_preset_colour(z.colour + 1);
     }
-    z.custom_hsv = false;
-    z.hsv = crate::vialrgb::preset_hsv(z.colour);
 }
 
 /// Handle a 32-byte VIA lighting HID packet (`0x07`, `0x08`, `0x09`) via `crate::vialrgb`.
@@ -1265,7 +1273,7 @@ pub fn selftest() -> bool {
             if !effects::tables_loaded() {
                 s.keys = Zone {
                     on: true,
-                    mode: 4,
+                    mode: STAT,
                     brightness: 0x30,
                     hsv: [85, 255],
                     custom_hsv: true,
@@ -1319,10 +1327,9 @@ fn set_zone(z: &mut Zone, w: &[&str], modes: u8, custom: u8) -> Result<(), &'sta
         ["speed", v] => z.speed = n(v, SPEEDS as u32 - 1).ok_or("speed: 0 (fastest) to 4")?,
         ["colour", "rainbow"] => z.rainbow = true,
         ["colour", v] => {
-            z.colour = n(v, 7).ok_or("colour: 0-7 (red, orange, yellow, green, cyan, blue, purple, white)")?;
+            let c = n(v, 7).ok_or("colour: 0-7 (red, orange, yellow, green, cyan, blue, purple, white)")?;
             z.rainbow = false;
-            z.custom_hsv = false;
-            z.hsv = crate::vialrgb::preset_hsv(z.colour);
+            z.set_preset_colour(c);
         }
         _ => return Err(USAGE),
     }

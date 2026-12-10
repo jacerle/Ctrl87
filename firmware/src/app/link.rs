@@ -947,22 +947,31 @@ pub async fn radio_status_rmk() {
     }
 }
 
-/// Compact `radio [on|off|pair|reset]` handler for `ctrl87-rmk`.
+/// Compact `radio [on|off|pair|synth [on|off|US]|reset]` handler for `ctrl87-rmk`.
 pub async fn radio_command_rmk(args: &str) {
     let mut words = args.split_ascii_whitespace();
-    match (words.next(), words.next()) {
-        (Some(w @ ("on" | "off")), None) => {
+    match (words.next(), words.next(), words.next()) {
+        (Some(w @ ("on" | "off")), None, _) => {
             if let Some(l) = switch_output(w == "on", Why::Console) {
                 console::out_line(&l).await;
             }
         }
-        (Some("pair"), None) => {
+        (Some("pair"), None, _) => {
             let l = start_pairing(Why::Console);
             console::out_line(&l).await;
         }
-        (Some("reset"), None) => with_link(|l| l.device.reset_stats()),
-        (None, None) => {}
-        _ => return outln!("radio [on|off|pair|reset]"),
+        (Some("reset"), None, _) => with_link(|l| l.device.reset_stats()),
+        (Some("synth"), None, _) => {}
+        (Some("synth"), Some(w @ ("on" | "off")), None) => with_link(|l| l.radio.set_synth_gate(w == "on")),
+        (Some("synth"), Some(n), None) => match n.parse::<u16>() {
+            Ok(us @ 0..=500) => with_link(|l| {
+                l.radio.set_synth_settle(us);
+                l.radio.set_synth_gate(true);
+            }),
+            _ => return outln!("synth: on|off|0..500"),
+        },
+        (None, _, _) => {}
+        _ => return outln!("radio [on|off|pair|synth [on|off|US]|reset]"),
     }
     radio_status_rmk().await;
 }
