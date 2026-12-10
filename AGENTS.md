@@ -1,8 +1,7 @@
 # Agent instructions – CTRL87 open firmware
 
-Goal: open-source firmware for the Focus Lab **CTRL87** keyboard (sold by Swagkeys), preferably
-built on [RMK](https://github.com/rmk-rs/rmk), and possibly upstreamed later. The project
-is in the **research phase**: we document the hardware and vendor firmware before writing code.
+Goal: open-source firmware for the Focus Lab **CTRL87** keyboard (sold by Swagkeys), built on
+[RMK](https://github.com/rmk-rs/rmk), and possibly upstreamed later.
 
 ## Conversation and language
 

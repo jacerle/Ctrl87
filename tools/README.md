@@ -1,5 +1,11 @@
 # Tools
 
+## Firmware build and test tips
+
+- **Execute `tools/rust-env.sh <cmd>`, do not `source` it:** it runs commands inside the pinned Rust podman container (or host Rust when `CTRL87_USE_HOST_RUST=1`).
+- **`CTRL87_EMU_GROUPS` is comma-separated:** e.g. `CTRL87_EMU_GROUPS=smoke,backlight tools/build-firmware.sh rmk` (not space-separated).
+- **Updating `firmware/patches/rmk-0.9.0.patch`:** edit inside an unpacked `rmk-0.9.0` tree and generate the patch with `git diff` rather than hand-editing unified diff hunk headers (the build applies it with strict `git apply`).
+
 ## Vendor firmware
 
 ```powershell

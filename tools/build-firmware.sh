@@ -60,6 +60,7 @@ if [[ "${CTRL87_SKIP_BUILD:-0}" != "1" ]]; then
   unpack_patched rmk-types-0.4.0 e99d79529fd045848d7692504eb733fb4dd7407f2ba1cf11397508cc68125140
 
   "$root/tools/rust-env.sh" bash -ec "
+    rustc --edition 2024 --test src/vialrgb.rs -o /tmp/test_vialrgb && /tmp/test_vialrgb
     cargo build --profile $profile --bin $bin $features
   llvm-objcopy -O binary -j .text -j .rodata -j .data -j .xip -j .xip.rodata $elf ../work/fwbuild/$name.bin
   llvm-nm $elf | awk '\$3 == \"_image_end_load\" { print \$1 }' > ../work/fwbuild/$name.copy_end
@@ -68,6 +69,11 @@ if [[ "${CTRL87_SKIP_BUILD:-0}" != "1" ]]; then
   llvm-nm $elf | awk '\$3 == \"_trap\" { print \$1 }' > ../work/fwbuild/$name.trap
   llvm-nm $elf | awk '\$3 == \"__bss_end\" { print \$1 }' > ../work/fwbuild/$name.bss_end
   llvm-size -A $elf | awk '\$1 ~ /^\\.(xip(\\.rodata)?|text|rodata|data|bss)\$/ { printf \"%s %d  \", \$1, \$2 } END { print \"\" }'
+  xip_end=\$(llvm-nm $elf | awk '\$3 == \"__xip_end\" { print \$1 }')
+  if [[ -n \"\$xip_end\" ]]; then
+    free=\$(( 0x1306E000 - 0x\$xip_end ))
+    printf 'bank A XIP: end 0x%s (%d bytes free before 0x1306e000)\n' \"\$xip_end\" \"\$free\"
+  fi
   llvm-objdump -d --no-show-raw-insn $elf > ../work/fwbuild/$name.asm
 "
 
