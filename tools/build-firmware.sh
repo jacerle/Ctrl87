@@ -491,10 +491,11 @@ PY
           *) echo "unknown CTRL87_EMU_GROUPS entry: $g" >&2; exit 2 ;;
         esac
       done
-      wait_emu_groups || exit 1
     fi
   fi
+  run_local_srf=0
   if [[ "${CTRL87_EMU_GROUPS:-all}" == "all" && ( "$app" == m3 || "$app" == rmk ) && -f "$root/work/xloader/flash-1.bin" ]]; then
+    run_local_srf=1
     # The SmartRF device role against the modelled dongle (emu-vendor.py --srf-host): firmware in bank A of a copy of
     # the keyboard's flash dump (the vendor's KV store there holds the pairing record; for rmk, also with pre-formatted
     # RMK storage at 0x70000..0x78000 so boot does not format 8 sectors), so firmware starts the radio as its key
@@ -592,20 +593,22 @@ PY
       kscan_p1=2000000; kscan_p3=10000000; kscan_p5=11000000; kscan_max=14000000; bounce_max=12000000
       led_poke=2000000; led_max=4000000
     fi
-    sym=$(awk '$4 == "SRF_SELFTEST" { print $1 }' "$out/$name.nm")
-    radio=b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0200200,a0208000-a0208020
-    radio+=,b0700028-b070002c,b070002c-b0700030
-    "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
-      --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
-      --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
-      --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFDFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
-      --no-answer b0200000-b0202000,b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0210000,b0700028-b0700030 \
-      --read-seq b40400a0:9:0xda8 --read-seq b40400cc:3:0x8 --read-seq b4040264:5:0x3 --time-scale 1 \
-      --srf-time-scale 0.05 --srf-host --srf-host-fw 105 --srf-host-off "$srf_off" --poke "0x$sym=1@1000000" \
-      --srf-host-data "$srf_d1:02aa30000020000000000000" --srf-host-data "$srf_d2:02aa10000020000000000000" \
-      --srf-host-data "$srf_d3:02aa30000020000000000000" --srf-host-data "$srf_d4:02aa11000020000000000000" \
-      --poke "0x$sym=3@$srf_poke3" --kscan "" --trace "$radio" --log --idle-blocks 20000000 --max-insns "$srf_max" > "$out/emu-$app-srf.txt"
-    python3 - "$out/emu-$app-srf.txt" <<'PY' || { echo "radio link check FAILED (see $out/emu-$app-srf.txt)" >&2; exit 1; }
+    emu_local_radio() {
+      local sym radio
+      sym=$(awk '$4 == "SRF_SELFTEST" { print $1 }' "$out/$name.nm")
+      radio=b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0200200,a0208000-a0208020
+      radio+=,b0700028-b070002c,b070002c-b0700030
+      "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
+        --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
+        --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
+        --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFDFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
+        --no-answer b0200000-b0202000,b4020000-b4070000,b06000c0-b06000c4,b0600104-b0600108,a0200000-a0210000,b0700028-b0700030 \
+        --read-seq b40400a0:9:0xda8 --read-seq b40400cc:3:0x8 --read-seq b4040264:5:0x3 --time-scale 1 \
+        --srf-time-scale 0.05 --srf-host --srf-host-fw 105 --srf-host-off "$srf_off" --poke "0x$sym=1@1000000" \
+        --srf-host-data "$srf_d1:02aa30000020000000000000" --srf-host-data "$srf_d2:02aa10000020000000000000" \
+        --srf-host-data "$srf_d3:02aa30000020000000000000" --srf-host-data "$srf_d4:02aa11000020000000000000" \
+        --poke "0x$sym=3@$srf_poke3" --kscan "" --trace "$radio" --log --idle-blocks 20000000 --max-insns "$srf_max" > "$out/emu-$app-srf.txt"
+      python3 - "$out/emu-$app-srf.txt" <<'PY' || { echo "radio link check FAILED (see $out/emu-$app-srf.txt)" >&2; exit 1; }
 import re
 import sys
 
@@ -655,6 +658,9 @@ PY
       "$root/work/venv/bin/python" "$root/tools/compare-radio.py" keyboard "$out/emu-$app-radio.txt" \
         "$root/work/emu-vendor/kbd-113-bankA.bin"
     fi
+    }
+    emu_local_kscan() {
+    local sym
     sym=$(awk '$4 == "SCAN_SELFTEST" { print $1 }' "$out/$name.nm")
     "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
       --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
@@ -708,6 +714,10 @@ PY
       "$root/work/venv/bin/python" "$root/tools/compare-kscan.py" "$out/emu-$app-kscan.txt" \
         "$root/work/emu-vendor/kbd-113-bankA.bin"
     fi
+    }
+    emu_local_kscan_bounce() {
+    local sym keys want
+    sym=$(awk '$4 == "SCAN_SELFTEST" { print $1 }' "$out/$name.nm")
     "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
       --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
       --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
@@ -722,6 +732,8 @@ PY
     want="log: key (1,2) down log: key (1,15) down log: key (1,15) up log: key (1,2) up "
     [[ "$keys" == "$want" ]] || { echo "kscan lost-edge check FAILED: $keys" >&2; exit 1; }
     echo "kscan: a held key whose bounce ends without an event byte stays down until its release"
+    }
+    emu_local_flash_clock() {
     "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
       --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
       --set 0xB0600080=0xA0000000 --set 0xA1000008=1 --set 0xA1000014=2 --set 0xA10000F0=1 \
@@ -748,6 +760,10 @@ if state != want or not log or "flash clock 160 MHz, rx delay 0x2" not in log.gr
              f"{ {hex(a): hex(v) for a, v in want.items()} }; {log.group(0) if log else 'no 160 MHz log line'}")
 print("flash clock: clock ID 6 on the PLL (0x90c0c001) with the controller disabled, RX_SAMPLE_DLY 2, BAUDR 2, as fw 1.13")
 PY
+    }
+    emu_local_fullspeed() {
+    local deep slot
+    local -a nodeep
     # The full-speed fallback (main.rs, `Request::FullSpeed`): with 160 MHz reached as above, the host resets the bus
     # at full speed (GINTSTS USBRST|ENUMDNE every 3001st read, DSTS enumeration speed 3).
     fullspeed() { "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" \
@@ -823,19 +839,21 @@ print(f"full speed: a restart after the first full-speed bus reset, then full sp
       f".noinit: {resets2} full-speed bus resets handled, no restart")
 PY
     fi
+    }
     # The LED chain (src/led.rs, docs/hardware.md "LED chain and IODMA"): LED_SELFTEST = 1 sets LED 5 to 0x10 0x20
     # 0x30 and LED 280 to 1 2 3 and sends the frame. The IODMA registers must end as fw 1.13's start (`0x13029A98`)
     # leaves them, with our frame's SRAM offset and 1686 words, after the block reset (`0x13026B30`); pins 4 and 17
     # driven high; and the frame must hold 24 bytes per LED, G R B, MSB first, 0x0F for 1 and 0x03 for 0.
-    sym=$(awk '$4 == "LED_SELFTEST" { print $1 }' "$out/$name.nm")
-    frame=$(awk '$4 == "LED_FRAME" { print $1 }' "$out/$name.nm")
+    led_sym=$(awk '$4 == "LED_SELFTEST" { print $1 }' "$out/$name.nm")
+    led_frame=$(awk '$4 == "LED_FRAME" { print $1 }' "$out/$name.nm")
+    emu_local_led() {
     "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
       --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
       --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
       --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
-      --poke "0x$sym=1@$led_poke" --trace b0d00000-b0d02000,b0200018-b020001c \
-      --kscan "" --dump "$frame:$(printf '%x' $((281 * 24)))" --log --idle-blocks 20000000 --max-insns "$led_max" > "$out/emu-$app-led.txt"
-    python3 - "$out/emu-$app-led.txt" "$frame" <<'PY' || { echo "LED check FAILED (see $out/emu-$app-led.txt)" >&2; exit 1; }
+      --poke "0x$led_sym=1@$led_poke" --trace b0d00000-b0d02000,b0200018-b020001c \
+      --kscan "" --dump "$led_frame:$(printf '%x' $((281 * 24)))" --log --idle-blocks 20000000 --max-insns "$led_max" > "$out/emu-$app-led.txt"
+    python3 - "$out/emu-$app-led.txt" "$led_frame" <<'PY' || { echo "LED check FAILED (see $out/emu-$app-led.txt)" >&2; exit 1; }
 import re
 import sys
 
@@ -867,14 +885,79 @@ if bad or not pins or len(data) != 281 * 24 or wrong:
 print("LED: IODMA start as fw 1.13 (1686 words from the frame; delay 3, as silicon needs), pins 4 and 17 high, frame G-R-B MSB first "
       "with 0x0F/0x03 per bit (LEDs 5 and 280 set, the rest dark)")
 PY
-    for sel in 3 5 7 9 11 13 15; do
+    }
+    emu_local_display_sel() {
+      local sel="$1"
       "$root/work/venv/bin/python" -W ignore "$root/tools/emu-vendor.py" "$out/emu-$app-flash-srf.bin" --jedec 856014 \
         --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
         --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
         --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
-        --poke "0x$sym=$sel@$led_poke" --kscan "" --dump "$frame:$(printf '%x' $((281 * 24)))" --log \
+        --poke "0x$led_sym=$sel@$led_poke" --kscan "" --dump "$led_frame:$(printf '%x' $((281 * 24)))" --log \
         --idle-blocks 20000000 --max-insns "$led_max" > "$out/emu-$app-display-$sel.txt"
+    }
+    emu_local_bankb_neg() {
+      local case="$1"
+      emu --flash "$out/emu-$app-bankb-$case.bin" > "$out/emu-$app-bankb-$case.txt" &&
+        grep -q "log: assets: bank B unavailable" "$out/emu-$app-bankb-$case.txt" &&
+        grep -q "log: lighting: no effect tables" "$out/emu-$app-bankb-$case.txt" ||
+        { grep "assets:\|lighting:" "$out/emu-$app-bankb-$case.txt"; echo "bank B $case check FAILED" >&2; exit 1; }
+    }
+    emu_local_bankb_slotfallback() {
+      emu --flash "$out/emu-$app-bankb-slotfallback.bin" > "$out/emu-$app-bankb-slotfallback.txt" &&
+        grep -q "log: assets: bank B valid .*4 display slot(s)" "$out/emu-$app-bankb-slotfallback.txt" &&
+        grep -q "log: lighting: effect tables loaded from bank B asset partition" "$out/emu-$app-bankb-slotfallback.txt" &&
+        grep -q "log: display: off, slot 1 level 2 speed 2 colour rainbow, labels off (4 slot(s) in bank B)" "$out/emu-$app-bankb-slotfallback.txt" ||
+        { grep "assets:\|lighting:\|display:" "$out/emu-$app-bankb-slotfallback.txt"; echo "bank B slot fallback check FAILED" >&2; exit 1; }
+    }
+    # Prepare the 5 negative/fallback Bank B images before launching all local emulator groups in parallel.
+    python3 - "$out/emu-flash.bin" "$out/emu-$app-flash-srf.bin" "$out" "$app" <<'PY'
+import struct, sys, zlib
+base = bytearray(open(sys.argv[1], "rb").read())
+srf = open(sys.argv[2], "rb").read()
+base[0x78000:0xEE000] = srf[0x78000:0xEE000]
+out, app = sys.argv[3], sys.argv[4]
+# 1. Empty Bank B
+f = bytearray(base); f[0x78000:0xED000] = b"\xff" * 0x75000
+open(f"{out}/emu-{app}-bankb-empty.bin", "wb").write(f)
+# 2. Payload CRC corrupted
+f = bytearray(base); f[0x78040] ^= 0xFF
+open(f"{out}/emu-{app}-bankb-badcrc.bin", "wb").write(f)
+# 3. Truncated (length > 468 KiB)
+f = bytearray(base)
+f[0x78008:0x7800C] = struct.pack("<I", 0x75004)
+f[0x7803C:0x78040] = struct.pack("<I", zlib.crc32(f[0x78000:0x7803C]) & 0xFFFFFFFF)
+open(f"{out}/emu-{app}-bankb-badlen.bin", "wb").write(f)
+# 4. Incompatible version (v2)
+f = bytearray(base)
+f[0x78004:0x78006] = struct.pack("<H", 2)
+f[0x7803C:0x78040] = struct.pack("<I", zlib.crc32(f[0x78000:0x7803C]) & 0xFFFFFFFF)
+open(f"{out}/emu-{app}-bankb-badver.bin", "wb").write(f)
+# 5. Saved format-3 slot 50 with 4 valid slots -> fallback to slot 1
+f = bytearray(base)
+custom = b"\xff" * (3 * 84)
+rec = b"C87L" + bytes([3, 0x0A, 3, 21, 1, 0, 3, 1, 3, 0, 0xAE, 0x82, 50, 0]) + custom
+rec += struct.pack("<I", zlib.crc32(rec) & 0xFFFFFFFF)
+f[0x6F000:0x6F000 + len(rec)] = rec
+open(f"{out}/emu-{app}-bankb-slotfallback.bin", "wb").write(f)
+PY
+    run_emu_group radio emu_local_radio
+    run_emu_group kscan emu_local_kscan
+    run_emu_group kscan-bounce emu_local_kscan_bounce
+    run_emu_group flash-clock emu_local_flash_clock
+    run_emu_group fullspeed emu_local_fullspeed
+    run_emu_group led emu_local_led
+    for sel in 3 5 7 9 11 13 15; do
+      run_emu_group "display-$sel" emu_local_display_sel "$sel"
     done
+    for case in empty badcrc badlen badver; do
+      run_emu_group "bankb-$case" emu_local_bankb_neg "$case"
+    done
+    run_emu_group bankb-slotfallback emu_local_bankb_slotfallback
+  fi
+  if (( ${#emu_logs[@]} > 0 )); then
+    wait_emu_groups || exit 1
+  fi
+  if (( run_local_srf )); then
     python3 - "$out" "$app" "$root/work/fw/c87_keyboard_0113.bin" "$root/work/xloader/flash-1.bin" <<'PY' || { echo "display check FAILED (see $out/emu-$app-display-*.txt)" >&2; exit 1; }
 import re
 import sys
@@ -984,49 +1067,6 @@ rain = [[(fw[a + 3 * i + 2], fw[a + 3 * i + 1], fw[a + 3 * i]) for i in range(19
         for a in (p - 0x13002000 for p in rain_ptrs)]
 check_rgb(15, rain, "slot 3 (code rain Rgb888, REACTIVE_SPEED)")
 PY
-    # Negative Bank B Asset Partition checks: empty (0xFF), CRC-corrupted, truncated, incompatible version, and
-    # out-of-range saved slot fallback (format-3 slot 50 with 4 slots in Bank B -> resets to slot 1).
-    python3 - "$out/emu-flash.bin" "$out/emu-$app-flash-srf.bin" "$out" "$app" <<'PY'
-import struct, sys, zlib
-base = bytearray(open(sys.argv[1], "rb").read())
-srf = open(sys.argv[2], "rb").read()
-base[0x78000:0xEE000] = srf[0x78000:0xEE000]
-out, app = sys.argv[3], sys.argv[4]
-# 1. Empty Bank B
-f = bytearray(base); f[0x78000:0xED000] = b"\xff" * 0x75000
-open(f"{out}/emu-{app}-bankb-empty.bin", "wb").write(f)
-# 2. Payload CRC corrupted
-f = bytearray(base); f[0x78040] ^= 0xFF
-open(f"{out}/emu-{app}-bankb-badcrc.bin", "wb").write(f)
-# 3. Truncated (length > 468 KiB)
-f = bytearray(base)
-f[0x78008:0x7800C] = struct.pack("<I", 0x75004)
-f[0x7803C:0x78040] = struct.pack("<I", zlib.crc32(f[0x78000:0x7803C]) & 0xFFFFFFFF)
-open(f"{out}/emu-{app}-bankb-badlen.bin", "wb").write(f)
-# 4. Incompatible version (v2)
-f = bytearray(base)
-f[0x78004:0x78006] = struct.pack("<H", 2)
-f[0x7803C:0x78040] = struct.pack("<I", zlib.crc32(f[0x78000:0x7803C]) & 0xFFFFFFFF)
-open(f"{out}/emu-{app}-bankb-badver.bin", "wb").write(f)
-# 5. Saved format-3 slot 50 with 4 valid slots -> fallback to slot 1
-f = bytearray(base)
-custom = b"\xff" * (3 * 84)
-rec = b"C87L" + bytes([3, 0x0A, 3, 21, 1, 0, 3, 1, 3, 0, 0xAE, 0x82, 50, 0]) + custom
-rec += struct.pack("<I", zlib.crc32(rec) & 0xFFFFFFFF)
-f[0x6F000:0x6F000 + len(rec)] = rec
-open(f"{out}/emu-{app}-bankb-slotfallback.bin", "wb").write(f)
-PY
-    for case in empty badcrc badlen badver; do
-      emu --flash "$out/emu-$app-bankb-$case.bin" > "$out/emu-$app-bankb-$case.txt" &&
-        grep -q "log: assets: bank B unavailable" "$out/emu-$app-bankb-$case.txt" &&
-        grep -q "log: lighting: no effect tables" "$out/emu-$app-bankb-$case.txt" ||
-        { grep "assets:\|lighting:" "$out/emu-$app-bankb-$case.txt"; echo "bank B $case check FAILED" >&2; exit 1; }
-    done
-    emu --flash "$out/emu-$app-bankb-slotfallback.bin" > "$out/emu-$app-bankb-slotfallback.txt" &&
-      grep -q "log: assets: bank B valid .*4 display slot(s)" "$out/emu-$app-bankb-slotfallback.txt" &&
-      grep -q "log: lighting: effect tables loaded from bank B asset partition" "$out/emu-$app-bankb-slotfallback.txt" &&
-      grep -q "log: display: off, slot 1 level 2 speed 2 colour rainbow, labels off (4 slot(s) in bank B)" "$out/emu-$app-bankb-slotfallback.txt" ||
-      { grep "assets:\|lighting:\|display:" "$out/emu-$app-bankb-slotfallback.txt"; echo "bank B slot fallback check FAILED" >&2; exit 1; }
     echo "assets: empty, bad-CRC, bad-length, bad-version Bank B degrade gracefully; out-of-range slot 50 falls back to slot 1"
   fi
 fi
