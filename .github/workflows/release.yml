@@ -24,7 +24,7 @@ jobs:
       prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Verify tag matches firmware VERSION
         id: meta
@@ -41,7 +41,7 @@ jobs:
         run: rustup toolchain install
 
       - name: Cache Cargo registry and target
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
@@ -54,13 +54,13 @@ jobs:
 
       - name: Set up Python
         id: setup-python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Cache Unicorn venv
         id: cache-venv
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: work/venv
           key: ${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-emu-${{ hashFiles('tools/requirements-emu.txt') }}
@@ -83,7 +83,7 @@ jobs:
         run: tools/build-firmware.sh rmk
 
       - name: Upload emulator test inputs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-build-inputs
           path: |
@@ -113,17 +113,17 @@ jobs:
             groups: stored-cell,low-battery,tilt
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
         id: setup-python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Cache Unicorn venv
         id: cache-venv
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: work/venv
           key: ${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-emu-${{ hashFiles('tools/requirements-emu.txt') }}
@@ -136,7 +136,7 @@ jobs:
           work/venv/bin/pip install -r tools/requirements-emu.txt
 
       - name: Download build inputs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-build-inputs
           path: work/fwbuild
@@ -159,10 +159,10 @@ jobs:
       attestations: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download build inputs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-build-inputs
           path: work/fwbuild
@@ -177,7 +177,7 @@ jobs:
           (cd dist && sha256sum -c SHA256SUMS)
 
       - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ctrl87-release-${{ needs.build.outputs.tag }}
           path: dist/*
@@ -185,7 +185,7 @@ jobs:
 
       - name: Attest build provenance
         if: github.event_name == 'push' && github.event.repository.private == false
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/ctrl87-rmk-${{ needs.build.outputs.tag }}-abin.bin
 

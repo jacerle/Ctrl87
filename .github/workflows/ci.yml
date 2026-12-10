@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Check bash syntax & shellcheck
         run: |
@@ -44,7 +44,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -53,7 +53,7 @@ jobs:
         run: rustup toolchain install
 
       - name: Cache Cargo registry and target
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
@@ -66,13 +66,13 @@ jobs:
 
       - name: Set up Python
         id: setup-python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Cache Unicorn venv
         id: cache-venv
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: work/venv
           key: ${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-emu-${{ hashFiles('tools/requirements-emu.txt') }}
@@ -95,7 +95,7 @@ jobs:
         run: tools/build-firmware.sh rmk
 
       - name: Upload emulator test inputs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-build-inputs
           path: |
@@ -108,7 +108,7 @@ jobs:
           retention-days: 1
 
       - name: Upload firmware artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ctrl87-rmk-abin
           path: work/fwbuild/ctrl87-rmk-abin.bin
@@ -136,17 +136,17 @@ jobs:
             groups: stored-cell,low-battery,tilt
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
         id: setup-python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Cache Unicorn venv
         id: cache-venv
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: work/venv
           key: ${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-emu-${{ hashFiles('tools/requirements-emu.txt') }}
@@ -159,7 +159,7 @@ jobs:
           work/venv/bin/pip install -r tools/requirements-emu.txt
 
       - name: Download build inputs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ci-build-inputs
           path: work/fwbuild
