@@ -529,7 +529,9 @@ async fn cmd_help<A: App>(app: &A) {
 
 /// `crash [clear | test trap|panic|hang]`: the crash record (`crash.rs`) and the watchdog (`wdt.rs`).
 async fn cmd_crash(a1: Option<&str>, a2: Option<&str>) {
-    use crate::{crash, wdt};
+    use crate::crash;
+    #[cfg(not(feature = "rmk"))]
+    use crate::wdt;
     match (a1, a2) {
         (None, None) => {}
         (Some("clear"), None) => {
@@ -557,14 +559,17 @@ async fn cmd_crash(a1: Option<&str>, a2: Option<&str>) {
     let _ = write!(l, "latest: ");
     crash::describe(&mut l, &i.last);
     out_line(&l).await;
-    let a = crash::aon_at_start();
-    outln!("this start: AON +04 {:#x} +78 {:#x} +88 {:#x}; up {} ms", a[0], a[1], a[2], crash::uptime_ms());
-    let w = wdt::status();
-    let [cr, torr, _, _] = w.regs;
-    if w.rate_hz != 0 {
-        outln!("wdt: on {} ms ({} feeds) CR={cr:#x} TORR={torr:#x}", w.timeout_ms, w.feeds);
-    } else {
-        outln!("wdt: off CR={cr:#x}");
+    #[cfg(not(feature = "rmk"))]
+    {
+        let a = crash::aon_at_start();
+        outln!("this start: AON +04 {:#x} +78 {:#x} +88 {:#x}; up {} ms", a[0], a[1], a[2], crash::uptime_ms());
+        let w = wdt::status();
+        let [cr, torr, _, _] = w.regs;
+        if w.rate_hz != 0 {
+            outln!("wdt: on {} ms ({} feeds) CR={cr:#x} TORR={torr:#x}", w.timeout_ms, w.feeds);
+        } else {
+            outln!("wdt: off CR={cr:#x}");
+        }
     }
 }
 

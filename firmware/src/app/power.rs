@@ -708,15 +708,7 @@ pub async fn command_rmk(args: &str) {
         },
         _ => return outln!("power [auto|off|test S|slow off|pll|idle|deep off|S]"),
     }
-    let now = rt::mtime();
-    let (p, shown) = with_power(|p| {
-        let shown = p.shown.unwrap_or((p.start.unwrap_or(now), 0));
-        p.shown = Some((now, p.slept));
-        (*p, shown)
-    });
-    let tpu = ticks_per_us();
-    let a = permille(p.slept, now - p.start.unwrap_or(now));
-    let b = permille(p.slept - shown.1, now - shown.0);
+    let p = with_power(|p| *p);
     let slow_tag = match p.slow {
         None => "off",
         Some(Slow::Crystal) => "xtal",
@@ -725,18 +717,9 @@ pub async fn command_rmk(args: &str) {
         Some(Slow::Voltage) => "volt",
     };
     outln!(
-        "power: {} slow={slow_tag} deep={}s wfi={}.{}%({}.{}%) sleeps={} (slow={} volt={}) wakes=k:{}/b:{} late={}us",
+        "power: {} slow={slow_tag} deep={}s sleeps={}",
         mode(&p),
         DEEP_IDLE_S.load(Ordering::Relaxed),
-        a / 10,
-        a % 10,
-        b / 10,
-        b % 10,
         p.sleeps,
-        p.slow_stats.sleeps,
-        p.slow_stats.volt,
-        p.key_wakes,
-        p.ble_wakes,
-        p.late_max / tpu,
     );
 }

@@ -817,7 +817,31 @@ index 74d283c..2795971 100644
              ViaCommand::GetProtocolVersion => {
                  BigEndian::write_u16(&mut report.input_data[1..3], VIA_PROTOCOL_VERSION);
              }
-@@ -139,8 +151,9 @@ impl<'a> VialService<'a> {
+@@ -127,20 +139,22 @@ impl<'a> VialService<'a> {
+             }
+-            ViaCommand::CustomSetValue => {
+-                // backlight/rgblight/rgb matrix/led matrix/audio settings here
+-                warn!("Custom set value -- not supported")
+-            }
+-            ViaCommand::CustomGetValue => {
+-                // backlight/rgblight/rgb matrix/led matrix/audio settings here
+-                warn!("Custom get value -- not supported")
+-            }
+-            ViaCommand::CustomSave => {
+-                // backlight/rgblight/rgb matrix/led matrix/audio settings here
+-                warn!("Custom get value -- not supported")
++            ViaCommand::CustomSetValue | ViaCommand::CustomGetValue | ViaCommand::CustomSave => {
++                #[cfg(target_arch = "riscv32")]
++                {
++                    unsafe extern "Rust" {
++                        fn ctrl87_rmk_lighting(data: &mut [u8; 32]) -> bool;
++                    }
++                    if !unsafe { ctrl87_rmk_lighting(&mut report.input_data) } {
++                        warn!("Custom lighting command -- not supported");
++                    }
++                }
++                #[cfg(not(target_arch = "riscv32"))]
++                warn!("Custom lighting command -- not supported");
              }
              ViaCommand::EepromReset => {
                  warn!("Resetting storage..");

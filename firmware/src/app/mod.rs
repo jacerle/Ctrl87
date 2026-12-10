@@ -122,8 +122,8 @@ pub const HELP: &[u8] = b"\
 
 /// Compact help lines for `ctrl87-rmk` (diagnostic bring-up commands live in `ctrl87-m3`).
 pub const HELP_RMK: &[u8] = b"\
-  radio [on|off|pair|synth|reset] 2.4 GHz dongle output, pair, synth gate, stats\r\n\
-  ble [on|off|slot 1-3|pair [1-3]|probe]  BLE output, slot switch, bond clear & pair, status\r\n\
+  radio [on|off|pair|reset]        2.4 GHz dongle output, pair, stats\r\n\
+  ble [on|off|slot 1-3|pair [1-3]] BLE output, slot switch, bond clear & pair, status\r\n\
   power [auto|off|test S|slow off|pll|idle|deep off|S]  idle & deep sleep\r\n\
   battery          current battery voltage, % and charge state\r\n";
 

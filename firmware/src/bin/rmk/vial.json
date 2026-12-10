@@ -2,7 +2,7 @@
   "name": "CTRL87",
   "vendorId": "0x1209",
   "productId": "0x0001",
-  "lighting": "none",
+  "lighting": "vialrgb",
   "customKeycodes": [
     { "name": "Output 2.4G", "title": "Switch to 2.4 GHz dongle (hold 3 s: pair)", "shortName": "2.4G" },
     { "name": "Output USB", "title": "Switch key output to USB", "shortName": "USB" },

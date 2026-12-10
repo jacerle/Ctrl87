@@ -93,13 +93,16 @@ const RETRY_MS: u64 = 60_000;
 const PAINT_MS: u64 = 60_000;
 
 const MAGIC: [u8; 4] = *b"C87L";
-/// Format 3: magic, format (3), flags (bit 0 keys on, 1 keys rainbow, 2 logo on, 3 logo rainbow), per zone (keys,
-/// logo) level, mode, speed and colour index, display flags u16 (14..16), display slot u8 (16), reserved (17),
-/// custom colours R G B for LEDs 5–88 (18..270), CRC-32 (270..274).
-const FORMAT: u8 = 3;
-const HEADER: usize = 18;
+/// Format 4: magic (0..4), format=4 (4), flags (5: bit 0 keys on, 1 keys rainbow, 2 logo on, 3 logo rainbow),
+/// per zone (keys, logo) level, mode, speed and colour index (6..14), display flags u16 (14..16), display slot u8 (16),
+/// reserved (17), keys continuous brightness (18), keys HSV H/S (19..21), keys custom-HSV flag (21),
+/// custom colours R G B for LEDs 5–88 (22..274), CRC-32 (274..278).
+const FORMAT: u8 = 4;
+const HEADER: usize = 22;
+const HEADER_3: usize = 18;
 const HEADER_2: usize = 16;
 const RECORD: usize = HEADER + 3 * KEYS + 4;
+const RECORD_3: usize = HEADER_3 + 3 * KEYS + 4;
 const RECORD_2: usize = HEADER_2 + 3 * KEYS + 4;
 /// Format 1 (0.25, 0.26): magic, 1, the level, two zero bytes; R G B for LEDs 0–88; the CRC-32.
 const RECORD_1: usize = 8 + 3 * N + 4;
@@ -107,28 +110,84 @@ const SLOT: u32 = 0x200;
 const SLOTS: u32 = flash::SECTOR / SLOT;
 const _: () = assert!(RECORD as u32 <= SLOT && RECORD_1 as u32 <= SLOT && RECORD <= RECORD_1);
 
+fn brightness_for_level(level: u8) -> u8 {
+    if level == 0 { 0 } else { CAPS[level.min(LEVELS) as usize - 1] }
+}
+
+fn level_for_brightness(brightness: u8) -> u8 {
+    if brightness == 0 {
+        return 0;
+    }
+    let mut best = 1u8;
+    let mut best_diff = u8::MAX;
+    for (i, &c) in CAPS.iter().enumerate() {
+        let d = brightness.abs_diff(c);
+        if d < best_diff {
+            best_diff = d;
+            best = i as u8 + 1;
+        }
+    }
+    best
+}
+
 /// One zone's settings.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Zone {
     on: bool,
     level: u8,
-    /// Keys: 0 (dark), 1–20, `CUSTOM`; logo: 0 (dark), 1–4.
+    /// Continuous brightness cap (`0..=led::MAX_LEVEL`).
+    brightness: u8,
+    /// Keys: 0 (dark), 1–20, `CUSTOM`; logo: 0 (dark), 1–4, `LOGO_FOLLOW`.
     mode: u8,
     /// 0 (fastest) to `SPEEDS` − 1.
     speed: u8,
     rainbow: bool,
     /// Index into `COLOURS`.
     colour: u8,
+    /// `(H, S)` in VialRGB space (`0..=255`); synced from presets and set directly by VialRGB.
+    hsv: [u8; 2],
+    /// When true, `look()` uses `vialrgb::hsv_to_rgb(hsv)` instead of `COLOURS[colour]`.
+    custom_hsv: bool,
 }
 
 impl Zone {
+    fn set_level(&mut self, level: u8) {
+        self.level = level.min(LEVELS);
+        self.brightness = brightness_for_level(self.level);
+    }
+
     fn look(&self) -> Look {
-        Look { mode: self.mode, speed: self.speed, rainbow: self.rainbow, colour: COLOURS[self.colour as usize % 8] }
+        let colour = if self.custom_hsv {
+            crate::vialrgb::hsv_to_rgb(self.hsv[0], self.hsv[1])
+        } else {
+            COLOURS[self.colour as usize % 8]
+        };
+        Look { mode: self.mode, speed: self.speed, rainbow: self.rainbow, colour }
     }
 }
 
-const KEYS_DEFAULT: Zone = Zone { on: false, level: 3, mode: 1, speed: 1, rainbow: true, colour: 0 };
-const LOGO_DEFAULT: Zone = Zone { on: false, level: 3, mode: 1, speed: 3, rainbow: true, colour: 0 };
+const KEYS_DEFAULT: Zone = Zone {
+    on: false,
+    level: 3,
+    brightness: CAPS[2],
+    mode: 1,
+    speed: 1,
+    rainbow: true,
+    colour: 0,
+    hsv: [0, 255],
+    custom_hsv: false,
+};
+const LOGO_DEFAULT: Zone = Zone {
+    on: false,
+    level: 3,
+    brightness: CAPS[2],
+    mode: 1,
+    speed: 3,
+    rainbow: true,
+    colour: 0,
+    hsv: [0, 255],
+    custom_hsv: false,
+};
 const WHITE: [u8; 3] = [0xFF; 3];
 /// The dither remainders at start-up (256ths of an output step): LED `i` starts at `51 i mod 256`, so the five lights
 /// next to Esc (and neighbouring keys) do not step up in the same frame; the three channels of a light together, so
@@ -250,11 +309,11 @@ impl State {
     }
 
     fn keys_animated(&self) -> bool {
-        self.keys.on && self.keys.level > 0 && (1..=MODES).contains(&self.keys.mode)
+        self.keys.on && self.keys.brightness > 0 && (1..=MODES).contains(&self.keys.mode)
     }
 
     fn logo_animated(&self) -> bool {
-        self.logo.on && self.logo.level > 0 && (1..=LOGO_MODES).contains(&self.logo.mode)
+        self.logo.on && self.logo.brightness > 0 && (1..=LOGO_MODES).contains(&self.logo.mode)
     }
 
     /// The logo's colours change over time, so its frames are dithered: logo modes 1–3 (4 is static), and mode 5
@@ -262,7 +321,7 @@ impl State {
     fn logo_dithered(&self) -> bool {
         self.dither
             && self.logo.on
-            && self.logo.level > 0
+            && self.logo.brightness > 0
             && match self.logo.mode {
                 LOGO_FOLLOW => self.keys_animated(),
                 m => (1..LOGO_MODES).contains(&m),
@@ -324,11 +383,12 @@ impl State {
 
     /// Key `k`'s colour (LED 5 + `k`) at full brightness, dark while the keys are off.
     fn key_colour(&self, k: usize) -> [u8; 3] {
-        if !self.keys.on || self.keys.level == 0 {
+        if !self.keys.on || self.keys.brightness == 0 {
             return [0; 3];
         }
         match self.keys.mode {
             CUSTOM => self.custom[k],
+            4 if !effects::tables_loaded() => self.keys.look().colour,
             m if (1..=MODES).contains(&m) => self.fx_keys.colours()[k],
             _ => [0; 3],
         }
@@ -342,17 +402,16 @@ impl State {
             return out;
         }
         // In 256ths of an output step.
-        let cap = |l: u8| CAPS[l.clamp(1, LEVELS) as usize - 1] as u32 * level;
-        if self.keys.on && self.keys.level > 0 {
-            let cap = cap(self.keys.level);
+        if self.keys.on && self.keys.brightness > 0 {
+            let cap = self.keys.brightness.min(led::MAX_LEVEL) as u32 * level;
             for k in 0..KEYS {
                 let c = self.key_colour(k);
                 let i = led::FIRST_KEY + k;
                 out[i] = if fading { dither(c, cap, &mut self.rest[i]) } else { scale(c, cap) };
             }
         }
-        if self.logo.on && self.logo.level > 0 {
-            let cap = cap(self.logo.level);
+        if self.logo.on && self.logo.brightness > 0 {
+            let cap = self.logo.brightness.min(led::MAX_LEVEL) as u32 * level;
             let dithered = fading || self.logo_dithered();
             for i in 0..LOGO_LEDS {
                 let c = if self.logo.mode == LOGO_FOLLOW {
@@ -419,6 +478,10 @@ fn encode(s: &State) -> [u8; RECORD] {
     r[14..16].copy_from_slice(&d_flags.to_le_bytes());
     r[16] = d_slot;
     r[17] = 0;
+    r[18] = s.keys.brightness.min(led::MAX_LEVEL);
+    r[19] = s.keys.hsv[0];
+    r[20] = s.keys.hsv[1];
+    r[21] = s.keys.custom_hsv as u8;
     for (i, c) in s.custom.iter().enumerate() {
         r[HEADER + 3 * i..HEADER + 3 * i + 3].copy_from_slice(c);
     }
@@ -428,7 +491,7 @@ fn encode(s: &State) -> [u8; RECORD] {
 }
 
 /// The settings a record holds: both zones, the custom colours, and the display's settings (`(flags, Some(slot))` for
-/// format 3, `(flags, None)` for legacy format 2 where bits 1–3 hold the 3-bit mode).
+/// formats 3–4, `(flags, None)` for legacy format 2 where bits 1–3 hold the 3-bit mode).
 type Stored = (Zone, Zone, [[u8; 3]; KEYS], (u16, Option<u8>));
 
 fn crc_ok(r: &[u8]) -> bool {
@@ -436,7 +499,8 @@ fn crc_ok(r: &[u8]) -> bool {
     crc.try_into().is_ok_and(|c| crc32(data) == u32::from_le_bytes(c))
 }
 
-/// A record of format 3, format 2 (legacy 3-bit display mode), or format 1 (0.25/0.26).
+/// A record of format 4 (VialRGB continuous brightness + HSV), format 3, format 2 (legacy 3-bit display mode),
+/// or format 1 (0.25/0.26).
 fn decode(r: &[u8; RECORD_1]) -> Option<Stored> {
     if r[..4] != MAGIC {
         return None;
@@ -445,21 +509,41 @@ fn decode(r: &[u8; RECORD_1]) -> Option<Stored> {
     let decode_zones = |r: &[u8]| {
         let zone = |i: usize, on: bool, rainbow: bool, modes: u8| {
             let [level, mode, speed, colour] = [r[6 + 4 * i], r[7 + 4 * i], r[8 + 4 * i], r[9 + 4 * i]];
-            (level <= LEVELS && mode <= modes && speed < SPEEDS && colour < 8)
-                .then_some(Zone { on, level, mode, speed, rainbow, colour })
+            (level <= LEVELS && mode <= modes && speed < SPEEDS && colour < 8).then_some(Zone {
+                on,
+                level,
+                brightness: brightness_for_level(level),
+                mode,
+                speed,
+                rainbow,
+                colour,
+                hsv: crate::vialrgb::preset_hsv(colour),
+                custom_hsv: false,
+            })
         };
         let keys = zone(0, r[5] & 1 != 0, r[5] & 2 != 0, CUSTOM)?;
         let logo = zone(1, r[5] & 4 != 0, r[5] & 8 != 0, LOGO_FOLLOW)?;
         Some((keys, logo))
     };
     match r[4] {
-        f @ (FORMAT | 2) => {
-            let (rec_len, hdr_len, slot) =
-                if f == FORMAT { (RECORD, HEADER, Some(r[16])) } else { (RECORD_2, HEADER_2, None) };
+        f @ (FORMAT | 3 | 2) => {
+            let (rec_len, hdr_len, slot) = match f {
+                FORMAT => (RECORD, HEADER, Some(r[16])),
+                3 => (RECORD_3, HEADER_3, Some(r[16])),
+                _ => (RECORD_2, HEADER_2, None),
+            };
             if !crc_ok(&r[..rec_len]) {
                 return None;
             }
-            let (keys, logo) = decode_zones(r)?;
+            let (mut keys, logo) = decode_zones(r)?;
+            if f == FORMAT {
+                if r[18] > led::MAX_LEVEL || r[21] > 1 {
+                    return None;
+                }
+                keys.brightness = r[18];
+                keys.hsv = [r[19], r[20]];
+                keys.custom_hsv = r[21] != 0;
+            }
             for (i, c) in custom.iter_mut().enumerate() {
                 c.copy_from_slice(&r[hdr_len + 3 * i..hdr_len + 3 * i + 3]);
             }
@@ -470,7 +554,14 @@ fn decode(r: &[u8; RECORD_1]) -> Option<Stored> {
                 let at = 8 + 3 * (led::FIRST_KEY + i);
                 c.copy_from_slice(&r[at..at + 3]);
             }
-            let keys = Zone { on: r[5] > 0, level: r[5].max(1), mode: CUSTOM, ..KEYS_DEFAULT };
+            let level = r[5].max(1);
+            let keys = Zone {
+                on: r[5] > 0,
+                level,
+                brightness: brightness_for_level(level),
+                mode: CUSTOM,
+                ..KEYS_DEFAULT
+            };
             Some((keys, LOGO_DEFAULT, custom, (0, None)))
         }
         _ => None,
@@ -637,6 +728,59 @@ fn next_colour(z: &mut Zone) {
     } else {
         z.colour += 1;
     }
+    z.custom_hsv = false;
+    z.hsv = crate::vialrgb::preset_hsv(z.colour);
+}
+
+/// Handle a 32-byte VIA lighting HID packet (`0x07`, `0x08`, `0x09`) via `crate::vialrgb`.
+/// Returns `true` if handled.
+#[inline(never)]
+pub fn vialrgb_packet(data: &mut [u8; 32]) -> bool {
+    struct BacklightBackend;
+    impl crate::vialrgb::VialRgbBackend for BacklightBackend {
+        fn get_state(&self) -> crate::vialrgb::State {
+            with_state(|s| crate::vialrgb::State {
+                on: s.keys.on,
+                mode: s.keys.mode,
+                speed: s.keys.speed,
+                brightness: s.keys.brightness,
+                rainbow: s.keys.rainbow,
+                hsv: s.keys.hsv,
+            })
+        }
+        fn set_state(&mut self, st: crate::vialrgb::State) {
+            with_state(|s| {
+                let prev = s.keys;
+                s.keys.on = st.on;
+                s.keys.mode = st.mode;
+                s.keys.speed = st.speed.min(SPEEDS - 1);
+                s.keys.brightness = st.brightness.min(led::MAX_LEVEL);
+                s.keys.level = level_for_brightness(s.keys.brightness);
+                s.keys.rainbow = st.rainbow;
+                if st.hsv != prev.hsv {
+                    s.keys.hsv = st.hsv;
+                    s.keys.custom_hsv = true;
+                }
+                let look_changed = s.keys.on != prev.on
+                    || s.keys.mode != prev.mode
+                    || s.keys.rainbow != prev.rainbow
+                    || s.keys.hsv != prev.hsv
+                    || s.keys.custom_hsv != prev.custom_hsv;
+                if look_changed {
+                    s.restart_keys();
+                } else {
+                    s.changed();
+                }
+            });
+        }
+        fn save(&mut self) {
+            with_state(|s| {
+                s.save_due = Some(rt::mtime());
+            });
+        }
+    }
+    let mut backend = BacklightBackend;
+    crate::vialrgb::handle_packet(data, &mut backend)
 }
 
 /// A vendor function key of the Fn layer went down or up: the lighting functions (`keymap::VENDOR_LIGHT_*`,
@@ -660,8 +804,8 @@ pub fn vendor_key(func: u8, down: bool) {
                     return None;
                 }
                 s.keys.on = !k.on;
-                if s.keys.on && s.keys.level == 0 {
-                    s.keys.level = LEVELS;
+                if s.keys.on && s.keys.brightness == 0 {
+                    s.keys.set_level(LEVELS);
                 }
                 s.restart_keys();
                 "keys on/off (Fn+Backspace)"
@@ -682,7 +826,9 @@ pub fn vendor_key(func: u8, down: bool) {
                 "keys colour (Fn+Enter)"
             }
             (VENDOR_LIGHT_UP | VENDOR_LIGHT_DOWN, true) if keys_on => {
-                (s.keys.level, limit) = step(k.level, func == VENDOR_LIGHT_UP, LEVELS);
+                let (next_lvl, lim) = step(k.level, func == VENDOR_LIGHT_UP, LEVELS);
+                limit = lim;
+                s.keys.set_level(next_lvl);
                 s.changed();
                 "keys brightness (Fn+Up/Down)"
             }
@@ -693,8 +839,8 @@ pub fn vendor_key(func: u8, down: bool) {
             }
             (VENDOR_LOGO_TOGGLE, false) => {
                 s.logo.on = !g.on;
-                if s.logo.on && s.logo.level == 0 {
-                    s.logo.level = LEVELS;
+                if s.logo.on && s.logo.brightness == 0 {
+                    s.logo.set_level(LEVELS);
                 }
                 s.restart_logo();
                 "logo on/off (Fn+RShift)"
@@ -711,7 +857,9 @@ pub fn vendor_key(func: u8, down: bool) {
                 "logo colour (Fn+')"
             }
             (VENDOR_LOGO_UP | VENDOR_LOGO_DOWN, true) if logo_on => {
-                (s.logo.level, limit) = step(g.level, func == VENDOR_LOGO_UP, LEVELS);
+                let (next_lvl, lim) = step(g.level, func == VENDOR_LOGO_UP, LEVELS);
+                limit = lim;
+                s.logo.set_level(next_lvl);
                 s.changed();
                 "logo brightness (Fn+=/-)"
             }
@@ -1090,15 +1238,46 @@ pub fn save_afh_map(map: [u8; 5]) {
     };
 }
 
-/// For the emulator (`BACKLIGHT_SELFTEST`): the keys on in the custom mode at level 3 with Esc (LED 5) orange, saved
-/// at once by the next `poll`. True once that save is done (the emulator stops at the answer).
+/// For the emulator (`BACKLIGHT_SELFTEST`): verifies legacy v3 record decode and `STAT` without Lighting Tables,
+/// then sets keys on in the custom mode at level 3 with Esc (LED 5) orange and saves a v4 record at once.
+/// True once that save is done (the emulator stops at the answer).
 pub fn selftest() -> bool {
     with_state(|s| {
         if s.save_due.is_none() {
             if s.saves > 0 {
                 return true;
             }
-            s.keys = Zone { on: true, level: 3, mode: CUSTOM, ..KEYS_DEFAULT };
+            // Verify legacy v3 backward-compatible decode (keys level 4 -> brightness 0x38, custom_hsv = false).
+            let mut v3 = [0u8; RECORD_1];
+            v3[..4].copy_from_slice(&MAGIC);
+            v3[4] = 3;
+            v3[5] = 1; // keys on, rainbow false
+            v3[6..10].copy_from_slice(&[4, 4, 2, 3]); // level 4, STAT, speed 2, green
+            v3[10..14].copy_from_slice(&[3, 1, 3, 0]);
+            let crc = crc32(&v3[..RECORD_3 - 4]);
+            v3[RECORD_3 - 4..RECORD_3].copy_from_slice(&crc.to_le_bytes());
+            let Some((v3_keys, _, _, _)) = decode(&v3) else { return false };
+            if !(v3_keys.on && v3_keys.brightness == CAPS[3] && !v3_keys.custom_hsv) {
+                return false;
+            }
+
+            // Verify STAT renders without Lighting Tables when custom HSV is set.
+            if !effects::tables_loaded() {
+                s.keys = Zone {
+                    on: true,
+                    mode: 4,
+                    brightness: 0x30,
+                    hsv: [85, 255],
+                    custom_hsv: true,
+                    rainbow: false,
+                    ..KEYS_DEFAULT
+                };
+                if s.key_colour(0) != [0, 255, 0] {
+                    return false;
+                }
+            }
+
+            s.keys = Zone { on: true, level: 3, brightness: CAPS[2], mode: CUSTOM, ..KEYS_DEFAULT };
             s.custom[0] = [0xFF, 0x80, 0x00];
             s.restart_keys();
             s.save_due = Some(rt::mtime());
@@ -1134,7 +1313,7 @@ fn set_zone(z: &mut Zone, w: &[&str], modes: u8, custom: u8) -> Result<(), &'sta
     match w {
         ["on"] => z.on = true,
         ["off"] => z.on = false,
-        ["level", v] => z.level = n(v, LEVELS as u32).ok_or("level: 0 to 5")?,
+        ["level", v] => z.set_level(n(v, LEVELS as u32).ok_or("level: 0 to 5")?),
         ["mode", "custom"] if custom != 0 => z.mode = custom,
         ["mode", v] => z.mode = n(v, modes as u32).ok_or("mode: 0 (dark) to the last mode")?,
         ["speed", v] => z.speed = n(v, SPEEDS as u32 - 1).ok_or("speed: 0 (fastest) to 4")?,
@@ -1142,11 +1321,13 @@ fn set_zone(z: &mut Zone, w: &[&str], modes: u8, custom: u8) -> Result<(), &'sta
         ["colour", v] => {
             z.colour = n(v, 7).ok_or("colour: 0-7 (red, orange, yellow, green, cyan, blue, purple, white)")?;
             z.rainbow = false;
+            z.custom_hsv = false;
+            z.hsv = crate::vialrgb::preset_hsv(z.colour);
         }
         _ => return Err(USAGE),
     }
-    if z.on && z.level == 0 {
-        z.level = LEVELS;
+    if z.on && z.brightness == 0 {
+        z.set_level(LEVELS);
     }
     Ok(())
 }
@@ -1171,7 +1352,9 @@ pub async fn command(args: &str) {
                 if !s.keys.on || s.keys.mode != CUSTOM {
                     s.keys.on = true;
                     s.keys.mode = CUSTOM;
-                    s.keys.level = s.keys.level.max(1);
+                    if s.keys.brightness == 0 {
+                        s.keys.set_level(s.keys.level.max(1));
+                    }
                     s.restart_keys();
                 }
             })),

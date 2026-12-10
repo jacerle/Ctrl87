@@ -47,7 +47,7 @@ You can remap these in Vial at any time.
 We want to be honest about the current gaps:
 
 - **Six-key limit over USB.** Full N-key rollover over USB is not supported in RMK 0.9 yet.
-- **Lighting and display settings are not in Vial's UI.** Vial does not have built-in controls for this keyboard's custom lighting or dot-matrix display, so you change them with keyboard shortcuts or the USB console.
+- **Display and logo-strip settings are not in Vial's UI.** Key backlight effects, colour, brightness, and speed work in Vial's built-in Lighting tab (`VialRGB`), while the 16 × 12 dot-matrix display and the five independent Esc-side logo LEDs are controlled with keyboard shortcuts or the USB console.
 - **The 2.4 GHz dongle stays on stock firmware.** The dongle has no known hardware recovery pin, so flashing custom code to it could brick it permanently. Our keyboard firmware talks directly to the stock `1.05` dongle instead.
 - **Final display check pending a hardware repair.** Our test keyboard has a damaged trace next to the spacebar LED, so the display and bottom-row LEDs (which worked on earlier builds) need a final check on hardware once that board is soldered back together.
 - **Open animation pack.** The extra flash space for animations is ready, and adding original open-source animations is next on the [wishlist](docs/wishlist.md).

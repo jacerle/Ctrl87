@@ -5388,6 +5388,25 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
   - Added `ctrl87-core::asset_library` (portable directory + versioned `manifest.json` + relative binary payloads, untouched 1 MiB **Stock Backup** saving, `backup_and_extract_from_device`, and clean non-1.13 warning + fallback to custom-only library or supplying a 1.13 firmware file).
   - Added 6 end-to-end `MockLoader` + temp-filesystem integration tests in `crates/ctrl87-core/tests/asset_library.rs` (`cargo test -p ctrl87-core -p ctrl87-cli`: 56 passed; `cargo clippy -p ctrl87-core -p ctrl87-cli --all-targets -- -D warnings`: clean).
 
+## 2026-12-10 — VialRGB key-backlight support (M4)
+
+- Implemented the core `vial-gui` `VialRGB` protocol (`VIALRGB_GET_INFO`, `VIALRGB_GET_MODE`, `VIALRGB_GET_SUPPORTED`,
+  `VIALRGB_SET_MODE`, `CMD_VIA_LIGHTING_SAVE`) in a standalone `firmware/src/vialrgb.rs` module (7 host unit tests via
+  `rustc --test`), wired into RMK 0.9's `CustomSetValue`/`CustomGetValue`/`CustomSave` stubs (`0x07`/`0x08`/`0x09`) via
+  `ctrl87_rmk_lighting` in `firmware/patches/rmk-0.9.0.patch`, and switched `firmware/src/bin/rmk/vial.json` to
+  `"lighting": "vialrgb"`.
+- Mapped all 22 key backlight modes (`OFF`, 20 stock effects, and `CUST` on VialRGB ID `3` `Alphas Mods`, keeping ID `1`
+  `Direct Control` reserved for future OpenRGB/SignalRGB streaming, tracked as `L6` in `docs/wishlist.md`).
+- Extended `app::backlight::Zone` with continuous brightness (`0..=80`, matching `max_brightness = 0x50` 1:1) and
+  arbitrary `(H, S)` HSV colour (preserving `rainbow` when `(H, S)` is unchanged), bumped the `C87L` settings record to
+  format 4 (`278` B, backward compatible with formats 1–3), and enabled `STAT` (`Solid Color`) without Bank B **Lighting
+  Tables**; the 5 Esc-side logo LEDs remain independent.
+- Reclaimed ~2 KiB of Bank A XIP headroom (`__xip_end = 0x1306DBB8`, `1,096` B free) by trimming verbose bring-up
+  diagnostics in `ble_command_rmk`, `radio_command_rmk`, `power::command_rmk`, and `cmd_crash` (wishlist `F2`).
+- Verified with `tools/build-firmware.sh rmk` (full Unicorn emulator suite green, including format-4 byte-for-byte flash
+  verification and format-1/2/3 legacy record decode; `check-xip` clean). Hardware test with desktop `vial-gui` pending
+  user flash approval.
+
 ## Open questions
 
 Highest priority first:

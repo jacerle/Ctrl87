@@ -939,48 +939,30 @@ pub async fn radio_status_rmk() {
     } else {
         "USB"
     };
-    let (st, ch, sgate, settle, s) = with_link(|l| {
-        (l.device.state(), l.device.channel(), l.radio.synth_gate, l.radio.synth_settle_us, l.device.stats)
-    });
-    let synth = if sgate { "on" } else { "off" };
+    let (ch, s) = with_link(|l| (l.device.channel(), l.device.stats));
     if RADIO_ON.load(Ordering::Relaxed) {
-        outln!(
-            "output: {out}; radio: {st:?} ch {ch} synth={synth}/{settle}us ok={} fail={} ret={} loss={}",
-            s.events_ok,
-            s.events_failed,
-            s.retries,
-            s.link_losses
-        );
+        outln!("output: {out}; radio: ch {ch} ok={} loss={}", s.events_ok, s.link_losses);
     } else {
-        outln!("output: {out}; radio: off synth={synth}/{settle}us");
+        outln!("output: {out}; radio: off");
     }
 }
 
-/// Compact `radio [on|off|pair|synth [on|off|US]|reset]` handler for `ctrl87-rmk`.
+/// Compact `radio [on|off|pair|reset]` handler for `ctrl87-rmk`.
 pub async fn radio_command_rmk(args: &str) {
     let mut words = args.split_ascii_whitespace();
-    match (words.next(), words.next(), words.next()) {
-        (Some(w @ ("on" | "off")), None, _) => {
+    match (words.next(), words.next()) {
+        (Some(w @ ("on" | "off")), None) => {
             if let Some(l) = switch_output(w == "on", Why::Console) {
                 console::out_line(&l).await;
             }
         }
-        (Some("pair"), None, _) => {
+        (Some("pair"), None) => {
             let l = start_pairing(Why::Console);
             console::out_line(&l).await;
         }
-        (Some("reset"), None, _) => with_link(|l| l.device.reset_stats()),
-        (Some("synth"), None, _) => {}
-        (Some("synth"), Some(w @ ("on" | "off")), None) => with_link(|l| l.radio.set_synth_gate(w == "on")),
-        (Some("synth"), Some(n), None) => match n.parse::<u16>() {
-            Ok(us @ 0..=500) => with_link(|l| {
-                l.radio.set_synth_settle(us);
-                l.radio.set_synth_gate(true);
-            }),
-            _ => return outln!("synth: on|off|0..500"),
-        },
-        (None, _, _) => {}
-        _ => return outln!("radio [on|off|pair|synth [on|off|US]|reset]"),
+        (Some("reset"), None) => with_link(|l| l.device.reset_stats()),
+        (None, None) => {}
+        _ => return outln!("radio [on|off|pair|reset]"),
     }
     radio_status_rmk().await;
 }
@@ -1319,29 +1301,8 @@ pub async fn ble_command(args: &str) {
 pub async fn ble_command_rmk(args: &str) {
     match args.split_ascii_whitespace().next() {
         None => {
-            let (mode, addr, adv_ev, conn_ev, crx, sok, serr, skips, rx, tx, err, ci_seen, ci_ok, ci_rej, disc, _ll_op, rx_stat, rx_hdr, drops, cdiag) = with_ble(|b| {
-                (
-                    b.ble.mode,
-                    b.ble.addr,
-                    b.ble.adv_events,
-                    b.ble.conn_events,
-                    b.ble.conn_rx_packets,
-                    b.ble.conn_sync_ok,
-                    b.ble.conn_sync_err,
-                    b.ble.conn_skips,
-                    b.ble.rx_packets,
-                    b.ble.tx_packets,
-                    b.ble.last_errstat,
-                    b.ble.connect_ind_seen,
-                    b.ble.connect_ind_ok,
-                    b.ble.connect_ind_rej,
-                    b.ble.last_disc_reason,
-                    b.ble.last_ll_op,
-                    b.ble.last_rx_stat,
-                    b.ble.last_rx_hdr,
-                    b.hci.c2h_drops,
-                    b.ble.conn_diag(),
-                )
+            let (mode, adv_ev, conn_ev, rx, tx, disc) = with_ble(|b| {
+                (b.ble.mode, b.ble.adv_events, b.ble.conn_events, b.ble.rx_packets, b.ble.tx_packets, b.ble.last_disc_reason)
             });
             let m = match mode {
                 ble_ll::Mode::Off => "off",
@@ -1350,38 +1311,11 @@ pub async fn ble_command_rmk(args: &str) {
                 ble_ll::Mode::Connected => "conn",
             };
             let ble_st = rmk::state::current_ble_status();
-            let smp_err = rmk::ble::BLE_LAST_PAIR_ERR.load(Ordering::Relaxed);
             let gatt_disc = rmk::ble::BLE_LAST_DISC_REASON.load(Ordering::Relaxed);
             outln!(
-                "ble: {m} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} rmk=p{}/{:?} adv={adv_ev} conn={conn_ev} crx={crx} ({sok}ok/{serr}err/sk={skips:#x}) rx={rx} tx={tx}",
-                addr[5], addr[4], addr[3], addr[2], addr[1], addr[0], ble_st.profile, ble_st.state
+                "ble: {m} p{} adv={adv_ev} conn={conn_ev} rx={rx} tx={tx} disc={disc:#x}/{gatt_disc:#x}",
+                ble_st.profile
             );
-            let (r_last, _r_min, _r_max, es, ec, et, el, em, dlast, dmax) = with_ble(|b| {
-                (
-                    b.ble.last_rssi,
-                    b.ble.min_rssi,
-                    b.ble.max_rssi,
-                    b.ble.err_sync,
-                    b.ble.err_crc,
-                    b.ble.err_time,
-                    b.ble.err_len,
-                    b.ble.err_mic,
-                    b.ble.last_anchor_delta,
-                    b.ble.max_anchor_delta,
-                )
-            });
-            if let Some((iv_hs, lat, chs, _)) = cdiag {
-                outln!(
-                    "ble: iv={}.{:02}ms lat={lat} ch={} d={dlast}/{dmax} disc={disc:#x}/{gatt_disc:#x} rssi={r_last:#04x} err={es}/{ec}/{et}/{el}/{em}",
-                    (iv_hs * 3125) / 10000,
-                    ((iv_hs * 3125) % 10000) / 100,
-                    chs + 1,
-                );
-            } else {
-                outln!(
-                    "ble: ci={ci_seen}/{ci_ok} rej={ci_rej:#x} disc={disc:#x}/{gatt_disc:#x} smp={smp_err:#x} rx={rx_stat:#x}:{rx_hdr:#06x} err={err:#x} drop={drops}"
-                );
-            }
         }
         Some("off") => {
             ble_off();

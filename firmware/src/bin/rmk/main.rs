@@ -110,6 +110,13 @@ static PENDING_OUTPUT: AtomicU8 = AtomicU8::new(0);
 static HELD_BT_SLOT: AtomicU8 = AtomicU8::new(0);
 static HELD_BT_SINCE_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
+/// Called from RMK's `VialService::process_via_packet` (firmware/patches/rmk-0.9.0.patch)
+/// for VIA `CustomSetValue` (0x07), `CustomGetValue` (0x08), and `CustomSave` (0x09).
+#[unsafe(no_mangle)]
+fn ctrl87_rmk_lighting(data: &mut [u8; 32]) -> bool {
+    backlight::vialrgb_packet(data)
+}
+
 /// Called from RMK's `Keyboard::process_user` (firmware/patches/rmk-0.9.0.patch) on `Action::User(id)`.
 #[unsafe(no_mangle)]
 fn ctrl87_rmk_user_key(id: u8, pressed: bool) {
