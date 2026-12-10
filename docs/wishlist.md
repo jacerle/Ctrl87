@@ -82,12 +82,13 @@ link of NationalChip's own.
 | U2 | *(proposed)* A documented way back to the vendor firmware. | A hard requirement before any flashing, see [safety.md](safety.md). |
 | U3 | *(proposed)* A key combo for a factory reset of the settings. | |
 
-## Footprint and polish (post-stabilization)
+## Footprint, assets, and pre-public polish
 
-Once main development is complete and the firmware has been battle-tested in daily use:
+Once hardware repair and daily-use battle-testing are complete:
 
 | ID | Feature | Notes |
 |---|---|---|
-| F1 | *(proposed)* Reclaim bank A code space with `panic_immediate_abort`. | `objcopy -O binary` already strips ELF symbols/debug info (`strip = "symbols"` saves 0 B in flash and would break `check-xip.py`), whereas `-Z build-std-features=panic_immediate_abort` removes panic formatting strings and `core::fmt` panic paths (typically 10–30 KiB saved in bank A `0x2000`–`0x6E000`). |
-| F2 | *(proposed)* Trim diagnostic console output strings once no longer needed for bring-up. | Shrinks `.xip.rodata` / `.xip` in bank A (`ble`, `power`, `crash` verbose diagnostics). |
-| F3 | *(proposed)* Larger animation/GIF storage using bank B if vendor 1.13 fallback is no longer needed. | Macros live in RMK's 32 KiB partition (`0x70000`–`0x78000`) and GIF frames in `0xFD000`–`0x100000` (12 KiB, 32 frames). If vendor 1.13 in bank B (`0x78000`–`0xEE000`, ~472 KiB) is ever retired, that space could hold much larger animations or assets. |
+| F1 | *(proposed)* Reclaim bank A code space with `panic_immediate_abort` and a compact release build. | `objcopy -O binary` already strips ELF DWARF/symbol sections from the flashed `.bin` (`strip = "symbols"` saves 0 B in flash and would break `check-xip.py`), whereas `-Z build-std-features=panic_immediate_abort` removes panic formatting strings and `core::fmt` panic paths (typically 10–30 KiB saved in bank A `0x2000`–`0x6E000`). Combine with `F2` after battle-testing to produce a compact production binary with extra headroom for future features or assets. |
+| F2 | *(proposed)* Trim diagnostic console output strings and bring-up commands once no longer needed. | Shrinks `.xip.rodata` / `.xip` in bank A (`ble`, `power`, `crash`, and other verbose bring-up diagnostics). |
+| F3 | *(in progress)* Add open/custom animations to the Bank B **Asset Partition**. | Bank B (`0x78000`–`0xED000`, 468 KiB) is now freed as the v1 `C87A` **Asset Partition** ([asset-partition.md](asset-partition.md), [ADR 0001](adr/0001-bank-b-asset-partition.md)). Populate it with original/open 16 × 12 animations (in addition to any vendor assets extracted on the user's own keyboard) once the display hardware is verified. |
+| F4 | *(pre-public)* Hardware repair & verification of display and bottom-row backlights. | Solder-repair the `LED81`→`LED82` chain break on the test keyboard and verify that the 16 × 12 dot-matrix display and full per-key backlight chain work end-to-end before opening the repository to the public. |
