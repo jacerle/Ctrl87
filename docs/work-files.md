@@ -15,7 +15,7 @@ SHA-256 prefixes as in the docs; details in [handover.md](handover.md), [safety.
 | `work/xloader/flash-rmk04.bin` | Keyboard flash 2026-11-14 13:12: RMK 0.4 + Vial settings in bank A, 1.13 in bank B (`4940c020…`) | `xloader.py dump` | Way back to RMK 0.4 (`handover.md`) |
 | `work/xloader/flash-3-after-h4.bin` | Keyboard dump after write test H4 (`6cff51c0…`) | `xloader.py dump` | History only |
 | `work/xloader/dongle-flash-1.bin` | Dongle full 256 KiB flash (`8d46244e…`); `dongle-flash-2-512k.bin` (`b5bf29a8…`, first 256 KiB equal) and `dongle-flash-3-prewrite.bin` (= 1) | `xloader.py dump` | Dongle way back; `emu-vendor.py` |
-| `work/xloader/ff-4k.bin` | 4 KiB of `0xFF` | Python one-liner (`safety.md`) | `write 0x2000`: erases bank A's first sector, so bank B (1.13) boots |
+| `work/xloader/ff-4k.bin` | 4 KiB of `0xFF` | Python one-liner (`safety.md`) | `write 0xED000`: leaves the loader after a session with no write. Do not write it to `0x2000`: since 2026-12-11 bank B holds the Asset Partition, so erasing bank A leaves no bootable bank |
 | `work/xloader/c87-0113-dev-bankA.bin` | 1.13 as `C87-dev`, `bin_boot_ver` 2 | `abin.py build` | Bank A write test (2026-11-13) |
 | `work/xloader/test-4k.bin`, `dongle-test-4k.bin`, `binh.bin` | Write-test patterns; first 4 KiB of `flash-1.bin` (`BINH`) | `handover.md`, `safety.md`, `tools/README.md` | Write tests H3 / dongle; disassembly |
 | `work/xloader/*.txt` | Per-run logs `<date>-<time>-<command>.txt` | `xloader.py` | What was sent to the device, when |
@@ -29,7 +29,7 @@ SHA-256 prefixes as in the docs; details in [handover.md](handover.md), [safety.
 | `work/fwbuild/`, `work/console/`, `work/probe-dongle-*.txt` | Our build outputs + emulator logs `emu-*.txt`; console logs; on-air probe logs (0.3–0.7) | `build-firmware.sh`; `c87-console.py`; probe runs | Checks, history |
 | `work/emu-vendor/runs/` | Emulator runs of 2026-11-23: fw 1.13 and M3 0.39/0.40 against the dongle models (`fw113-host*.txt`, `m3-*-host105.txt`), flash copies `flash-1.bin` + M3 in bank A (`m3-0.39-flash.bin`, `m3-0.40-flash.bin`), the run script `m3-host105.sh` | `tools/emu-vendor.py --srf-host-fw` | The lost first try (`analysis-log.md` 2026-11-23) |
 
-Backups outside the repo, `~/Documents/ctrl87-backup/` (with `SHA256SUMS`): `ctrl87-flash-20261113.bin` (= `flash-1.bin`), `flash-rmk04.bin`, `dongle-flash-1.bin`, `dongle-flash-2-512k.bin`.
+Backups outside the repo, `~/Documents/ctrl87-backup/` (with `SHA256SUMS`): `ctrl87-flash-20261113.bin` (= `flash-1.bin`), `flash-rmk04.bin`, `dongle-flash-1.bin`, `dongle-flash-2-512k.bin`, and the `ctrl87-flasher` backups of 2026-12-11: `ctrl87-flash-20261211-2016-rmk054.bin` (`1d724d98…`, M4 0.54 + 1.13 in bank B) and `ctrl87-flash-20261211-2028-rmk056.bin` (`7a27f60b…`, M4 0.56 + 1.13, just before the Asset Partition write). The flasher's originals stay in `~/Downloads/` (`ctrl87-backup-<unix time>.bin`, and the Asset Library's `Ctrl87-assets/Firmware/ctrl87-stock-backup-1797016092.bin` = the 20:16 backup).
 
 ## Host tooling notes
 

@@ -16,11 +16,13 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
 
 - **State (2026-12-13): keyboard on M4 0.56.0** (console: `M4 0.56.0 (RMK 0.9 + BLE)`, `crash: start 106 crashes=0`,
   `power: auto slow=idle deep=600s`, `assets: bank B valid (36314 B, 5 display slot(s))`, `keymap crc 6aee5372`,
-  `0` storage errors, battery `4056 mV`). It was flashed on 2026-12-11 with `ctrl87-flasher`. Inference from file times:
-  the image was `~/Downloads/ctrl87-rmk-v0.56.0-rc.1-abin.bin` (SHA-256 `a3a0a958…77bd`, `0x6c000` B). The flash was
-  not read back to confirm this. **Bank B now holds the Asset Partition, not vendor 1.13.** The full 1 MiB flash
-  backups from that session are `~/Downloads/ctrl87-backup-1797016592.bin` and `ctrl87-backup-1797017325.bin`
-  (2026-12-11 20:16 and 20:29). Way back to M4 0.54: `work/fwbuild/rmk-0.54/ctrl87-rmk-abin.bin` (`2915273d…498d`).
+  `0` storage errors, battery `4056 mV`). The user flashed it on 2026-12-11 with our `ctrl87-flasher`, confirmed: the
+  image is `~/Downloads/ctrl87-rmk-v0.56.0-rc.1-abin.bin` (SHA-256 `a3a0a958…77bd`, `0x6c000` B). The flasher's
+  backup at 20:28 holds it byte for byte in bank A. **Bank B now holds the Asset Partition (`C87A`), not vendor 1.13.**
+  So bank A has no fallback: read [safety.md](safety.md#flash-contents-since-2026-12-11-no-vendor-firmware-on-the-keyboard)
+  before any bank A write. The flasher's full 1 MiB backups are
+  copied to `~/Documents/ctrl87-backup/` as `ctrl87-flash-20261211-2016-rmk054.bin` (`1d724d98…`, M4 0.54 + 1.13) and
+  `ctrl87-flash-20261211-2028-rmk056.bin` (`7a27f60b…`, M4 0.56 + 1.13, the state just before the bank B write).
   Last seen on 2.4G through the dongle, cable now plugged into the Linux PC (output switched to USB).
 
 - **Earlier state (2026-12-07 21:06): keyboard on M4 0.52 (`BT1`/`BT2` PC + `BT3` phone paired; 2.4 GHz dongle paired; plugged into Linux PC via FNB48P Option A on USB `1209:0001`).**
@@ -73,6 +75,9 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
     (`LED81`, index 80) and earlier LEDs, all key presses, and the tilt motor work (deep scratch through `JP1`
     `3V3`/`GND` beside `LED82`; `RF1` antenna and matching network intact).
   - **Exact next steps:**
+    0. **Optional, needs approval:** take a full backup of the current flash (`ctrl87 dump -o …`). No backup holds the
+       Asset Partition yet; the Asset Library in `~/Downloads/Ctrl87-assets/` can rebuild it (`ctrl87 pack`). Then
+       test the `VialRGB` Lighting tab live in `vial-gui`.
     1. **Repair the `LED81`→`LED82` chain break** once the multimeter and soldering supplies arrive (USB unplugged, power
        switch off, `CON1` disconnected; continuity-test `LED81 DOUT → LED82 DIN` and power/ground pads, jumper cut trace
        or replace `LED82`, then seal exposed copper at `3V3` and `C11`).
@@ -212,7 +217,7 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   A boot can still leave the dongle's interface 1 hung (2026-11-22 15:51; replug the dongle). The driver names the
   battery `rdmctmzt-2002-199712170414-battery` (upstream too since 19:55), so UPower's path is
   stable; `tools/udev/70-ctrl87-input.hwdb` is installed, so UPower types it `keyboard` (checked 17:50, 94 %).
-- **Bank B: vendor 1.13.** RMK's storage `0x70000`–`0x78000` holds the user's Vial settings (CapsLock = Win, J =
+- **Bank B: vendor 1.13 until 2026-12-11, the Asset Partition since.** RMK's storage `0x70000`–`0x78000` holds the user's Vial settings (CapsLock = Win, J =
   `TD0`), untouched since RMK 0.4.
 - **Battery runs A, B, C are done** (copies `work/console/run-a-…`, `run-b-…`, `run-c-power-auto-kscan-20261116.txt`).
   Over 4087–4122 mV: A (`power off`) −7.1, B (`power auto`, GPIO scan) −5.3, C (`power auto`, `kscan` block) −5.9

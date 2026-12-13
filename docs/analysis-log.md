@@ -5408,6 +5408,22 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
   verification and format-1/2/3 legacy record decode; `check-xip` clean). Hardware test with desktop `vial-gui` pending
   user flash approval.
 
+## 2026-12-11 (reconstructed 2026-12-13) — M4 0.56 and the Asset Partition flashed with `ctrl87-flasher`
+
+- **The user flashed the keyboard with `ctrl87-flasher`.** This entry was written on 2026-12-13 from the flasher's
+  backups in `~/Downloads/` (names are Unix times) and the console:
+  - `ctrl87-stock-backup-1797016092.bin` (20:08, the Asset Library's Stock Backup) and `ctrl87-backup-1797016592.bin`
+    (20:16) are identical (`1d724d98…`): bank A M4 0.54 (`2915273d…`), bank B vendor 1.13.
+  - `ctrl87-backup-1797017325.bin` (20:28, `7a27f60b…`): bank A is byte for byte the release image
+    `ctrl87-rmk-v0.56.0-rc.1-abin.bin` (`a3a0a958…77bd`), and bank B is still 1.13. Bank B (`0x78000`–`0xED000`) and
+    the boot area are the same in these backups and in `flash-1.bin`.
+  - So the Asset Partition was written after 20:28, and no full backup of the current flash exists. Console on
+    2026-12-13: `assets: bank B valid (36314 B, 5 display slot(s))`, `lighting: effect tables loaded from bank B asset
+    partition`, `keymap crc 6aee5372`, `0` storage errors.
+- **Consequence:** vendor firmware is no longer in flash, so bank A has no fallback, and `tools/vendor-loader.py` cannot
+  reach the loader. [safety.md](safety.md#flash-contents-since-2026-12-11-no-vendor-firmware-on-the-keyboard) lists the
+  ways back. The two flasher backups were copied to `~/Documents/ctrl87-backup/` (`SHA256SUMS` checked).
+
 ## 2026-12-13 — M4 0.56: a 2.4G wake from auto deep sleep feels instant
 
 - **Observation (user):** on 2.4G with no cable, after a long pause, the first keypress registered immediately.

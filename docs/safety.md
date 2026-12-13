@@ -2,12 +2,48 @@
 
 ## Current status: verified way back through the ROM loader (sector-level write and restore tested 2026-11-13)
 
+### Flash contents since 2026-12-11: no vendor firmware on the keyboard
+
+On 2026-12-11 the user flashed with `ctrl87-flasher`: bank A got M4 0.56.0 (`v0.56.0-rc.1`, `a3a0a958…77bd`), and
+bank B got the **Asset Partition** (`C87A`, 36 314 B, 5 display slots), replacing vendor 1.13
+([ADR 0001](adr/0001-bank-b-asset-partition.md)). Confirmed on 2026-12-13: our firmware's start-up log reports
+`M4 0.56.0` and `assets: bank B valid (36314 B, 5 display slot(s))`, and the flasher's last backup before the bank B
+write holds the release image byte for byte in bank A. Consequences:
+
+- **No fallback bank.** `BINH` boots only an `ABIN` bank, and the Asset Partition is not one. If bank A fails its CRCs
+  (an erased first sector, a half-written image), the bootloader hangs. Before, it booted vendor 1.13 from bank B,
+  whose HID command `0xF0` (`tools/vendor-loader.py`) reached the ROM loader without opening the case.
+- **An interrupted bank A write**, by `ctrl87-flasher` or `xloader.py`, therefore needs care. Do not switch the
+  keyboard off and do not tap `RST`: stage 2 has not cleared boot mode 3 yet, and the battery keeps the SoC in the ROM
+  loader. Reconnect the cable and run the same command again (`ctrl87-flasher` prints this advice too). Whether the ROM
+  loader takes a new session after a lost one, without a reset, is untested (hypothesis). If it does not, a reset
+  restarts the loader while boot mode 3 is set. Without our firmware, the only reset is `JP1` `RST`, so the case must
+  be opened. A power cut clears boot mode 3, and the bootloader then hangs on the bad bank A. After that only
+  `JP1` `BOOT` + `RST` helps.
+- **The clip-free ways in still work while our firmware runs:** the console `loader` command, and Esc held at
+  start-up (1.5 s). `tools/vendor-loader.py` needs vendor firmware, so it works only after a restore.
+- **Ways back** (each write needs approval, a secured cable, and a read-back verify):
+  - To the state right before the bank B write (M4 0.56 + vendor 1.13 in bank B): `ctrl87 restore` with
+    `ctrl87-flash-20261211-2028-rmk056.bin` (`7a27f60b…9334`).
+  - To M4 0.54 + vendor 1.13 in bank B: `ctrl87-flash-20261211-2016-rmk054.bin` (`1d724d98…5f02`). This file is
+    identical to the Asset Library's Stock Backup `ctrl87-stock-backup-1797016092.bin`.
+  - To the original vendor state: `work/xloader/flash-1.bin` (`a569e3d7…`).
+  - Vendor 1.13 back into bank B only, keeping bank A: `ctrl87 install-vendor work/fw/c87_keyboard_0113.bin`, or
+    `tools/xloader.py restore work/xloader/flash-1.bin --range 0x78000:0xED000`. Bank B is the same in all three
+    backups. M4 0.55 and later then find no Asset Partition and run without its Lighting Tables, Key Labels and
+    Display Slots.
+  - Copies of all four keyboard backups are in `~/Documents/ctrl87-backup/` (`SHA256SUMS` checked 2026-12-13). The
+    flasher's originals are in `~/Downloads/`. They hold vendor code and BLE pairing keys: never commit or share them.
+  - Restoring a full backup also rolls back RMK's storage (keymap, BLE bonds) and the settings sectors to the backup's
+    state. Check the list of differing ranges before confirming.
+
 **Clip-free loop (tested 2026-11-13 22:17–22:20):** while **our** firmware runs, its console command `loader` starts the ROM USB
 loader without `BOOT` (boot mode 3). Then `tools/xloader.py write … --reboot` or `restore … --reboot` writes, verifies, and
 resets the chip through stage 2. The `download` clears the boot mode, so the chip boots normally. A full cycle (our image in,
-vendor 1.13 back) ran without touching `JP1`.
+vendor 1.13 back) ran without touching `JP1`. `ctrl87-flasher` uses the same ROM loader path (2026-12-11).
 
-**From the vendor firmware too (tested 2026-11-13 22:55):** `sudo tools/vendor-loader.py` sends the vendor's own HID command
+**From the vendor firmware too (tested 2026-11-13 22:55; vendor firmware not in flash since 2026-12-11, see above):**
+`sudo tools/vendor-loader.py` sends the vendor's own HID command
 `0xF0` (interface 1, EP 8 OUT), which writes boot mode 3 and resets the chip. `a700:0002` appeared within a second. So `JP1` is
 now only needed if neither firmware runs (for example a hung image).
 
