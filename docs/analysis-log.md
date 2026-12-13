@@ -5439,7 +5439,9 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
 - **Finding:** `0x81000`–`0xCA000` still holds the vendor 1.13 bytes that were there before. The flasher writes only
   the sectors that differ, and the partition is shorter than the old image. This is harmless: `BINH` checks the
   `ABIN` magic at `0x78000`, which is now `C87A`, and our firmware reads only the length in the partition's header.
-  Dumps of this flash therefore still contain vendor code.
+  Dumps of this flash therefore still contain vendor code. **Fixed in `ctrl87-flasher` `a6d714f`** (after 1.3.0, not
+  yet released): Asset Partition writes now erase the rest of `0x78000`–`0xED000` after the pack. The next Asset
+  Partition write from that version also clears the leftover on this keyboard.
 
 ## 2026-12-13 — M4 0.56: a 2.4G wake from auto deep sleep feels instant
 
