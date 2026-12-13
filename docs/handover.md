@@ -23,6 +23,8 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
   before any bank A write. The flasher's full 1 MiB backups are
   copied to `~/Documents/ctrl87-backup/` as `ctrl87-flash-20261211-2016-rmk054.bin` (`1d724d98…`, M4 0.54 + 1.13) and
   `ctrl87-flash-20261211-2028-rmk056.bin` (`7a27f60b…`, M4 0.56 + 1.13, the state just before the bank B write).
+  **Current full backup:** `~/Documents/ctrl87-backup/ctrl87-flash-20261213-rmk056-assets.bin` (`70b9b6dd…75ec`,
+  `ctrl87 dump` 2026-12-13, ctrl87-flasher 1.3.0 CLI); the keyboard came back as M4 0.56.0 afterwards.
   Last seen on 2.4G through the dongle, cable now plugged into the Linux PC (output switched to USB).
 
 - **Earlier state (2026-12-07 21:06): keyboard on M4 0.52 (`BT1`/`BT2` PC + `BT3` phone paired; 2.4 GHz dongle paired; plugged into Linux PC via FNB48P Option A on USB `1209:0001`).**
@@ -75,9 +77,7 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
     (`LED81`, index 80) and earlier LEDs, all key presses, and the tilt motor work (deep scratch through `JP1`
     `3V3`/`GND` beside `LED82`; `RF1` antenna and matching network intact).
   - **Exact next steps:**
-    0. **Optional, needs approval:** take a full backup of the current flash (`ctrl87 dump -o …`). No backup holds the
-       Asset Partition yet; the Asset Library in `~/Downloads/Ctrl87-assets/` can rebuild it (`ctrl87 pack`). Then
-       test the `VialRGB` Lighting tab live in `vial-gui`.
+    0. **Test the `VialRGB` Lighting tab live in `vial-gui`** (full backup done 2026-12-13, see above).
     1. **Repair the `LED81`→`LED82` chain break** once the multimeter and soldering supplies arrive (USB unplugged, power
        switch off, `CON1` disconnected; continuity-test `LED81 DOUT → LED82 DIN` and power/ground pads, jumper cut trace
        or replace `LED82`, then seal exposed copper at `3V3` and `C11`).

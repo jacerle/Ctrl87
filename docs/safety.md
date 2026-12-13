@@ -23,6 +23,8 @@ write holds the release image byte for byte in bank A. Consequences:
 - **The clip-free ways in still work while our firmware runs:** the console `loader` command, and Esc held at
   start-up (1.5 s). `tools/vendor-loader.py` needs vendor firmware, so it works only after a restore.
 - **Ways back** (each write needs approval, a secured cable, and a read-back verify):
+  - To the current state (M4 0.56 + Asset Partition): `ctrl87-flash-20261213-rmk056-assets.bin` (`70b9b6dd…75ec`,
+    `ctrl87 dump` 2026-12-13).
   - To the state right before the bank B write (M4 0.56 + vendor 1.13 in bank B): `ctrl87 restore` with
     `ctrl87-flash-20261211-2028-rmk056.bin` (`7a27f60b…9334`).
   - To M4 0.54 + vendor 1.13 in bank B: `ctrl87-flash-20261211-2016-rmk054.bin` (`1d724d98…5f02`). This file is
@@ -32,8 +34,9 @@ write holds the release image byte for byte in bank A. Consequences:
     `tools/xloader.py restore work/xloader/flash-1.bin --range 0x78000:0xED000`. Bank B is the same in all three
     backups. M4 0.55 and later then find no Asset Partition and run without its Lighting Tables, Key Labels and
     Display Slots.
-  - Copies of all four keyboard backups are in `~/Documents/ctrl87-backup/` (`SHA256SUMS` checked 2026-12-13). The
-    flasher's originals are in `~/Downloads/`. They hold vendor code and BLE pairing keys: never commit or share them.
+  - All five keyboard backups are in `~/Documents/ctrl87-backup/` (`SHA256SUMS` checked 2026-12-13). The flasher's
+    originals of the 2026-12-11 backups are in `~/Downloads/`. They hold vendor code and BLE pairing keys: never
+    commit or share them.
   - Restoring a full backup also rolls back RMK's storage (keymap, BLE bonds) and the settings sectors to the backup's
     state. Check the list of differing ranges before confirming.
 

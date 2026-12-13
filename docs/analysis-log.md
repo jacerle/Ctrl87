@@ -5417,12 +5417,29 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
   - `ctrl87-backup-1797017325.bin` (20:28, `7a27f60b…`): bank A is byte for byte the release image
     `ctrl87-rmk-v0.56.0-rc.1-abin.bin` (`a3a0a958…77bd`), and bank B is still 1.13. Bank B (`0x78000`–`0xED000`) and
     the boot area are the same in these backups and in `flash-1.bin`.
-  - So the Asset Partition was written after 20:28, and no full backup of the current flash exists. Console on
+  - So the Asset Partition was written after 20:28, and no backup held it until the 2026-12-13 dump below. Console on
     2026-12-13: `assets: bank B valid (36314 B, 5 display slot(s))`, `lighting: effect tables loaded from bank B asset
     partition`, `keymap crc 6aee5372`, `0` storage errors.
 - **Consequence:** vendor firmware is no longer in flash, so bank A has no fallback, and `tools/vendor-loader.py` cannot
   reach the loader. [safety.md](safety.md#flash-contents-since-2026-12-11-no-vendor-firmware-on-the-keyboard) lists the
   ways back. The two flasher backups were copied to `~/Documents/ctrl87-backup/` (`SHA256SUMS` checked).
+
+## 2026-12-13 — full flash backup of M4 0.56 + Asset Partition (`ctrl87 dump`)
+
+- **With approval** (cable plugged straight into the PC), ctrl87-flasher 1.3.0's CLI ran `ctrl87 dump`. It entered the
+  loader through our console, read the flash twice and compared the reads, then left the loader by rewriting the
+  erased sector `0xED000` with `0xFF`. Saved as `~/Documents/ctrl87-backup/ctrl87-flash-20261213-rmk056-assets.bin`
+  (SHA-256 `70b9b6dd0176d4ff48f56f5aa52a67fd595c597cc615e189b0e15030e2af75ec`). `ctrl87 status` read
+  `M4 0.56.0 (RMK 0.9 + BLE)` afterwards.
+- **Contents, compared with the 2026-12-11 20:28 backup:** the boot area and bank A are unchanged (bank A is still the
+  release image byte for byte), and so is RMK's storage at `0x70000`–`0x78000`. Eleven 4 KiB sectors differ: the
+  battery sector `0x6E000`, the settings sector `0x6F000`, and `0x78000`–`0x81000`, which holds the Asset Partition:
+  `C87A`, format 1, 36 314 B (`0x8DDA`), SHA-256 `a5adbf4d…`, padded with `0xFF` to the end of its sector.
+  `0xED000` is erased.
+- **Finding:** `0x81000`–`0xCA000` still holds the vendor 1.13 bytes that were there before. The flasher writes only
+  the sectors that differ, and the partition is shorter than the old image. This is harmless: `BINH` checks the
+  `ABIN` magic at `0x78000`, which is now `C87A`, and our firmware reads only the length in the partition's header.
+  Dumps of this flash therefore still contain vendor code.
 
 ## 2026-12-13 — M4 0.56: a 2.4G wake from auto deep sleep feels instant
 
