@@ -1,15 +1,29 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-10 21:40 (branch `main`; keyboard hardware still runs **M4 0.54** in bank A, dongle `1.05`; **completed tonight:** implemented core `vial-gui` `VialRGB` key-backlight support (`firmware/src/vialrgb.rs` with 7 host unit tests, `rmk-0.9.0.patch` `0x07`/`0x08`/`0x09` forwarding hook, `"lighting": "vialrgb"` in `vial.json`, 22-mode 1-to-1 mapping keeping ID `1` reserved for future OpenRGB/SignalRGB `L6`, continuous brightness `0..=80` + full `(H, S)` HSV colour in `backlight.rs`, `C87L` format-4 flash persistence backward-compatible with v1–v3, `STAT` without Bank B **Lighting Tables**, 5 Esc-side logo LEDs untouched; trimmed verbose bring-up console formatting in `ctrl87-rmk` to stay inside Bank A on stable Rust `1.100.0`; full Unicorn emulator suite + two-axis `/code-review` fixes green); **next:** flash hardware with the new build (`tools/xloader.py write 0x2000 work/fwbuild/ctrl87-rmk-abin.bin --yes --reboot`) and test the `VialRGB` Lighting tab live in `vial-gui`). Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
+Last updated 2026-12-13 (branch `main`; keyboard runs **M4 0.56** (`v0.56.0-rc.1`, VialRGB included) in bank A with the
+Bank B Asset Partition in bank B, dongle `1.05`; **today:** a 2.4G wake from auto deep sleep was confirmed with `crash`
+(`the previous run asked for a reset after 600.148 s`). The first keypress arrives at once, so a fast wake does not mean
+deep sleep was skipped (analysis-log.md 2026-12-13); **next:** test the `VialRGB` Lighting tab live in `vial-gui`).
+Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
 2026-11-16 18:30) is in git: `git show a8ac779:docs/handover.md`.
 
 ## Where things are now
 
-- **Firmware branch:** `main` (**M4 0.52**: SAR ADC analog power-down before deep sleep + append-only `2.4G`/`BT1`–`BT3` wireless-mode persistence across `AON +0x00 = 2` and power-off in `0x6F180..0x6F200`, on top of M4 0.48–0.51).
+- **Firmware branch:** `main` (**M4 0.56.0**, tag `v0.56.0-rc.1` (pre-release); `v0.55.0` is the latest full release.
+  0.55–0.56 add the Bank B Asset Partition (`C87A`), VialRGB, and the CI/CD release pipeline on top of 0.52–0.54.)
 
-- **State (2026-12-07 21:06): keyboard on M4 0.52 (`BT1`/`BT2` PC + `BT3` phone paired; 2.4 GHz dongle paired; plugged into Linux PC via FNB48P Option A on USB `1209:0001`).**
+- **State (2026-12-13): keyboard on M4 0.56.0** (console: `M4 0.56.0 (RMK 0.9 + BLE)`, `crash: start 106 crashes=0`,
+  `power: auto slow=idle deep=600s`, `assets: bank B valid (36314 B, 5 display slot(s))`, `keymap crc 6aee5372`,
+  `0` storage errors, battery `4056 mV`). It was flashed on 2026-12-11 with `ctrl87-flasher`. Inference from file times:
+  the image was `~/Downloads/ctrl87-rmk-v0.56.0-rc.1-abin.bin` (SHA-256 `a3a0a958…77bd`, `0x6c000` B). The flash was
+  not read back to confirm this. **Bank B now holds the Asset Partition, not vendor 1.13.** The full 1 MiB flash
+  backups from that session are `~/Downloads/ctrl87-backup-1797016592.bin` and `ctrl87-backup-1797017325.bin`
+  (2026-12-11 20:16 and 20:29). Way back to M4 0.54: `work/fwbuild/rmk-0.54/ctrl87-rmk-abin.bin` (`2915273d…498d`).
+  Last seen on 2.4G through the dongle, cable now plugged into the Linux PC (output switched to USB).
+
+- **Earlier state (2026-12-07 21:06): keyboard on M4 0.52 (`BT1`/`BT2` PC + `BT3` phone paired; 2.4 GHz dongle paired; plugged into Linux PC via FNB48P Option A on USB `1209:0001`).**
   - **Keyboard:** running **M4 0.52 (RMK 0.9 + BLE)** (`work/fwbuild/rmk-0.52/ctrl87-rmk-abin.bin`, SHA-256
     `24b3535e58e907ce6b46a909f76434749466a0f0ab110f9d8fc8812c7aed29fd`, `0x6c000` B, `entry 0x10002040`,
     `bin_boot_ver 2`) in bank A, vendor 1.13 in bank B; `power auto slow=idle deep=600s` active (`14.36 mA` Option B
