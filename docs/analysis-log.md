@@ -5439,9 +5439,17 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
 - **Finding:** `0x81000`–`0xCA000` still holds the vendor 1.13 bytes that were there before. The flasher writes only
   the sectors that differ, and the partition is shorter than the old image. This is harmless: `BINH` checks the
   `ABIN` magic at `0x78000`, which is now `C87A`, and our firmware reads only the length in the partition's header.
-  Dumps of this flash therefore still contain vendor code. **Fixed in `ctrl87-flasher` `a6d714f`** (after 1.3.0, not
-  yet released): Asset Partition writes now erase the rest of `0x78000`–`0xED000` after the pack. The next Asset
-  Partition write from that version also clears the leftover on this keyboard.
+  Dumps of this flash therefore still contained vendor code. **Fixed in `ctrl87-flasher` v1.3.1** (`a6d714f`): Asset
+  Partition writes now erase the rest of `0x78000`–`0xED000` after the pack.
+- **Leftover erased on the keyboard (with approval, cable secured):** the same Asset Partition (36 314 B,
+  `a5adbf4d…`, cut from the dump) was written back with the fixed CLI:
+  `ctrl87 flash-assets <pack> --yes --backup-to …`. Its pre-write backup was identical to the dump above, so it was
+  deleted. The plan was a single run, `0x081000..0x0ca000` (`0x49000` B). The partition's own sectors were already
+  equal, so they were skipped. The flasher read back every written range (`verifying 100%`), and the keyboard came
+  back as `M4 0.56.0` (`crash: start 108 crashes=0`). So no vendor application code is left in bank B. The vendor
+  bootloader (`0x0`–`0x2000`) and the vendor KV store (`0xEE000`+) are still there, so dumps stay private.
+  Inference: the current flash equals `ctrl87-flash-20261213-rmk056-assets.bin` with `0x81000`–`0xCA000` set to
+  `0xFF`. No new dump was taken.
 
 ## 2026-12-13 — M4 0.56: a 2.4G wake from auto deep sleep feels instant
 

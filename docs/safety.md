@@ -24,7 +24,8 @@ write holds the release image byte for byte in bank A. Consequences:
   start-up (1.5 s). `tools/vendor-loader.py` needs vendor firmware, so it works only after a restore.
 - **Ways back** (each write needs approval, a secured cable, and a read-back verify):
   - To the current state (M4 0.56 + Asset Partition): `ctrl87-flash-20261213-rmk056-assets.bin` (`70b9b6dd…75ec`,
-    `ctrl87 dump` 2026-12-13).
+    `ctrl87 dump` 2026-12-13). Since then only the leftover vendor bytes at `0x81000`–`0xCA000` were erased
+    (analysis-log.md 2026-12-13); a restore of this file would put them back, which is harmless.
   - To the state right before the bank B write (M4 0.56 + vendor 1.13 in bank B): `ctrl87 restore` with
     `ctrl87-flash-20261211-2028-rmk056.bin` (`7a27f60b…9334`).
   - To M4 0.54 + vendor 1.13 in bank B: `ctrl87-flash-20261211-2016-rmk054.bin` (`1d724d98…5f02`). This file is
