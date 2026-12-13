@@ -5462,6 +5462,22 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
   RMK still sends the waking key, which it sees as pressed at start-up, to the dongle (inference: the boot-to-connect
   time was not measured). So whether a wake feels instant does not tell deep sleep from idle sleep. Use `crash`.
 
+## 2026-12-13 18:05 — `LED81`→`LED82` chain break diagnosed and repaired
+
+- **Multimeter diagnosis (confirmed, Uni-T UT131B; USB unplugged, switch off, `CON1` FPC disconnected, `JP1` `3V3`–`GND` verified `0.00 V`):**
+  - **Pad pinout confirmed on working pair `LED80`–`LED81`** (silkscreen upright below each LED): top-right (`\` tick
+    mark) = `GND` (beeps to `JP1` `GND`), bottom-left = `VDD` (`LED80` BL ↔ `LED81` BL beeps), top-left = `DOUT`,
+    bottom-right = `DIN` (`LED80` TL ↔ `LED81` BR beeps).
+  - **Fault confirmed at `LED82` (Spacebar):** `LED81` `DOUT` (TL) → `LED82` `DIN` (BR) was **open** (silent), while
+    `LED82` `GND` (TR ↔ `JP1` `GND`) and `LED82` `VDD` (BL ↔ `LED81` BL) both had solid continuity. Short checks around
+    the `JP1` `3V3`/`GND` gouge (`3V3`↔`GND`, `LED82` `DIN`↔`GND`, `LED82` `DIN`↔`3V3`) were all open.
+- **Repair (confirmed):**
+  - Soldered a single AWG30 silicone jumper wire from `LED81` `DOUT` (TL) to `LED82` `DIN` (BR) and verified continuity
+    with no shorts to adjacent pads before reconnecting `CON1`.
+  - After reconnecting `CON1` and powering on, the **16 × 12 dot-matrix display works again** (proving Spacebar `LED82`
+    and the downstream bottom-row LEDs pass data cleanly through to the display; per-key backlight toggle `Fn+Backspace`
+    not yet visually checked separately). Case reassembled.
+
 ## Open questions
 
 Highest priority first:

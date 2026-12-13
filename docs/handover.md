@@ -1,9 +1,11 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-13 (branch `main`; keyboard runs **M4 0.56** (`v0.56.0-rc.1`, VialRGB included) in bank A with the
+Last updated 2026-12-13 18:05 (branch `main`; keyboard runs **M4 0.56** (`v0.56.0-rc.1`, VialRGB included) in bank A with the
 Bank B Asset Partition in bank B, dongle `1.05`; **today:** a 2.4G wake from auto deep sleep was confirmed with `crash`
-(`the previous run asked for a reset after 600.148 s`). The first keypress arrives at once, so a fast wake does not mean
-deep sleep was skipped (analysis-log.md 2026-12-13); **next:** test the `VialRGB` Lighting tab live in `vial-gui`).
+(`the previous run asked for a reset after 600.148 s`), and the **`LED81`→`LED82` chain break was diagnosed and
+solder-repaired** with an AWG30 jumper wire — the 16 × 12 display works again and the case is reassembled
+(analysis-log.md 2026-12-13); **next:** check the per-key backlights (`Fn+Backspace`) and test the `VialRGB` Lighting
+tab live in `vial-gui`).
 Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
@@ -72,18 +74,16 @@ in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md)
     `work/fwbuild/rmk-0.42/ctrl87-rmk-abin.bin` (`07d96f11…cfdc`),
     `work/fwbuild/rmk-0.41/ctrl87-rmk-abin.bin` (`ba60f8cf…c6837`),
     `work/fwbuild/rmk-0.29/ctrl87-rmk-abin.bin` (`d1d46ab3…c8cb`), or `work/xloader/flash-1.bin`.
-  - **Display / bottom-row LED chain break (2026-12-02 PCB inspection):** the 16 × 12 display and bottom-row key LEDs
-    from Spacebar (`LED82`, firmware index 81) rightward are dark under both our firmware and vendor 1.13, while LAlt
-    (`LED81`, index 80) and earlier LEDs, all key presses, and the tilt motor work (deep scratch through `JP1`
-    `3V3`/`GND` beside `LED82`; `RF1` antenna and matching network intact).
+  - **Display / bottom-row LED chain break — REPAIRED (2026-12-13 18:05):** multimeter continuity testing confirmed the
+    per-key LED pinout (`TR = GND`, `BL = VDD`, `TL = DOUT`, `BR = DIN`) and localized the fault to an open `LED81`
+    `DOUT` (TL) → `LED82` `DIN` (BR) trace with intact power/ground and no shorts. Repaired with a single AWG30 silicone
+    jumper wire; the 16 × 12 dot-matrix display works again and the case is closed back up.
   - **Exact next steps:**
-    0. **Test the `VialRGB` Lighting tab live in `vial-gui`** (full backup done 2026-12-13, see above).
-    1. **Repair the `LED81`→`LED82` chain break** once the multimeter and soldering supplies arrive (USB unplugged, power
-       switch off, `CON1` disconnected; continuity-test `LED81 DOUT → LED82 DIN` and power/ground pads, jumper cut trace
-       or replace `LED82`, then seal exposed copper at `3V3` and `C11`).
-    2. **PC Bluetooth antenna (host hardware):** attach an external antenna to the motherboard's Wi-Fi/BT SMA ports (or
+    0. **Check per-key backlights (`Fn+Backspace`) and test the `VialRGB` Lighting tab live in `vial-gui`** (full backup
+       done 2026-12-13, see above).
+    1. **PC Bluetooth antenna (host hardware):** attach an external antenna to the motherboard's Wi-Fi/BT SMA ports (or
        use a USB BT dongle outside the metal case) for full-strength PC BLE.
-    3. **Battery-only deep-sleep current check (once multimeter arrives):** measure in series with `CON1` unplugged to
+    2. **Battery-only deep-sleep current check:** measure in series with `CON1` unplugged using the multimeter to
        separate true battery-only `AON +0x00 = 2` drain from the 5 V USB power-path quiescent draw (~`3.4–4.0 mA`).
 
   (Earlier: M4 0.13 `93f49689…676e` verified 2026-11-28: vendor `0xA1001084 & 8` SSI disable handshake, 900/900
