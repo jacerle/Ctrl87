@@ -5343,7 +5343,8 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
 - **XIP space:** 320 bytes left below `XIP_END_LIMIT` (`__xip_end 0x1306DEC0`); M4 0.52 had 168. The erase-and-restore
   code is shared between `backlight::save` and `rewrite_sector`.
 - **To verify on silicon:**
-  - waking with Esc types Esc and does not enter the loader, while Esc held 1.5 s while plugging in still does;
+  - waking with Esc types Esc and does not enter the loader, while Esc held 1.5 s while plugging in still does
+    (2026-12-13, M4 0.56 on 2.4G: a deep-sleep wake key was typed; Esc not tested);
   - after a charger unplug, the keyboard wakes and a later sleep arms plug-in wake;
   - wake works as before with the watchdog fed;
   - more than 128 mode changes, then sleep and wake, restore the last mode;
@@ -5406,6 +5407,17 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
 - Verified with `tools/build-firmware.sh rmk` (full Unicorn emulator suite green, including format-4 byte-for-byte flash
   verification and format-1/2/3 legacy record decode; `check-xip` clean). Hardware test with desktop `vial-gui` pending
   user flash approval.
+
+## 2026-12-13 — M4 0.56: a 2.4G wake from auto deep sleep feels instant
+
+- **Observation (user):** on 2.4G with no cable, after a long pause, the first keypress registered immediately.
+- **Console `crash` read afterwards (cable plugged in to the PC):** `crash record: start 106, the previous run asked
+  for a reset after 600.148 s`. The run that took the keypress began with the auto deep-sleep reset (`deep=600s`). The
+  cable went in at `580 s` uptime, before a second deep sleep could start. Radio counters for that run: `connects 1,
+  requests 388` before the first connection, then `events 5650 ok 6 failed`, `latency mean 3732 us`, `link losses 0`.
+- **Conclusion:** it was a real `AON +0x00 = 2` deep sleep. The cold boot plus the 2.4G reconnect are fast enough that
+  RMK still sends the waking key, which it sees as pressed at start-up, to the dongle (inference: the boot-to-connect
+  time was not measured). So whether a wake feels instant does not tell deep sleep from idle sleep. Use `crash`.
 
 ## Open questions
 
