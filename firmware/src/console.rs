@@ -71,6 +71,13 @@ impl Line {
     pub fn as_bytes(&self) -> &[u8] {
         &self.buf[..self.len]
     }
+
+    pub fn push_byte(&mut self, b: u8) {
+        if self.len < self.buf.len() {
+            self.buf[self.len] = b;
+            self.len += 1;
+        }
+    }
 }
 
 impl Write for Line {
@@ -556,8 +563,9 @@ async fn cmd_crash(a1: Option<&str>, a2: Option<&str>) {
     let i = crash::info();
     outln!("crash: start {}{} crashes={} alert={}", i.boot, if i.fresh { " (por)" } else { "" }, i.crashes, i.alert);
     let mut l = Line::new();
-    let _ = write!(l, "latest: ");
+    let _ = l.write_str("latest: ");
     crash::describe(&mut l, &i.last);
+    crash::write_wakes(&mut l);
     out_line(&l).await;
     #[cfg(not(feature = "rmk"))]
     {

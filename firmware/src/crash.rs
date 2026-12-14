@@ -43,6 +43,19 @@ const PANIC: u32 = 5;
 /// Only in `Crash::kind`: the record still said `RUNNING` at the next start.
 const UNEXPLAINED: u32 = 6;
 
+/// Number of recent boots kept in `.noinit.wake` for diagnosing wakes from deep sleep:
+/// `[magic, (boot, AON +04, AON +08, AON +0C) × WAKE_SLOTS]`, oldest first.
+const WAKE_SLOTS: usize = 4;
+const WAKE_WORDS: usize = 1 + WAKE_SLOTS * 4;
+const WAKE_MAGIC: u32 = 0xC87A_0E01;
+
+struct WakeSlot(UnsafeCell<MaybeUninit<[u32; WAKE_WORDS]>>);
+// SAFETY: one hart; written once in `start()` before any reader runs.
+unsafe impl Sync for WakeSlot {}
+
+#[unsafe(link_section = ".noinit.wake")]
+static WAKE_SLOT: WakeSlot = WakeSlot(UnsafeCell::new(MaybeUninit::uninit()));
+
 /// The latest automatic restart.
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -157,7 +170,7 @@ fn store(r: &Record) {
         // SAFETY: inside the `.noinit` slot.
         unsafe { words().add(i).write_volatile(*x) };
     }
-    soc::dcache_clean(words() as usize, size_of::<Record>());
+    soc::dcache_clean(words() as usize, 256);
 }
 
 /// ms since this run's start (`mtime` starts at the chip reset).
@@ -181,20 +194,37 @@ pub fn start() {
         WDT_AT_START.store(cr | 1 << 31, Ordering::Relaxed);
     }
     let aon = [read(AON_BASE + 0x04), read(AON_BASE + 0x78), read(AON_BASE + 0x88)];
+    let (aon08, aon0c) = (read(AON_BASE + 0x08), read(AON_BASE + 0x0C));
     for (a, v) in AON_AT_START.iter().zip(aon) {
         a.store(v, Ordering::Relaxed);
     }
     let mut r = load().unwrap_or(NEW);
+    let prev_ms = r.uptime_ms;
     PREV_STATE.store(r.state, Ordering::Relaxed);
-    PREV_UPTIME_MS.store(r.uptime_ms, Ordering::Relaxed);
+    PREV_UPTIME_MS.store(prev_ms, Ordering::Relaxed);
     if r.state == RUNNING {
-        r.last = Crash { kind: UNEXPLAINED, boot: r.boots, uptime_ms: r.uptime_ms, aon, ..NO_CRASH };
+        r.last = Crash { kind: UNEXPLAINED, boot: r.boots, uptime_ms: prev_ms, aon, ..NO_CRASH };
         r.crashes = r.crashes.wrapping_add(1);
         r.alert = r.alert.wrapping_add(1);
     }
     r.boots = r.boots.wrapping_add(1);
     r.state = RUNNING;
     r.uptime_ms = 0;
+    // Record this boot's AON wake registers in `.noinit.wake` before `store(&r)` cleans the `.noinit` cache lines.
+    let p = WAKE_SLOT.0.get().cast::<u32>();
+    // SAFETY: single hart in early startup; `p` points to `WAKE_WORDS` u32s in `.noinit.wake`.
+    unsafe {
+        let init = p.read_volatile() != WAKE_MAGIC;
+        p.write_volatile(WAKE_MAGIC);
+        for i in 1..WAKE_WORDS - 4 {
+            p.add(i).write_volatile(if init { 0 } else { p.add(i + 4).read_volatile() });
+        }
+        let t = WAKE_WORDS - 4;
+        p.add(t).write_volatile(r.boots);
+        p.add(t + 1).write_volatile(aon[0]);
+        p.add(t + 2).write_volatile(aon08);
+        p.add(t + 3).write_volatile(aon0c);
+    }
     store(&r);
 }
 
@@ -432,6 +462,7 @@ pub fn report(mut log: impl FnMut(&Line)) {
             describe(&mut l, &i.last);
         }
     }
+    write_wakes(&mut l);
     log(&l);
     if i.alert != 0 {
         let mut l = Line::new();
@@ -454,6 +485,38 @@ pub fn report(mut log: impl FnMut(&Line)) {
 /// AON `+04`, `+78`, `+88` read at this start.
 pub fn aon_at_start() -> [u32; 3] {
     [0, 1, 2].map(|i| AON_AT_START[i].load(Ordering::Relaxed))
+}
+
+/// Append recent boots' AON wake registers (`boot/+04/+08/+0c` in hex) from `.noinit.wake` onto `l`.
+#[inline(never)]
+pub fn write_wakes(l: &mut Line) {
+    let _ = l.write_str("; wakes:");
+    let p = WAKE_SLOT.0.get().cast::<u32>();
+    // SAFETY: initialized in `start()` before any caller runs.
+    unsafe {
+        for s in 0..WAKE_SLOTS {
+            let b = 1 + s * 4;
+            if p.add(b).read_volatile() == 0 {
+                continue;
+            }
+            for j in 0..4 {
+                l.push_byte(if j == 0 { b' ' } else { b'/' });
+                let v = p.add(b + j).read_volatile();
+                let mut sh = 28u32;
+                while sh > 0 && (v >> sh) == 0 {
+                    sh -= 4;
+                }
+                loop {
+                    let d = ((v >> sh) & 0xF) as u8;
+                    l.push_byte(if d < 10 { b'0' + d } else { b'a' + d - 10 });
+                    if sh == 0 {
+                        break;
+                    }
+                    sh -= 4;
+                }
+            }
+        }
+    }
 }
 
 /// Console `crash test trap`: an illegal instruction.

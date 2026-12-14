@@ -5478,6 +5478,26 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
     and the downstream bottom-row LEDs pass data cleanly through to the display; per-key backlight toggle `Fn+Backspace`
     not yet visually checked separately). Case reassembled.
 
+## 2026-12-14 — Spontaneous deep-sleep wakes diagnosed to Row 5 (pin 30) via AON wake logging
+
+- **Observation (user):** with lights left on after yesterday's display repair, the keyboard periodically turned on by
+  itself every ~30 min while idle on battery, displayed `85%` / `84%` / `85%` battery, played animations, and slept
+  again. Console boot log on plug-in showed `crash record: start 9, the previous run asked for a reset after 600.166 s`
+  (`0` crashes/alerts), confirming clean `AON +0x00 = 2` deep-sleep wakes (`3979` vs `3982 mV` straddling the 84%/85%
+  boundary in `battery::level()`).
+- **Diagnostic logging (`firmware/src/crash.rs`, `firmware/src/console.rs`):**
+  - Added a 4-boot `.noinit.wake` ring buffer (`[boot, AON +04, AON +08, AON +0C]`) written in `crash::start()` and
+    appended as `; wakes: <boot>/<+04>/<+08>/<+0c>` to both the boot `crash record:` line and the `crash` console
+    command (`__xip_end = 0x1306dfe0`, `32 B` free, `check-xip` 98/98 SRAM functions clean, all 22 emulator groups
+    `rc=0`, flashed to bank A `0x2000`, `CRC-32 0x24619302`, SHA-256 `348d2131…58a58`).
+- **Root cause confirmed on silicon:**
+  - After unplugging and letting it wake spontaneously, `crash` reported:
+    `crash record: start 17, the previous run asked for a reset after 600.194 s; wakes: e/2/0/40 f/2/0/40 10/2/0/40 11/2/0/40`.
+  - All 4 wakes had `AON +04 = 0x2` (GPIO pin wake), `AON +08 = 0x0`, `AON +0C = 0x40` (`1 << 6` = **pin 30 = Matrix
+    Row 5**, bottom row including Spacebar).
+  - Likely physical cause (hypothesis, pending cleanup): uncleaned solder flux residue around yesterday's
+    `LED81`→`LED82` (Spacebar) jumper bleeding the weak internal pull-up (`Pull::Mode3`) on pin 30 during deep sleep.
+
 ## Open questions
 
 Highest priority first:
