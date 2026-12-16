@@ -1,11 +1,12 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-16 19:42 (branch `main`; keyboard runs **M4 0.56** in bank A with **`deep=0s` (`deep=off`)**
-default, SHA-256 `083b6c35…42be2a`, Bank B Asset Partition in bank B, dongle `1.05`; **today:** isolated the
-post-cleaning ~0.5 s `AON +04 = 0x1` deep-sleep wake loop via RAM-only `wake_lo=0, wake_hi=0` test and `JP1` `3V3`/`RST`
-resistance checks, ruling out matrix pins/flux, and flashed `DEEP_IDLE_S = 0` so the keyboard stays in `power auto
-slow=idle` with zero restarts (analysis-log.md 2026-12-16); **next:** daily use on `deep=0s`, check per-key
-backlights (`Fn+Backspace`), and test `VialRGB` Lighting tab live in `vial-gui`).
+Last updated 2026-12-16 19:50 (branch `main`; keyboard reassembled and running **M4 0.56** in bank A with
+**`deep=0s` (`deep=off`)** default, SHA-256 `083b6c35…42be2a`, Bank B Asset Partition in bank B, dongle `1.05`;
+**today:** isolated the post-cleaning ~0.5 s `AON +04 = 0x1` deep-sleep wake loop via RAM-only `wake_lo=0, wake_hi=0`
+test and `JP1` `3V3`/`RST` resistance checks, ruling out matrix pins/flux, flashed `DEEP_IDLE_S = 0` (`dbf6200`) so the
+keyboard stays in `power auto slow=idle` with zero restarts (analysis-log.md 2026-12-16), and filed issue #17 to
+persist `power deep` in `0x6F000` and expose a toggle in `ctrl87-flasher`; **next:** daily use on `deep=0s`, check
+per-key backlights (`Fn+Backspace`), and test `VialRGB` Lighting tab live in `vial-gui`).
 Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
