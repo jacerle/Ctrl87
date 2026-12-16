@@ -5498,6 +5498,31 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
   - Likely physical cause (hypothesis, pending cleanup): uncleaned solder flux residue around yesterday's
     `LED81`→`LED82` (Spacebar) jumper bleeding the weak internal pull-up (`Pull::Mode3`) on pin 30 during deep sleep.
 
+## 2026-12-16 — Post-cleaning ~0.5 s `AON +04 = 0x1` deep-sleep resets isolated; `deep=off` set as default
+
+- **Observation:** after IPA cleaning around `LED81`/`LED82` on 2026-12-15 (~18:00–19:00, battery unplugged), `crash`
+  reported `start 129`, `crashes=0`, `the previous run asked for a reset after 600.188 s`, and
+  `wakes: 7e/1/0/0 7f/1/0/0 80/1/0/0 81/1/0/0` (`129 × 10 min ≈ 21.5 h`). Pin 30 (`+0C = 0x40`) no longer fired, but
+  every deep-sleep entry woke immediately.
+- **Isolation on silicon:**
+  - Battery test (`power deep 15`, unplugged): LEDs turned off at 15 s and back on **~0.5 s** later (`82/1/0/0`).
+  - USB test (`deepsleep 5`): `ttyACM0` down `1.55 s` (~0.53 s asleep + ~1.0 s USB boot), `83/1/0/0`.
+  - Multimeter checks on `JP1` (unpowered): `3V3`–`GND` = `~0.7 MΩ` / `5.00 kΩ`; `RST`–`GND` = `1.47 MΩ` / `0.34 MΩ`
+    (no shorts or leakage on either rail).
+  - RAM-only probe test (`tools/xloader.py run`, `soc::deep_sleep(5, 0, 0, 0, 0)` with **all 24 GPIO wake pins
+    disabled**, case open, battery unplugged): `ttyACM0` down `1.60 s`, `2/1/0/0` — **100 % ruling out** matrix pins,
+    switches, LED cutouts, and VBUS pin 2.
+  - Thorough toothbrush + IPA cleaning and warm-drying of `LED81`/`LED82` and `U2`/`C10`–`C19`: `deepsleep 5` still
+    down `1.55 s`, `2/1/0/0` — ruling out flux/moisture leakage and pointing to a hardware/AON-regulator brownout
+    ~0.5 s after entering `AON +0x00 = 2`.
+- **Firmware workaround (`firmware/src/app/power.rs`, `firmware/src/app/mod.rs`):**
+  - Changed `DEEP_IDLE_S` default from `600` to `0` (`deep=off`), reused `u32::parse`, dropped two unreachable
+    `slow_tag` arms in RMK, and compacted `HELP_RMK` (`__xip_end = 0x1306dfb8`, `72 B` free, `check-xip` 98/98 clean,
+    `14,764 B` stack headroom, all 7 unit tests and all 22 emulator groups passed).
+  - Flashed to Bank A (`0x2000`, `0x6c000` B, `CRC-32 0xCDC20B86`, SHA-256 `083b6c35…42be2a`), verified on silicon:
+    `power: auto slow=idle deep=0s`, `crash: start 3 crashes=0 alert=0`, `assets: bank B valid`, `keymap crc 6aee5372`,
+    `0` storage errors, `battery: 3947 mV, 81%, charging`.
+
 ## Open questions
 
 Highest priority first:

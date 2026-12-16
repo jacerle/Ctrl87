@@ -55,10 +55,9 @@ const SLOW_MIN_US: u64 = 2_000;
 /// `power slow idle`: the voltage is lowered only after this long without a key event (s).
 const VOLT_IDLE_S: u64 = 30;
 /// Automatic `AON +0x00 = 2` deep power-down after this long (s) without a key event when not connected to a USB host;
-/// 0 = off (`power deep`). The emulator's full-speed runs set 0 (`tools/build-firmware.sh`): their host resets the bus
-/// only after a long emulated idle.
+/// default 0 = off (`power deep [off|10..3600]`).
 #[cfg(feature = "rmk")]
-pub static DEEP_IDLE_S: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(600);
+pub static DEEP_IDLE_S: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
 /// Consecutive polling passes kept awake at 160 MHz after BLE HCI/LL or key activity so `trouble-host`'s multi-poll
 /// async futures (scanner → keyboard → ble_transport → trouble-host → RivieraTransport → BleLl) never stall in `wfi`.
 const BLE_ACTIVE_PASSES: u8 = 32;
@@ -683,14 +682,14 @@ pub async fn command_rmk(args: &str) {
             Ok(s @ 1..=TEST_MAX_S) => with_power(|p| {
                 p.test_until = Some(rt::mtime() + s as u64 * rt::mtime_hz() as u64);
             }),
-            _ => return outln!("power test: 1..{TEST_MAX_S} s"),
+            _ => return outln!("1..{TEST_MAX_S}"),
         },
         (Some("slow"), Some(w), None) => {
             let slow = match w {
                 "off" => None,
                 "pll" => Some(Slow::PllOff),
                 "idle" => Some(Slow::Voltage),
-                _ => return outln!("power slow: off|pll|idle"),
+                _ => return outln!("off|pll|idle"),
             };
             with_power(|p| {
                 p.slow = slow;
@@ -699,22 +698,20 @@ pub async fn command_rmk(args: &str) {
             });
         }
         (Some("deep"), Some("off"), None) => DEEP_IDLE_S.store(0, Ordering::Relaxed),
-        (Some("deep"), Some(n), None) => match n.parse::<u16>() {
+        (Some("deep"), Some(n), None) => match n.parse::<u32>() {
             Ok(s @ 10..=3600) => {
-                DEEP_IDLE_S.store(s, Ordering::Relaxed);
+                DEEP_IDLE_S.store(s as u16, Ordering::Relaxed);
                 with_power(|p| p.deep_since = rt::mtime());
             }
-            _ => return outln!("deep: off|10..3600"),
+            _ => return outln!("off|10..3600"),
         },
-        _ => return outln!("power [auto|off|test S|slow off|pll|idle|deep off|S]"),
+        _ => return outln!("power [auto|off|test|slow|deep]"),
     }
     let p = with_power(|p| *p);
     let slow_tag = match p.slow {
         None => "off",
-        Some(Slow::Crystal) => "xtal",
         Some(Slow::PllOff) => "pll",
-        Some(Slow::Voltage) if p.slow_idle => "idle",
-        Some(Slow::Voltage) => "volt",
+        _ => "idle",
     };
     outln!(
         "power: {} slow={slow_tag} deep={}s sleeps={}",
