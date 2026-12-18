@@ -124,7 +124,8 @@ pub const HELP: &[u8] = b"\
 pub const HELP_RMK: &[u8] = b"\
 commands: info, keymap [reset], radio [on|off|pair|synth|reset],\r\n\
   ble [on|off|slot 1-3|pair [1-3]], power [auto|off|test S|slow|deep off|S],\r\n\
-  display [labels on|off], battery, crash [clear], reboot, loader\r\n";
+  display [on|off|slot|level|speed|colour|labels], logo [on|off|mode|level|speed|colour],\r\n\
+  backlight [idle|custom], battery, crash [clear], reboot, loader\r\n";
 
 /// Handle shared application console commands (`radio`, `power`, `battery`, `led`, `backlight`, `display`, `tilt`, `ble`).
 pub async fn handle_command(cmd: &str, args: &str) -> bool {
@@ -149,7 +150,9 @@ pub async fn handle_command_rmk(cmd: &str, args: &str) -> bool {
         "radio" => link::radio_command_rmk(args).await,
         "ble" => xip::cold(link::ble_command_rmk(args)).await,
         "power" => xip::cold(power::command_rmk(args)).await,
-        "display" => console::out(dotmatrix::command_rmk(args)).await,
+        "display" => xip::cold(dotmatrix::command(args)).await,
+        "logo" => xip::cold(backlight::logo_command_rmk(args)).await,
+        "backlight" => xip::cold(backlight::command_rmk(args)).await,
         "battery" => xip::cold(battery::command_rmk()).await,
         _ => return false,
     }

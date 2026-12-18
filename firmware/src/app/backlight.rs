@@ -50,11 +50,15 @@ use crate::{flash, rt};
 
 use super::{alert, battery, screen};
 
-/// Idle: dim after this long without a key press (s), dark after this long (s), dimmed to this share (%), each step a
-/// fade over this long (ms).
-const DIM_AFTER_S: u64 = 60;
-const OFF_AFTER_S: u64 = 120;
-const DIM_PERCENT: u32 = 25;
+/// Idle lighting defaults and bounds: dim after this long without a key press (s, `0` = disabled), dark after this
+/// long (s, `0` = disabled), dimmed to this share (%), each step a fade over `FADE_MS`.
+const DEFAULT_DIM_AFTER_S: u16 = 60;
+const DEFAULT_OFF_AFTER_S: u16 = 120;
+const DEFAULT_DIM_PERCENT: u8 = 25;
+const IDLE_MIN_S: u16 = 10;
+const IDLE_MAX_S: u16 = 3600;
+const DIM_PCT_MIN: u8 = 5;
+const DIM_PCT_MAX: u8 = 90;
 const FADE_MS: u64 = 1000;
 /// Full brightness in `State::brightness`.
 const FULL: u32 = 256;
@@ -95,22 +99,26 @@ const RETRY_MS: u64 = 60_000;
 const PAINT_MS: u64 = 60_000;
 
 const MAGIC: [u8; 4] = *b"C87L";
-/// Format 4: magic (0..4), format=4 (4), flags (5: bit 0 keys on, 1 keys rainbow, 2 logo on, 3 logo rainbow),
+/// Format 5: magic (0..4), format=5 (4), flags (5: bit 0 keys on, 1 keys rainbow, 2 logo on, 3 logo rainbow),
 /// per zone (keys, logo) level, mode, speed and colour index (6..14), display flags u16 (14..16), display slot u8 (16),
 /// reserved (17), keys continuous brightness (18), keys HSV H/S (19..21), keys custom-HSV flag (21),
-/// custom colours R G B for LEDs 5–88 (22..274), CRC-32 (274..278).
-const FORMAT: u8 = 4;
-const HEADER: usize = 22;
+/// idle dim_after_s u16 (22..24), idle off_after_s u16 (24..26), idle dim_percent u8 (26), reserved (27),
+/// auto deep-sleep timeout deep_idle_s u16 (28..30), custom colours R G B for LEDs 5–88 (30..282), CRC-32 (282..286).
+const FORMAT: u8 = 5;
+const HEADER: usize = 30;
+const HEADER_4: usize = 22;
 const HEADER_3: usize = 18;
 const HEADER_2: usize = 16;
 const RECORD: usize = HEADER + 3 * KEYS + 4;
+const RECORD_4: usize = HEADER_4 + 3 * KEYS + 4;
 const RECORD_3: usize = HEADER_3 + 3 * KEYS + 4;
 const RECORD_2: usize = HEADER_2 + 3 * KEYS + 4;
 /// Format 1 (0.25, 0.26): magic, 1, the level, two zero bytes; R G B for LEDs 0–88; the CRC-32.
 const RECORD_1: usize = 8 + 3 * N + 4;
+const MAX_RECORD: usize = RECORD;
 const SLOT: u32 = 0x200;
 const SLOTS: u32 = flash::SECTOR / SLOT;
-const _: () = assert!(RECORD as u32 <= SLOT && RECORD_1 as u32 <= SLOT && RECORD <= RECORD_1);
+const _: () = assert!(MAX_RECORD as u32 <= SLOT && RECORD_1 <= MAX_RECORD);
 const _: () = assert!(crate::vialrgb::MAX_BRIGHTNESS == led::MAX_LEVEL);
 
 fn brightness_for_level(level: u8) -> u8 {
@@ -212,6 +220,19 @@ const DITHER_START: [[u8; 3]; N] = {
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+struct IdleConfig {
+    dim_after_s: u16,
+    off_after_s: u16,
+    dim_percent: u8,
+}
+
+const IDLE_DEFAULT: IdleConfig = IdleConfig {
+    dim_after_s: DEFAULT_DIM_AFTER_S,
+    off_after_s: DEFAULT_OFF_AFTER_S,
+    dim_percent: DEFAULT_DIM_PERCENT,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Idle {
     Active,
     Dimmed,
@@ -221,6 +242,7 @@ enum Idle {
 struct State {
     keys: Zone,
     logo: Zone,
+    idle_cfg: IdleConfig,
     custom: [[u8; 3]; KEYS],
     fx_keys: effects::Keys,
     fx_logo: effects::Logo,
@@ -262,6 +284,7 @@ struct State {
 static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     keys: KEYS_DEFAULT,
     logo: LOGO_DEFAULT,
+    idle_cfg: IDLE_DEFAULT,
     custom: [WHITE; KEYS],
     fx_keys: effects::Keys::new(),
     fx_logo: effects::Logo::new(),
@@ -344,39 +367,73 @@ impl State {
 
     fn idle(&self, now: u64) -> Idle {
         let quiet = now.saturating_sub(self.activity);
-        if quiet >= ticks(OFF_AFTER_S * 1000 + FADE_MS) {
+        let dim_s = self.idle_cfg.dim_after_s as u64;
+        let off_s = self.idle_cfg.off_after_s as u64;
+        if off_s > 0 && quiet >= ticks(off_s * 1000 + FADE_MS) {
             Idle::Dark
-        } else if quiet >= ticks(DIM_AFTER_S * 1000) {
+        } else if dim_s > 0 && quiet >= ticks(dim_s * 1000) {
             Idle::Dimmed
         } else {
             Idle::Active
         }
     }
 
-    /// The idle brightness now, in 256ths of full (`FULL`): full, a linear fade over `FADE_MS` to `DIM_PERCENT` from
-    /// `DIM_AFTER_S`, that, a fade to 0 from `OFF_AFTER_S`, 0.
+    /// The idle brightness now, in 256ths of full (`FULL`): full, an optional linear fade over `FADE_MS` to
+    /// `dim_percent` from `dim_after_s`, and an optional fade to 0 from `off_after_s`.
     fn brightness(&self, now: u64) -> u32 {
         let quiet = now.saturating_sub(self.activity);
-        let dim = DIM_PERCENT * FULL / 100;
+        let dim_s = self.idle_cfg.dim_after_s as u64;
+        let off_s = self.idle_cfg.off_after_s as u64;
+        let dim = self.idle_cfg.dim_percent as u32 * FULL / 100;
         let fade = |start_s: u64, from: u32, to: u32| {
             let t = quiet - ticks(start_s * 1000);
             let len = ticks(FADE_MS).max(1);
             if t >= len { to } else { from - ((from - to) as u64 * t / len) as u32 }
         };
-        if quiet < ticks(DIM_AFTER_S * 1000) {
-            FULL
-        } else if quiet < ticks(OFF_AFTER_S * 1000) {
-            fade(DIM_AFTER_S, FULL, dim)
+        if off_s > 0 && quiet >= ticks(off_s * 1000) {
+            let from = if dim_s > 0 && dim_s < off_s { dim } else { FULL };
+            fade(off_s, from, 0)
+        } else if dim_s > 0 && quiet >= ticks(dim_s * 1000) {
+            fade(dim_s, FULL, dim)
         } else {
-            fade(OFF_AFTER_S, dim, 0)
+            FULL
         }
     }
 
     /// Inside an idle fade, or its end not shown yet.
     fn fading(&self, now: u64) -> bool {
         let quiet = now.saturating_sub(self.activity);
-        let within = |start_s: u64| (ticks(start_s * 1000)..ticks(start_s * 1000 + FADE_MS)).contains(&quiet);
-        within(DIM_AFTER_S) || within(OFF_AFTER_S) || self.brightness(now) != self.shown_level
+        let within = |start_s: u64| {
+            start_s > 0 && (ticks(start_s * 1000)..ticks(start_s * 1000 + FADE_MS)).contains(&quiet)
+        };
+        within(self.idle_cfg.dim_after_s as u64)
+            || within(self.idle_cfg.off_after_s as u64)
+            || self.brightness(now) != self.shown_level
+    }
+
+    /// Next `mtime` at which an idle transition begins (`u64::MAX` when none remains).
+    fn next_idle_at(&self, now: u64) -> u64 {
+        let dim_s = self.idle_cfg.dim_after_s as u64;
+        let off_s = self.idle_cfg.off_after_s as u64;
+        match self.idle(now) {
+            Idle::Active => {
+                if dim_s > 0 && (off_s == 0 || dim_s < off_s) {
+                    self.activity + ticks(dim_s * 1000)
+                } else if off_s > 0 {
+                    self.activity + ticks(off_s * 1000)
+                } else {
+                    u64::MAX
+                }
+            }
+            Idle::Dimmed => {
+                if off_s > 0 {
+                    self.activity + ticks(off_s * 1000)
+                } else {
+                    u64::MAX
+                }
+            }
+            Idle::Dark => u64::MAX,
+        }
     }
 
     /// The limit blink's LEDs 0–4 now: `Some(lit)` while it runs.
@@ -491,6 +548,15 @@ fn encode(s: &State) -> [u8; RECORD] {
     r[19] = s.keys.hsv[0];
     r[20] = s.keys.hsv[1];
     r[21] = s.keys.custom_hsv as u8;
+    r[22..24].copy_from_slice(&s.idle_cfg.dim_after_s.to_le_bytes());
+    r[24..26].copy_from_slice(&s.idle_cfg.off_after_s.to_le_bytes());
+    r[26] = s.idle_cfg.dim_percent;
+    r[27] = 0;
+    #[cfg(feature = "rmk")]
+    let deep_idle_s = super::power::DEEP_IDLE_S.load(core::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(feature = "rmk"))]
+    let deep_idle_s = super::power::DEFAULT_DEEP_IDLE_S;
+    r[28..30].copy_from_slice(&deep_idle_s.to_le_bytes());
     for (i, c) in s.custom.iter().enumerate() {
         r[HEADER + 3 * i..HEADER + 3 * i + 3].copy_from_slice(c);
     }
@@ -499,18 +565,22 @@ fn encode(s: &State) -> [u8; RECORD] {
     r
 }
 
-/// The settings a record holds: both zones, the custom colours, and the display's settings (`(flags, Some(slot))` for
-/// formats 3–4, `(flags, None)` for legacy format 2 where bits 1–3 hold the 3-bit mode).
-type Stored = (Zone, Zone, [[u8; 3]; KEYS], (u16, Option<u8>));
+/// The settings a record holds: both zones, the custom colours, the display's settings (`(flags, Some(slot))` for
+/// formats 3–5, `(flags, None)` for legacy format 2), the lighting idle config, and the optional deep-sleep timeout.
+type Stored = (Zone, Zone, [[u8; 3]; KEYS], (u16, Option<u8>), IdleConfig, Option<u16>);
 
 fn crc_ok(r: &[u8]) -> bool {
     let (data, crc) = r.split_at(r.len() - 4);
     crc.try_into().is_ok_and(|c| crc32(data) == u32::from_le_bytes(c))
 }
 
-/// A record of format 4 (VialRGB continuous brightness + HSV), format 3, format 2 (legacy 3-bit display mode),
-/// or format 1 (0.25/0.26).
-fn decode(r: &[u8; RECORD_1]) -> Option<Stored> {
+fn valid_idle_s(s: u16) -> bool {
+    s == 0 || (IDLE_MIN_S..=IDLE_MAX_S).contains(&s)
+}
+
+/// A record of format 5 (idle dim/off + deep sleep), format 4 (VialRGB continuous brightness + HSV), format 3,
+/// format 2 (legacy 3-bit display mode), or format 1 (0.25/0.26).
+fn decode(r: &[u8; MAX_RECORD]) -> Option<Stored> {
     if r[..4] != MAGIC {
         return None;
     }
@@ -535,9 +605,10 @@ fn decode(r: &[u8; RECORD_1]) -> Option<Stored> {
         Some((keys, logo))
     };
     match r[4] {
-        f @ (FORMAT | 3 | 2) => {
+        f @ (FORMAT | 4 | 3 | 2) => {
             let (rec_len, hdr_len, slot) = match f {
                 FORMAT => (RECORD, HEADER, Some(r[16])),
+                4 => (RECORD_4, HEADER_4, Some(r[16])),
                 3 => (RECORD_3, HEADER_3, Some(r[16])),
                 _ => (RECORD_2, HEADER_2, None),
             };
@@ -545,7 +616,7 @@ fn decode(r: &[u8; RECORD_1]) -> Option<Stored> {
                 return None;
             }
             let (mut keys, logo) = decode_zones(r)?;
-            if f == FORMAT {
+            if f >= 4 {
                 if r[18] > led::MAX_LEVEL || r[21] > 1 {
                     return None;
                 }
@@ -553,12 +624,28 @@ fn decode(r: &[u8; RECORD_1]) -> Option<Stored> {
                 keys.hsv = [r[19], r[20]];
                 keys.custom_hsv = r[21] != 0;
             }
+            let (idle_cfg, deep_idle) = if f == FORMAT {
+                let dim_after_s = u16::from_le_bytes([r[22], r[23]]);
+                let off_after_s = u16::from_le_bytes([r[24], r[25]]);
+                let dim_percent = r[26];
+                let deep_idle_s = u16::from_le_bytes([r[28], r[29]]);
+                if !(valid_idle_s(dim_after_s)
+                    && valid_idle_s(off_after_s)
+                    && (DIM_PCT_MIN..=DIM_PCT_MAX).contains(&dim_percent)
+                    && valid_idle_s(deep_idle_s))
+                {
+                    return None;
+                }
+                (IdleConfig { dim_after_s, off_after_s, dim_percent }, Some(deep_idle_s))
+            } else {
+                (IDLE_DEFAULT, None)
+            };
             for (i, c) in custom.iter_mut().enumerate() {
                 c.copy_from_slice(&r[hdr_len + 3 * i..hdr_len + 3 * i + 3]);
             }
-            Some((keys, logo, custom, (u16::from_le_bytes([r[14], r[15]]), slot)))
+            Some((keys, logo, custom, (u16::from_le_bytes([r[14], r[15]]), slot), idle_cfg, deep_idle))
         }
-        1 if crc_ok(r) && r[5] <= LEVELS => {
+        1 if crc_ok(&r[..RECORD_1]) && r[5] <= LEVELS => {
             for (i, c) in custom.iter_mut().enumerate() {
                 let at = 8 + 3 * (led::FIRST_KEY + i);
                 c.copy_from_slice(&r[at..at + 3]);
@@ -571,7 +658,7 @@ fn decode(r: &[u8; RECORD_1]) -> Option<Stored> {
                 mode: CUSTOM,
                 ..KEYS_DEFAULT
             };
-            Some((keys, LOGO_DEFAULT, custom, (0, None)))
+            Some((keys, LOGO_DEFAULT, custom, (0, None), IDLE_DEFAULT, None))
         }
         _ => None,
     }
@@ -603,7 +690,7 @@ pub fn load() {
         super::dotmatrix::restore(None);
         return;
     };
-    let mut buf = [0u8; RECORD_1];
+    let mut buf = [0u8; MAX_RECORD];
     let mut used = 0;
     let mut found = None;
     for slot in 0..SLOTS {
@@ -617,10 +704,17 @@ pub fn load() {
     }
     with_state(|s| {
         s.next_slot = Some(used);
-        if let Some((_, _, (keys, logo, custom, _))) = found {
+        if let Some((_, _, (keys, logo, custom, _, idle_cfg, deep_idle))) = found {
             s.keys = keys;
             s.logo = logo;
             s.custom = custom;
+            s.idle_cfg = idle_cfg;
+            #[cfg(feature = "rmk")]
+            if let Some(deep) = deep_idle {
+                super::power::DEEP_IDLE_S.store(deep, core::sync::atomic::Ordering::Relaxed);
+            }
+            #[cfg(not(feature = "rmk"))]
+            let _ = deep_idle;
         }
         let (keys, logo) = (s.keys.look(), s.logo.look());
         s.fx_keys.reset(&keys);
@@ -628,7 +722,7 @@ pub fn load() {
     });
     let mut l = Line::new();
     let _ = match found {
-        Some((slot, format, (keys, logo, _, _))) => write!(
+        Some((slot, format, (keys, logo, _, _, _, _))) => write!(
             l,
             "backlight: record {} of {SLOTS} (format {format}) in the settings sector {sector:#x}: keys {}, logo {}",
             slot + 1,
@@ -639,7 +733,7 @@ pub fn load() {
         None => write!(l, "backlight: no valid record in {used} used slot(s) of {sector:#x}: defaults (off)"),
     };
     console::log_line(&l);
-    super::dotmatrix::restore(found.map(|(_, _, (_, _, _, display))| display));
+    super::dotmatrix::restore(found.map(|(_, _, (_, _, _, display, _, _))| display));
 }
 
 /// A zone for the log and the console: `off` or `mode M level L speed S colour C|rainbow`.
@@ -685,16 +779,16 @@ pub fn idle_wake_at(shown_level: u32, last_frame: u64, frame_ms: u64) -> u64 {
     let now = rt::mtime();
     let (fade_due, idle_at) = with_state(|s| {
         let quiet = now.saturating_sub(s.activity);
-        let within = |start_s: u64| (ticks(start_s * 1000)..ticks(start_s * 1000 + FADE_MS)).contains(&quiet);
-        if within(DIM_AFTER_S) || within(OFF_AFTER_S) || s.brightness(now) != shown_level {
+        let within = |start_s: u64| {
+            start_s > 0 && (ticks(start_s * 1000)..ticks(start_s * 1000 + FADE_MS)).contains(&quiet)
+        };
+        if within(s.idle_cfg.dim_after_s as u64)
+            || within(s.idle_cfg.off_after_s as u64)
+            || s.brightness(now) != shown_level
+        {
             (true, 0)
         } else {
-            let at = match s.idle(now) {
-                Idle::Active => s.activity + ticks(DIM_AFTER_S * 1000),
-                Idle::Dimmed => s.activity + ticks(OFF_AFTER_S * 1000),
-                Idle::Dark => u64::MAX,
-            };
-            (false, at)
+            (false, s.next_idle_at(now))
         }
     });
     if fade_due { (last_frame + ticks(frame_ms)).max(led::ready_at()) } else { idle_at }
@@ -988,11 +1082,7 @@ pub fn wake_at() -> u64 {
         if fading || s.keys_animated() || s.logo_animated() || s.blink.is_some() {
             Need::Frame(s.last_frame + ticks(s.frame_ms(s.shown_caps, fading)))
         } else {
-            Need::At(match s.idle(now) {
-                Idle::Active => s.activity + ticks(DIM_AFTER_S * 1000),
-                Idle::Dimmed => s.activity + ticks(OFF_AFTER_S * 1000),
-                Idle::Dark => u64::MAX,
-            })
+            Need::At(s.next_idle_at(now))
         }
     });
     match need {
@@ -1162,7 +1252,7 @@ fn erase_and_write(
 /// `RECORD_1`): one byte `0xF0 | mode` per change (`0` = 2.4G, `1..=3` = BT1..BT3); the last one counts.
 const MODE_LOG: u32 = 0x180;
 const MODE_LOG_LEN: usize = 128;
-const _: () = assert!(RECORD_1 as u32 <= MODE_LOG && MODE_LOG + MODE_LOG_LEN as u32 <= SLOT);
+const _: () = assert!(MAX_RECORD as u32 <= MODE_LOG && MODE_LOG + MODE_LOG_LEN as u32 <= SLOT);
 
 fn mode_tag(mode: u8) -> u8 {
     0xF0 | (mode & 3)
@@ -1256,7 +1346,7 @@ pub fn selftest() -> bool {
                 return true;
             }
             // Verify legacy v3 backward-compatible decode (keys level 4 -> brightness 0x38, custom_hsv = false).
-            let mut v3 = [0u8; RECORD_1];
+            let mut v3 = [0u8; MAX_RECORD];
             v3[..4].copy_from_slice(&MAGIC);
             v3[4] = 3;
             v3[5] = 1; // keys on, rainbow false
@@ -1264,7 +1354,7 @@ pub fn selftest() -> bool {
             v3[10..14].copy_from_slice(&[3, 1, 3, 0]);
             let crc = crc32(&v3[..RECORD_3 - 4]);
             v3[RECORD_3 - 4..RECORD_3].copy_from_slice(&crc.to_le_bytes());
-            let Some((v3_keys, _, _, _)) = decode(&v3) else { return false };
+            let Some((v3_keys, _, _, _, _, _)) = decode(&v3) else { return false };
             if !(v3_keys.on && v3_keys.brightness == CAPS[3] && !v3_keys.custom_hsv) {
                 return false;
             }
@@ -1408,8 +1498,8 @@ pub async fn command(args: &str) {
         return outln!("{e}");
     }
     let now = rt::mtime();
-    let (keys, logo, dither, idle, quiet, tables) = with_state(|s| {
-        (s.keys, s.logo, s.dither, s.idle(now), now.saturating_sub(s.activity), effects::tables_loaded())
+    let (keys, logo, dither, idle, idle_cfg, quiet, tables) = with_state(|s| {
+        (s.keys, s.logo, s.dither, s.idle(now), s.idle_cfg, now.saturating_sub(s.activity), effects::tables_loaded())
     });
     outln!(
         "keys: {}; logo: {}, dither {}",
@@ -1418,7 +1508,7 @@ pub async fn command(args: &str) {
         if dither { "on" } else { "off" }
     );
     outln!(
-        "idle: {} ({} s since the last key; dim after {DIM_AFTER_S} s to {DIM_PERCENT} %, dark after {OFF_AFTER_S} s); \
+        "idle: {} ({} s since the last key; dim after {} s to {} %, dark after {} s); \
          caps lock {}; effect tables {}; LEDs 0-88 lit: {}",
         match idle {
             Idle::Active => "active",
@@ -1426,6 +1516,9 @@ pub async fn command(args: &str) {
             Idle::Dark => "dark",
         },
         quiet / rt::mtime_hz() as u64,
+        idle_cfg.dim_after_s,
+        idle_cfg.dim_percent,
+        idle_cfg.off_after_s,
         if super::host_leds() & 2 != 0 { "on" } else { "off" },
         if tables { "loaded" } else { "missing" },
         shown()
@@ -1452,5 +1545,162 @@ pub async fn command(args: &str) {
             c[2],
             until.saturating_sub(now) / rt::mtime_hz() as u64
         );
+    }
+}
+
+#[cfg(feature = "rmk")]
+fn parse_hex_byte(s: &[u8]) -> Option<u8> {
+    let nib = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    };
+    Some((nib(s[0])? << 4) | nib(s[1])?)
+}
+
+#[cfg(feature = "rmk")]
+fn parse_rgb_hex(s: &[u8]) -> Option<[u8; 3]> {
+    (s.len() == 6).then(|| Some([parse_hex_byte(&s[0..2])?, parse_hex_byte(&s[2..4])?, parse_hex_byte(&s[4..6])?]))?
+}
+
+/// Compact `logo [on|off|mode 0-5|level 0-5|speed 0-4|colour 0-7|colour rainbow]` command for `ctrl87-rmk`.
+#[cfg(feature = "rmk")]
+pub async fn logo_command_rmk(args: &str) {
+    let mut words = [""; 3];
+    let mut n = 0;
+    for w in args.split_ascii_whitespace() {
+        if n == words.len() {
+            return outln!("usage: logo [on|off|mode 0-5|level 0-5|speed 0-4|colour 0-7|colour rainbow]");
+        }
+        words[n] = w;
+        n += 1;
+    }
+    if n > 0 {
+        let res = with_state(|s| {
+            let r = set_zone(&mut s.logo, &words[..n], LOGO_FOLLOW, 0);
+            if r.is_ok() {
+                s.restart_logo();
+            }
+            r
+        });
+        if let Err(e) = res {
+            return outln!("{e}");
+        }
+    }
+    let logo = with_state(|s| s.logo);
+    outln!("logo: {}", ZoneText(&logo, 0));
+}
+
+/// Compact `backlight [idle ... | custom ...]` command for `ctrl87-rmk`:
+/// - `backlight` / `backlight idle [dim off|10..3600 | off off|10..3600 | pct 5..90]`
+/// - `backlight custom [get | set IDX HEX | fill RRGGBB | mode]`
+#[cfg(feature = "rmk")]
+pub async fn command_rmk(args: &str) {
+    let mut w = args.split_ascii_whitespace();
+    match (w.next(), w.next(), w.next(), w.next(), w.next()) {
+        (None, ..) | (Some("idle"), None, ..) => {
+            let cfg = with_state(|s| s.idle_cfg);
+            outln!("idle: dim={}s off={}s pct={}%", cfg.dim_after_s, cfg.off_after_s, cfg.dim_percent);
+        }
+        (Some("idle"), Some("dim"), Some(v), None, _) => {
+            let val = if v == "off" {
+                Some(0)
+            } else {
+                v.parse::<u16>().ok().filter(|s| (IDLE_MIN_S..=IDLE_MAX_S).contains(s))
+            };
+            let Some(dim) = val else { return outln!("dim: off|10..3600") };
+            let cfg = with_state(|s| {
+                s.idle_cfg.dim_after_s = dim;
+                if s.idle_cfg.off_after_s > 0 && dim > s.idle_cfg.off_after_s {
+                    s.idle_cfg.off_after_s = dim;
+                }
+                s.changed();
+                s.idle_cfg
+            });
+            outln!("idle: dim={}s off={}s pct={}%", cfg.dim_after_s, cfg.off_after_s, cfg.dim_percent);
+        }
+        (Some("idle"), Some("off"), Some(v), None, _) => {
+            let val = if v == "off" {
+                Some(0)
+            } else {
+                v.parse::<u16>().ok().filter(|s| (IDLE_MIN_S..=IDLE_MAX_S).contains(s))
+            };
+            let Some(off) = val else { return outln!("off: off|10..3600") };
+            let cfg = with_state(|s| {
+                s.idle_cfg.off_after_s = off;
+                if off > 0 && s.idle_cfg.dim_after_s > off {
+                    s.idle_cfg.dim_after_s = off;
+                }
+                s.changed();
+                s.idle_cfg
+            });
+            outln!("idle: dim={}s off={}s pct={}%", cfg.dim_after_s, cfg.off_after_s, cfg.dim_percent);
+        }
+        (Some("idle"), Some("pct"), Some(v), None, _) => {
+            let Some(pct) = v.parse::<u8>().ok().filter(|p| (DIM_PCT_MIN..=DIM_PCT_MAX).contains(p)) else {
+                return outln!("pct: 5..90");
+            };
+            let cfg = with_state(|s| {
+                s.idle_cfg.dim_percent = pct;
+                s.changed();
+                s.idle_cfg
+            });
+            outln!("idle: dim={}s off={}s pct={}%", cfg.dim_after_s, cfg.off_after_s, cfg.dim_percent);
+        }
+        (Some("custom"), None | Some("get"), None, ..) => {
+            let custom = with_state(|s| s.custom);
+            for base in (0..KEYS).step_by(14) {
+                let mut l = Line::new();
+                let _ = write!(l, "custom {base}: ");
+                for c in &custom[base..(base + 14).min(KEYS)] {
+                    let _ = write!(l, "{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
+                }
+                let _ = l.write_str("\r\n");
+                console::out_line(&l).await;
+            }
+        }
+        (Some("custom"), Some("set"), Some(idx_s), Some(hex), None) => {
+            let Some(idx) = idx_s.parse::<usize>().ok().filter(|&i| i < KEYS) else {
+                return outln!("custom: idx 0..83");
+            };
+            let hb = hex.as_bytes();
+            let count = hb.len() / 6;
+            if hb.len() % 6 != 0 || !(1..=8).contains(&count) || idx + count > KEYS {
+                return outln!("custom: 1..8 RRGGBB entries fitting in 0..84");
+            }
+            let mut parsed = [[0u8; 3]; 8];
+            for i in 0..count {
+                let Some(c) = parse_rgb_hex(&hb[i * 6..i * 6 + 6]) else {
+                    return outln!("custom: bad hex");
+                };
+                parsed[i] = c;
+            }
+            with_state(|s| {
+                s.custom[idx..idx + count].copy_from_slice(&parsed[..count]);
+                s.changed();
+            });
+            outln!("custom: ok");
+        }
+        (Some("custom"), Some("fill"), Some(hex), None, _) => {
+            let Some(c) = parse_rgb_hex(hex.as_bytes()) else { return outln!("custom: RRGGBB") };
+            with_state(|s| {
+                s.custom.fill(c);
+                s.changed();
+            });
+            outln!("custom: ok");
+        }
+        (Some("custom"), Some("mode"), None, ..) => {
+            with_state(|s| {
+                s.keys.on = true;
+                s.keys.mode = CUSTOM;
+                if s.keys.brightness == 0 {
+                    s.keys.set_level(s.keys.level.max(1));
+                }
+                s.restart_keys();
+            });
+            outln!("custom: mode on");
+        }
+        _ => outln!("usage: backlight [idle [dim|off|pct V] | custom [get|set IDX HEX|fill RRGGBB|mode]]"),
     }
 }

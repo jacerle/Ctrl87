@@ -54,10 +54,12 @@ const TEST_MAX_S: u32 = 3600;
 const SLOW_MIN_US: u64 = 2_000;
 /// `power slow idle`: the voltage is lowered only after this long without a key event (s).
 const VOLT_IDLE_S: u64 = 30;
+/// Default auto deep sleep timeout (s) when no override is persisted in the settings sector (`0x6F000`).
+pub const DEFAULT_DEEP_IDLE_S: u16 = 600;
 /// Automatic `AON +0x00 = 2` deep power-down after this long (s) without a key event when not connected to a USB host;
-/// default 0 = off (`power deep [off|10..3600]`).
+/// default `600 s`, persisted in `0x6F000` via `power deep [off|10..3600]`.
 #[cfg(feature = "rmk")]
-pub static DEEP_IDLE_S: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
+pub static DEEP_IDLE_S: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(DEFAULT_DEEP_IDLE_S);
 /// Consecutive polling passes kept awake at 160 MHz after BLE HCI/LL or key activity so `trouble-host`'s multi-poll
 /// async futures (scanner → keyboard → ble_transport → trouble-host → RivieraTransport → BleLl) never stall in `wfi`.
 const BLE_ACTIVE_PASSES: u8 = 32;
@@ -697,11 +699,15 @@ pub async fn command_rmk(args: &str) {
                 p.slow_stats = SLOW_ZERO;
             });
         }
-        (Some("deep"), Some("off"), None) => DEEP_IDLE_S.store(0, Ordering::Relaxed),
+        (Some("deep"), Some("off"), None) => {
+            DEEP_IDLE_S.store(0, Ordering::Relaxed);
+            super::backlight::save_soon();
+        }
         (Some("deep"), Some(n), None) => match n.parse::<u32>() {
             Ok(s @ 10..=3600) => {
                 DEEP_IDLE_S.store(s as u16, Ordering::Relaxed);
                 with_power(|p| p.deep_since = rt::mtime());
+                super::backlight::save_soon();
             }
             _ => return outln!("off|10..3600"),
         },

@@ -163,7 +163,7 @@ index 1077c0a..ea54ff3 100644
  pub(crate) struct VialGattService {
      #[characteristic(uuid = "2a4a", read, value = [0x01, 0x01, 0x00, 0x03])]
 diff --git a/src/ble/mod.rs b/src/ble/mod.rs
-index be2bd1f..33aa36d 100644
+index be2bd1f..15ccfd0 100644
 --- a/src/ble/mod.rs
 +++ b/src/ble/mod.rs
 @@ -22,7 +22,7 @@ use crate::ble::battery_service::BleBatteryServer;
@@ -297,7 +297,7 @@ index be2bd1f..33aa36d 100644
                              debug!("Write GATT Event to Unknown: {:?}", event.handle());
                          }
  
-@@ -742,31 +759,38 @@ pub(crate) async fn set_conn_params<
+@@ -741,30 +758,37 @@ pub(crate) async fn set_conn_params<
      stack: &Stack<'_, C, P>,
      conn: &GattConnection<'a, 'b, P>,
  ) {
@@ -325,7 +325,6 @@ index be2bd1f..33aa36d 100644
 -            },
 -        )
 -        .await;
--    }
 +    #[cfg(target_arch = "riscv32")]
 +    {
 +        let _ = (stack, conn);
@@ -357,11 +356,10 @@ index be2bd1f..33aa36d 100644
 +            )
 +            .await;
 +        }
-+    }
+     }
  
      // Wait forever. This is because we want the conn params setting can be interrupted when the connection is lost.
-     // So this task shouldn't quit after setting the conn params.
-@@ -784,7 +801,8 @@ async fn serve_keyboard_connection<
+@@ -784,7 +808,8 @@ async fn serve_keyboard_connection<
      stack: &Stack<'_, C, DefaultPacketPool>,
      active_bond_info: Option<crate::ble::profile::ProfileInfo>,
      config: &BleBatteryConfig<'a>,
@@ -371,7 +369,7 @@ index be2bd1f..33aa36d 100644
  ) {
      let mut ble_hid_server = BleHidServer::new(server, conn);
      let mut ble_led_reader = BleLedReader;
-@@ -811,13 +829,16 @@ async fn serve_keyboard_connection<
+@@ -811,13 +836,16 @@ async fn serve_keyboard_connection<
      #[cfg(feature = "dongle")]
      let dongle_link = crate::state::current_profile() == crate::ble::profile::DONGLE_PROFILE;
      #[cfg(not(feature = "dongle"))]
@@ -395,7 +393,7 @@ index be2bd1f..33aa36d 100644
  
      #[cfg(not(feature = "split"))]
      let battery_task = ble_battery_server.run();
-@@ -847,7 +868,7 @@ async fn serve_keyboard_connection<
+@@ -847,7 +875,7 @@ async fn serve_keyboard_connection<
  
      let led_task = run_led_reader(&mut ble_led_reader, ConnectionType::Ble);
  
@@ -404,7 +402,7 @@ index be2bd1f..33aa36d 100644
      let host_task = async {
          if let Some(service) = host_service {
              // Restart after a session-fatal TX error so Rynk survives the rest
-@@ -859,7 +880,7 @@ async fn serve_keyboard_connection<
+@@ -859,7 +887,7 @@ async fn serve_keyboard_connection<
              core::future::pending::<()>().await;
          }
      };
@@ -770,7 +768,7 @@ index 32b1458..a7fa580 100644
          self.keymap.reset_macro_buffer();
      }
 diff --git a/src/host/via/mod.rs b/src/host/via/mod.rs
-index 74d283c..2795971 100644
+index 74d283c..1d0df73 100644
 --- a/src/host/via/mod.rs
 +++ b/src/host/via/mod.rs
 @@ -1,5 +1,8 @@
@@ -817,7 +815,9 @@ index 74d283c..2795971 100644
              ViaCommand::GetProtocolVersion => {
                  BigEndian::write_u16(&mut report.input_data[1..3], VIA_PROTOCOL_VERSION);
              }
-@@ -127,20 +139,22 @@ impl<'a> VialService<'a> {
+@@ -125,22 +137,24 @@ impl<'a> VialService<'a> {
+             ViaCommand::DynamicKeymapReset => {
+                 warn!("Dynamic keymap reset -- not supported")
              }
 -            ViaCommand::CustomSetValue => {
 -                // backlight/rgblight/rgb matrix/led matrix/audio settings here
@@ -852,7 +852,7 @@ index 74d283c..2795971 100644
              }
              ViaCommand::BootloaderJump => {
                  warn!("Bootloader jumping");
-@@ -165,7 +178,6 @@ impl<'a> VialService<'a> {
+@@ -165,7 +179,6 @@ impl<'a> VialService<'a> {
                  }
              }
              ViaCommand::DynamicKeymapMacroSetBuffer => {
@@ -860,7 +860,7 @@ index 74d283c..2795971 100644
                  let offset = BigEndian::read_u16(&report.output_data[1..3]);
                  // Current sequence size, <= 28
                  let size = report.output_data[3];
-@@ -173,17 +185,22 @@ impl<'a> VialService<'a> {
+@@ -173,17 +186,22 @@ impl<'a> VialService<'a> {
                  // is only valid for size <= 28. Reject oversized writes instead of
                  // panicking, mirroring the DynamicKeymapMacroGetBuffer handler above.
                  if size <= 28 {
@@ -887,7 +887,7 @@ index 74d283c..2795971 100644
                  } else {
                      report.input_data[0] = 0xFF;
                  }
-@@ -195,33 +212,32 @@ impl<'a> VialService<'a> {
+@@ -195,33 +213,32 @@ impl<'a> VialService<'a> {
                  report.input_data[1] = self.ctx.keymap_dimensions().2 as u8;
              }
              ViaCommand::DynamicKeymapGetBuffer => {
@@ -943,7 +943,7 @@ index 74d283c..2795971 100644
                  }
              }
              ViaCommand::DynamicKeymapGetEncoder => {
-@@ -248,6 +264,20 @@ impl<'a> VialService<'a> {
+@@ -248,6 +265,20 @@ impl<'a> VialService<'a> {
      }
  }
  
@@ -964,7 +964,7 @@ index 74d283c..2795971 100644
  impl VialService<'_> {
      /// Drive one Vial session against `rx`/`tx` (32-byte request → 32-byte
      /// response, processed in place). Returns on any read/write error;
-@@ -255,7 +285,23 @@ impl VialService<'_> {
+@@ -255,7 +286,23 @@ impl VialService<'_> {
      pub async fn run_session<R: Read, T: Write>(&self, rx: &mut R, tx: &mut T) {
          let mut buf = [0u8; 32];
          loop {
@@ -989,7 +989,7 @@ index 74d283c..2795971 100644
                  return;
              }
              let mut report = ViaReport {
-@@ -264,6 +310,9 @@ impl VialService<'_> {
+@@ -264,6 +311,9 @@ impl VialService<'_> {
              };
              self.process_via_packet(&mut report).await;
              if tx.write_all(&report.input_data).await.is_err() {
@@ -1016,8 +1016,83 @@ index 19f20c9..d34c181 100644
  /// Reads charging state from a GPIO pin and publishes ChargingStateEvent.
  ///
  /// This input device monitors a charging state pin and publishes events when
+diff --git a/src/keyboard/held_buffer.rs b/src/keyboard/held_buffer.rs
+index 2a0056d..7b1d17c 100644
+--- a/src/keyboard/held_buffer.rs
++++ b/src/keyboard/held_buffer.rs
+@@ -27,7 +27,29 @@ impl HeldBuffer {
+         }
+ 
+         // Sort the buffer after push
+-        self.keys.sort_unstable_by_key(|k| k.timeout_time);
++        self.sort_by_timeout();
++    }
++
++    pub(crate) fn sort_by_timeout(&mut self) {
++        let keys = self.keys.as_mut_slice();
++        for i in 1..keys.len() {
++            let mut j = i;
++            while j > 0 && keys[j].timeout_time < keys[j - 1].timeout_time {
++                keys.swap(j, j - 1);
++                j -= 1;
++            }
++        }
++    }
++
++    pub(crate) fn sort_by_press_time(&mut self) {
++        let keys = self.keys.as_mut_slice();
++        for i in 1..keys.len() {
++            let mut j = i;
++            while j > 0 && keys[j].press_time < keys[j - 1].press_time {
++                keys.swap(j, j - 1);
++                j -= 1;
++            }
++        }
+     }
+ 
+     /// Push a new held key into the buffer
+@@ -68,7 +90,7 @@ impl HeldBuffer {
+     pub fn remove(&mut self, pos: KeyboardEventPos) -> Option<HeldKey> {
+         let k = self.remove_if(|k| k.event.pos == pos);
+         // Re-sort the buffer after remove
+-        self.keys.sort_unstable_by_key(|k| k.timeout_time);
++        self.sort_by_timeout();
+         k
+     }
+ 
+diff --git a/src/keyboard/morse.rs b/src/keyboard/morse.rs
+index 16d76ac..804b713 100644
+--- a/src/keyboard/morse.rs
++++ b/src/keyboard/morse.rs
+@@ -168,7 +168,7 @@ impl<'a> Keyboard<'a> {
+                                 k.press_time = released_time;
+                                 k.timeout_time = released_time + keep_alive;
+                             }
+-                            self.held_buffer.keys.sort_unstable_by_key(|k| k.timeout_time);
++                            self.held_buffer.sort_by_timeout();
+                             if !self.has_unresolved_morse_key() {
+                                 self.fire_held_non_morse_keys().await;
+                             }
+@@ -258,7 +258,7 @@ impl<'a> Keyboard<'a> {
+     }
+ 
+     pub(crate) async fn fire_held_non_morse_keys(&mut self) {
+-        self.held_buffer.keys.sort_unstable_by_key(|k| k.press_time);
++        self.held_buffer.sort_by_press_time();
+ 
+         // Trigger all non morse keys in the buffer
+         while let Some(key) = self.held_buffer.remove_if(|k| !k.action.is_morse()) {
+@@ -271,7 +271,7 @@ impl<'a> Keyboard<'a> {
+             }
+         }
+ 
+-        self.held_buffer.keys.sort_unstable_by_key(|k| k.timeout_time);
++        self.held_buffer.sort_by_timeout();
+     }
+ 
+     fn has_unresolved_morse_key(&self) -> bool {
 diff --git a/src/keyboard.rs b/src/keyboard.rs
-index 3959c4c..f966f90 100644
+index 3959c4c..f12dc6c 100644
 --- a/src/keyboard.rs
 +++ b/src/keyboard.rs
 @@ -137,11 +137,51 @@ impl CapsWordState {
@@ -1185,6 +1260,15 @@ index 3959c4c..f966f90 100644
      /// Process key changes at (row, col)
      pub async fn process_inner(&mut self, event: KeyboardEvent) {
          // Check for mode transitions (e.g., entering/exiting passkey entry)
+@@ -711,7 +776,7 @@ impl<'a> Keyboard<'a> {
+ 
+         if check_held_buffer {
+             // First, sort by press time
+-            self.held_buffer.keys.sort_unstable_by_key(|k| k.press_time);
++            self.held_buffer.sort_by_press_time();
+ 
+             // Check all unresolved held keys, calculate their decision one-by-one
+             for held_key in self
 @@ -1704,6 +1769,18 @@ impl<'a> Keyboard<'a> {
      async fn process_user(&mut self, id: u8, event: KeyboardEvent) {
          debug!("Processing user key id: {:?}, event: {:?}", id, event);
@@ -1204,7 +1288,7 @@ index 3959c4c..f966f90 100644
          #[cfg(feature = "_ble")]
          {
              use crate::NUM_BLE_PROFILE;
-@@ -1770,33 +1845,75 @@ impl<'a> Keyboard<'a> {
+@@ -1770,33 +1847,75 @@ impl<'a> Keyboard<'a> {
          }
      }
  
@@ -1292,7 +1376,7 @@ index 3959c4c..f966f90 100644
                      }
                      // A macro can't trigger another macro: that would re-enter this queue, and a
                      // self- or cycle-triggering macro would loop here forever. Drop it at the source.
-@@ -1805,6 +1922,7 @@ impl<'a> Keyboard<'a> {
+@@ -1805,6 +1924,7 @@ impl<'a> Keyboard<'a> {
                      | MacroOperation::ReleaseAction(Action::TriggerMacro(_))
                      | MacroOperation::TapAction(Action::TriggerMacro(_)) => {
                          warn!("A macro cannot trigger another macro");
@@ -1300,7 +1384,7 @@ index 3959c4c..f966f90 100644
                      }
                      // Extended (16-bit) keycodes (BT profile, PDF, ...) run the decoded action
                      // through the normal dispatcher, with press/release synthesized from the event.
-@@ -1813,6 +1931,7 @@ impl<'a> Keyboard<'a> {
+@@ -1813,6 +1933,7 @@ impl<'a> Keyboard<'a> {
                          self.macro_texting = false;
                          self.process_key_action_normal(action, KeyboardEvent { pressed: true, ..event })
                              .await;
@@ -1308,7 +1392,7 @@ index 3959c4c..f966f90 100644
                      }
                      #[cfg(feature = "vial")]
                      MacroOperation::ReleaseAction(action) => {
-@@ -1825,62 +1944,88 @@ impl<'a> Keyboard<'a> {
+@@ -1825,62 +1946,88 @@ impl<'a> Keyboard<'a> {
                              },
                          )
                          .await;

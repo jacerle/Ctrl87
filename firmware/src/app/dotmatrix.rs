@@ -622,28 +622,3 @@ pub async fn command(args: &str) {
     outln!("display: {} ({slots} slot(s) in bank B)", Text(&set));
 }
 
-/// Compact `display [labels on|off]` command for `ctrl87-rmk`.
-#[cfg(feature = "rmk")]
-pub fn command_rmk(args: &str) -> &'static [u8] {
-    let set = match args {
-        "" => None,
-        "labels on" => Some(true),
-        "labels off" => Some(false),
-        _ => return b"display [labels on|off]\r\n",
-    };
-    let (on, labels) = with_state(|s| {
-        if let Some(v) = set
-            && s.set.labels != v
-        {
-            s.set.labels = v;
-            s.changed();
-        }
-        (s.set.on, s.set.labels)
-    });
-    match (on, labels) {
-        (true, true) => b"display: on, labels on\r\n",
-        (true, false) => b"display: on, labels off\r\n",
-        (false, true) => b"display: off, labels on\r\n",
-        (false, false) => b"display: off, labels off\r\n",
-    }
-}

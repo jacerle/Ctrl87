@@ -366,26 +366,27 @@ PY
       grep -q "log: backlight: saved (record 1 of 8, " "$out/emu-$app-backlight-1.txt" ||
       { grep "backlight" "$out/emu-$app-backlight-1.txt"; echo "backlight check FAILED: no save" >&2; exit 1; }
     emu --flash "$out/emu-flash-backlight.bin" > "$out/emu-$app-backlight-2.txt" &&
-      grep -q "log: backlight: record 1 of 8 (format 4) in the settings sector 0x6f000: keys on, mode custom level 3" \
+      grep -q "log: backlight: record 1 of 8 (format 5) in the settings sector 0x6f000: keys on, mode custom level 3" \
         "$out/emu-$app-backlight-2.txt" &&
       grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app-backlight-2.txt" ||
       { grep "backlight" "$out/emu-$app-backlight-2.txt"; echo "backlight check FAILED: not read back" >&2; exit 1; }
-    python3 - "$out/emu-flash-backlight.bin" "$out/emu-flash-backlight-v1.bin" "$out/emu-flash-backlight-v2.bin" "$out/emu-flash-backlight-v3.bin" "$app" "$out/emu-flash.bin" <<'PY' || { echo "backlight check FAILED: the record" >&2; exit 1; }
+    python3 - "$out/emu-flash-backlight.bin" "$out/emu-flash-backlight-v1.bin" "$out/emu-flash-backlight-v2.bin" "$out/emu-flash-backlight-v3.bin" "$out/emu-flash-backlight-v4.bin" "$app" "$out/emu-flash.bin" <<'PY' || { echo "backlight check FAILED: the record" >&2; exit 1; }
 import sys, zlib
 
 f = open(sys.argv[1], "rb").read()
-rec = f[0x6F000:0x6F000 + 22 + 3 * 84 + 4]
+rec = f[0x6F000:0x6F000 + 30 + 3 * 84 + 4]
 custom = [bytes([0xFF, 0x80, 0x00]) if i == 0 else b"\xff\xff\xff" for i in range(84)]
 # Keys on and rainbow, logo off and rainbow; keys level 3, mode 21 (custom), speed 1, colour 0; logo 3, 1, 3, 0;
 # display defaults with 0 slots in empty bank B: off, slot 0, level 2, rainbow, speed 2, colour 0, labels off -> flags 0x82A0, slot 0;
-# format 4 fields: keys brightness 0x20 (level 3), hsv (0, 255), custom_hsv 0.
-want = b"C87L" + bytes([4, 0x0B, 3, 21, 1, 0, 3, 1, 3, 0, 0xA0, 0x82, 0, 0, 0x20, 0, 255, 0]) + b"".join(custom)
+# format 4 fields: keys brightness 0x20 (level 3), hsv (0, 255), custom_hsv 0;
+# format 5 fields: dim_after_s=60 (0x003C), off_after_s=120 (0x0078), dim_percent=25, reserved=0, deep_idle_s=600 (0x0258).
+want = b"C87L" + bytes([5, 0x0B, 3, 21, 1, 0, 3, 1, 3, 0, 0xA0, 0x82, 0, 0, 0x20, 0, 255, 0, 60, 0, 120, 0, 25, 0, 0x58, 0x02]) + b"".join(custom)
 want += zlib.crc32(want).to_bytes(4, "little")
 rest = f[0x6F000 + 0x200:0x70000]
 if rec != want or rest != b"\xff" * len(rest):
-    sys.exit(f"backlight: record {rec[:26].hex()}... differs from {want[:26].hex()}..., or more than one slot used")
+    sys.exit(f"backlight: record {rec[:34].hex()}... differs from {want[:34].hex()}..., or more than one slot used")
 # A format-1 record as 0.25/0.26 wrote it: level 5, LED 5 orange, the rest white.
-base = bytearray(open(sys.argv[6], "rb").read()) if sys.argv[5] == "rmk" else bytearray(b"\xff" * 0x100000)
+base = bytearray(open(sys.argv[7], "rb").read()) if sys.argv[6] == "rmk" else bytearray(b"\xff" * 0x100000)
 old = bytearray(base)
 v1 = b"C87L" + bytes([1, 5, 0, 0]) + b"".join(bytes([0xFF, 0x80, 0x00]) if i == 5 else b"\xff\xff\xff" for i in range(89))
 v1 += zlib.crc32(v1).to_bytes(4, "little")
@@ -403,7 +404,13 @@ v3 = b"C87L" + bytes([3, 0x0B, 3, 21, 1, 0, 3, 1, 3, 0, 0xA0, 0x82, 0, 0]) + b""
 v3 += zlib.crc32(v3).to_bytes(4, "little")
 old3[0x6F000:0x6F000 + len(v3)] = v3
 open(sys.argv[4], "wb").write(old3)
-print("backlight: off at the first start; the custom mode with LED 5's colour saved as a format-4 record at 0x6f000 "
+# A legacy format-4 record (pre-idle/deep-sleep header bytes).
+old4 = bytearray(base)
+v4 = b"C87L" + bytes([4, 0x0B, 3, 21, 1, 0, 3, 1, 3, 0, 0xA0, 0x82, 0, 0, 0x20, 0, 255, 0]) + b"".join(custom)
+v4 += zlib.crc32(v4).to_bytes(4, "little")
+old4[0x6F000:0x6F000 + len(v4)] = v4
+open(sys.argv[5], "wb").write(old4)
+print("backlight: off at the first start; the custom mode with LED 5's colour saved as a format-5 record at 0x6f000 "
       "(CRC-32 ok), read back at the next start and lit")
 PY
     emu --flash "$out/emu-flash-backlight-v1.bin" > "$out/emu-$app-backlight-v1.txt" &&
@@ -422,7 +429,12 @@ PY
         "$out/emu-$app-backlight-v3.txt" &&
       grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app-backlight-v3.txt" ||
       { grep "backlight" "$out/emu-$app-backlight-v3.txt"; echo "backlight check FAILED: format 3 not read" >&2; exit 1; }
-    echo "backlight: format-1, format-2, and format-3 legacy records decode cleanly"
+    emu --flash "$out/emu-flash-backlight-v4.bin" > "$out/emu-$app-backlight-v4.txt" &&
+      grep -q "log: backlight: record 1 of 8 (format 4) in the settings sector 0x6f000: keys on, mode custom level 3" \
+        "$out/emu-$app-backlight-v4.txt" &&
+      grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app-backlight-v4.txt" ||
+      { grep "backlight" "$out/emu-$app-backlight-v4.txt"; echo "backlight check FAILED: format 4 not read" >&2; exit 1; }
+    echo "backlight: format-1, format-2, format-3, and format-4 legacy records decode cleanly"
     }
     # (launched below)
     emu_group_tilt() {
