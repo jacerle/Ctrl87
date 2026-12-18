@@ -38,7 +38,9 @@ use embassy_futures::yield_now;
 use embassy_usb::class::cdc_acm::{self, CdcAcmClass};
 use embassy_usb_synopsys_otg::StateStorage;
 use rmk::ble::{BLE_LED_STATES, BleTransport};
-use rmk::config::{BehaviorConfig, BleBatteryConfig, DeviceConfig, PositionalConfig, RmkConfig, StorageConfig, VialConfig};
+use rmk::config::{
+    BehaviorConfig, BleBatteryConfig, DeviceConfig, Hand, PositionalConfig, RmkConfig, StorageConfig, VialConfig,
+};
 use rmk::core_traits::Runnable;
 use rmk::event::{KeyboardEvent, publish_event_async};
 use rmk::heapless::Vec;
@@ -60,6 +62,27 @@ const VERSION: &str = "M4 0.56.2 (RMK 0.9 + BLE)";
 const ROW: usize = 6;
 const COL: usize = matrix::COLS;
 const NUM_LAYER: usize = 4;
+
+/// Physical left/right hand assignment for RMK's Unilateral Tap (docs/layout.md matrix layout).
+/// Spacebar (5, 5) is `Bilateral`; unused matrix cells and hardware display/tilt buttons are `Unknown`.
+#[rustfmt::skip]
+const HANDS: [[Hand; COL]; ROW] = {
+    use Hand::{Bilateral as B, Left as L, Right as R, Unknown as U};
+    [
+        // 0: Esc F1..F5 | F6..F12 Ins Home PgUp
+        [L, L, L, L, L, L, R, R, R, R, R, R, R, R, R, R],
+        // 1: ` 1..5 | 6..0 - = Bksp Del End
+        [L, L, L, L, L, L, R, R, R, R, R, R, R, R, R, R],
+        // 2: Tab Q..T | Y..P [ ] \ . PgDn
+        [L, L, L, L, L, L, R, R, R, R, R, R, R, R, U, R],
+        // 3: Caps A..G | H..' disp Enter tiltDn tiltUp
+        [L, L, L, L, L, L, R, R, R, R, R, R, U, R, U, U],
+        // 4: LShift ISO\ Z..B | N../ Ro RShift Up .
+        [L, L, L, L, L, L, L, R, R, R, R, R, R, R, R, U],
+        // 5: LCtrl LGui LAlt . . Space . . . RAlt Fn App RCtrl Left Down Right
+        [L, L, L, U, U, B, U, U, U, R, R, R, R, R, R, R],
+    ]
+};
 
 static OTG_STATE: StateStorage<USB_ENDPOINTS> = StateStorage::new();
 
@@ -418,7 +441,7 @@ async fn run(high_speed: bool) -> Request {
 
     let mut keymap_data = KeymapData::new(layers);
     let mut behavior_config = BehaviorConfig::default();
-    let positional_config = PositionalConfig::default();
+    let positional_config = PositionalConfig::new(HANDS);
     let start = rt::mtime();
     let (keymap, mut storage) = initialize_keymap_and_storage(
         &mut keymap_data,
