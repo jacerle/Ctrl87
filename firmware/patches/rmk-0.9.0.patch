@@ -1092,7 +1092,7 @@ index 16d76ac..804b713 100644
  
      fn has_unresolved_morse_key(&self) -> bool {
 diff --git a/src/keyboard.rs b/src/keyboard.rs
-index 3959c4c..f12dc6c 100644
+index 3959c4c..3459334 100644
 --- a/src/keyboard.rs
 +++ b/src/keyboard.rs
 @@ -137,11 +137,51 @@ impl CapsWordState {
@@ -1269,10 +1269,11 @@ index 3959c4c..f12dc6c 100644
  
              // Check all unresolved held keys, calculate their decision one-by-one
              for held_key in self
-@@ -1704,6 +1769,18 @@ impl<'a> Keyboard<'a> {
+@@ -1704,7 +1769,19 @@ impl<'a> Keyboard<'a> {
      async fn process_user(&mut self, id: u8, event: KeyboardEvent) {
          debug!("Processing user key id: {:?}, event: {:?}", id, event);
  
+-        #[cfg(feature = "_ble")]
 +        // ctrl87: forward RMK `User(id)` key presses/releases to the application (`ctrl87_rmk_user_key`)
 +        // and return so RMK's built-in `_ble` handler for User(0..6) never blocks on `BLE_PROFILE_CHANNEL`.
 +        #[cfg(target_arch = "riscv32")]
@@ -1285,9 +1286,10 @@ index 3959c4c..f12dc6c 100644
 +            return;
 +        }
 +
-         #[cfg(feature = "_ble")]
++        #[cfg(all(feature = "_ble", not(target_arch = "riscv32")))]
          {
              use crate::NUM_BLE_PROFILE;
+             use crate::ble::profile::BleProfileAction;
 @@ -1770,33 +1847,75 @@ impl<'a> Keyboard<'a> {
          }
      }

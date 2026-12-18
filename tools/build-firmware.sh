@@ -3,6 +3,10 @@
 #   tools/build-firmware.sh [rmk|m3]     # default rmk -> work/fwbuild/ctrl87-<app>-abin.bin
 #   tools/build-firmware.sh probe        # the RAM probe -> work/fwbuild/ctrl87-probe.bin (raw, for
 #                                        # tools/xloader.py run; never written to flash)
+# Env vars for faster iteration:
+#   CTRL87_EMU_GROUPS=smoke              # build + USB boot/SAR smoke test only (~25 s); or comma-separated subset of
+#                                        # backlight,crash,storage,stored-cell,low-battery,tilt (default: all)
+#   CTRL87_SKIP_BUILD=1                  # reuse work/fwbuild/ctrl87-<app>.* and run emulator checks only
 # Runs cargo and objcopy in the podman container of tools/rust-env.sh, then tools/check-xip.py (the code and data that
 # must stay in SRAM do not reach the XIP part) and tools/abin.py on the host. If the flash
 # backup work/xloader/flash-1.bin exists, it also checks that the bootloader would boot the image from bank A, and with
@@ -61,6 +65,7 @@ if [[ "${CTRL87_SKIP_BUILD:-0}" != "1" ]]; then
 
   "$root/tools/rust-env.sh" bash -ec "
     rustc --edition 2024 --test src/vialrgb.rs -o /tmp/test_vialrgb && /tmp/test_vialrgb
+    rustc --edition 2024 --test src/backlight_cfg.rs -o /tmp/test_backlight_cfg && /tmp/test_backlight_cfg
     cargo build --profile $profile --bin $bin $features
   llvm-objcopy -O binary -j .text -j .rodata -j .data -j .xip -j .xip.rodata $elf ../work/fwbuild/$name.bin
   llvm-nm $elf | awk '\$3 == \"_image_end_load\" { print \$1 }' > ../work/fwbuild/$name.copy_end

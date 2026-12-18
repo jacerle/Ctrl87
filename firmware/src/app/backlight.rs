@@ -50,15 +50,11 @@ use crate::{flash, rt};
 
 use super::{alert, battery, screen};
 
-/// Idle lighting defaults and bounds: dim after this long without a key press (s, `0` = disabled), dark after this
-/// long (s, `0` = disabled), dimmed to this share (%), each step a fade over `FADE_MS`.
-const DEFAULT_DIM_AFTER_S: u16 = 60;
-const DEFAULT_OFF_AFTER_S: u16 = 120;
-const DEFAULT_DIM_PERCENT: u8 = 25;
-const IDLE_MIN_S: u16 = 10;
-const IDLE_MAX_S: u16 = 3600;
-const DIM_PCT_MIN: u8 = 5;
-const DIM_PCT_MAX: u8 = 90;
+use crate::backlight_cfg::{IDLE_DEFAULT, IdleConfig, valid_dim_percent, valid_idle_s};
+#[cfg(feature = "rmk")]
+use crate::backlight_cfg::{DIM_PCT_MAX, DIM_PCT_MIN, parse_idle_s, parse_rgb_hex, set_dim_after, set_off_after};
+
+/// Each idle brightness transition fades linearly over this long (ms).
 const FADE_MS: u64 = 1000;
 /// Full brightness in `State::brightness`.
 const FULL: u32 = 256;
@@ -219,18 +215,6 @@ const DITHER_START: [[u8; 3]; N] = {
     r
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct IdleConfig {
-    dim_after_s: u16,
-    off_after_s: u16,
-    dim_percent: u8,
-}
-
-const IDLE_DEFAULT: IdleConfig = IdleConfig {
-    dim_after_s: DEFAULT_DIM_AFTER_S,
-    off_after_s: DEFAULT_OFF_AFTER_S,
-    dim_percent: DEFAULT_DIM_PERCENT,
-};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Idle {
@@ -574,9 +558,6 @@ fn crc_ok(r: &[u8]) -> bool {
     crc.try_into().is_ok_and(|c| crc32(data) == u32::from_le_bytes(c))
 }
 
-fn valid_idle_s(s: u16) -> bool {
-    s == 0 || (IDLE_MIN_S..=IDLE_MAX_S).contains(&s)
-}
 
 /// A record of format 5 (idle dim/off + deep sleep), format 4 (VialRGB continuous brightness + HSV), format 3,
 /// format 2 (legacy 3-bit display mode), or format 1 (0.25/0.26).
@@ -631,7 +612,7 @@ fn decode(r: &[u8; MAX_RECORD]) -> Option<Stored> {
                 let deep_idle_s = u16::from_le_bytes([r[28], r[29]]);
                 if !(valid_idle_s(dim_after_s)
                     && valid_idle_s(off_after_s)
-                    && (DIM_PCT_MIN..=DIM_PCT_MAX).contains(&dim_percent)
+                    && valid_dim_percent(dim_percent)
                     && valid_idle_s(deep_idle_s))
                 {
                     return None;
@@ -1548,21 +1529,6 @@ pub async fn command(args: &str) {
     }
 }
 
-#[cfg(feature = "rmk")]
-fn parse_hex_byte(s: &[u8]) -> Option<u8> {
-    let nib = |b: u8| match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    };
-    Some((nib(s[0])? << 4) | nib(s[1])?)
-}
-
-#[cfg(feature = "rmk")]
-fn parse_rgb_hex(s: &[u8]) -> Option<[u8; 3]> {
-    (s.len() == 6).then(|| Some([parse_hex_byte(&s[0..2])?, parse_hex_byte(&s[2..4])?, parse_hex_byte(&s[4..6])?]))?
-}
 
 /// Compact `logo [on|off|mode 0-5|level 0-5|speed 0-4|colour 0-7|colour rainbow]` command for `ctrl87-rmk`.
 #[cfg(feature = "rmk")]
@@ -1604,42 +1570,26 @@ pub async fn command_rmk(args: &str) {
             outln!("idle: dim={}s off={}s pct={}%", cfg.dim_after_s, cfg.off_after_s, cfg.dim_percent);
         }
         (Some("idle"), Some("dim"), Some(v), None, _) => {
-            let val = if v == "off" {
-                Some(0)
-            } else {
-                v.parse::<u16>().ok().filter(|s| (IDLE_MIN_S..=IDLE_MAX_S).contains(s))
-            };
-            let Some(dim) = val else { return outln!("dim: off|10..3600") };
+            let Some(dim) = parse_idle_s(v) else { return outln!("dim: off|10..3600") };
             let cfg = with_state(|s| {
-                s.idle_cfg.dim_after_s = dim;
-                if s.idle_cfg.off_after_s > 0 && dim > s.idle_cfg.off_after_s {
-                    s.idle_cfg.off_after_s = dim;
-                }
+                set_dim_after(&mut s.idle_cfg, dim);
                 s.changed();
                 s.idle_cfg
             });
             outln!("idle: dim={}s off={}s pct={}%", cfg.dim_after_s, cfg.off_after_s, cfg.dim_percent);
         }
         (Some("idle"), Some("off"), Some(v), None, _) => {
-            let val = if v == "off" {
-                Some(0)
-            } else {
-                v.parse::<u16>().ok().filter(|s| (IDLE_MIN_S..=IDLE_MAX_S).contains(s))
-            };
-            let Some(off) = val else { return outln!("off: off|10..3600") };
+            let Some(off) = parse_idle_s(v) else { return outln!("off: off|10..3600") };
             let cfg = with_state(|s| {
-                s.idle_cfg.off_after_s = off;
-                if off > 0 && s.idle_cfg.dim_after_s > off {
-                    s.idle_cfg.dim_after_s = off;
-                }
+                set_off_after(&mut s.idle_cfg, off);
                 s.changed();
                 s.idle_cfg
             });
             outln!("idle: dim={}s off={}s pct={}%", cfg.dim_after_s, cfg.off_after_s, cfg.dim_percent);
         }
         (Some("idle"), Some("pct"), Some(v), None, _) => {
-            let Some(pct) = v.parse::<u8>().ok().filter(|p| (DIM_PCT_MIN..=DIM_PCT_MAX).contains(p)) else {
-                return outln!("pct: 5..90");
+            let Some(pct) = v.parse::<u8>().ok().filter(|&p| valid_dim_percent(p)) else {
+                return outln!("pct: {DIM_PCT_MIN}..{DIM_PCT_MAX}");
             };
             let cfg = with_state(|s| {
                 s.idle_cfg.dim_percent = pct;

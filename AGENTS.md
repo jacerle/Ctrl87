@@ -54,10 +54,13 @@ The keyboard is the user's daily driver, and recovery paths are not yet proven.
 ## Repo layout
 
 - `docs/` – everything we have learned. Start with [docs/README.md](docs/README.md).
-- `firmware/` – open-source firmware. **Active target is M4 (RMK)** (`tools/build-firmware.sh rmk`); do not build or
-  update M3 (`ctrl87-m3`) unless explicitly requested.
+- `firmware/` – open-source firmware. **Active target is M4 (RMK)**; use
+  `CTRL87_EMU_GROUPS=smoke tools/build-firmware.sh rmk` for fast iteration (~25 s) and full `tools/build-firmware.sh rmk`
+  before final commit/push. Do not build or update M3 (`ctrl87-m3`) unless explicitly requested.
 - `tools/` – our scripts (fetch vendor files, Ghidra headless scripts). See [tools/README.md](tools/README.md).
 - `work/` – git-ignored scratch: vendor firmware, Ghidra project, script output.
+- Companion flasher: changing CDC-ACM console output, Bank B Asset Partition, or release manifest? Check
+  `jacerle/ctrl87-flasher` (`crates/ctrl87-core/src/config.rs`, `crates/ctrl87-gtk/src/config_view.rs`).
 
 ## Local vendor files, dumps, and host tooling
 
@@ -73,14 +76,6 @@ The keyboard is the user's daily driver, and recovery paths are not yet proven.
 
 ## Agent skills
 
-### Issue tracker
-
-GitHub Issues on `jacerle/Ctrl87` via the `gh` CLI. See `docs/agents/issue-tracker.md`.
-
-### Triage labels
-
-Default five canonical labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
-
-### Domain docs
-
-Single-context (`GLOSSARY.md` + `docs/adr/`). See `docs/agents/domain.md`.
+- **Filing, querying, or updating GitHub issues** on `jacerle/Ctrl87` (`gh` CLI) → `docs/agents/issue-tracker.md`.
+- **Triaging or labelling issues** (canonical five labels) → `docs/agents/triage-labels.md`.
+- **Adding or checking domain terms / ADRs** (`GLOSSARY.md`, `docs/adr/`) → `docs/agents/domain.md`.

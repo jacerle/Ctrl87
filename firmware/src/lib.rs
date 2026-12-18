@@ -27,6 +27,7 @@ pub mod radio;
 pub mod soc;
 pub mod srf;
 pub mod usb;
+pub mod backlight_cfg;
 pub mod vialrgb;
 pub mod wdt;
 pub mod xip;
