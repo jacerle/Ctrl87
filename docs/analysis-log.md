@@ -5523,6 +5523,36 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
     `power: auto slow=idle deep=0s`, `crash: start 3 crashes=0 alert=0`, `assets: bank B valid`, `keymap crc 6aee5372`,
     `0` storage errors, `battery: 3947 mV, 81%, charging`.
 
+## 2026-12-18 — Couch 2.4 GHz lag & AFH thrashing diagnosed; M4 0.56.2 (`synth_settle_us = 300 µs`, calmer AFH)
+
+- **Diagnosis on silicon (M4 0.56.1, dongle on front/top PC USB ~10 cm from MX Master dongle):**
+  - On top of the PC case (4.4 h idle): `155,226 ok / 5 failed` (`0.003 %`), `0.38` retries/event, `0` link losses.
+  - At the couch with default `synth_gate` (`80 µs`, ~7 min, `0` key reports): `4,159 ok / 134 failed` (**`3.12 %`**),
+    **`2.42` retries/event** across every channel, and **11 AFH connects** (~1 disconnect/reconnect every 38 s; even
+    `1/15` failed on `ch 64` and `2/15` on `ch 20`/`ch 44` triggered `wide` probes, each switch taking ~40 connect
+    requests ≈ 120+ ms dead air).
+  - RAM-only A/B test at the couch with `radio synth off` (2.2 min, 1,300 typed reports): pre-probe dropped to
+    **`1.19 %` fail** (`10/837`), `1.98 ms` mean / `111 ms` max latency; then `ch 8 (2/15)` triggered a `wide` probe
+    that jumped fail to `3.10 %`, retries 4.3× (`+2,034` in 32 s), and max latency to `216 ms`. User: typing felt very
+    good, no lag or double presses.
+  - RAM-only A/B test at the couch with `radio synth 300` (2.1 min, 2,514 typed reports): during the `wide` probe
+    (426 reports), fail spiked to `10.61 %` (`+6,770` retries, `258 ms` max latency); once settled on `12 20 28 36`,
+    **1,670 typed reports** ran at **`0.34 %` fail (`2/590`)**, **`0.35` retries/packet**, and **`1.77 ms` mean
+    latency** while keeping the ~6.5 mA `synth_gate` idle savings.
+- **Fix in M4 0.56.2 (`firmware/src/radio.rs`, `firmware/src/afh.rs`, `firmware/src/bin/rmk/main.rs`):**
+  - Raised default `synth_settle_us` from `80` → **`300 µs`**.
+  - Tightened `afh.rs` triggers (`ch_bad`: `events >= 30`, `15 %` fail or score `>= 200`, fast-fail `6/12`; `win_bad`:
+    `events >= 120`, `10 %` fail or score `>= 150`), raised cooldowns (`180 s` / `300 s`, `EMERGENCY_FLOOR_MS = 30 s`),
+    and split idle gating so `WantProbe` requires **`8 s`** of typing idle (`IDLE_PROBE_MS = 8_000`, never forcing a
+    15 s `wide` probe mid-typing) while `WantApply` leaves `wide` promptly (`1.5 s` / `300 ms` after `10 s`).
+  - Verified offline (`tools/build-firmware.sh rmk`: 7/7 `vialrgb` tests, `check-xip` 98/98 clean, `__xip_end =
+    0x1306df8c` with `116 B` free, `14,764 B` stack headroom, all 24/24 emulator groups exit `0` including
+    `emu-rmk-group-radio` and 92,040-write `compare-radio`).
+  - Flashed to Bank A (`0x2000`, `0x6c000` B, `CRC-32 0x0B16D869`, SHA-256 `8b61562a…fd5b9d73`, log
+    `work/xloader/20261218-175544-write.txt`, verify OK). Booted cleanly on silicon: `M4 0.56.2 (RMK 0.9 + BLE)`,
+    `stack 14764/57404 free`, `assets: bank B valid`, `keymap crc 6aee5372`, `0` storage errors, `radio: connected`
+    (`5 ok / 0 failed`).
+
 ## Open questions
 
 Highest priority first:

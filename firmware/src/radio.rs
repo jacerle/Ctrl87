@@ -406,7 +406,7 @@ impl Radio {
             running: core::cell::Cell::new(false),
             synth_gate: false,
             synth_on: core::cell::Cell::new(false),
-            synth_settle_us: 80,
+            synth_settle_us: 300,
         }
     }
 

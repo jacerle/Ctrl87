@@ -20,19 +20,21 @@ const PROBE_EVENTS: u16 = 148;
 /// Safety bound in case a probe loses link or stalls (ms).
 const PROBE_TIMEOUT_MS: u64 = 30_000;
 /// Minimum cooldown after a successful switch (ms).
-const COOLDOWN_MS: u64 = 60_000;
-/// Minimum spacing from `probe_started_ms` (~10 s after a switch) before severe loss or link loss can bypass cooldown.
-const EMERGENCY_FLOOR_MS: u64 = 25_000;
+const COOLDOWN_MS: u64 = 180_000;
+/// Minimum spacing from `probe_started_ms` (~15 s after a switch) before severe loss or link loss can bypass cooldown.
+const EMERGENCY_FLOOR_MS: u64 = 30_000;
 /// Longer cooldown when a probe did not find a sufficiently better map (ms).
-const BACKOFF_COOLDOWN_MS: u64 = 180_000;
+const BACKOFF_COOLDOWN_MS: u64 = 300_000;
 /// Soft penalty (milli-penalty) carried into the next probe for channels that just degraded, so bursty interference
 /// that pauses during the 15 s probe does not immediately get re-picked.
 const BAD_SLOT_PENALTY: u32 = 120;
-/// Preferred typing-idle pause before disconnecting to switch maps (ms).
-const IDLE_SWITCH_MS: u64 = 2_000;
-/// Maximum wait for a full 2 s pause before accepting a brief pause during continuous typing (ms).
-const MAX_WAIT_IDLE_MS: u64 = 15_000;
-const URGENT_IDLE_MS: u64 = 300;
+/// Typing-idle pause before disconnecting to start a 15 s `wide` probe (ms), so probing does not fire mid-typing.
+const IDLE_PROBE_MS: u64 = 8_000;
+/// Preferred typing-idle pause before applying a finished probe's new map (ms).
+const IDLE_APPLY_MS: u64 = 1_500;
+/// Maximum wait before accepting a shorter pause while leaving `wide` (ms).
+const MAX_WAIT_APPLY_MS: u64 = 10_000;
+const URGENT_APPLY_MS: u64 = 300;
 /// Required improvement in milli-penalty per event (~2.5 % fail rate) to justify switching away from `prev_map`.
 const IMPROVE_MARGIN: u32 = 25;
 
@@ -343,21 +345,21 @@ impl Controller {
                     return;
                 }
                 let s = self.window[slot];
-                let ch_bad = (s.events >= 15 && (s.failed as u32 * 10 >= s.events as u32 || s.base_score() >= 120))
-                    || (s.events >= 10 && s.failed >= 4)
-                    || s.failed >= 8;
+                let ch_bad = (s.events >= 30 && (s.failed as u32 * 20 >= s.events as u32 * 3 || s.base_score() >= 200))
+                    || (s.events >= 12 && s.failed >= 6)
+                    || s.failed >= 10;
 
                 let (mut tot_ev, mut tot_fail, mut tot_extra, mut bad_mask) = (0u32, 0u32, 0u32, 0u32);
                 for (i, st) in self.window.iter().enumerate() {
                     tot_ev += st.events as u32;
                     tot_fail += st.failed as u32;
                     tot_extra += st.extra_tries as u32;
-                    if st.failed >= 4 || (st.events >= 15 && st.failed as u32 * 10 >= st.events as u32) {
+                    if st.failed >= 6 || (st.events >= 30 && st.failed as u32 * 20 >= st.events as u32 * 3) {
                         bad_mask |= 1 << i;
                     }
                 }
                 let overall_score = (tot_fail * 1000 + tot_extra * 20) / tot_ev.max(1);
-                let win_bad = (tot_ev >= 100 && (tot_fail * 25 >= tot_ev * 2 || overall_score >= 100)) || tot_fail >= 16;
+                let win_bad = (tot_ev >= 120 && (tot_fail * 10 >= tot_ev || overall_score >= 150)) || tot_fail >= 20;
 
                 if ch_bad || win_bad {
                     let severe = (s.failed >= 6 && s.failed as u32 * 4 >= s.events as u32)
@@ -427,17 +429,16 @@ impl Controller {
     }
 
     pub fn poll(&mut self, ctx: PollCtx) -> Option<Action> {
-        let ready_to_switch = ctx.connected
-            && !ctx.switching
-            && ctx.queued == 0
-            && ctx.no_keys_held
+        let base_ready = ctx.connected && !ctx.switching && ctx.queued == 0 && ctx.no_keys_held;
+        let ready_to_probe = base_ready && (self.forced || ctx.idle_ms >= IDLE_PROBE_MS);
+        let ready_to_apply = base_ready
             && (self.forced
-                || ctx.idle_ms >= IDLE_SWITCH_MS
-                || (ctx.now_ms.saturating_sub(self.wait_since_ms) >= MAX_WAIT_IDLE_MS
-                    && ctx.idle_ms >= URGENT_IDLE_MS));
+                || ctx.idle_ms >= IDLE_APPLY_MS
+                || (ctx.now_ms.saturating_sub(self.wait_since_ms) >= MAX_WAIT_APPLY_MS
+                    && ctx.idle_ms >= URGENT_APPLY_MS));
 
         match self.phase {
-            Phase::WantProbe if ready_to_switch => {
+            Phase::WantProbe if ready_to_probe => {
                 self.prev_map = ctx.current_map;
                 self.probe = [SlotStats::ZERO; SLOTS];
                 self.probe_events = 0;
@@ -469,7 +470,7 @@ impl Controller {
                 }
                 None
             }
-            Phase::WantApply if ready_to_switch => {
+            Phase::WantApply if ready_to_apply => {
                 self.phase = Phase::Applying;
                 Some(Action {
                     map: self.target_map,
