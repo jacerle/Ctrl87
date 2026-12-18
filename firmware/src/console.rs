@@ -96,6 +96,7 @@ struct Ring {
     buf: [u8; RING_BYTES],
     head: usize,
     len: usize,
+    #[allow(dead_code)]
     dropped: u32,
 }
 
@@ -139,6 +140,7 @@ pub fn pending() -> usize {
 }
 
 /// Log without waiting: what does not fit is dropped (and counted).
+#[cfg(feature = "diag-logs")]
 pub fn log(data: &[u8]) {
     let n = push_some(data);
     if n < data.len() {
@@ -146,9 +148,32 @@ pub fn log(data: &[u8]) {
     }
 }
 
+#[cfg(not(feature = "diag-logs"))]
+#[inline]
+pub fn log(_data: &[u8]) {}
+
+#[cfg(feature = "diag-logs")]
 pub fn log_line(line: &Line) {
     log(line.as_bytes());
     log(b"\r\n");
+}
+
+#[cfg(not(feature = "diag-logs"))]
+#[inline]
+pub fn log_line(_line: &Line) {}
+
+/// Active compile-time `diag-*` features reported by `info`.
+pub const fn diag_summary() -> &'static str {
+    match (cfg!(feature = "diag-crash"), cfg!(feature = "diag-logs"), cfg!(feature = "diag-console")) {
+        (true, true, true) => "crash,logs,console",
+        (true, true, false) => "crash,logs",
+        (true, false, true) => "crash,console",
+        (false, true, true) => "logs,console",
+        (true, false, false) => "crash",
+        (false, true, false) => "logs",
+        (false, false, true) => "console",
+        (false, false, false) => "none",
+    }
 }
 
 /// Write everything, waiting for the CDC writer to make room.
@@ -294,6 +319,7 @@ async fn cmd_info(app: &impl App) {
     {
         let (unused, stack) = rt::stack_unused();
         outln!("{}; stack {unused}/{stack} free", app.version());
+        outln!("diag: {}", diag_summary());
         app.info().await;
     }
     #[cfg(not(feature = "rmk"))]
@@ -540,6 +566,7 @@ async fn cmd_help<A: App>(app: &A) {
 }
 
 /// `crash [clear | test trap|panic|hang]`: the crash record (`crash.rs`) and the watchdog (`wdt.rs`).
+#[cfg(any(not(feature = "rmk"), feature = "diag-crash"))]
 async fn cmd_crash(a1: Option<&str>, a2: Option<&str>) {
     use crate::crash;
     #[cfg(not(feature = "rmk"))]
@@ -587,6 +614,7 @@ async fn cmd_crash(a1: Option<&str>, a2: Option<&str>) {
 }
 
 /// `crash [clear | test trap|panic|hang]`: the crash record (`crash.rs`) and the watchdog (`wdt.rs`).
+#[cfg(any(not(feature = "rmk"), feature = "diag-crash"))]
 pub async fn crash_command(a1: Option<&str>, a2: Option<&str>) {
     cmd_crash(a1, a2).await;
 }
@@ -605,6 +633,7 @@ pub async fn keyboard_command(cmd: &str, [a1, a2, a3]: [Option<&str>; 3]) -> boo
             }
             outln!("log {}", if LOG_KEYS.load(Ordering::SeqCst) { "on" } else { "off" });
         }
+        #[cfg(any(not(feature = "rmk"), feature = "diag-crash"))]
         "crash" => crate::xip::cold(cmd_crash(a1, a2)).await,
         _ => return false,
     }

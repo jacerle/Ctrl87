@@ -34,7 +34,19 @@ test = false
 bench = false
 
 [features]
+# Standard builds include all diagnostics (`diag-all`). Strip selectively via `--no-default-features --features rmk,...`
+# or `CTRL87_DIAG_FEATURES=none|diag-crash,... tools/build-firmware.sh rmk` when reclaiming Bank A XIP space.
+default = ["diag-all"]
 rmk = ["dep:rmk", "dep:bt-hci", "dep:embedded-io", "dep:postcard", "dep:static_cell", "dep:xz2", "dep:embedded-storage-async"]
+
+# Toggleable diagnostic features (single source of truth for what can be disabled for Bank A XIP headroom):
+# - diag-crash:   `crash [clear|test ...]` console command & watchdog status dump (hardware trap capture in .noinit stays on).
+# - diag-logs:    verbose boot/battery/storage/backlight `console::log` / `log_line` messages (command replies stay on).
+# - diag-console: bring-up subcommands (`power test`, `radio synth`, `radio reset`; ctrl87-flasher commands stay on).
+diag-crash = []
+diag-logs = []
+diag-console = []
+diag-all = ["diag-crash", "diag-logs", "diag-console"]
 
 [dependencies]
 critical-section = { version = "1.2.0", features = ["restore-state-bool"] }

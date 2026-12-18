@@ -192,10 +192,12 @@ impl App for M4 {
     }
 
     async fn keyboard_command(&self, cmd: &str, [a1, a2, _]: [Option<&str>; 3]) -> bool {
+        #[cfg(feature = "diag-crash")]
         if cmd == "crash" {
             xip::cold(console::crash_command(a1, a2)).await;
             return true;
         }
+        let _ = (cmd, a1, a2);
         false
     }
 

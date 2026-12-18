@@ -7,6 +7,7 @@
 #   CTRL87_EMU_GROUPS=smoke              # build + USB boot/SAR smoke test only (~25 s); or comma-separated subset of
 #                                        # backlight,crash,storage,stored-cell,low-battery,tilt (default: all)
 #   CTRL87_SKIP_BUILD=1                  # reuse work/fwbuild/ctrl87-<app>.* and run emulator checks only
+#   CTRL87_DIAG_FEATURES=none|diag-...   # override default diag-all (e.g. none or diag-crash,diag-logs)
 # Runs cargo and objcopy in the podman container of tools/rust-env.sh, then tools/check-xip.py (the code and data that
 # must stay in SRAM do not reach the XIP part) and tools/abin.py on the host. If the flash
 # backup work/xloader/flash-1.bin exists, it also checks that the bootloader would boot the image from bank A, and with
@@ -20,7 +21,18 @@ set -euo pipefail
 app="${1:-rmk}"
 case "$app" in
   m3) features=""; profile=release ;;
-  rmk) features="--features rmk"; profile=release ;;
+  rmk)
+    if [[ -n "${CTRL87_DIAG_FEATURES:-}" ]]; then
+      if [[ "$CTRL87_DIAG_FEATURES" == "none" ]]; then
+        features="--no-default-features --features rmk"
+      else
+        features="--no-default-features --features rmk,$CTRL87_DIAG_FEATURES"
+      fi
+    else
+      features="--features rmk"
+    fi
+    profile=release
+    ;;
   probe) features=""; profile=release ;;
   *) echo "usage: $0 [m3|rmk|probe]" >&2; exit 2 ;;
 esac

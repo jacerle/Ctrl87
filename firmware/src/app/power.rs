@@ -680,6 +680,7 @@ pub async fn command_rmk(args: &str) {
             p.auto = w == "auto";
             p.test_until = None;
         }),
+        #[cfg(feature = "diag-console")]
         (Some("test"), Some(n), None) => match n.parse::<u32>() {
             Ok(s @ 1..=TEST_MAX_S) => with_power(|p| {
                 p.test_until = Some(rt::mtime() + s as u64 * rt::mtime_hz() as u64);

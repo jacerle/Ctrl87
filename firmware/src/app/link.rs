@@ -960,9 +960,13 @@ pub async fn radio_command_rmk(args: &str) {
             let l = start_pairing(Why::Console);
             console::out_line(&l).await;
         }
+        #[cfg(feature = "diag-console")]
         (Some("reset"), None, _) => with_link(|l| l.device.reset_stats()),
+        #[cfg(feature = "diag-console")]
         (Some("synth"), None, _) => {}
+        #[cfg(feature = "diag-console")]
         (Some("synth"), Some(w @ ("on" | "off")), None) => with_link(|l| l.radio.set_synth_gate(w == "on")),
+        #[cfg(feature = "diag-console")]
         (Some("synth"), Some(n), None) => match n.parse::<u16>() {
             Ok(us @ 0..=500) => with_link(|l| {
                 l.radio.set_synth_settle(us);
