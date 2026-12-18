@@ -54,7 +54,7 @@ use rmk::usb::UsbTransport;
 use rmk::{KeymapData, initialize_keymap_and_storage, run_all};
 use static_cell::StaticCell;
 
-const VERSION: &str = "M4 0.56.0 (RMK 0.9 + BLE)";
+const VERSION: &str = "M4 0.56.1 (RMK 0.9 + BLE)";
 
 /// Row 6 of the matrix has no keys (docs/layout.md).
 const ROW: usize = 6;
@@ -226,7 +226,7 @@ impl App for M4 {
     }
 
     fn help(&self) -> &'static [u8] {
-        b"  keymap [reset]   storage status, or erase keymap/Vial settings and reboot\r\n"
+        b""
     }
 
     fn help_extra(&self) -> &'static [u8] {

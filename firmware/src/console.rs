@@ -520,18 +520,23 @@ async fn cmd_help<A: App>(app: &A) {
         }
     }
     #[cfg(feature = "rmk")]
-    out(b"commands:\r\n  info             system, USB, radio and power status\r\n").await;
-    out(app.help()).await;
-    out(app.help_extra()).await;
-    if A::KEYBOARD_IMAGE {
-        out(b"\
-  crash [clear]    the crash record and watchdog state\r\n")
-        .await;
+    {
+        out(app.help_extra()).await;
     }
-    out(b"\
+    #[cfg(not(feature = "rmk"))]
+    {
+        out(app.help()).await;
+        out(app.help_extra()).await;
+        if A::KEYBOARD_IMAGE {
+            out(b"\
+  crash [clear]    the crash record and watchdog state\r\n")
+            .await;
+        }
+        out(b"\
   reboot           soft reset\r\n\
   loader           enter ROM USB loader\r\n")
-    .await;
+        .await;
+    }
 }
 
 /// `crash [clear | test trap|panic|hang]`: the crash record (`crash.rs`) and the watchdog (`wdt.rs`).

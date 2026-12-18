@@ -122,10 +122,9 @@ pub const HELP: &[u8] = b"\
 
 /// Compact help lines for `ctrl87-rmk` (diagnostic bring-up commands live in `ctrl87-m3`).
 pub const HELP_RMK: &[u8] = b"\
-  radio [on|off|pair|synth|reset]  2.4G output, pair, stats\r\n\
-  ble [on|off|slot 1-3|pair [1-3]] BLE output, slot, pair\r\n\
-  power [auto|off|test S|slow|deep off|S]  idle & deep sleep\r\n\
-  battery          battery voltage, % and charge state\r\n";
+commands: info, keymap [reset], radio [on|off|pair|synth|reset],\r\n\
+  ble [on|off|slot 1-3|pair [1-3]], power [auto|off|test S|slow|deep off|S],\r\n\
+  display [labels on|off], battery, crash [clear], reboot, loader\r\n";
 
 /// Handle shared application console commands (`radio`, `power`, `battery`, `led`, `backlight`, `display`, `tilt`, `ble`).
 pub async fn handle_command(cmd: &str, args: &str) -> bool {
@@ -150,6 +149,7 @@ pub async fn handle_command_rmk(cmd: &str, args: &str) -> bool {
         "radio" => link::radio_command_rmk(args).await,
         "ble" => xip::cold(link::ble_command_rmk(args)).await,
         "power" => xip::cold(power::command_rmk(args)).await,
+        "display" => console::out(dotmatrix::command_rmk(args)).await,
         "battery" => xip::cold(battery::command_rmk()).await,
         _ => return false,
     }
