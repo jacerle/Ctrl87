@@ -5589,6 +5589,25 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
   - Simplified `VERSION` in `firmware/src/bin/rmk/main.rs` to bare semver `"1.0.0"` (dropping `M4` and `(RMK 0.9 + BLE)`),
     and updated `tools/release-manifest.py` + `tools/test-release-manifest.py` to accept both bare `<major.minor.patch>`
     and legacy `M4 <major.minor.patch>`.
+- **`1.0.1` — AFH burst-stall escalation & safe map-switch abort (diagnosed on silicon, 2026-12-20 13:52):**
+  - **Observed on `1.0.0` (~9 min 16 s wireless session, `4,980 ok / 217 failed`, `0` link losses, `0` crashes):**
+    1. After the first `wide` probe selected Wi-Fi-overlapping `12 24 36 64` (`prev 247 -> new 0`), a `~7.6 min` stretch
+       (`4,355 ok / 199 failed`, `4.37 %` fail, ~`6.2` retries/ok-event) hit a typing stall with **`229.8 ms` mean /
+       `811.1 ms` max latency** and **`35` replaced reports** (`4` at events, `145` between). Because `ch 64` reached
+       only `5/30` failed (`< 6`), `severe` in `afh.rs` stayed `false` and AFH waited the full `IDLE_PROBE_MS = 8 s`.
+    2. When `afh: ch 64 degraded (5/30 failed), probing wide` finally fired, `connects 4` took **`707` connect requests**
+       (`83 -> 790`, ~`956 ms` blackout vs `38–40` requests / ~`54 ms` normally). Root cause in `firmware/src/srf.rs`:
+       `switch_channel_map()` set `closing = now + CLOSE_LIMIT_US` (`300 ms`), and on timeout without
+       `OP_DISCONNECT_RESPONSE` `poll()` unconditionally jumped to `State::Connecting` on ch 4 while the dongle was still
+       connected, forcing the keyboard to wait out the dongle's `LINK_LOST_EVENTS = 16` (`1.0–1.6 s`) timeout.
+  - **Fix (`1.0.1`, flashed to Bank A `CRC-32 0xD516895F`, SHA-256 `4f5f6353…ea80fc56`):**
+    - `firmware/src/srf.rs`: abort a `pending_map` switch instead of unilaterally disconnecting if `CLOSE_LIMIT_US`
+      elapses without `OP_DISCONNECT_RESPONSE` (once `!self.in_event`, clearing any in-flight `Packet::Disconnect`), or
+      immediately in `Device::queue()` if a keyboard/consumer report arrives before `OP_DISCONNECT_REQUEST` is in flight.
+    - `firmware/src/afh.rs` + `firmware/src/app/link.rs`: track `consec_failed` in `Monitoring` and `WantProbe`;
+      `>= 4` consecutive failed events (`SEVERE_CONSEC_FAILED`, ~`400 ms` stall) trigger or upgrade to `severe_probe`
+      (`Reason::BurstStall`). Revert `EnteringProbe -> WantProbe` and `Applying -> WantApply` immediately when
+      `ctx.connected && !ctx.switching` (aborted switch). Added 3 host unit tests (`8/8` passing).
 
 ## Open questions
 
