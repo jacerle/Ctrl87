@@ -66,6 +66,19 @@ def main():
         res = run_cli("verify-tag", "--tag", "v0.55.0", "--main-rs", str(prefix_rs))
         assert res.returncode != 0, "prefix trap M4 0.55.01 must not match v0.55.0"
 
+        # 2b. bare semver VERSION (1.0.0+) works and still rejects prefix traps.
+        bare_rs = tmp / "bare_main.rs"
+        bare_rs.write_text('const VERSION: &str = "1.0.0";\n')
+        res = run_cli("verify-tag", "--tag", "v1.0.0", "--main-rs", str(bare_rs))
+        assert res.returncode == 0, res.stderr
+        assert "firmware_version=1.0.0" in res.stdout, res.stdout
+        assert "prerelease=false" in res.stdout, res.stdout
+
+        bare_prefix_rs = tmp / "bare_prefix_main.rs"
+        bare_prefix_rs.write_text('const VERSION: &str = "1.0.01";\n')
+        res = run_cli("verify-tag", "--tag", "v1.0.0", "--main-rs", str(bare_prefix_rs))
+        assert res.returncode != 0, "prefix trap 1.0.01 must not match v1.0.0"
+
         # 3. build produces artifact, manifest.json, and SHA256SUMS.
         good_img = make_open_abin()
         bin_path = tmp / "ctrl87-rmk-abin.bin"

@@ -120,11 +120,12 @@ const CHANNEL_MAP: [u8; 5] = CHANNEL_MAP_VENDOR;
 const REQUEST_GAP_US: u32 = 1_000;
 const CONNECT_WINDOW_US: u32 = 20_000_000;
 /// Transmissions of an event's packet before giving up: fw 1.13 uses 21 (~6.6 ms), which cuts through ~5–10 ms fades
-/// at 2.5 m (2026-11-25) and forces a 100 ms wait because between-events sends pause after a failed event. 48 tries
-/// (~15 ms) for keep-alives and 60 (~18.8 ms) when a report is queued or in flight bridge those fades while adding
-/// < 0.05 % radio duty cycle at typical failure rates.
-const EVENT_TRIES: u8 = 48;
-const EVENT_TRIES_REPORT: u8 = 60;
+/// at 2.5 m (2026-11-25) and forces a 100 ms wait because between-events sends pause after a failed event. With
+/// `synth_keep_burst` keeping the synthesizer locked across retries (~300 µs/try), 96 tries (~29 ms) for keep-alives
+/// and 115 (~35 ms) when a report is queued or in flight bridge 15–30 ms 2.4 GHz bursts while adding negligible radio
+/// duty cycle at typical failure rates.
+const EVENT_TRIES: u8 = 96;
+const EVENT_TRIES_REPORT: u8 = 115;
 /// Extra time (µs) the next event keeps trying past the previous failed event's span (`fail_shift_us`), so if the last
 /// try of a failed event was heard by dongle 1.05 and its answer lost on the downlink (shifting the dongle's next hop
 /// late by that event's duration), the next event still reaches past the dongle's hop and its aborted flag (~5 tries).
@@ -1111,14 +1112,27 @@ impl Device {
                 }
                 let answered = self.closed;
                 self.stop();
+                r.set_synth_burst(false);
                 return Some(Event::Closed { answered });
             }
         }
-        match self.state {
+        let ev = match self.state {
             State::Off | State::Failed => None,
             State::Pairing => self.poll_pairing(r),
             State::Connecting => self.poll_connecting(r),
             State::Connected => self.poll_connected(r),
+        };
+        r.set_synth_burst(self.is_synth_busy());
+        ev
+    }
+
+    /// True while the link is in a tight retry burst (connecting, in a connection event, or retrying a between-events
+    /// packet) so `synth_hold` stays asserted between consecutive tries instead of cold-starting on every retry.
+    fn is_synth_busy(&self) -> bool {
+        match self.state {
+            State::Connecting => true,
+            State::Connected => self.in_event || (self.failed == 0 && (self.inflight.is_some() || self.len > 0)),
+            _ => false,
         }
     }
 
@@ -1186,6 +1200,7 @@ impl Device {
         self.tx[14] = self.hop.increment;
         self.tx[15..20].copy_from_slice(&self.hop.map);
         self.stats.requests += 1;
+        r.set_synth_burst(true);
         let answer = self.exchange(r, 20, 0).ok();
         let accepted = answer.as_ref().is_some_and(|i| {
             i.len() >= 5 && self.rx[0] & TYPE_MASK == TYPE_CONTROL && le32(&self.rx[1..5]) == OP_CONNECT_RESPONSE
@@ -1270,6 +1285,7 @@ impl Device {
                     self.load_report(EVENT_START);
                 }
             }
+            r.set_synth_burst(true);
             return self.event_try(r);
         }
         if until(self.window_closes()) < 0 {
@@ -1295,6 +1311,7 @@ impl Device {
         }
         let report = self.inflight.is_some_and(|p| p.kind == Packet::Report);
         self.tries = self.tries.saturating_add(1);
+        r.set_synth_burst(true);
         if !self.send(r) {
             self.stats.retries += 1;
             return None;
@@ -1531,27 +1548,26 @@ impl Device {
     }
 
     /// Transmit the first `len` bytes of `tx` on `pipe` with `pid` and the flag set, and wait until the engine is done.
-    fn transmit_pipe(&mut self, r: &Radio, len: usize, pipe: u8, pid: u8, keep_on: bool) -> Result<(), Try> {
-        r.tx_start(&self.tx[..len], pipe, pid, true);
-        let start = radio::timer();
+    /// Returns the engine timer captured right before TX start (after any `synth_settle_us` wait).
+    fn transmit_pipe(&mut self, r: &Radio, len: usize, pipe: u8, pid: u8, keep_on: bool) -> Result<u32, Try> {
+        let tx_at = r.tx_start(&self.tx[..len], pipe, pid, true);
         while (if keep_on { r.done_poll_keep() } else { r.done_poll() }).is_none() {
-            if radio::timer().wrapping_sub(start) > TX_LIMIT_US {
+            if radio::timer().wrapping_sub(tx_at) > TX_LIMIT_US {
                 r.abort();
                 self.stats.engine_timeouts += 1;
                 return Err(Try::TxTimeout);
             }
         }
-        Ok(())
+        Ok(tx_at)
     }
 
     fn transmit(&mut self, r: &Radio, len: usize, pid: u8) -> Result<(), Try> {
-        self.transmit_pipe(r, len, 0, pid, true)
+        self.transmit_pipe(r, len, 0, pid, true).map(|_| ())
     }
 
     /// One exchange on `pipe` as the keyboard does it: transmit, then receive at once (the 200 µs window).
     fn exchange_pipe(&mut self, r: &Radio, len: usize, pipe: u8, pid: u8) -> Result<RxInfo, Try> {
-        self.last_tx = radio::timer();
-        self.transmit_pipe(r, len, pipe, pid, true)?;
+        self.last_tx = self.transmit_pipe(r, len, pipe, pid, true)?;
         r.rx_start(&mut self.rx);
         let start = radio::timer();
         loop {

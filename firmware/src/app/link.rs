@@ -968,11 +968,11 @@ pub async fn radio_command_rmk(args: &str) {
         (Some("synth"), Some(w @ ("on" | "off")), None) => with_link(|l| l.radio.set_synth_gate(w == "on")),
         #[cfg(feature = "diag-console")]
         (Some("synth"), Some(n), None) => match n.parse::<u16>() {
-            Ok(us @ 0..=500) => with_link(|l| {
+            Ok(us @ 0..=1000) => with_link(|l| {
                 l.radio.set_synth_settle(us);
                 l.radio.set_synth_gate(true);
             }),
-            _ => return outln!("synth: on|off|0..500"),
+            _ => return outln!("synth: on|off|0..1000"),
         },
         (None, _, _) => {}
         _ => return outln!("radio [on|off|pair|synth [on|off|US]|reset]"),
@@ -1063,7 +1063,10 @@ pub fn poll_step(test: &mut SelfTest) {
         _ => {}
     }
     if RADIO_ON.load(Ordering::Relaxed) {
+        const SYNTH_TYPING_HOLD_MS: u64 = 2_000;
+        let typing_warm = power::since_last_key_ms() < SYNTH_TYPING_HOLD_MS;
         let (event, progress, stats) = with_link(|l| {
+            l.radio.set_synth_typing(typing_warm);
             let progress = test.step(&mut l.device);
             (l.device.poll(&l.radio), progress, l.device.stats)
         });

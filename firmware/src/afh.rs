@@ -28,8 +28,11 @@ const BACKOFF_COOLDOWN_MS: u64 = 300_000;
 /// Soft penalty (milli-penalty) carried into the next probe for channels that just degraded, so bursty interference
 /// that pauses during the 15 s probe does not immediately get re-picked.
 const BAD_SLOT_PENALTY: u32 = 120;
-/// Typing-idle pause before disconnecting to start a 15 s `wide` probe (ms), so probing does not fire mid-typing.
+/// Typing-idle pause before disconnecting to start a 15 s `wide` probe (ms), so mild probing does not fire mid-typing.
 const IDLE_PROBE_MS: u64 = 8_000;
+/// Shorter typing-idle pause when the link is severely degraded or lost (ms), so AFH escapes a jammed map promptly.
+const IDLE_SEVERE_PROBE_MS: u64 = 1_500;
+const MAX_WAIT_SEVERE_PROBE_MS: u64 = 5_000;
 /// Preferred typing-idle pause before applying a finished probe's new map (ms).
 const IDLE_APPLY_MS: u64 = 1_500;
 /// Maximum wait before accepting a shorter pause while leaving `wide` (ms).
@@ -175,6 +178,7 @@ pub struct Controller {
     target_map: [u8; 5],
     reason: Reason,
     forced: bool,
+    severe_probe: bool,
     improved: bool,
     prev_mean: u32,
     new_mean: u32,
@@ -202,6 +206,7 @@ impl Controller {
             target_map: initial_map,
             reason: Reason::ManualProbe,
             forced: false,
+            severe_probe: false,
             improved: true,
             prev_mean: 0,
             new_mean: 0,
@@ -266,6 +271,7 @@ impl Controller {
             return None;
         }
         self.forced = false;
+        self.severe_probe = false;
         let restore = match self.phase {
             Phase::EnteringProbe | Phase::Probing | Phase::WantApply => Some(self.prev_map),
             _ => None,
@@ -283,6 +289,7 @@ impl Controller {
     pub fn on_manual_map(&mut self, map: [u8; 5]) {
         self.enabled = false;
         self.forced = false;
+        self.severe_probe = false;
         self.phase = Phase::Monitoring;
         self.active_map = map;
         self.prev_map = map;
@@ -296,6 +303,7 @@ impl Controller {
     #[inline(always)]
     pub fn on_stop(&mut self) -> [u8; 5] {
         self.forced = false;
+        self.severe_probe = false;
         self.phase = Phase::Monitoring;
         self.last_bad_mask = 0;
         self.window = [SlotStats::ZERO; SLOTS];
@@ -318,14 +326,21 @@ impl Controller {
     }
 
     pub fn on_link_lost(&mut self, now_ms: u64) {
-        if self.enabled
-            && self.phase == Phase::Monitoring
+        if !self.enabled {
+            return;
+        }
+        if self.phase == Phase::WantProbe {
+            self.severe_probe = true;
+            return;
+        }
+        if self.phase == Phase::Monitoring
             && (now_ms >= self.cooldown_until_ms
                 || now_ms >= self.probe_started_ms.saturating_add(EMERGENCY_FLOOR_MS))
         {
             self.prev_map = self.active_map;
             self.last_bad_mask = 0;
             self.reason = Reason::LinkLost;
+            self.severe_probe = true;
             self.wait_since_ms = now_ms;
             self.phase = Phase::WantProbe;
         }
@@ -345,7 +360,8 @@ impl Controller {
                     return;
                 }
                 let s = self.window[slot];
-                let ch_bad = (s.events >= 30 && (s.failed as u32 * 20 >= s.events as u32 * 3 || s.base_score() >= 200))
+                let ch_bad = (s.events >= 30
+                    && (s.failed as u32 * 20 >= s.events as u32 * 3 || (s.failed >= 3 && s.base_score() >= 300)))
                     || (s.events >= 12 && s.failed >= 6)
                     || s.failed >= 10;
 
@@ -359,11 +375,12 @@ impl Controller {
                     }
                 }
                 let overall_score = (tot_fail * 1000 + tot_extra * 20) / tot_ev.max(1);
-                let win_bad = (tot_ev >= 120 && (tot_fail * 10 >= tot_ev || overall_score >= 150)) || tot_fail >= 20;
+                let win_bad = (tot_ev >= 120 && (tot_fail * 10 >= tot_ev || (tot_fail >= 6 && overall_score >= 250)))
+                    || tot_fail >= 20;
 
                 if ch_bad || win_bad {
-                    let severe = (s.failed >= 6 && s.failed as u32 * 4 >= s.events as u32)
-                        || (tot_fail >= 12 && tot_fail * 5 >= tot_ev);
+                    let severe = (s.failed >= 6 && s.failed as u32 * 5 >= s.events as u32)
+                        || (tot_fail >= 12 && tot_fail * 8 >= tot_ev);
                     let can_probe = now_ms >= self.cooldown_until_ms
                         || (severe && now_ms >= self.probe_started_ms.saturating_add(EMERGENCY_FLOOR_MS));
                     if can_probe {
@@ -374,6 +391,7 @@ impl Controller {
                         } else {
                             Reason::WindowDegraded { failed: tot_fail as u16, events: tot_ev as u16 }
                         };
+                        self.severe_probe = severe;
                         self.wait_since_ms = now_ms;
                         self.phase = Phase::WantProbe;
                         return;
@@ -412,6 +430,7 @@ impl Controller {
                 self.window_events = 0;
                 self.last_bad_mask = 0;
                 self.forced = false;
+                self.severe_probe = false;
                 self.probes = self.probes.saturating_add(1);
                 if changed {
                     self.switches = self.switches.saturating_add(1);
@@ -430,7 +449,13 @@ impl Controller {
 
     pub fn poll(&mut self, ctx: PollCtx) -> Option<Action> {
         let base_ready = ctx.connected && !ctx.switching && ctx.queued == 0 && ctx.no_keys_held;
-        let ready_to_probe = base_ready && (self.forced || ctx.idle_ms >= IDLE_PROBE_MS);
+        let ready_to_probe = base_ready
+            && (self.forced
+                || ctx.idle_ms >= IDLE_PROBE_MS
+                || (self.severe_probe
+                    && (ctx.idle_ms >= IDLE_SEVERE_PROBE_MS
+                        || (ctx.now_ms.saturating_sub(self.wait_since_ms) >= MAX_WAIT_SEVERE_PROBE_MS
+                            && ctx.idle_ms >= URGENT_APPLY_MS))));
         let ready_to_apply = base_ready
             && (self.forced
                 || ctx.idle_ms >= IDLE_APPLY_MS

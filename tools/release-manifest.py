@@ -23,7 +23,7 @@ SCHEMA_VERSION = 1
 
 TAG_RE = re.compile(r"^v(\d+\.\d+\.\d+)(?:-([0-9A-Za-z.-]+))?$")
 VERSION_RE = re.compile(r'const\s+VERSION\s*:\s*&str\s*=\s*"([^"]+)"\s*;')
-SEMVER_IN_VERSION_RE = re.compile(r"\bM4\s+(\d+\.\d+\.\d+)(?:\s|$)")
+SEMVER_IN_VERSION_RE = re.compile(r"^(?:M4\s+)?(\d+\.\d+\.\d+)(?:\s|$)")
 ASSETS_FMT_RE = re.compile(r"pub\s+const\s+FORMAT_VERSION\s*:\s*u16\s*=\s*(\d+)\s*;")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
@@ -36,7 +36,7 @@ def parse_firmware_version(main_rs: pathlib.Path) -> tuple[str, str]:
     full = m.group(1)
     sm = SEMVER_IN_VERSION_RE.search(full)
     if not sm:
-        raise ValueError(f"VERSION {full!r} in {main_rs} does not contain `M4 <major.minor.patch>`")
+        raise ValueError(f"VERSION {full!r} in {main_rs} does not start with `<major.minor.patch>` or `M4 <major.minor.patch>`")
     return full, sm.group(1)
 
 
