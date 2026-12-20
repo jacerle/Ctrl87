@@ -287,10 +287,6 @@ pub struct Radio {
     pub synth_gate: bool,
     /// True while `synth_hold` (`0x7AA`) is currently asserted.
     synth_on: core::cell::Cell<bool>,
-    /// Keep `synth_hold` asserted across back-to-back retries within a SmartRF burst/event.
-    synth_keep_burst: core::cell::Cell<bool>,
-    /// Keep `synth_hold` asserted while actively typing (released once idle).
-    synth_keep_typing: core::cell::Cell<bool>,
     /// Settling delay (µs) after re-asserting `synth_hold(true)` before TX/RX starts.
     pub synth_settle_us: u16,
 }
@@ -410,9 +406,7 @@ impl Radio {
             running: core::cell::Cell::new(false),
             synth_gate: false,
             synth_on: core::cell::Cell::new(false),
-            synth_keep_burst: core::cell::Cell::new(false),
-            synth_keep_typing: core::cell::Cell::new(false),
-            synth_settle_us: 450,
+            synth_settle_us: 300,
         }
     }
 
@@ -515,37 +509,9 @@ impl Radio {
         }
     }
 
-    /// Keep `synth_hold` asserted across retries within an active SmartRF event/burst; when cleared while already
-    /// gated idle (and no typing hold is active), releases `synth_hold` immediately.
-    pub fn set_synth_burst(&self, keep: bool) {
-        self.synth_keep_burst.set(keep);
-        self.update_synth_keep();
-    }
-
-    /// Keep `synth_hold` asserted while actively typing; when cleared while already gated idle (and no burst hold is
-    /// active), releases `synth_hold` immediately.
-    pub fn set_synth_typing(&self, keep: bool) {
-        self.synth_keep_typing.set(keep);
-        self.update_synth_keep();
-    }
-
-    fn update_synth_keep(&self) {
-        if !self.synth_keep_burst.get()
-            && !self.synth_keep_typing.get()
-            && self.running.get()
-            && self.gate
-            && self.gated.get()
-            && self.synth_gate
-            && self.synth_on.get()
-        {
-            self.clock_ungate_inner(false);
-            self.clock_gate_inner(true);
-        }
-    }
-
     /// The PHY clock gated, if `gate` is on (fw 1.13 `0x3000B8B4(0)`), optionally releasing `synth_hold`.
     fn clock_gate(&self) {
-        self.clock_gate_inner(self.synth_gate && !self.synth_keep_burst.get() && !self.synth_keep_typing.get());
+        self.clock_gate_inner(self.synth_gate);
     }
 
     fn clock_gate_inner(&self, release_synth: bool) {
@@ -916,8 +882,6 @@ impl Radio {
         if self.gated.get() {
             self.clock_ungate_inner(false);
         }
-        self.synth_keep_burst.set(false);
-        self.synth_keep_typing.set(false);
         self.synth_hold(false);
         modify(SRF + 0x0C, |v| v & 0xFF80_0000);
         write(SRF_DMA + 0x04, 0);

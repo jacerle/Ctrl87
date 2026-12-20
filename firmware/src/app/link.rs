@@ -1066,10 +1066,7 @@ pub fn poll_step(test: &mut SelfTest) {
         _ => {}
     }
     if RADIO_ON.load(Ordering::Relaxed) {
-        const SYNTH_TYPING_HOLD_MS: u64 = 2_000;
-        let typing_warm = power::since_last_key_ms() < SYNTH_TYPING_HOLD_MS;
         let (event, progress, stats) = with_link(|l| {
-            l.radio.set_synth_typing(typing_warm);
             let progress = test.step(&mut l.device);
             (l.device.poll(&l.radio), progress, l.device.stats)
         });
