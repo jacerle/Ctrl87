@@ -5635,6 +5635,11 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
       `firmware/link/sram-common.x` to `0.58.0` radio gating (`synth_settle_us = 300`, `EVENT_TRIES = 48/60`, no
       `synth_keep_burst`/`synth_keep_typing`), keeping post-settle `last_tx`, safe `switch_channel_map` abort, and
       failure-rate-only `8 s` idle-gated AFH.
+  - **Confirmed on silicon (`1.0.3`, ~15 min wireless, `2,586` reports, `8,526 ok / 521 failed`, `0` crashes):**
+    - **`0` replaced reports**, **`0` link losses**, **`0` engine timeouts**, max latency **`377.8 ms`** overall
+      (`5.9 ms` mean / `82.8 ms` max on `8 16 28 76`, `1.87 %` fail, ~`1.02` retries/ok-pkt vs `6–14` on `1.0.0`–`1.0.2`).
+    - All 10 AFH reconnects (`connects 1 -> 11`) completed in **`33–35` requests** (~`46 ms`). Tagged and pushed as
+      `v1.0.3`.
 
 ## Open questions
 

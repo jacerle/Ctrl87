@@ -1,9 +1,8 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-20 15:10 (branch `main`; keyboard running **`1.0.3`** in bank A, SHA-256
-`6c4ab53f…e3cd5261`, with `0.58.0` radio gating (`synth_settle_us=300`, `EVENT_TRIES=48/60`), post-settle `last_tx`,
-safe AFH map-switch abort, and failure-rate-only `8 s` idle-gated AFH; Bank B holds the `C87A` Asset Partition; dongle
-`1.05`).
+Last updated 2026-12-20 15:30 (branch `main`, tag `v1.0.3`; keyboard running **`1.0.3`** in bank A, SHA-256
+`6c4ab53f…e3cd5261`, verified on silicon: 15 min / `2,586` reports, `0` replaced, `0` link losses, `0` crashes, ~`1.02`
+retries/pkt on clean map; Bank B holds the `C87A` Asset Partition; dongle `1.05`).
 
 Dated findings are in [analysis-log.md](analysis-log.md), hardware facts in [hardware.md](hardware.md), safety rules
 and recovery paths in [safety.md](safety.md), firmware details in [firmware/README.md](../firmware/README.md). Earlier
@@ -23,8 +22,7 @@ handover history is in git (`git show b0ece88:docs/handover.md`).
 
 ## Next steps
 
-- Daily use on `1.0.3` over 2.4 GHz; confirm `0.58.0` radio gating + post-settle `last_tx` + safe AFH map-switch abort
-  eliminates the `800 ms` stalls and link losses. Tag/release `v1.0.3` once confirmed on silicon.
+- Daily use on `1.0.3` (`v1.0.3`) over 2.4 GHz.
 - Optional future work: test USB 1.1 full-speed fallback (needs a USB 1.1 hub), battery charging telemetry, and
   `VialRGB` live testing in `vial-gui`.
 
