@@ -5553,6 +5553,43 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
     `stack 14764/57404 free`, `assets: bank B valid`, `keymap crc 6aee5372`, `0` storage errors, `radio: connected`
     (`5 ok / 0 failed`).
 
+## 2026-12-20 — 2.4 GHz `synth_gate` burst/typing holds, `last_tx` anchor fix, `EVENT_TRIES = 96/115`, and AFH severe escape (`1.0.0`)
+
+- **Baseline on silicon (M4 0.58.0, ~60.3 min couch session, `7,374` key reports, `battery 3995 mV`):**
+  - `35,611 ok / 590 failed` (**`1.63 %`** fail), `1.37` retries/pkt, `306` at events / `7,068` between (`4.15 %` at
+    events), `5` AFH probes, `0` link losses, `4.63 ms` mean / **`458.4 ms` max** latency. Best settled stretch (`12 20
+    32`, 36 min): `21,521 ok / 254 failed` (`1.17 %`), `~4.2 ms` mean / `458.4 ms` max.
+  - Root causes found in `firmware/src/radio.rs` and `firmware/src/srf.rs`:
+    1. `Radio::rx_poll()` called `clock_gate()` after every failed RX, releasing `synth_hold` and forcing a `300 µs`
+       cold synth settle on every retry (`~610 µs`/try instead of `~300 µs`/try).
+    2. `Device::exchange_pipe()` stamped `self.last_tx = radio::timer()` *before* `tx_start()`'s `synth_settle_us` wait,
+       anchoring `next_event` `300 µs` early on try 2+ (`550 µs` after the dongle's hop — right at the edge of the
+       `227–556 µs` dead zone).
+- **Iterative silicon tuning at the couch (all with `power: auto slow=idle deep=0s`):**
+  - **M4 0.58.1** (`synth_keep_burst` across retries, `synth_keep_typing` `2 s` hold after keypress, post-settle
+    `last_tx` from `Radio::tx_start()`, `synth_settle_us = 450 µs`, `radio synth 0..=1000`): `~12.6 min`, `1,922`
+    reports — max latency halved (`458 ms` → `214.5 ms`) and typing felt noticeably better, but halving per-retry time
+    (`610 → 300 µs`) shrank `EVENT_TRIES = 48/60` from `~29/37 ms` to `~14/18 ms`, raising event fail rate to `4.73 %`
+    (`7,176 ok / 356 failed`, `4` AFH probes).
+  - **M4 0.58.2** (`EVENT_TRIES = 96`, `EVENT_TRIES_REPORT = 115` → restores `~29/35 ms` fade window with 2× retry
+    density): `~9 min`, `1,571` reports — initial stretch dropped to **`0.06 %` fail (`1/1,560`)**, both 18-ch `wide`
+    probes ran at **`0.00 %` fail (`0/148`)**, and typing felt as good as wired. Exposed two AFH mismatches:
+    `ch 12 (1/30)` triggered a probe on retry score alone, and landing on Wi-Fi-heavy `16 40 52 64` sat at `9.93 %` fail
+    until a link loss (`1.9 s` max latency).
+  - **M4 0.58.3** (`afh.rs`: require `failed >= 3 && base_score() >= 300` for `ch_bad` and `tot_fail >= 6 &&
+    overall_score >= 250` for `win_bad`; lower `severe` bypass to `>= 20 %` per-channel / `>= 12.5 %` overall): inherited
+    the saved `16 40 52 64` map from flash and hit `window degraded (20/23 failed)` immediately, exposing that `WantProbe`
+    still waited `IDLE_PROBE_MS = 8_000` even on severe degradation (every test keypress reset `idle_ms`).
+  - **M4 0.58.4** (`afh.rs`: `severe_probe` fast escape — `IDLE_SEVERE_PROBE_MS = 1_500`, `MAX_WAIT_SEVERE_PROBE_MS =
+    5_000` with `300 ms` urgent pause for severe degradation and `LinkLost`; mild degradation keeps `8 s` idle gate):
+    **`~14.6 min`, `4,636` typed reports** (`211` at events, `4,425` between, `0` replaced): **`8,307 ok / 16 failed`
+    (`0.19 %` fail — 8.6× reduction vs 0.58.0)**, **`0` AFH probes**, **`0` link losses**, **`5.38 ms` mean / `214.7 ms`
+    max** latency, `battery 4019 mV` (`120,862` sleeps). User: felt great, no lag at all.
+- **Release `1.0.0` (`v1.0.0`):**
+  - Simplified `VERSION` in `firmware/src/bin/rmk/main.rs` to bare semver `"1.0.0"` (dropping `M4` and `(RMK 0.9 + BLE)`),
+    and updated `tools/release-manifest.py` + `tools/test-release-manifest.py` to accept both bare `<major.minor.patch>`
+    and legacy `M4 <major.minor.patch>`.
+
 ## Open questions
 
 Highest priority first:

@@ -1,11 +1,12 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-18 17:56 (branch `main`; keyboard running **M4 0.56.2** in bank A with `deep=0s`,
-`synth_settle_us=300`, and calmer idle-gated AFH, SHA-256 `8b61562a…fd5b9d73`, Bank B Asset Partition in bank B,
-dongle `1.05`; **today:** diagnosed couch 2.4 GHz lag & AFH thrashing via console A/B tests (`synth 80` vs `off` vs
-`300`), raised `synth_settle_us` to `300 µs`, tightened `afh.rs` thresholds/cooldowns and gated `wide` probes on 8 s
-typing idle, built/verified and flashed M4 0.56.2 to Bank A (analysis-log.md 2026-12-18); **next:** daily couch use on
-M4 0.56.2, check per-key backlights (`Fn+Backspace`), and test `VialRGB` Lighting tab live in `vial-gui`).
+Last updated 2026-12-20 13:30 (branch `main`, tag `v1.0.0`; keyboard running **M4 0.58.4** in bank A — code-identical
+to **`1.0.0`** except the `VERSION` string — with `deep=0s`, `synth_settle_us=450`, retry/typing `synth_gate` holds,
+post-settle `last_tx`, `EVENT_TRIES=96/115`, and fast severe-AFH escape, Bank B Asset Partition in bank B, dongle
+`1.05`; **today:** eliminated remaining couch 2.4 GHz lag (`1.63 %` → `0.19 %` fail, `458 ms` → `214.7 ms` max latency,
+`0` AFH probes and `0` link losses over 14.6 min / 4,636 reports; analysis-log.md 2026-12-20), simplified `VERSION` to
+bare `"1.0.0"`, updated `tools/release-manifest.py` + tests, verified full `tools/build-firmware.sh rmk`, and tagged
+**`v1.0.0`**; **next:** daily use on `1.0.0` (flash `v1.0.0` release artifact if desired)).
 Dated details and evidence are in [analysis-log.md](analysis-log.md), hardware facts
 in [hardware.md](hardware.md), the rules and ways back in [safety.md](safety.md), the firmware in
 [firmware/README.md](../firmware/README.md). The longer history of this file (plans and status lines up to
