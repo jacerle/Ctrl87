@@ -5621,6 +5621,20 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
       `win_bad` so AFH probes only on actual event failure rates; restore `IDLE_PROBE_MS = 8 s` for all probes (no
       `1.5 s` / `300 ms` mid-typing probe disconnects), keeping cooldown bypass for severe degradation / `BurstStall`
       and `1.0.1`'s safe map-switch abort. Updated AFH host unit tests (`4/4` passing).
+- **`1.0.3` — revert `synth_keep_burst`/`synth_keep_typing` and `EVENT_TRIES = 96/115` back to `0.58.0` radio baseline (2026-12-20 15:05):**
+  - **Observed on `1.0.2` (~20.6 min wireless, `11,396 ok / 256 failed`, `1,525` reports, `0` crashes):**
+    - Stretch 1 (`8 16 24 72`, 9.6 min, `1.54 %` fail) still hit ~`6.0` retries/ok-event and an `813.8 ms` stall;
+      Stretch 3 (`8 16 28 56`, 9.2 min, `2.94 %` fail, `1,101` reports) hit **`1` link loss** (`1,704.6 ms` max
+      latency, `7` replaced, visible key-repeat while typing).
+    - Across `1.0.0`, `1.0.1`, and `1.0.2`, four different channel maps all exhibited `802–814 ms` stalls (and now a
+      `1.7 s` link loss) with `6–14` retries/ok-event, whereas `0.58.0` ran 60.3 min / `7,374` reports with `0` link
+      losses, `1.37` retries/pkt, and `458 ms` max. Hypothesis: holding `synth_hold(true)` continuously across retries
+      and `2 s` typing bursts skips the per-retry `synth_hold(false) -> true` VCO re-lock that `0.58.0` performed.
+  - **Fix (`1.0.3`, flashed to Bank A `CRC-32 0x9FB9AE63`, SHA-256 `6c4ab53f…e3cd5261`):**
+    - Reverted `firmware/src/radio.rs`, `firmware/src/srf.rs`, `firmware/src/app/link.rs`, and
+      `firmware/link/sram-common.x` to `0.58.0` radio gating (`synth_settle_us = 300`, `EVENT_TRIES = 48/60`, no
+      `synth_keep_burst`/`synth_keep_typing`), keeping post-settle `last_tx`, safe `switch_channel_map` abort, and
+      failure-rate-only `8 s` idle-gated AFH.
 
 ## Open questions
 
