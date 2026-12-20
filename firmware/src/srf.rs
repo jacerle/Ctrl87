@@ -89,9 +89,146 @@
 //! at once the answer's window: about 0.3 ms of busy-waiting). All times are on the engine's µs timer
 //! (`radio::timer`), which wraps after 71 minutes; comparisons are by signed distance.
 
+#[cfg(not(test))]
 use crate::flash;
+#[cfg(not(test))]
 use crate::radio::{self, Hop, Radio, RxBuf, RxInfo};
+#[cfg(not(test))]
 use crate::soc;
+
+#[cfg(test)]
+mod flash {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Error {
+        OutOfBounds,
+    }
+    pub fn settings_sector() -> Option<u32> {
+        None
+    }
+    pub fn read_raw(_offset: u32, _buf: &mut [u8]) -> Result<(), Error> {
+        Err(Error::OutOfBounds)
+    }
+    pub fn program(_offset: u32, _data: &[u8]) -> Result<(), Error> {
+        Err(Error::OutOfBounds)
+    }
+}
+
+#[cfg(test)]
+mod app {
+    pub mod backlight {
+        pub fn crc32(_data: &[u8]) -> u32 {
+            0
+        }
+    }
+}
+
+#[cfg(test)]
+mod soc {
+    pub fn efuse_read(_word: u32, _out: &mut [u8]) -> Result<(), ()> {
+        Err(())
+    }
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+mod radio {
+    use core::ops::Deref;
+    use core::sync::atomic::{AtomicU32, Ordering};
+    static NOW: AtomicU32 = AtomicU32::new(0);
+    pub fn set_timer(t: u32) {
+        NOW.store(t, Ordering::Relaxed);
+    }
+    pub fn timer() -> u32 {
+        NOW.load(Ordering::Relaxed)
+    }
+    pub fn timer_start() {}
+    pub fn timer_latch() -> u32 {
+        timer()
+    }
+    pub fn rf_channel(index: u8, _rate: u8) -> u8 {
+        4 + index * 2
+    }
+    #[derive(Clone, Copy, Debug)]
+    pub struct Hop {
+        pub map: [u8; 5],
+        pub increment: u8,
+        pub index: u8,
+    }
+    impl Hop {
+        pub const fn new(map: [u8; 5], increment: u8) -> Self {
+            Self { map, increment, index: 0 }
+        }
+        pub fn advance(&mut self) -> u8 {
+            self.index = (self.index + self.increment) % 37;
+            self.mapped()
+        }
+        pub fn mapped(&self) -> u8 {
+            self.index
+        }
+    }
+    #[repr(C, align(4))]
+    pub struct RxBuf {
+        pub data: [u8; 64],
+    }
+    impl RxBuf {
+        pub const fn new() -> Self {
+            Self { data: [0; 64] }
+        }
+    }
+    impl Deref for RxBuf {
+        type Target = [u8];
+        fn deref(&self) -> &[u8] {
+            &self.data
+        }
+    }
+    #[derive(Clone, Copy, Debug)]
+    pub struct RxInfo {
+        pub status: u32,
+        pub len: usize,
+        pub time: u32,
+    }
+    impl RxInfo {
+        pub fn valid(&self) -> bool {
+            self.status & 0x54 == 0x54
+        }
+        pub fn pipe(&self) -> u32 {
+            (self.status >> 8) & 7
+        }
+        pub fn pid(&self) -> u32 {
+            (self.status >> 12) & 3
+        }
+        pub fn len(&self) -> usize {
+            self.len
+        }
+    }
+    pub struct Radio {
+        pub rate: u8,
+    }
+    impl Radio {
+        pub const fn new() -> Self {
+            Self { rate: 1 }
+        }
+        pub fn set_address(&self, _base: u32, _pipes: &[(u8, u8)]) {}
+        pub fn set_device_address(&self, _base: u32, _prefix: u8) {}
+        pub fn set_channel(&self, _ch: u8) {}
+        pub fn tx_start(&self, _data: &[u8], _pipe: u8, _pid: u8, _no_ack: bool) -> u32 {
+            timer()
+        }
+        pub fn done_poll(&self) -> Option<()> {
+            Some(())
+        }
+        pub fn done_poll_keep(&self) -> Option<()> {
+            Some(())
+        }
+        pub fn rx_start(&self, _buf: &mut RxBuf) {}
+        pub fn rx_poll(&self, _buf: &mut RxBuf) -> Option<RxInfo> {
+            Some(RxInfo { status: 0x20, len: 0, time: timer() })
+        }
+        pub fn abort(&self) {}
+    }
+}
+#[cfg(test)]
+use radio::{Hop, Radio, RxBuf, RxInfo};
 
 /// The pairing base address (connect and pair requests).
 const PAIR_BASE: u32 = 0xF5D7_F4F2;
@@ -352,6 +489,7 @@ impl PairInfo {
     }
 
     /// Program this record at slot 0 of a freshly erased `sector` (used by `backlight` when wrapping the sector).
+    #[cfg_attr(test, allow(dead_code))]
     pub(crate) fn write_at_slot0(&self, sector: u32) -> Result<(), flash::Error> {
         flash::program(sector + PAIR_STORE_OFFSET, &self.encode_record())
     }
@@ -1599,5 +1737,82 @@ impl Device {
     /// One exchange on pipe 0 (connect/data).
     fn exchange(&mut self, r: &Radio, len: usize, pid: u8) -> Result<RxInfo, Try> {
         self.exchange_pipe(r, len, 0, pid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn connected_device() -> (Device, Radio) {
+        radio::set_timer(1_000_000);
+        let mut dev = Device::new();
+        dev.state = State::Connected;
+        dev.next_event = 2_000_000; // far in the future so poll_connected is idle
+        (dev, Radio::new())
+    }
+
+    #[test]
+    fn switch_map_aborts_on_timeout_without_disconnecting() {
+        let (mut dev, r) = connected_device();
+        let orig_map = dev.hop.map;
+        assert!(dev.switch_channel_map(&r, CHANNEL_MAP_WIDE));
+        assert!(dev.switching());
+        dev.inflight = Some(Inflight { kind: Packet::Disconnect, len: 5 });
+        radio::set_timer(1_000_000 + CLOSE_LIMIT_US + 1);
+        assert!(dev.poll(&r).is_none());
+        assert_eq!(dev.state, State::Connected, "must stay connected on switch timeout");
+        assert!(!dev.switching());
+        assert!(dev.closing.is_none());
+        assert!(dev.inflight.is_none(), "in-flight Disconnect must be cleared on abort");
+        assert_eq!(dev.hop.map, orig_map);
+    }
+
+    #[test]
+    fn switch_map_waits_for_active_event_before_aborting() {
+        let (mut dev, r) = connected_device();
+        assert!(dev.switch_channel_map(&r, CHANNEL_MAP_WIDE));
+        dev.in_event = true;
+        radio::set_timer(1_000_000 + CLOSE_LIMIT_US + 1);
+        // While in_event is true, abort waits instead of tearing down mid-event.
+        assert!(dev.poll(&r).is_none());
+        assert_eq!(dev.state, State::Connected);
+        assert!(dev.switching());
+        dev.in_event = false;
+        assert!(dev.poll(&r).is_none());
+        assert_eq!(dev.state, State::Connected);
+        assert!(!dev.switching());
+    }
+
+    #[test]
+    fn switch_map_aborts_when_key_queued_before_disconnect_inflight() {
+        let (mut dev, r) = connected_device();
+        assert!(dev.switch_channel_map(&r, CHANNEL_MAP_WIDE));
+        assert!(dev.switching());
+        dev.queue(Report::Keyboard([0, 0, 0x04, 0, 0, 0, 0, 0]));
+        assert!(!dev.switching(), "typing must cancel pending map switch before disconnect is in flight");
+        assert!(dev.closing.is_none());
+        assert_eq!(dev.queued(), 1);
+    }
+
+    #[test]
+    fn switch_map_completes_when_disconnect_answered() {
+        let (mut dev, r) = connected_device();
+        assert!(dev.switch_channel_map(&r, CHANNEL_MAP_WIDE));
+        dev.closed = true;
+        assert!(dev.poll(&r).is_none());
+        assert_eq!(dev.state, State::Connecting);
+        assert!(!dev.switching());
+        assert_eq!(dev.hop.map, CHANNEL_MAP_WIDE);
+        assert_eq!(dev.hop.index, 0);
+    }
+
+    #[test]
+    fn close_for_usb_still_stops_on_timeout() {
+        let (mut dev, r) = connected_device();
+        dev.close();
+        radio::set_timer(1_000_000 + CLOSE_LIMIT_US + 1);
+        assert_eq!(dev.poll(&r), Some(Event::Closed { answered: false }));
+        assert_eq!(dev.state, State::Off);
     }
 }

@@ -55,9 +55,13 @@ The keyboard is the user's daily driver, and recovery paths are not yet proven.
 
 - `docs/` – everything we have learned. Start with [docs/README.md](docs/README.md).
 - `firmware/` – open-source firmware. **Active target is M4 (RMK)**; use
-  `CTRL87_EMU_GROUPS=smoke tools/build-firmware.sh rmk` for fast iteration (~25 s) and full `tools/build-firmware.sh rmk`
-  before final commit/push. Do not build or update M3 (`ctrl87-m3`) unless explicitly requested.
-- `tools/` – our scripts (fetch vendor files, Ghidra headless scripts). See [tools/README.md](tools/README.md).
+  `CTRL87_EMU_GROUPS=smoke tools/build-firmware.sh rmk` for fast iteration (~25 s), `CTRL87_SKIP_BUILD=1` to reuse the
+  last build for emulator groups, and full `tools/build-firmware.sh rmk` before final commit/push. Rust runs in a
+  container via `tools/rust-env.sh <cmd>` (not on host `PATH`). Do not build or update M3 (`ctrl87-m3`) unless
+  explicitly requested.
+- `tools/` – our scripts (fetch vendor files, Ghidra headless scripts, console/flashing). See
+  [tools/README.md](tools/README.md). Live read-only diagnostics on `ctrl87-rmk`: `tools/c87-console.py info` (drains
+  the buffered wireless session log on connect) and `tools/radio-session.py` (per-stretch wireless summary).
 - `work/` – git-ignored scratch: vendor firmware, Ghidra project, script output.
 - Companion flasher: changing CDC-ACM console output, Bank B Asset Partition, or release manifest? Check
   `jacerle/ctrl87-flasher` (`crates/ctrl87-core/src/config.rs`, `crates/ctrl87-gtk/src/config_view.rs`).

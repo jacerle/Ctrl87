@@ -36,8 +36,10 @@ jobs:
           bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash) 1.7.7
           ./actionlint
 
-      - name: Run release-manifest unit tests
-        run: python3 tools/test-release-manifest.py
+      - name: Run host Python unit tests
+        run: |
+          python3 tools/test-release-manifest.py
+          python3 -m unittest tools/test_abin.py tools/test_battery_report.py tools/test_check_xip.py tools/test_xloader.py tools/test_radio_session.py
 
   build:
     name: Build & smoke test M4 (RMK)
@@ -83,9 +85,6 @@ jobs:
           python3 -m venv work/venv
           work/venv/bin/pip install --upgrade pip
           work/venv/bin/pip install -r tools/requirements-emu.txt
-
-      - name: Run release-manifest unit tests
-        run: python3 tools/test-release-manifest.py
 
       - name: Build ctrl87-rmk and run smoke test
         env:

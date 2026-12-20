@@ -140,9 +140,13 @@ def main():
 
 
 def run(con, args):
-    pending = con.read_until_quiet(0.3)
+    pending = con.read_until_quiet(0.5)
+    if pending and not pending.endswith(b"\n"):
+        pending += con.read_until_quiet(0.5)
     if pending:
         sys.stdout.write(pending.decode("ascii", "replace"))
+        if not pending.endswith(b"\n"):
+            sys.stdout.write("\n")
         sys.stdout.flush()
     if not args.commands and not args.log:
         interactive(con)

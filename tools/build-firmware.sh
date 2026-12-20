@@ -39,6 +39,19 @@ case "$app" in
 esac
 [[ $# -le 1 ]] || { echo "usage: $0 [m3|rmk|probe]" >&2; exit 2; }
 
+# Validate CTRL87_EMU_GROUPS upfront so typos fail immediately instead of after a ~55 s build.
+if [[ -n "${CTRL87_EMU_GROUPS:-}" && "${CTRL87_EMU_GROUPS}" != "all" && "${CTRL87_EMU_GROUPS}" != "smoke" ]]; then
+  IFS=',' read -ra _check_groups <<< "${CTRL87_EMU_GROUPS}"
+  for _g in "${_check_groups[@]}"; do
+    case "$_g" in
+      smoke|backlight|crash|storage|stored-cell|low-battery|tilt|radio|kscan|flash-clock|fullspeed|led|display|bankb) ;;
+      *)
+        echo "unknown CTRL87_EMU_GROUPS entry: $_g (valid: all, smoke, backlight, crash, storage, stored-cell, low-battery, tilt, radio, kscan, flash-clock, fullspeed, led, display, bankb)" >&2
+        exit 2 ;;
+    esac
+  done
+fi
+
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="$root/work/fwbuild"
 mkdir -p "$out"
@@ -77,9 +90,15 @@ if [[ "${CTRL87_SKIP_BUILD:-0}" != "1" ]]; then
   unpack_patched rmk-types-0.4.0 e99d79529fd045848d7692504eb733fb4dd7407f2ba1cf11397508cc68125140
 
   "$root/tools/rust-env.sh" bash -ec "
-    rustc --edition 2024 --test src/vialrgb.rs -o /tmp/test_vialrgb && /tmp/test_vialrgb
-    rustc --edition 2024 --test src/backlight_cfg.rs -o /tmp/test_backlight_cfg && /tmp/test_backlight_cfg
-    rustc --edition 2024 --test src/afh.rs -o /tmp/test_afh && /tmp/test_afh
+    set -euo pipefail
+    rustc --edition 2024 --test src/vialrgb.rs -o /tmp/test_vialrgb
+    /tmp/test_vialrgb
+    rustc --edition 2024 --test src/backlight_cfg.rs -o /tmp/test_backlight_cfg
+    /tmp/test_backlight_cfg
+    rustc --edition 2024 --test src/afh.rs -o /tmp/test_afh
+    /tmp/test_afh
+    rustc --edition 2024 --test src/srf.rs -o /tmp/test_srf
+    /tmp/test_srf
     cargo build --profile $profile --bin $bin $features
   llvm-objcopy -O binary -j .text -j .rodata -j .data -j .xip -j .xip.rodata $elf ../work/fwbuild/$name.bin
   llvm-nm $elf | awk '\$3 == \"_image_end_load\" { print \$1 }' > ../work/fwbuild/$name.copy_end
@@ -521,6 +540,7 @@ PY
       IFS=',' read -ra selected_groups <<< "$emu_groups"
       for g in "${selected_groups[@]}"; do
         case "$g" in
+          smoke) ;; # boot smoke test already ran above
           backlight) run_emu_group backlight emu_group_backlight ;;
           crash) run_emu_group crash emu_group_crash ;;
           storage) [[ "$app" == rmk ]] && run_emu_group storage emu_group_storage ;;
