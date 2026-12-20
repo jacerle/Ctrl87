@@ -5608,6 +5608,19 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
       `>= 4` consecutive failed events (`SEVERE_CONSEC_FAILED`, ~`400 ms` stall) trigger or upgrade to `severe_probe`
       (`Reason::BurstStall`). Revert `EnteringProbe -> WantProbe` and `Applying -> WantApply` immediately when
       `ctx.connected && !ctx.switching` (aborted switch). Added 3 host unit tests (`8/8` passing).
+- **`1.0.2` — remove AFH retry-score churn and mid-typing probe disconnects (diagnosed on `1.0.1`, 2026-12-20 14:15):**
+  - **Observed on `1.0.1` (~7.7 min wireless, `4,069 ok / 88 failed`, `0` link losses, `0` crashes):**
+    - `1.0.1`'s safe map-switch abort eliminated the `707`-request blackout: every reconnect (`connects 1 -> 7`) took
+      `38–41` requests (~`54 ms`), including a clean abort-and-retry on `connects 6`.
+    - However, high cold-wake idle retries (~`9.4`/ok-event while idle vs `1.6` retries/pkt while typing warm on `8 16
+      24 72` at `2.18 ms` mean latency) inflated `base_score >= 300` on `ch 24` (`6/43` failed = `14.0 %`) and pushed
+      AFH off the clean `12 24 36 72` map (`0.60 %` fail, `5.1 ms` mean, `0` replaced) onto Wi-Fi-heavy `16 40 48 64`
+      (`4.64 %` fail, `801.9 ms` max latency, `35` replaced reports).
+  - **Fix (`1.0.2`, flashed to Bank A `CRC-32 0xEE57DBF0`, SHA-256 `8cab1233…963602e2`):**
+    - `firmware/src/afh.rs`: drop retry-score triggers (`base_score >= 300`, `overall_score >= 250`) from `ch_bad` and
+      `win_bad` so AFH probes only on actual event failure rates; restore `IDLE_PROBE_MS = 8 s` for all probes (no
+      `1.5 s` / `300 ms` mid-typing probe disconnects), keeping cooldown bypass for severe degradation / `BurstStall`
+      and `1.0.1`'s safe map-switch abort. Updated AFH host unit tests (`4/4` passing).
 
 ## Open questions
 

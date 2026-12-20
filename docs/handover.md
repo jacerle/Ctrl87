@@ -1,8 +1,8 @@
 # Handover: where we are and the next steps
 
-Last updated 2026-12-20 14:08 (branch `main`; keyboard running **`1.0.1`** in bank A, SHA-256
-`4f5f6353…ea80fc56`, with safe AFH map-switch abort on disconnect timeout/resumed typing and `>= 4` consecutive-failure
-`BurstStall` severe-AFH escape; Bank B holds the `C87A` Asset Partition; dongle `1.05`).
+Last updated 2026-12-20 14:26 (branch `main`; keyboard running **`1.0.2`** in bank A, SHA-256
+`8cab1233…963602e2`, with safe AFH map-switch abort, failure-rate-only AFH triggers, and `8 s` idle-only probe gating;
+Bank B holds the `C87A` Asset Partition; dongle `1.05`).
 
 Dated findings are in [analysis-log.md](analysis-log.md), hardware facts in [hardware.md](hardware.md), safety rules
 and recovery paths in [safety.md](safety.md), firmware details in [firmware/README.md](../firmware/README.md). Earlier
@@ -10,8 +10,8 @@ handover history is in git (`git show b0ece88:docs/handover.md`).
 
 ## Current state
 
-- **Keyboard (Bank A):** **`1.0.1`** (`work/fwbuild/rmk-1.0.1/ctrl87-rmk-abin.bin`, `CRC-32 0xD516895F`, SHA-256
-  `4f5f6353…ea80fc56`), `stack 15980/58684 free`, `power: auto slow=idle deep=0s`, `keymap crc 3f4313df` (`0` storage
+- **Keyboard (Bank A):** **`1.0.2`** (`work/fwbuild/rmk-1.0.2/ctrl87-rmk-abin.bin`, `CRC-32 0xEE57DBF0`, SHA-256
+  `8cab1233…963602e2`), `stack 15980/58684 free`, `power: auto slow=idle deep=0s`, `keymap crc 3f4313df` (`0` storage
   errors).
 - **Bank B:** `C87A` Asset Partition (`36314 B`, `5` display slots) — **no vendor 1.13 fallback in flash**. Read
   [safety.md](safety.md#flash-contents-since-2026-12-11-no-vendor-firmware-on-the-keyboard) before any Bank A write.
@@ -22,8 +22,8 @@ handover history is in git (`git show b0ece88:docs/handover.md`).
 
 ## Next steps
 
-- Daily use on `1.0.1` over 2.4 GHz; verify `BurstStall` escape and safe map-switch abort eliminate the ~1 s reconnect
-  blackout. Tag/release `v1.0.1` once confirmed on silicon.
+- Daily use on `1.0.2` over 2.4 GHz; verify failure-rate-only AFH triggers and `8 s` idle-only probe gating keep clean
+  maps stable without mid-typing stalls. Tag/release `v1.0.2` once confirmed on silicon.
 - Optional future work: test USB 1.1 full-speed fallback (needs a USB 1.1 hub), battery charging telemetry, and
   `VialRGB` live testing in `vial-gui`.
 
