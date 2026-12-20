@@ -470,6 +470,9 @@ fn log_afh_action(a: &afh::Action) {
             afh::Reason::WindowDegraded { failed, events } => {
                 write!(l, "afh: window degraded ({failed}/{events} failed), probing wide")
             }
+            afh::Reason::BurstStall { consec } => {
+                write!(l, "afh: {consec} consecutive failed events, probing wide")
+            }
             afh::Reason::LinkLost => write!(l, "afh: link lost, probing wide"),
             afh::Reason::ManualProbe => write!(l, "afh: manual probe, switching to wide"),
         };

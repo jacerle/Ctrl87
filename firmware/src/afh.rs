@@ -46,6 +46,8 @@ const IDLE_PROBE_MS: u64 = 8_000;
 /// Shorter typing-idle pause when the link is severely degraded or lost (ms), so AFH escapes a jammed map promptly.
 const IDLE_SEVERE_PROBE_MS: u64 = 1_500;
 const MAX_WAIT_SEVERE_PROBE_MS: u64 = 5_000;
+/// Consecutive failed events (~400 ms stall) that immediately escalate to a severe probe.
+const SEVERE_CONSEC_FAILED: u8 = 4;
 /// Preferred typing-idle pause before applying a finished probe's new map (ms).
 const IDLE_APPLY_MS: u64 = 1_500;
 /// Maximum wait before accepting a shorter pause while leaving `wide` (ms).
@@ -153,6 +155,7 @@ impl Phase {
 pub enum Reason {
     ChannelDegraded { rf: u8, failed: u16, events: u16 },
     WindowDegraded { failed: u16, events: u16 },
+    BurstStall { consec: u8 },
     LinkLost,
     ManualProbe,
 }
@@ -192,6 +195,7 @@ pub struct Controller {
     reason: Reason,
     forced: bool,
     severe_probe: bool,
+    consec_failed: u8,
     improved: bool,
     prev_mean: u32,
     new_mean: u32,
@@ -220,6 +224,7 @@ impl Controller {
             reason: Reason::ManualProbe,
             forced: false,
             severe_probe: false,
+            consec_failed: 0,
             improved: true,
             prev_mean: 0,
             new_mean: 0,
@@ -285,6 +290,7 @@ impl Controller {
         }
         self.forced = false;
         self.severe_probe = false;
+        self.consec_failed = 0;
         let restore = match self.phase {
             Phase::EnteringProbe | Phase::Probing | Phase::WantApply => Some(self.prev_map),
             _ => None,
@@ -303,6 +309,7 @@ impl Controller {
         self.enabled = false;
         self.forced = false;
         self.severe_probe = false;
+        self.consec_failed = 0;
         self.phase = Phase::Monitoring;
         self.active_map = map;
         self.prev_map = map;
@@ -317,6 +324,7 @@ impl Controller {
     pub fn on_stop(&mut self) -> [u8; 5] {
         self.forced = false;
         self.severe_probe = false;
+        self.consec_failed = 0;
         self.phase = Phase::Monitoring;
         self.last_bad_mask = 0;
         self.window = [SlotStats::ZERO; SLOTS];
@@ -363,6 +371,7 @@ impl Controller {
         let Some(slot) = rf_to_slot(ev.channel) else { return };
         match self.phase {
             Phase::Monitoring => {
+                self.consec_failed = if ev.ok { 0 } else { self.consec_failed.saturating_add(1) };
                 self.window[slot].record(ev.ok, ev.tries);
                 self.window_events = self.window_events.saturating_add(1);
                 if !self.enabled {
@@ -390,19 +399,23 @@ impl Controller {
                 let overall_score = (tot_fail * 1000 + tot_extra * 20) / tot_ev.max(1);
                 let win_bad = (tot_ev >= 120 && (tot_fail * 10 >= tot_ev || (tot_fail >= 6 && overall_score >= 250)))
                     || tot_fail >= 20;
+                let burst_severe = self.consec_failed >= SEVERE_CONSEC_FAILED;
 
-                if ch_bad || win_bad {
-                    let severe = (s.failed >= 6 && s.failed as u32 * 5 >= s.events as u32)
+                if ch_bad || win_bad || burst_severe {
+                    let severe = burst_severe
+                        || (s.failed >= 6 && s.failed as u32 * 5 >= s.events as u32)
                         || (tot_fail >= 12 && tot_fail * 8 >= tot_ev);
                     let can_probe = now_ms >= self.cooldown_until_ms
                         || (severe && now_ms >= self.probe_started_ms.saturating_add(EMERGENCY_FLOOR_MS));
                     if can_probe {
                         self.prev_map = self.active_map;
-                        self.last_bad_mask = bad_mask | if ch_bad { 1 << slot } else { 0 };
+                        self.last_bad_mask = bad_mask | if ch_bad || burst_severe { 1 << slot } else { 0 };
                         self.reason = if ch_bad {
                             Reason::ChannelDegraded { rf: ev.channel, failed: s.failed, events: s.events }
-                        } else {
+                        } else if win_bad {
                             Reason::WindowDegraded { failed: tot_fail as u16, events: tot_ev as u16 }
+                        } else {
+                            Reason::BurstStall { consec: self.consec_failed }
                         };
                         self.severe_probe = severe;
                         self.wait_since_ms = now_ms;
@@ -413,6 +426,12 @@ impl Controller {
                 if self.window_events >= WINDOW_EVENTS {
                     self.window = [SlotStats::ZERO; SLOTS];
                     self.window_events = 0;
+                }
+            }
+            Phase::WantProbe => {
+                self.consec_failed = if ev.ok { 0 } else { self.consec_failed.saturating_add(1) };
+                if self.consec_failed >= SEVERE_CONSEC_FAILED {
+                    self.severe_probe = true;
                 }
             }
             Phase::Probing => {
@@ -427,6 +446,7 @@ impl Controller {
     }
 
     pub fn on_connected(&mut self, current_map: [u8; 5], now_ms: u64) -> Option<LogEvent> {
+        self.consec_failed = 0;
         match self.phase {
             Phase::EnteringProbe if current_map == srf::CHANNEL_MAP_WIDE => {
                 self.probe = [SlotStats::ZERO; SLOTS];
@@ -490,6 +510,10 @@ impl Controller {
                     new_mean: 0,
                 })
             }
+            Phase::EnteringProbe if ctx.connected && !ctx.switching => {
+                self.phase = Phase::WantProbe;
+                None
+            }
             Phase::EnteringProbe if ctx.now_ms.saturating_sub(self.probe_started_ms) >= PROBE_TIMEOUT_MS => {
                 self.target_map = self.prev_map;
                 self.improved = false;
@@ -517,6 +541,10 @@ impl Controller {
                     prev_mean: self.prev_mean,
                     new_mean: self.new_mean,
                 })
+            }
+            Phase::Applying if ctx.connected && !ctx.switching => {
+                self.phase = Phase::WantApply;
+                None
             }
             Phase::Applying if ctx.now_ms.saturating_sub(self.wait_since_ms) >= PROBE_TIMEOUT_MS => {
                 self.active_map = ctx.current_map;
@@ -691,9 +719,9 @@ mod tests {
     fn mild_degradation_waits_for_eight_second_idle() {
         let map = slots_to_map((1 << 1) | (1 << 3) | (1 << 6) | (1 << 12));
         let mut c = Controller::new(map);
-        // 5/30 failures on ch 12 (16.7% >= 15%, < 20% severe) -> mild WantProbe.
+        // 5/30 non-consecutive failures on ch 12 (16.7% >= 15%, < 20% severe) -> mild WantProbe.
         for i in 0..30 {
-            let ok = i >= 5;
+            let ok = i % 6 != 0;
             c.on_event(EventOutcome { channel: 12, ok, tries: if ok { 1 } else { 96 } }, 1_000 + i * 100);
         }
         assert_eq!(c.phase(), Phase::WantProbe);
@@ -736,7 +764,7 @@ mod tests {
         let map = slots_to_map((1 << 1) | (1 << 3) | (1 << 6) | (1 << 12));
         let mut c = Controller::new(map);
         for i in 0..30 {
-            let ok = i >= 5;
+            let ok = i % 6 != 0;
             c.on_event(EventOutcome { channel: 12, ok, tries: if ok { 1 } else { 96 } }, 1_000 + i * 100);
         }
         assert_eq!(c.phase(), Phase::WantProbe);
@@ -745,6 +773,69 @@ mod tests {
         let act = c.poll(ctx(4_700, 1_500, map)).expect("link loss must upgrade to severe escape");
         assert!(act.entering_probe);
         assert_eq!(act.map, srf::CHANNEL_MAP_WIDE);
+    }
+
+    #[test]
+    fn consecutive_failures_trigger_severe_escape() {
+        let map = slots_to_map((1 << 1) | (1 << 4) | (1 << 7) | (1 << 14)); // 12 24 36 64
+        let mut c = Controller::new(map);
+        for (i, ch) in [12u8, 24, 36, 64].into_iter().enumerate() {
+            c.on_event(EventOutcome { channel: ch, ok: false, tries: 96 }, 1_000 + i as u64 * 100);
+        }
+        assert_eq!(c.phase(), Phase::WantProbe);
+        let act = c.poll(ctx(2_000, 1_500, map)).expect("4 consecutive failures must trigger severe escape");
+        assert!(act.entering_probe);
+        assert_eq!(act.map, srf::CHANNEL_MAP_WIDE);
+        assert_eq!(act.reason, Reason::BurstStall { consec: 4 });
+    }
+
+    #[test]
+    fn consecutive_failures_upgrade_mild_want_probe_to_severe() {
+        let map = slots_to_map((1 << 1) | (1 << 4) | (1 << 7) | (1 << 14));
+        let mut c = Controller::new(map);
+        for i in 0..30 {
+            let ok = i % 6 != 0;
+            c.on_event(EventOutcome { channel: 64, ok, tries: if ok { 1 } else { 96 } }, 1_000 + i * 100);
+        }
+        assert_eq!(c.phase(), Phase::WantProbe);
+        assert!(c.poll(ctx(4_500, 1_500, map)).is_none());
+        for (i, ch) in [12u8, 24, 36, 64].into_iter().enumerate() {
+            c.on_event(EventOutcome { channel: ch, ok: false, tries: 96 }, 5_000 + i as u64 * 100);
+        }
+        let act = c.poll(ctx(5_500, 1_500, map)).expect("burst stall must upgrade mild WantProbe to severe");
+        assert!(act.entering_probe);
+        assert_eq!(act.map, srf::CHANNEL_MAP_WIDE);
+    }
+
+    #[test]
+    fn aborted_switch_returns_to_want_probe_and_want_apply() {
+        let map = slots_to_map((1 << 1) | (1 << 4) | (1 << 7) | (1 << 14));
+        let mut c = Controller::new(map);
+        c.on_link_lost(1_000);
+        let act = c.poll(ctx(2_500, 1_500, map)).expect("start probe");
+        assert!(act.entering_probe);
+        assert_eq!(c.phase(), Phase::EnteringProbe);
+        // Simulate switch_channel_map aborting (connected=true, switching=false): returns to WantProbe.
+        assert!(c.poll(ctx(2_900, 100, map)).is_none());
+        assert_eq!(c.phase(), Phase::WantProbe);
+        // Retries cleanly on the next idle pause.
+        let retry = c.poll(ctx(4_500, 1_500, map)).expect("retry probe after abort");
+        assert!(retry.entering_probe);
+        assert_eq!(c.phase(), Phase::EnteringProbe);
+        c.on_connected(srf::CHANNEL_MAP_WIDE, 5_000);
+        for i in 0..PROBE_EVENTS {
+            let slot = (i as usize) % SLOTS;
+            let ok = matches!(slot, 0 | 2 | 16);
+            c.on_event(EventOutcome { channel: slot_to_rf(slot), ok, tries: if ok { 1 } else { 96 } }, 5_500 + i as u64 * 100);
+        }
+        let apply = c.poll(ctx(22_000, 1_500, srf::CHANNEL_MAP_WIDE)).expect("apply map");
+        assert!(!apply.entering_probe);
+        assert_eq!(c.phase(), Phase::Applying);
+        // Simulate apply switch aborting: returns to WantApply and retries cleanly.
+        assert!(c.poll(ctx(22_400, 100, srf::CHANNEL_MAP_WIDE)).is_none());
+        assert_eq!(c.phase(), Phase::WantApply);
+        let apply_retry = c.poll(ctx(24_000, 1_500, srf::CHANNEL_MAP_WIDE)).expect("retry apply after abort");
+        assert!(!apply_retry.entering_probe);
     }
 
     #[test]

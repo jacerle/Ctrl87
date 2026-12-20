@@ -1072,6 +1072,14 @@ impl Device {
         if self.state == State::Off || (self.closing.is_some() && self.pending_map.is_none()) {
             return;
         }
+        if self.closing.is_some()
+            && self.pending_map.is_some()
+            && matches!(report, Report::Keyboard(_) | Report::Consumer(_))
+            && !self.inflight.is_some_and(|p| p.kind == Packet::Disconnect)
+        {
+            self.closing = None;
+            self.pending_map = None;
+        }
         let entry = Queued { report, at: radio::timer() };
         if self.len < QUEUE {
             self.queue[(self.head + self.len) % QUEUE] = entry;
@@ -1099,21 +1107,35 @@ impl Device {
     pub fn poll(&mut self, r: &Radio) -> Option<Event> {
         if let Some(deadline) = self.closing {
             if self.closed || self.state != State::Connected || until(deadline) <= 0 {
-                if let Some(map) = self.pending_map.take() {
-                    self.closing = None;
-                    self.closed = false;
-                    self.inflight = None;
-                    self.fail_shift_us = 0;
-                    self.in_event = false;
-                    self.hop.map = map;
-                    self.hop.index = 0;
-                    self.connect(r);
-                    return None;
+                if self.pending_map.is_some() {
+                    if self.closed || self.state != State::Connected {
+                        let map = self.pending_map.take().unwrap();
+                        self.closing = None;
+                        self.closed = false;
+                        self.inflight = None;
+                        self.fail_shift_us = 0;
+                        self.in_event = false;
+                        self.hop.map = map;
+                        self.hop.index = 0;
+                        self.connect(r);
+                        return None;
+                    }
+                    // `CLOSE_LIMIT_US` elapsed without `OP_DISCONNECT_RESPONSE`: wait for any active event exchange to
+                    // finish, then cancel the map switch and stay connected instead of unilaterally jumping to ch 4
+                    // while the dongle is still connected (`LINK_LOST_EVENTS` = 1.6 s blackout).
+                    if !self.in_event {
+                        self.pending_map = None;
+                        self.closing = None;
+                        if self.inflight.is_some_and(|p| p.kind == Packet::Disconnect) {
+                            self.inflight = None;
+                        }
+                    }
+                } else {
+                    let answered = self.closed;
+                    self.stop();
+                    r.set_synth_burst(false);
+                    return Some(Event::Closed { answered });
                 }
-                let answered = self.closed;
-                self.stop();
-                r.set_synth_burst(false);
-                return Some(Event::Closed { answered });
             }
         }
         let ev = match self.state {
