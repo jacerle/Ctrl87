@@ -106,7 +106,7 @@ pub const HELP: &[u8] = b"\
   led image N R G B Key Label N (0 to 95) from the Bank B Asset Partition\r\n\
   backlight [on|off]  the key lighting (default off; as Fn+Backspace); without an argument the state of both zones,\r\n\
                    idle, Caps Lock and the saves\r\n\
-  backlight level N|mode N|custom|speed N|colour N|rainbow   level 0-5 (Fn+Up/Down), mode 0 (dark) to 20 or\r\n\
+  backlight level N|mode N|custom|speed N|colour N|rainbow   level 0-10 (Fn+Up/Down), mode 0 (dark) to 20 or\r\n\
                    custom (Fn+\\), speed 0 (fastest) to 4 (Fn+Right/Left), colour 0-7 or rainbow (Fn+Enter)\r\n\
   backlight logo on|off|level N|mode N|speed N|colour N|rainbow   the five lights next to Esc (modes 0-4, 5 = Esc's\r\n\
                    colour; Fn+RShift, Fn+;, Fn+=/-, Fn+]/[, Fn+')\r\n\
@@ -125,7 +125,7 @@ pub const HELP_RMK: &[u8] = b"\
 commands: info, keymap [reset], radio [on|off|pair|synth|reset],\r\n\
   ble [on|off|slot 1-3|pair [1-3]], power [auto|off|test S|slow|deep off|S],\r\n\
   display [on|off|slot|level|speed|colour|labels], logo [on|off|mode|level|speed|colour],\r\n\
-  backlight [idle|custom], battery, crash [clear], reboot, loader\r\n";
+  backlight [on|off|level|idle|custom], battery, crash [clear], reboot, loader\r\n";
 
 /// Handle shared application console commands (`radio`, `power`, `battery`, `led`, `backlight`, `display`, `tilt`, `ble`).
 pub async fn handle_command(cmd: &str, args: &str) -> bool {

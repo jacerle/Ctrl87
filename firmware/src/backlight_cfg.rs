@@ -9,6 +9,98 @@ pub const IDLE_MAX_S: u16 = 3600;
 pub const DIM_PCT_MIN: u8 = 5;
 pub const DIM_PCT_MAX: u8 = 90;
 
+/// Number of lit perceptual brightness steps (`0` = dark, `1..=BRIGHTNESS_LEVELS` = lit).
+pub const BRIGHTNESS_LEVELS: u8 = 10;
+/// Perceptual brightness caps (`1..=0x50`) for levels `1..=10` (gamma ~2.2 curve from WS2812 floor `1` to `80`).
+pub const BRIGHTNESS_STEPS: [u8; BRIGHTNESS_LEVELS as usize] = [1, 2, 4, 7, 12, 19, 29, 42, 59, 80];
+
+/// Legacy 0..=5 key/logo level -> nearest 10-step perceptual level (`format <= 5`).
+const LEGACY_ZONE_MAP: [u8; 6] = [0, 4, 6, 7, 9, 10];
+/// Legacy 0..=4 display level -> nearest 10-step perceptual level (`format <= 5`).
+const LEGACY_DISPLAY_MAP: [u8; 5] = [0, 6, 8, 9, 10];
+
+/// Hardware channel cap (`0..=0x50`) for perceptual level `0..=BRIGHTNESS_LEVELS`.
+pub const fn brightness_for_level(level: u8) -> u8 {
+    if level == 0 {
+        0
+    } else if level > BRIGHTNESS_LEVELS {
+        BRIGHTNESS_STEPS[BRIGHTNESS_LEVELS as usize - 1]
+    } else {
+        BRIGHTNESS_STEPS[level as usize - 1]
+    }
+}
+
+/// Nearest perceptual level (`0..=BRIGHTNESS_LEVELS`) for a continuous brightness cap (`0..=0x50`).
+pub fn level_for_brightness(brightness: u8) -> u8 {
+    if brightness == 0 {
+        return 0;
+    }
+    let mut best = 1u8;
+    let mut best_diff = u8::MAX;
+    for (i, &c) in BRIGHTNESS_STEPS.iter().enumerate() {
+        let d = brightness.abs_diff(c);
+        if d < best_diff {
+            best_diff = d;
+            best = i as u8 + 1;
+        }
+    }
+    best
+}
+
+/// Map a legacy 0..=5 key/logo level (`format <= 5`) to the nearest 10-step perceptual level.
+pub const fn legacy_zone_level(old_level: u8) -> u8 {
+    LEGACY_ZONE_MAP[if old_level > 5 { 5 } else { old_level as usize }]
+}
+
+/// Map a legacy 0..=4 display level (`format <= 5`) to the nearest 10-step perceptual level.
+pub const fn legacy_display_level(old_level: u8) -> u8 {
+    LEGACY_DISPLAY_MAP[if old_level > 4 { 4 } else { old_level as usize }]
+}
+
+/// Approximate 10-step display level (`0..=10`) back into legacy 0..=4 range for the 3-bit flags field.
+pub const fn to_legacy_display_level(level: u8) -> u8 {
+    match level {
+        0 => 0,
+        1..=6 => 1,
+        7..=8 => 2,
+        9 => 3,
+        _ => 4,
+    }
+}
+
+/// Scale an 8-bit colour channel `c` by `cap` (in 256ths of an output step), rounded.
+#[inline(never)]
+pub fn scale_channel(c: u8, cap: u32) -> u8 {
+    (((c as u32 * cap + 127) / 255 + 128) >> 8) as u8
+}
+
+/// Channel brightness (`1..=0x10`) for automatic status popups and the crash alert pixel, following display level.
+pub const fn popup_brightness(display_level: u8) -> u8 {
+    let b = brightness_for_level(display_level);
+    if b < 1 {
+        1
+    } else if b > 0x10 {
+        0x10
+    } else {
+        b
+    }
+}
+
+/// Channel brightness (`1..=0x50`) for Caps Lock and limit-blink indicators on the logo LEDs.
+pub const fn indicator_brightness(logo_on: bool, logo_bri: u8, keys_on: bool, keys_bri: u8) -> u8 {
+    if logo_on && logo_bri > 0 {
+        logo_bri
+    } else if keys_on && keys_bri > 0 {
+        keys_bri
+    } else if logo_bri < 1 {
+        1
+    } else if logo_bri > 0x10 {
+        0x10
+    } else {
+        logo_bri
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IdleConfig {
     pub dim_after_s: u16,
@@ -113,5 +205,47 @@ mod tests {
         assert_eq!(parse_rgb_hex(b"12345"), None);
         assert_eq!(parse_rgb_hex(b"1234567"), None);
         assert_eq!(parse_rgb_hex(b"zzzzzz"), None);
+    }
+
+    #[test]
+    fn perceptual_brightness_steps_and_roundtrip() {
+        assert_eq!(BRIGHTNESS_STEPS[0], 1);
+        assert_eq!(BRIGHTNESS_STEPS[BRIGHTNESS_LEVELS as usize - 1], 0x50);
+        for w in BRIGHTNESS_STEPS.windows(2) {
+            assert!(w[0] < w[1]);
+        }
+        assert_eq!(brightness_for_level(0), 0);
+        assert_eq!(level_for_brightness(0), 0);
+        for lvl in 1..=BRIGHTNESS_LEVELS {
+            assert_eq!(level_for_brightness(brightness_for_level(lvl)), lvl);
+        }
+        assert_eq!(brightness_for_level(99), 0x50);
+    }
+
+    #[test]
+    fn legacy_level_migrations() {
+        assert_eq!((0..=5).map(legacy_zone_level).collect::<Vec<_>>(), vec![0, 4, 6, 7, 9, 10]);
+        assert_eq!((0..=4).map(legacy_display_level).collect::<Vec<_>>(), vec![0, 6, 8, 9, 10]);
+    }
+
+    #[test]
+    fn scaling_and_dimmed_indicators() {
+        // Hardware floor `bri = 1` must actually light full-intensity channels to `1`, not truncate to `0`.
+        assert_eq!(scale_channel(255, 1 * 256), 1);
+        assert_eq!(scale_channel(255, 80 * 256), 80);
+        assert_eq!(scale_channel(0, 80 * 256), 0);
+        // Popups stay visible at level 0/1 (`1`), track levels 2..5, and cap at `0x10` for levels 6..10.
+        assert_eq!(popup_brightness(0), 1);
+        assert_eq!(popup_brightness(1), 1);
+        assert_eq!(popup_brightness(2), 2);
+        assert_eq!(popup_brightness(5), 12);
+        assert_eq!(popup_brightness(6), 0x10);
+        assert_eq!(popup_brightness(10), 0x10);
+        // Caps Lock / limit blink follows logo, then keys, then subtle capped fallback when both are off.
+        assert_eq!(indicator_brightness(true, 1, true, 42), 1);
+        assert_eq!(indicator_brightness(false, 29, true, 2), 2);
+        assert_eq!(indicator_brightness(false, 29, false, 42), 0x10);
+        assert_eq!(indicator_brightness(false, 4, false, 42), 4);
+        assert_eq!(indicator_brightness(false, 0, false, 0), 1);
     }
 }

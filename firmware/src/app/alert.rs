@@ -19,7 +19,6 @@ use super::{backlight, screen};
 
 /// Row 0, column 0 of the display.
 const PIXEL: usize = led::FIRST_PIXEL;
-const RED: [u8; 3] = [0x20, 0, 0];
 const HOLD_MS: u64 = 2000;
 
 struct State {
@@ -68,7 +67,7 @@ pub fn poll() {
     if want == shown() || !led::ready() {
         return;
     }
-    let _ = led::set(PIXEL, PIXEL, if want { RED } else { [0; 3] });
+    let _ = led::set(PIXEL, PIXEL, if want { [super::dotmatrix::popup_brightness(), 0, 0] } else { [0; 3] });
     critical_section::with(|cs| STATE.borrow_ref_mut(cs).shown = want);
     if want { led::show() } else { backlight::release() }
 }

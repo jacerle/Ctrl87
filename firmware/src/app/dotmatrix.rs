@@ -16,6 +16,10 @@ use core::fmt::Write;
 use critical_section::Mutex;
 
 use crate::assets::{self, FLAG_MONO_GRADIENT, FLAG_REACTIVE_SPEED, SlotDescriptor, SlotEncoding};
+use crate::backlight_cfg::{
+    BRIGHTNESS_LEVELS, brightness_for_level, legacy_display_level, popup_brightness as popup_bri_for_level,
+    scale_channel, to_legacy_display_level,
+};
 use crate::console::{self, Line};
 use crate::display::{self, KEY_LABEL_COUNT};
 use crate::effects::{self, COLOURS};
@@ -32,7 +36,8 @@ use super::{alert, backlight, screen};
 const PIXELS: usize = DISPLAY_ROWS * DISPLAY_COLS;
 type Pixels = [[u8; 3]; PIXELS];
 
-const LEVELS: u8 = 4;
+const LEVELS: u8 = BRIGHTNESS_LEVELS;
+const LEGACY_LEVELS: u8 = 4;
 const SPEEDS: u8 = 5;
 
 const RGB565_LEN: usize = PIXELS * 2;
@@ -60,7 +65,7 @@ struct Settings {
     labels: bool,
 }
 
-const DEFAULT: Settings = Settings { on: false, slot: 1, level: 2, speed: 2, rainbow: true, colour: 0, labels: false };
+const DEFAULT: Settings = Settings { on: false, slot: 1, level: 8, speed: 2, rainbow: true, colour: 0, labels: false };
 
 struct State {
     set: Settings,
@@ -234,44 +239,61 @@ impl State {
     }
 }
 
-/// Settings for the lighting record (format 3):
-/// - `u16` flags: bit 15 set, 0 on, 1–3 legacy 3-bit slot (clamped to 0..7), 4–6 level, 7 rainbow, 8–10 speed,
-///   11–13 colour, 14 labels;
-/// - `u8` slot: full 8-bit active Display Slot index (`0..=255`).
+/// Settings for the lighting record (format 6):
+/// - `u16` flags: bit 15 set, 0 on, 1–3 legacy 3-bit slot (clamped to 0..7), 4–6 legacy 3-bit level (0..=4),
+///   7 rainbow, 8–10 speed, 11–13 colour, 14 labels;
+/// - `u8` slot: full 8-bit active Display Slot index (`0..=255`);
+/// - `u8` level: full 10-step perceptual display brightness level (`0..=10`).
 #[inline(never)]
-pub fn packed() -> (u16, u8) {
+pub fn packed() -> (u16, u8, u8) {
     with_state(|s| {
         let t = s.set;
         let flags = 1 << 15
             | t.on as u16
             | ((t.slot.min(7)) as u16) << 1
-            | (t.level as u16) << 4
+            | (to_legacy_display_level(t.level) as u16) << 4
             | (t.rainbow as u16) << 7
             | (t.speed as u16) << 8
             | (t.colour as u16) << 11
             | (t.labels as u16) << 14;
-        (flags, t.slot)
+        (flags, t.slot, t.level)
     })
+}
+
+/// Channel brightness (`1..=0x10`) for status popups (`screen.rs`) and crash alert (`alert.rs`), following display level.
+pub fn popup_brightness() -> u8 {
+    with_state(|s| popup_bri_for_level(s.set.level))
 }
 
 /// At start-up, restore display settings from the lighting record (`None`: no record, or format 1) and clamp the
 /// active slot to the validated Bank B Asset Partition's `slot_count`.
 #[inline(never)]
-pub fn restore(stored: Option<(u16, Option<u8>)>) {
+pub fn restore(stored: Option<(u16, Option<u8>, Option<u8>)>) {
     let slot_count = assets::slot_count();
-    let set = stored.filter(|(v, _)| v & (1 << 15) != 0).and_then(|(v, slot_opt)| {
+    let set = stored.filter(|(v, _, _)| v & (1 << 15) != 0).and_then(|(v, slot_opt, level_opt)| {
         let f = |shift: u16, bits: u16| (v >> shift & ((1 << bits) - 1)) as u8;
         let slot = slot_opt.unwrap_or_else(|| f(1, 3));
+        let level = match level_opt {
+            Some(l) if l <= LEVELS => l,
+            Some(_) => return None,
+            None => {
+                let raw = f(4, 3);
+                if raw > LEGACY_LEVELS {
+                    return None;
+                }
+                legacy_display_level(raw)
+            }
+        };
         let t = Settings {
             on: f(0, 1) != 0,
             slot,
-            level: f(4, 3),
+            level,
             rainbow: f(7, 1) != 0,
             speed: f(8, 3),
             colour: f(11, 3),
             labels: f(14, 1) != 0,
         };
-        (t.level <= LEVELS && t.speed < SPEEDS).then_some(t)
+        (t.speed < SPEEDS).then_some(t)
     });
 
     let mut restored = set.unwrap_or(DEFAULT);
@@ -480,11 +502,11 @@ fn render(level: u32) {
         label: s.label.map(|(n, _)| n),
         turn: s.label_turn,
     });
-    if s.set.on && level > 0 {
+    if s.set.on && level > 0 && s.set.level > 0 {
         compose(&s, &mut px);
-        let bri = 20 * s.set.level as u32 * level / 256;
+        let cap = brightness_for_level(s.set.level) as u32 * level;
         for p in px.iter_mut() {
-            *p = p.map(|c| (c as u32 * bri >> 8) as u8);
+            *p = p.map(|c| scale_channel(c, cap));
         }
     }
     let lit = px.iter().any(|p| *p != [0; 3]);
@@ -584,7 +606,7 @@ impl core::fmt::Display for Text<'_> {
     }
 }
 
-const USAGE: &str = "usage: display [on|off|slot 0-N|level 0-4|speed 0-4|colour 0-7|colour rainbow|labels on|off]";
+const USAGE: &str = "usage: display [on|off|slot 0-N|level 0-10|speed 0-4|colour 0-7|colour rainbow|labels on|off]";
 
 /// Console `display`: show settings and loaded slot count, or change one.
 pub async fn command(args: &str) {

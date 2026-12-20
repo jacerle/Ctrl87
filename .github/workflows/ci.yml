@@ -93,10 +93,15 @@ jobs:
           CTRL87_EMU_GROUPS: "smoke"
         run: tools/build-firmware.sh rmk
 
+      - name: Deny compiler warnings on ctrl87-rmk
+        env:
+          CTRL87_USE_HOST_RUST: "1"
+        run: CARGO_ENCODED_RUSTFLAGS=$'-C\x1flink-arg=--no-relax\x1f-D\x1fwarnings' tools/rust-env.sh cargo check --release --bin ctrl87-rmk --features rmk
+
       - name: Verify stripped diagnostic profile compiles (no diag-*)
         env:
           CTRL87_USE_HOST_RUST: "1"
-        run: tools/rust-env.sh cargo check --release --bin ctrl87-rmk --no-default-features --features rmk
+        run: CARGO_ENCODED_RUSTFLAGS=$'-C\x1flink-arg=--no-relax\x1f-D\x1fwarnings' tools/rust-env.sh cargo check --release --bin ctrl87-rmk --no-default-features --features rmk
 
       - name: Upload emulator test inputs
         uses: actions/upload-artifact@v7

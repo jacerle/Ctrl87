@@ -50,7 +50,10 @@ use crate::{flash, rt};
 
 use super::{alert, battery, screen};
 
-use crate::backlight_cfg::{IDLE_DEFAULT, IdleConfig, valid_dim_percent, valid_idle_s};
+use crate::backlight_cfg::{
+    BRIGHTNESS_LEVELS, IDLE_DEFAULT, IdleConfig, brightness_for_level, indicator_brightness, legacy_zone_level,
+    level_for_brightness, scale_channel, valid_dim_percent, valid_idle_s,
+};
 #[cfg(feature = "rmk")]
 use crate::backlight_cfg::{DIM_PCT_MAX, DIM_PCT_MIN, parse_idle_s, parse_rgb_hex, set_dim_after, set_off_after};
 
@@ -59,17 +62,15 @@ const FADE_MS: u64 = 1000;
 /// Full brightness in `State::brightness`.
 const FULL: u32 = 256;
 
-pub const LEVELS: u8 = 5;
-/// The brightest channel value at levels 1 to `LEVELS`.
-const CAPS: [u8; LEVELS as usize] = [0x08, 0x10, 0x20, 0x38, led::MAX_LEVEL];
+pub const LEVELS: u8 = BRIGHTNESS_LEVELS;
+/// Legacy 5-step max level (`format <= 5`).
+const LEGACY_LEVELS: u8 = 5;
 /// The static solid-colour mode (mode 4 in fw 1.13).
 const STAT: u8 = 4;
 /// The custom mode (our per-key colours), after fw 1.13's modes 1–20 (fw 1.13 numbers its custom modes `0xFD`).
 const CUSTOM: u8 = MODES + 1;
 /// The logo's mode of our own (0.28), after fw 1.13's 1–4: the five lights show Esc's colour, at the logo's level.
 const LOGO_FOLLOW: u8 = LOGO_MODES + 1;
-/// Caps Lock and the limit blink: fw 1.13's white `0x50` on LEDs 0–4.
-const INDICATOR: [u8; 3] = [0x50; 3];
 /// The limit blink: this many blinks of `BLINK_MS` on and `BLINK_MS` off.
 const BLINKS: u8 = 3;
 const BLINK_MS: u64 = 200;
@@ -95,12 +96,13 @@ const RETRY_MS: u64 = 60_000;
 const PAINT_MS: u64 = 60_000;
 
 const MAGIC: [u8; 4] = *b"C87L";
-/// Format 5: magic (0..4), format=5 (4), flags (5: bit 0 keys on, 1 keys rainbow, 2 logo on, 3 logo rainbow),
-/// per zone (keys, logo) level, mode, speed and colour index (6..14), display flags u16 (14..16), display slot u8 (16),
-/// reserved (17), keys continuous brightness (18), keys HSV H/S (19..21), keys custom-HSV flag (21),
-/// idle dim_after_s u16 (22..24), idle off_after_s u16 (24..26), idle dim_percent u8 (26), reserved (27),
-/// auto deep-sleep timeout deep_idle_s u16 (28..30), custom colours R G B for LEDs 5–88 (30..282), CRC-32 (282..286).
-const FORMAT: u8 = 5;
+/// Format 6: magic (0..4), format=6 (4), flags (5: bit 0 keys on, 1 keys rainbow, 2 logo on, 3 logo rainbow),
+/// per zone (keys, logo) level (0..=10), mode, speed and colour index (6..14), display flags u16 (14..16),
+/// display slot u8 (16), display level u8 (0..=10) (17), keys continuous brightness (18), keys HSV H/S (19..21),
+/// keys custom-HSV flag (21), idle dim_after_s u16 (22..24), idle off_after_s u16 (24..26), idle dim_percent u8 (26),
+/// reserved (27), auto deep-sleep timeout deep_idle_s u16 (28..30), custom colours R G B for LEDs 5–88 (30..282),
+/// CRC-32 (282..286).
+const FORMAT: u8 = 6;
 const HEADER: usize = 30;
 const HEADER_4: usize = 22;
 const HEADER_3: usize = 18;
@@ -116,26 +118,6 @@ const SLOT: u32 = 0x200;
 const SLOTS: u32 = flash::SECTOR / SLOT;
 const _: () = assert!(MAX_RECORD as u32 <= SLOT && RECORD_1 <= MAX_RECORD);
 const _: () = assert!(crate::vialrgb::MAX_BRIGHTNESS == led::MAX_LEVEL);
-
-fn brightness_for_level(level: u8) -> u8 {
-    if level == 0 { 0 } else { CAPS[level.min(LEVELS) as usize - 1] }
-}
-
-fn level_for_brightness(brightness: u8) -> u8 {
-    if brightness == 0 {
-        return 0;
-    }
-    let mut best = 1u8;
-    let mut best_diff = u8::MAX;
-    for (i, &c) in CAPS.iter().enumerate() {
-        let d = brightness.abs_diff(c);
-        if d < best_diff {
-            best_diff = d;
-            best = i as u8 + 1;
-        }
-    }
-    best
-}
 
 /// One zone's settings.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -181,8 +163,8 @@ impl Zone {
 
 const KEYS_DEFAULT: Zone = Zone {
     on: false,
-    level: 3,
-    brightness: CAPS[2],
+    level: 7,
+    brightness: brightness_for_level(7),
     mode: 1,
     speed: 1,
     rainbow: true,
@@ -192,8 +174,8 @@ const KEYS_DEFAULT: Zone = Zone {
 };
 const LOGO_DEFAULT: Zone = Zone {
     on: false,
-    level: 3,
-    brightness: CAPS[2],
+    level: 7,
+    brightness: brightness_for_level(7),
     mode: 1,
     speed: 3,
     rainbow: true,
@@ -474,7 +456,8 @@ impl State {
                 out[i] = if dithered { dither(c, cap, &mut self.rest[i]) } else { scale(c, cap) };
             }
         }
-        let indicator = scale(INDICATOR, 255 * level);
+        let ind_bri = indicator_brightness(self.logo.on, self.logo.brightness, self.keys.on, self.keys.brightness);
+        let indicator = scale(WHITE, ind_bri as u32 * level);
         match self.blink_lit(now) {
             Some(lit) => out[..LOGO_LEDS].fill(if lit { indicator } else { [0; 3] }),
             None if caps => out[..LOGO_LEDS].fill(indicator),
@@ -486,7 +469,7 @@ impl State {
 
 /// `c · cap / 255` per channel, `cap` in 256ths of an output step, rounded.
 fn scale(rgb: [u8; 3], cap: u32) -> [u8; 3] {
-    rgb.map(|c| (((c as u32 * cap + 127) / 255 + 128) >> 8) as u8)
+    rgb.map(|c| scale_channel(c, cap))
 }
 
 /// `c · cap / 255` per channel (`cap` in 256ths of an output step) plus the remainder carried in `rest`, rounded down
@@ -524,10 +507,10 @@ fn encode(s: &State) -> [u8; RECORD] {
     for (i, z) in [s.keys, s.logo].iter().enumerate() {
         r[6 + 4 * i..10 + 4 * i].copy_from_slice(&[z.level, z.mode, z.speed, z.colour]);
     }
-    let (d_flags, d_slot) = super::dotmatrix::packed();
+    let (d_flags, d_slot, d_level) = super::dotmatrix::packed();
     r[14..16].copy_from_slice(&d_flags.to_le_bytes());
     r[16] = d_slot;
-    r[17] = 0;
+    r[17] = d_level;
     r[18] = s.keys.brightness.min(led::MAX_LEVEL);
     r[19] = s.keys.hsv[0];
     r[20] = s.keys.hsv[1];
@@ -549,9 +532,10 @@ fn encode(s: &State) -> [u8; RECORD] {
     r
 }
 
-/// The settings a record holds: both zones, the custom colours, the display's settings (`(flags, Some(slot))` for
-/// formats 3–5, `(flags, None)` for legacy format 2), the lighting idle config, and the optional deep-sleep timeout.
-type Stored = (Zone, Zone, [[u8; 3]; KEYS], (u16, Option<u8>), IdleConfig, Option<u16>);
+/// The settings a record holds: both zones, the custom colours, the display's settings
+/// (`(flags, Some(slot), Some(level))` for format 6, `(flags, Some(slot), None)` for formats 3–5,
+/// `(flags, None, None)` for legacy format 2), the lighting idle config, and the optional deep-sleep timeout.
+type Stored = (Zone, Zone, [[u8; 3]; KEYS], (u16, Option<u8>, Option<u8>), IdleConfig, Option<u16>);
 
 fn crc_ok(r: &[u8]) -> bool {
     let (data, crc) = r.split_at(r.len() - 4);
@@ -559,17 +543,19 @@ fn crc_ok(r: &[u8]) -> bool {
 }
 
 
-/// A record of format 5 (idle dim/off + deep sleep), format 4 (VialRGB continuous brightness + HSV), format 3,
-/// format 2 (legacy 3-bit display mode), or format 1 (0.25/0.26).
+/// A record of format 6 (10-step perceptual levels), format 5 (idle dim/off + deep sleep), format 4 (VialRGB
+/// continuous brightness + HSV), format 3, format 2 (legacy 3-bit display mode), or format 1 (0.25/0.26).
 fn decode(r: &[u8; MAX_RECORD]) -> Option<Stored> {
     if r[..4] != MAGIC {
         return None;
     }
     let mut custom = [WHITE; KEYS];
-    let decode_zones = |r: &[u8]| {
+    let decode_zones = |r: &[u8], legacy: bool| {
+        let max_lvl = if legacy { LEGACY_LEVELS } else { LEVELS };
         let zone = |i: usize, on: bool, rainbow: bool, modes: u8| {
-            let [level, mode, speed, colour] = [r[6 + 4 * i], r[7 + 4 * i], r[8 + 4 * i], r[9 + 4 * i]];
-            (level <= LEVELS && mode <= modes && speed < SPEEDS && colour < 8).then_some(Zone {
+            let [raw_level, mode, speed, colour] = [r[6 + 4 * i], r[7 + 4 * i], r[8 + 4 * i], r[9 + 4 * i]];
+            let level = if legacy { legacy_zone_level(raw_level) } else { raw_level };
+            (raw_level <= max_lvl && mode <= modes && speed < SPEEDS && colour < 8).then_some(Zone {
                 on,
                 level,
                 brightness: brightness_for_level(level),
@@ -586,26 +572,30 @@ fn decode(r: &[u8; MAX_RECORD]) -> Option<Stored> {
         Some((keys, logo))
     };
     match r[4] {
-        f @ (FORMAT | 4 | 3 | 2) => {
-            let (rec_len, hdr_len, slot) = match f {
-                FORMAT => (RECORD, HEADER, Some(r[16])),
-                4 => (RECORD_4, HEADER_4, Some(r[16])),
-                3 => (RECORD_3, HEADER_3, Some(r[16])),
-                _ => (RECORD_2, HEADER_2, None),
+        f @ (FORMAT | 5 | 4 | 3 | 2) => {
+            let (rec_len, hdr_len, slot, d_level) = match f {
+                FORMAT => (RECORD, HEADER, Some(r[16]), Some(r[17])),
+                5 => (RECORD, HEADER, Some(r[16]), None),
+                4 => (RECORD_4, HEADER_4, Some(r[16]), None),
+                3 => (RECORD_3, HEADER_3, Some(r[16]), None),
+                _ => (RECORD_2, HEADER_2, None, None),
             };
-            if !crc_ok(&r[..rec_len]) {
+            if !crc_ok(&r[..rec_len]) || d_level.is_some_and(|l| l > LEVELS) {
                 return None;
             }
-            let (mut keys, logo) = decode_zones(r)?;
+            let (mut keys, logo) = decode_zones(r, f < FORMAT)?;
             if f >= 4 {
                 if r[18] > led::MAX_LEVEL || r[21] > 1 {
                     return None;
                 }
                 keys.brightness = r[18];
+                if f < FORMAT {
+                    keys.level = level_for_brightness(keys.brightness);
+                }
                 keys.hsv = [r[19], r[20]];
                 keys.custom_hsv = r[21] != 0;
             }
-            let (idle_cfg, deep_idle) = if f == FORMAT {
+            let (idle_cfg, deep_idle) = if f >= 5 {
                 let dim_after_s = u16::from_le_bytes([r[22], r[23]]);
                 let off_after_s = u16::from_le_bytes([r[24], r[25]]);
                 let dim_percent = r[26];
@@ -624,14 +614,14 @@ fn decode(r: &[u8; MAX_RECORD]) -> Option<Stored> {
             for (i, c) in custom.iter_mut().enumerate() {
                 c.copy_from_slice(&r[hdr_len + 3 * i..hdr_len + 3 * i + 3]);
             }
-            Some((keys, logo, custom, (u16::from_le_bytes([r[14], r[15]]), slot), idle_cfg, deep_idle))
+            Some((keys, logo, custom, (u16::from_le_bytes([r[14], r[15]]), slot, d_level), idle_cfg, deep_idle))
         }
-        1 if crc_ok(&r[..RECORD_1]) && r[5] <= LEVELS => {
+        1 if crc_ok(&r[..RECORD_1]) && r[5] <= LEGACY_LEVELS => {
             for (i, c) in custom.iter_mut().enumerate() {
                 let at = 8 + 3 * (led::FIRST_KEY + i);
                 c.copy_from_slice(&r[at..at + 3]);
             }
-            let level = r[5].max(1);
+            let level = legacy_zone_level(r[5].max(1));
             let keys = Zone {
                 on: r[5] > 0,
                 level,
@@ -639,7 +629,7 @@ fn decode(r: &[u8; MAX_RECORD]) -> Option<Stored> {
                 mode: CUSTOM,
                 ..KEYS_DEFAULT
             };
-            Some((keys, LOGO_DEFAULT, custom, (0, None), IDLE_DEFAULT, None))
+            Some((keys, LOGO_DEFAULT, custom, (0, None, None), IDLE_DEFAULT, None))
         }
         _ => None,
     }
@@ -1326,17 +1316,18 @@ pub fn selftest() -> bool {
             if s.saves > 0 {
                 return true;
             }
-            // Verify legacy v3 backward-compatible decode (keys level 4 -> brightness 0x38, custom_hsv = false).
+            // Verify legacy v3 backward-compatible decode (keys legacy level 4 -> perceptual level 9, custom_hsv = false).
             let mut v3 = [0u8; MAX_RECORD];
             v3[..4].copy_from_slice(&MAGIC);
             v3[4] = 3;
             v3[5] = 1; // keys on, rainbow false
-            v3[6..10].copy_from_slice(&[4, 4, 2, 3]); // level 4, STAT, speed 2, green
+            v3[6..10].copy_from_slice(&[4, 4, 2, 3]); // legacy level 4, STAT, speed 2, green
             v3[10..14].copy_from_slice(&[3, 1, 3, 0]);
             let crc = crc32(&v3[..RECORD_3 - 4]);
             v3[RECORD_3 - 4..RECORD_3].copy_from_slice(&crc.to_le_bytes());
             let Some((v3_keys, _, _, _, _, _)) = decode(&v3) else { return false };
-            if !(v3_keys.on && v3_keys.brightness == CAPS[3] && !v3_keys.custom_hsv) {
+            if !(v3_keys.on && v3_keys.level == 9 && v3_keys.brightness == brightness_for_level(9) && !v3_keys.custom_hsv)
+            {
                 return false;
             }
 
@@ -1356,7 +1347,7 @@ pub fn selftest() -> bool {
                 }
             }
 
-            s.keys = Zone { on: true, level: 3, brightness: CAPS[2], mode: CUSTOM, ..KEYS_DEFAULT };
+            s.keys = Zone { on: true, level: 7, brightness: brightness_for_level(7), mode: CUSTOM, ..KEYS_DEFAULT };
             s.custom[0] = [0xFF, 0x80, 0x00];
             s.restart_keys();
             s.save_due = Some(rt::mtime());
@@ -1390,9 +1381,14 @@ fn rgb(w: &[&str]) -> Option<[u8; 3]> {
 fn set_zone(z: &mut Zone, w: &[&str], modes: u8, custom: u8) -> Result<(), &'static str> {
     let n = |v: &str, max: u32| number(v).filter(|&v| v <= max).map(|v| v as u8);
     match w {
-        ["on"] => z.on = true,
+        ["on"] => {
+            z.on = true;
+            if z.brightness == 0 {
+                z.set_level(LEVELS);
+            }
+        }
         ["off"] => z.on = false,
-        ["level", v] => z.set_level(n(v, LEVELS as u32).ok_or("level: 0 to 5")?),
+        ["level", v] => z.set_level(n(v, LEVELS as u32).ok_or("level: 0 to 10")?),
         ["mode", "custom"] if custom != 0 => z.mode = custom,
         ["mode", v] => z.mode = n(v, modes as u32).ok_or("mode: 0 (dark) to the last mode")?,
         ["speed", v] => z.speed = n(v, SPEEDS as u32 - 1).ok_or("speed: 0 (fastest) to 4")?,
@@ -1403,9 +1399,6 @@ fn set_zone(z: &mut Zone, w: &[&str], modes: u8, custom: u8) -> Result<(), &'sta
             z.set_preset_colour(c);
         }
         _ => return Err(USAGE),
-    }
-    if z.on && z.brightness == 0 {
-        z.set_level(LEVELS);
     }
     Ok(())
 }
@@ -1530,14 +1523,14 @@ pub async fn command(args: &str) {
 }
 
 
-/// Compact `logo [on|off|mode 0-5|level 0-5|speed 0-4|colour 0-7|colour rainbow]` command for `ctrl87-rmk`.
+/// Compact `logo [on|off|mode 0-5|level 0-10|speed 0-4|colour 0-7|colour rainbow]` command for `ctrl87-rmk`.
 #[cfg(feature = "rmk")]
 pub async fn logo_command_rmk(args: &str) {
     let mut words = [""; 3];
     let mut n = 0;
     for w in args.split_ascii_whitespace() {
         if n == words.len() {
-            return outln!("usage: logo [on|off|mode 0-5|level 0-5|speed 0-4|colour 0-7|colour rainbow]");
+            return outln!("usage: logo [on|off|mode 0-5|level 0-10|speed 0-4|colour 0-7|colour rainbow]");
         }
         words[n] = w;
         n += 1;
@@ -1558,14 +1551,54 @@ pub async fn logo_command_rmk(args: &str) {
     outln!("logo: {}", ZoneText(&logo, 0));
 }
 
-/// Compact `backlight [idle ... | custom ...]` command for `ctrl87-rmk`:
-/// - `backlight` / `backlight idle [dim off|10..3600 | off off|10..3600 | pct 5..90]`
+/// Compact `backlight [on|off | level 0-10 | idle ... | custom ...]` command for `ctrl87-rmk`:
+/// - `backlight` -> prints `keys: ...` and `idle: ...`
+/// - `backlight on|off | level 0..10` -> toggles or sets key backlight brightness
+/// - `backlight idle [dim off|10..3600 | off off|10..3600 | pct 5..90]`
 /// - `backlight custom [get | set IDX HEX | fill RRGGBB | mode]`
 #[cfg(feature = "rmk")]
 pub async fn command_rmk(args: &str) {
     let mut w = args.split_ascii_whitespace();
-    match (w.next(), w.next(), w.next(), w.next(), w.next()) {
-        (None, ..) | (Some("idle"), None, ..) => {
+    let (a, b, c, d, e) = (w.next(), w.next(), w.next(), w.next(), w.next());
+    if matches!(
+        (a, b, c),
+        (None, ..) | (Some("on" | "off"), None, ..) | (Some("level"), Some(_), None)
+    ) {
+        let mut show_idle = false;
+        let keys = match (a, b) {
+            (None, _) => {
+                show_idle = true;
+                with_state(|s| s.keys)
+            }
+            (Some(op), _) if op == "on" || op == "off" => with_state(|s| {
+                s.keys.on = op == "on";
+                if s.keys.on && s.keys.brightness == 0 {
+                    s.keys.set_level(LEVELS);
+                }
+                s.restart_keys();
+                s.keys
+            }),
+            (Some("level"), Some(v)) => {
+                let Some(lvl) = v.parse::<u8>().ok().filter(|&l| l <= LEVELS) else {
+                    return outln!("level: 0..{LEVELS}");
+                };
+                with_state(|s| {
+                    s.keys.set_level(lvl);
+                    s.changed();
+                    s.keys
+                })
+            }
+            _ => unreachable!(),
+        };
+        outln!("keys: {}", ZoneText(&keys, CUSTOM));
+        if show_idle {
+            let cfg = with_state(|s| s.idle_cfg);
+            outln!("idle: dim={}s off={}s pct={}%", cfg.dim_after_s, cfg.off_after_s, cfg.dim_percent);
+        }
+        return;
+    }
+    match (a, b, c, d, e) {
+        (Some("idle"), None, ..) => {
             let cfg = with_state(|s| s.idle_cfg);
             outln!("idle: dim={}s off={}s pct={}%", cfg.dim_after_s, cfg.off_after_s, cfg.dim_percent);
         }
@@ -1651,6 +1684,6 @@ pub async fn command_rmk(args: &str) {
             });
             outln!("custom: mode on");
         }
-        _ => outln!("usage: backlight [idle [dim|off|pct V] | custom [get|set IDX HEX|fill RRGGBB|mode]]"),
+        _ => outln!("usage: backlight [on|off | level 0-10 | idle [dim|off|pct V] | custom [get|set IDX HEX|fill RRGGBB|mode]]"),
     }
 }

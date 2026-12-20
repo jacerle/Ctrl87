@@ -37,11 +37,11 @@ use crate::{crash, rt};
 use super::link::RADIO_OUTPUT;
 use super::{alert, backlight, battery};
 
-const GREEN: [u8; 3] = [0, 0x10, 0];
-const YELLOW: [u8; 3] = [0x10, 0x10, 0];
-const RED: [u8; 3] = [0x10, 0, 0];
-const BLUE: [u8; 3] = [0, 0, 0x10];
-const WHITE: [u8; 3] = [0x10; 3];
+#[inline(never)]
+fn popup_rgb(mask: u8) -> [u8; 3] {
+    let v = super::dotmatrix::popup_brightness();
+    [if mask & 4 != 0 { v } else { 0 }, if mask & 2 != 0 { v } else { 0 }, if mask & 1 != 0 { v } else { 0 }]
+}
 
 /// On battery, the gauge shows once as the charge falls below this (%).
 const WARN_AT: u32 = 20;
@@ -272,13 +272,15 @@ fn picture(p: Picture) -> Option<(Image, [u8; 3])> {
         Picture::Mode => {
             let (logo, mode) = with_state(|s| s.mode);
             let mut buf = [0; 3];
+            let white = popup_rgb(7);
             match backlight::mode_label(logo, mode, &mut buf) {
-                (Some(number), name) => text(&[number, name], WHITE),
-                (None, name) => text(&[name], WHITE),
+                (Some(number), name) => text(&[number, name], white),
+                (None, name) => text(&[name], white),
             }
         }
         Picture::Gauge => battery::sample().map(|s| gauge_picture(&s, RADIO_OUTPUT.load(Ordering::Relaxed))),
         Picture::Output => {
+            let blue = popup_rgb(1);
             if super::link::ble_on_flag() {
                 let slot = match super::BLE_SLOT.load(Ordering::Relaxed) {
                     1 => "BT2",
@@ -286,17 +288,17 @@ fn picture(p: Picture) -> Option<(Image, [u8; 3])> {
                     _ => "BT1",
                 };
                 if super::BLE_PAIRING.swap(false, Ordering::Relaxed) {
-                    text(&[slot, "PAIR"], BLUE)
+                    text(&[slot, "PAIR"], blue)
                 } else {
-                    text(&[slot], BLUE)
+                    text(&[slot], blue)
                 }
             } else if RADIO_OUTPUT.load(Ordering::Relaxed) {
-                text(&["2.4G"], BLUE)
+                text(&["2.4G"], blue)
             } else {
-                text(&["USB"], BLUE)
+                text(&["USB"], blue)
             }
         }
-        Picture::Restart => text(&["RST", crash::info().last.label()], RED),
+        Picture::Restart => text(&["RST", crash::info().last.label()], popup_rgb(4)),
     }
 }
 
@@ -317,11 +319,11 @@ pub fn gauge_picture(sample: &battery::Sample, radio: bool) -> (Image, [u8; 3]) 
         None if sample.power => "CHG",
         None => "ERR",
     };
-    let rgb = match percent {
-        Some(p) if p < 20 => RED,
-        Some(p) if p <= 50 => YELLOW,
-        _ => GREEN,
-    };
+    let rgb = popup_rgb(match percent {
+        Some(p) if p < 20 => 4,
+        Some(p) if p <= 50 => 6,
+        _ => 2,
+    });
     (display::gauge(percent, symbol, label).unwrap_or([0; DISPLAY_ROWS]), rgb)
 }
 

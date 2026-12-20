@@ -98,7 +98,7 @@ if [[ "${CTRL87_SKIP_BUILD:-0}" != "1" ]]; then
     rustc --edition 2024 --test src/afh.rs -o /tmp/test_afh
     /tmp/test_afh
     rustc --edition 2024 --test src/srf.rs -o /tmp/test_srf
-    /tmp/test_srf
+    /tmp/test_srf --test-threads=1
     cargo build --profile $profile --bin $bin $features
   llvm-objcopy -O binary -j .text -j .rodata -j .data -j .xip -j .xip.rodata $elf ../work/fwbuild/$name.bin
   llvm-nm $elf | awk '\$3 == \"_image_end_load\" { print \$1 }' > ../work/fwbuild/$name.copy_end
@@ -408,33 +408,33 @@ PY
       grep -q "log: backlight: saved (record 1 of 8, " "$out/emu-$app-backlight-1.txt" ||
       { grep "backlight" "$out/emu-$app-backlight-1.txt"; echo "backlight check FAILED: no save" >&2; exit 1; }
     emu --flash "$out/emu-flash-backlight.bin" > "$out/emu-$app-backlight-2.txt" &&
-      grep -q "log: backlight: record 1 of 8 (format 5) in the settings sector 0x6f000: keys on, mode custom level 3" \
+      grep -q "log: backlight: record 1 of 8 (format 6) in the settings sector 0x6f000: keys on, mode custom level 7" \
         "$out/emu-$app-backlight-2.txt" &&
       grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app-backlight-2.txt" ||
       { grep "backlight" "$out/emu-$app-backlight-2.txt"; echo "backlight check FAILED: not read back" >&2; exit 1; }
-    python3 - "$out/emu-flash-backlight.bin" "$out/emu-flash-backlight-v1.bin" "$out/emu-flash-backlight-v2.bin" "$out/emu-flash-backlight-v3.bin" "$out/emu-flash-backlight-v4.bin" "$app" "$out/emu-flash.bin" <<'PY' || { echo "backlight check FAILED: the record" >&2; exit 1; }
+    python3 - "$out/emu-flash-backlight.bin" "$out/emu-flash-backlight-v1.bin" "$out/emu-flash-backlight-v2.bin" "$out/emu-flash-backlight-v3.bin" "$out/emu-flash-backlight-v4.bin" "$out/emu-flash-backlight-v5.bin" "$app" "$out/emu-flash.bin" <<'PY' || { echo "backlight check FAILED: the record" >&2; exit 1; }
 import sys, zlib
 
 f = open(sys.argv[1], "rb").read()
 rec = f[0x6F000:0x6F000 + 30 + 3 * 84 + 4]
 custom = [bytes([0xFF, 0x80, 0x00]) if i == 0 else b"\xff\xff\xff" for i in range(84)]
-# Keys on and rainbow, logo off and rainbow; keys level 3, mode 21 (custom), speed 1, colour 0; logo 3, 1, 3, 0;
-# display defaults with 0 slots in empty bank B: off, slot 0, level 2, rainbow, speed 2, colour 0, labels off -> flags 0x82A0, slot 0;
-# format 4 fields: keys brightness 0x20 (level 3), hsv (0, 255), custom_hsv 0;
-# format 5 fields: dim_after_s=60 (0x003C), off_after_s=120 (0x0078), dim_percent=25, reserved=0, deep_idle_s=600 (0x0258).
-want = b"C87L" + bytes([5, 0x0B, 3, 21, 1, 0, 3, 1, 3, 0, 0xA0, 0x82, 0, 0, 0x20, 0, 255, 0, 60, 0, 120, 0, 25, 0, 0x58, 0x02]) + b"".join(custom)
+# Keys on and rainbow, logo off and rainbow; keys level 7, mode 21 (custom), speed 1, colour 0; logo 7, 1, 3, 0;
+# display defaults with 0 slots in empty bank B: off, slot 0, level 8 (legacy 2), rainbow, speed 2, colour 0, labels off -> flags 0x82A0, slot 0, d_level 8;
+# format 4+ fields: keys brightness 29 (level 7), hsv (0, 255), custom_hsv 0;
+# format 5+ fields: dim_after_s=60 (0x003C), off_after_s=120 (0x0078), dim_percent=25, reserved=0, deep_idle_s=600 (0x0258).
+want = b"C87L" + bytes([6, 0x0B, 7, 21, 1, 0, 7, 1, 3, 0, 0xA0, 0x82, 0, 8, 29, 0, 255, 0, 60, 0, 120, 0, 25, 0, 0x58, 0x02]) + b"".join(custom)
 want += zlib.crc32(want).to_bytes(4, "little")
 rest = f[0x6F000 + 0x200:0x70000]
 if rec != want or rest != b"\xff" * len(rest):
     sys.exit(f"backlight: record {rec[:34].hex()}... differs from {want[:34].hex()}..., or more than one slot used")
-# A format-1 record as 0.25/0.26 wrote it: level 5, LED 5 orange, the rest white.
-base = bytearray(open(sys.argv[7], "rb").read()) if sys.argv[6] == "rmk" else bytearray(b"\xff" * 0x100000)
+# A format-1 record as 0.25/0.26 wrote it: legacy level 5 (-> level 10), LED 5 orange, the rest white.
+base = bytearray(open(sys.argv[8], "rb").read()) if sys.argv[7] == "rmk" else bytearray(b"\xff" * 0x100000)
 old = bytearray(base)
 v1 = b"C87L" + bytes([1, 5, 0, 0]) + b"".join(bytes([0xFF, 0x80, 0x00]) if i == 5 else b"\xff\xff\xff" for i in range(89))
 v1 += zlib.crc32(v1).to_bytes(4, "little")
 old[0x6F000:0x6F000 + len(v1)] = v1
 open(sys.argv[2], "wb").write(old)
-# A legacy format-2 record (3-bit display mode = 2, off, level 2, rainbow, speed 2 -> 0x82A4).
+# A legacy format-2 record (3-bit display mode = 2, off, legacy level 2 -> level 8, rainbow, speed 2 -> 0x82A4).
 old2 = bytearray(base)
 v2 = b"C87L" + bytes([2, 0x0B, 3, 21, 1, 0, 3, 1, 3, 0, 0xA4, 0x82]) + b"".join(custom)
 v2 += zlib.crc32(v2).to_bytes(4, "little")
@@ -452,31 +452,51 @@ v4 = b"C87L" + bytes([4, 0x0B, 3, 21, 1, 0, 3, 1, 3, 0, 0xA0, 0x82, 0, 0, 0x20, 
 v4 += zlib.crc32(v4).to_bytes(4, "little")
 old4[0x6F000:0x6F000 + len(v4)] = v4
 open(sys.argv[5], "wb").write(old4)
-print("backlight: off at the first start; the custom mode with LED 5's colour saved as a format-5 record at 0x6f000 "
+# A legacy format-5 record (5-step keys/logo, 4-step display).
+old5 = bytearray(base)
+v5 = b"C87L" + bytes([5, 0x0B, 3, 21, 1, 0, 3, 1, 3, 0, 0xA0, 0x82, 0, 0, 0x20, 0, 255, 0, 60, 0, 120, 0, 25, 0, 0x58, 0x02]) + b"".join(custom)
+v5 += zlib.crc32(v5).to_bytes(4, "little")
+old5[0x6F000:0x6F000 + len(v5)] = v5
+open(sys.argv[6], "wb").write(old5)
+print("backlight: off at the first start; the custom mode with LED 5's colour saved as a format-6 record at 0x6f000 "
       "(CRC-32 ok), read back at the next start and lit")
 PY
-    emu --flash "$out/emu-flash-backlight-v1.bin" > "$out/emu-$app-backlight-v1.txt" &&
-      grep -q "log: backlight: record 1 of 8 (format 1) in the settings sector 0x6f000: keys on, mode custom level 5" \
-        "$out/emu-$app-backlight-v1.txt" &&
-      grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app-backlight-v1.txt" ||
-      { grep "backlight" "$out/emu-$app-backlight-v1.txt"; echo "backlight check FAILED: format 1 not read" >&2; exit 1; }
-    emu --flash "$out/emu-flash-backlight-v2.bin" > "$out/emu-$app-backlight-v2.txt" &&
-      grep -q "log: backlight: record 1 of 8 (format 2) in the settings sector 0x6f000: keys on, mode custom level 3" \
-        "$out/emu-$app-backlight-v2.txt" &&
-      grep -q "log: display: off, slot 0 level 2 speed 2 colour rainbow, labels off (0 slot(s) in bank B)" \
-        "$out/emu-$app-backlight-v2.txt" ||
-      { grep "backlight\|display" "$out/emu-$app-backlight-v2.txt"; echo "backlight check FAILED: format 2 not read" >&2; exit 1; }
-    emu --flash "$out/emu-flash-backlight-v3.bin" > "$out/emu-$app-backlight-v3.txt" &&
-      grep -q "log: backlight: record 1 of 8 (format 3) in the settings sector 0x6f000: keys on, mode custom level 3" \
-        "$out/emu-$app-backlight-v3.txt" &&
-      grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app-backlight-v3.txt" ||
-      { grep "backlight" "$out/emu-$app-backlight-v3.txt"; echo "backlight check FAILED: format 3 not read" >&2; exit 1; }
-    emu --flash "$out/emu-flash-backlight-v4.bin" > "$out/emu-$app-backlight-v4.txt" &&
-      grep -q "log: backlight: record 1 of 8 (format 4) in the settings sector 0x6f000: keys on, mode custom level 3" \
-        "$out/emu-$app-backlight-v4.txt" &&
-      grep -q "write 0xb0d00004 = 0x00000001" "$out/emu-$app-backlight-v4.txt" ||
-      { grep "backlight" "$out/emu-$app-backlight-v4.txt"; echo "backlight check FAILED: format 4 not read" >&2; exit 1; }
-    echo "backlight: format-1, format-2, format-3, and format-4 legacy records decode cleanly"
+    check_legacy() {
+      local ver="$1" key_lvl="$2" disp_pat="${3:-}"
+      local log="$out/emu-$app-backlight-v${ver}.txt"
+      emu --flash "$out/emu-flash-backlight-v${ver}.bin" > "$log" &&
+        grep -q "log: backlight: record 1 of 8 (format ${ver}) in the settings sector 0x6f000: keys on, mode custom level ${key_lvl}" "$log" ||
+        { grep "backlight\|display" "$log" || true; echo "backlight check FAILED: format ${ver} not read" >&2; return 1; }
+      if [[ -n "$disp_pat" ]]; then
+        grep -q "$disp_pat" "$log" ||
+          { grep "backlight\|display" "$log" || true; echo "backlight check FAILED: format ${ver} display" >&2; return 1; }
+      fi
+      if [[ "$ver" != 2 ]]; then
+        grep -q "write 0xb0d00004 = 0x00000001" "$log" ||
+          { grep "backlight" "$log" || true; echo "backlight check FAILED: format ${ver} not lit" >&2; return 1; }
+      fi
+    }
+    local legacy_pids=()
+    local disp_want="log: display: off, slot 0 level 8 speed 2 colour rainbow, labels off (0 slot(s) in bank B)"
+    if (( emu_jobs > 1 )); then
+      check_legacy 1 10 & legacy_pids+=($!)
+      check_legacy 2 7 "$disp_want" & legacy_pids+=($!)
+      check_legacy 3 7 & legacy_pids+=($!)
+      check_legacy 4 7 & legacy_pids+=($!)
+      check_legacy 5 7 "$disp_want" & legacy_pids+=($!)
+      local pid rc=0
+      for pid in "${legacy_pids[@]}"; do
+        wait "$pid" || rc=1
+      done
+      (( rc == 0 )) || exit 1
+    else
+      check_legacy 1 10 || exit 1
+      check_legacy 2 7 "$disp_want" || exit 1
+      check_legacy 3 7 || exit 1
+      check_legacy 4 7 || exit 1
+      check_legacy 5 7 "$disp_want" || exit 1
+    fi
+    echo "backlight: format-1 through format-5 legacy records decode cleanly"
     }
     # (launched below)
     emu_group_tilt() {
@@ -970,7 +990,7 @@ PY
       emu --flash "$out/emu-$app-bankb-slotfallback.bin" > "$out/emu-$app-bankb-slotfallback.txt" &&
         grep -q "log: assets: bank B valid .*4 display slot(s)" "$out/emu-$app-bankb-slotfallback.txt" &&
         grep -q "log: lighting: effect tables loaded from bank B asset partition" "$out/emu-$app-bankb-slotfallback.txt" &&
-        grep -q "log: display: off, slot 1 level 2 speed 2 colour rainbow, labels off (4 slot(s) in bank B)" "$out/emu-$app-bankb-slotfallback.txt" ||
+        grep -q "log: display: off, slot 1 level 8 speed 2 colour rainbow, labels off (4 slot(s) in bank B)" "$out/emu-$app-bankb-slotfallback.txt" ||
         { grep "assets:\|lighting:\|display:" "$out/emu-$app-bankb-slotfallback.txt"; echo "bank B slot fallback check FAILED" >&2; exit 1; }
     }
     # Prepare the 5 negative/fallback Bank B images before launching all local emulator groups in parallel.
@@ -1091,7 +1111,7 @@ for sel, rows, rgb, what in ((3, text_rows, (0x10, 0, 0), "text M3 / 0.20"), (5,
     print(f"display: {what} on LEDs 89-280 as drawn, the rest dark")
 import struct
 def scaled(rgb):
-    return led(tuple(min(c * 80 >> 8, 0x50) for c in rgb))
+    return led(tuple(min(((c * 80 * 256 + 127) // 255 + 128) >> 8, 0x50) for c in rgb))
 def check_rgb(sel, frames, what):
     text = open(f"{out}/emu-{app}-display-{sel}.txt").read()
     m = re.search(r"^dump 0x[0-9a-f]+: (.*)$", text, re.M)
@@ -1099,7 +1119,7 @@ def check_rgb(sel, frames, what):
     for n, px in enumerate(frames):
         want = [led((0, 0, 0))] * 89 + [scaled(p) for p in px]
         if len(data) == 281 * 24 and all(data[24 * i:24 * i + 24] == want[i] for i in range(281)) and any(map(any, px)):
-            return print(f"display: {what} (frame {n}) on LEDs 89-280 at level 4, the rest dark")
+            return print(f"display: {what} (frame {n}) on LEDs 89-280 at level 10, the rest dark")
     sys.exit(f"display: {what}: the frame matches none of the expected pictures")
 fw = open(vendor, "rb").read()
 ptrs = struct.unpack("<24I", fw[0x46EE4:0x46EE4 + 96])
