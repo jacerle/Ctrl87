@@ -5,7 +5,8 @@
 #                                        # tools/xloader.py run; never written to flash)
 # Env vars for faster iteration:
 #   CTRL87_EMU_GROUPS=smoke              # build + USB boot/SAR smoke test only (~25 s); or comma-separated subset of
-#                                        # backlight,crash,storage,stored-cell,low-battery,tilt (default: all)
+#                                        # backlight,crash,storage,stored-cell,low-battery,tilt,radio,kscan,
+#                                        # flash-clock,fullspeed,led,display,bankb (default: all)
 #   CTRL87_SKIP_BUILD=1                  # reuse work/fwbuild/ctrl87-<app>.* and run emulator checks only
 #   CTRL87_DIAG_FEATURES=none|diag-...   # override default diag-all (e.g. none or diag-crash,diag-logs)
 # Runs cargo and objcopy in the podman container of tools/rust-env.sh, then tools/check-xip.py (the code and data that
@@ -78,6 +79,7 @@ if [[ "${CTRL87_SKIP_BUILD:-0}" != "1" ]]; then
   "$root/tools/rust-env.sh" bash -ec "
     rustc --edition 2024 --test src/vialrgb.rs -o /tmp/test_vialrgb && /tmp/test_vialrgb
     rustc --edition 2024 --test src/backlight_cfg.rs -o /tmp/test_backlight_cfg && /tmp/test_backlight_cfg
+    rustc --edition 2024 --test src/afh.rs -o /tmp/test_afh && /tmp/test_afh
     cargo build --profile $profile --bin $bin $features
   llvm-objcopy -O binary -j .text -j .rodata -j .data -j .xip -j .xip.rodata $elf ../work/fwbuild/$name.bin
   llvm-nm $elf | awk '\$3 == \"_image_end_load\" { print \$1 }' > ../work/fwbuild/$name.copy_end
@@ -140,6 +142,10 @@ fi
   python3 "$root/tools/abin.py" wrap "$out/$name.bin" "$out/$name-abin.bin" --entry "$entry" --boot-ver 2 \
     --copy-end "0x$(cat "$out/$name.copy_end")"
   python3 "$root/tools/test-abin-entry.py"
+  if [[ "$app" == rmk ]]; then
+    python3 "$root/tools/test-release-manifest.py"
+    python3 "$root/tools/release-manifest.py" check-unreleased >/dev/null
+  fi
   if [[ -f "$root/work/xloader/flash-1.bin" ]]; then
     python3 "$root/tools/abin.py" select "$root/work/xloader/flash-1.bin" --bank-a "$out/$name-abin.bin"
   fi
@@ -500,11 +506,15 @@ print(f"tilt: a run up drove both enables and PWM channel 1 (period 24, compare 
 PY
     }
     emu_groups="${CTRL87_EMU_GROUPS:-all}"
+    local_groups=()
     if [[ "$emu_groups" == "all" ]]; then
       if [[ "$app" == rmk ]]; then
         emu_groups="backlight,crash,storage,stored-cell,low-battery,tilt"
       else
         emu_groups="backlight,crash,stored-cell,low-battery,tilt"
+      fi
+      if [[ ( "$app" == m3 || "$app" == rmk ) && -f "$root/work/xloader/flash-1.bin" ]]; then
+        local_groups=(radio kscan flash-clock fullspeed led display bankb)
       fi
     fi
     if [[ "$emu_groups" != "smoke" ]]; then
@@ -517,14 +527,19 @@ PY
           stored-cell) run_emu_group stored-cell emu_group_stored_cell ;;
           low-battery) run_emu_group low-battery emu_group_low_battery ;;
           tilt) run_emu_group tilt emu_group_tilt ;;
+          radio|kscan|flash-clock|fullspeed|led|display|bankb)
+            if [[ ! -f "$root/work/xloader/flash-1.bin" ]]; then
+              echo "local group '$g' requires work/xloader/flash-1.bin" >&2; exit 2
+            fi
+            local_groups+=("$g") ;;
           *) echo "unknown CTRL87_EMU_GROUPS entry: $g" >&2; exit 2 ;;
         esac
       done
     fi
   fi
-  run_local_srf=0
-  if [[ "${CTRL87_EMU_GROUPS:-all}" == "all" && ( "$app" == m3 || "$app" == rmk ) && -f "$root/work/xloader/flash-1.bin" ]]; then
-    run_local_srf=1
+  run_local_display=0
+  run_local_bankb=0
+  if (( ${#local_groups[@]} > 0 )) && [[ "$app" == m3 || "$app" == rmk ]]; then
     # The SmartRF device role against the modelled dongle (emu-vendor.py --srf-host): firmware in bank A of a copy of
     # the keyboard's flash dump (the vendor's KV store there holds the pairing record; for rmk, also with pre-formatted
     # RMK storage at 0x70000..0x78000 so boot does not format 8 sectors), so firmware starts the radio as its key
@@ -881,7 +896,7 @@ PY
       --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
       --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
       --poke "0x$led_sym=1@$led_poke" --trace b0d00000-b0d02000,b0200018-b020001c \
-      --kscan "" --dump "$led_frame:$(printf '%x' $((281 * 24)))" --log --idle-blocks 20000000 --max-insns "$led_max" > "$out/emu-$app-led.txt"
+      --kscan "" --dump "$led_frame:$(printf '%x' $((281 * 24)))" --dump-iodma --log --idle-blocks 20000000 --max-insns "$led_max" > "$out/emu-$app-led.txt"
     python3 - "$out/emu-$app-led.txt" "$led_frame" <<'PY' || { echo "LED check FAILED (see $out/emu-$app-led.txt)" >&2; exit 1; }
 import re
 import sys
@@ -921,7 +936,7 @@ PY
         --efuse 128313d20d6ac2768f834672352ab2862e9f8eba847b716170808c0000090613 \
         --set 0xB2000044=0x02AA9554 --set 0xB2000048=0x228F7152 --set 0xB200004C=0x09C806E8 \
         --set 0xB2000050=0xDA10BA20 --set 0xB0200020=0xFFFFFFFF --set 0xB0201020=0xFFFFFFFF --read-seq b2000014:1:0 \
-        --poke "0x$led_sym=$sel@$led_poke" --kscan "" --dump "$led_frame:$(printf '%x' $((281 * 24)))" --log \
+        --poke "0x$led_sym=$sel@$led_poke" --kscan "" --dump "$led_frame:$(printf '%x' $((281 * 24)))" --dump-iodma --log \
         --idle-blocks 20000000 --max-insns "$led_max" > "$out/emu-$app-display-$sel.txt"
     }
     emu_local_bankb_neg() {
@@ -969,24 +984,33 @@ rec += struct.pack("<I", zlib.crc32(rec) & 0xFFFFFFFF)
 f[0x6F000:0x6F000 + len(rec)] = rec
 open(f"{out}/emu-{app}-bankb-slotfallback.bin", "wb").write(f)
 PY
-    run_emu_group radio emu_local_radio
-    run_emu_group kscan emu_local_kscan
-    run_emu_group kscan-bounce emu_local_kscan_bounce
-    run_emu_group flash-clock emu_local_flash_clock
-    run_emu_group fullspeed emu_local_fullspeed
-    run_emu_group led emu_local_led
-    for sel in 3 5 7 9 11 13 15; do
-      run_emu_group "display-$sel" emu_local_display_sel "$sel"
+    for lg in "${local_groups[@]}"; do
+      case "$lg" in
+        radio) run_emu_group radio emu_local_radio ;;
+        kscan)
+          run_emu_group kscan emu_local_kscan
+          run_emu_group kscan-bounce emu_local_kscan_bounce ;;
+        flash-clock) run_emu_group flash-clock emu_local_flash_clock ;;
+        fullspeed) run_emu_group fullspeed emu_local_fullspeed ;;
+        led) run_emu_group led emu_local_led ;;
+        display)
+          run_local_display=1
+          for sel in 3 5 7 9 11 13 15; do
+            run_emu_group "display-$sel" emu_local_display_sel "$sel"
+          done ;;
+        bankb)
+          run_local_bankb=1
+          for case in empty badcrc badlen badver; do
+            run_emu_group "bankb-$case" emu_local_bankb_neg "$case"
+          done
+          run_emu_group bankb-slotfallback emu_local_bankb_slotfallback ;;
+      esac
     done
-    for case in empty badcrc badlen badver; do
-      run_emu_group "bankb-$case" emu_local_bankb_neg "$case"
-    done
-    run_emu_group bankb-slotfallback emu_local_bankb_slotfallback
   fi
   if (( ${#emu_logs[@]} > 0 )); then
     wait_emu_groups || exit 1
   fi
-  if (( run_local_srf )); then
+  if (( run_local_display )); then
     python3 - "$out" "$app" "$root/work/fw/c87_keyboard_0113.bin" "$root/work/xloader/flash-1.bin" <<'PY' || { echo "display check FAILED (see $out/emu-$app-display-*.txt)" >&2; exit 1; }
 import re
 import sys
@@ -1096,6 +1120,8 @@ rain = [[(fw[a + 3 * i + 2], fw[a + 3 * i + 1], fw[a + 3 * i]) for i in range(19
         for a in (p - 0x13002000 for p in rain_ptrs)]
 check_rgb(15, rain, "slot 3 (code rain Rgb888, REACTIVE_SPEED)")
 PY
+  fi
+  if (( run_local_bankb )); then
     echo "assets: empty, bad-CRC, bad-length, bad-version Bank B degrade gracefully; out-of-range slot 50 falls back to slot 1"
   fi
 fi

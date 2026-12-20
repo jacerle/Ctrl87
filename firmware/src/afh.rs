@@ -7,7 +7,20 @@
 //! failure rate, retries, and adjacent-channel bleed, picks the optimal 3- or 4-channel set (>= 8 MHz spacing), and
 //! applies the new map if it beats the current one by at least `IMPROVE_MARGIN`.
 
+#[cfg(not(test))]
 use crate::srf::{self, EventOutcome};
+#[cfg(test)]
+mod srf {
+    pub const CHANNEL_MAP_WIDE: [u8; 5] = [0xFC, 0xFF, 0xFF, 0xFF, 0x1F];
+    #[derive(Clone, Copy, Debug)]
+    pub struct EventOutcome {
+        pub channel: u8,
+        pub ok: bool,
+        pub tries: u8,
+    }
+}
+#[cfg(test)]
+use srf::EventOutcome;
 
 /// Candidate 4 MHz slots (indices 2..=36 -> RF channels 8..=76).
 pub const SLOTS: usize = 18;
@@ -643,4 +656,120 @@ fn select_channels(probe: &[SlotStats; SLOTS], prev_map: [u8; 5], bad_mask: u32)
         || (cand_map != prev_map && cand_mean.saturating_add(IMPROVE_MARGIN) <= prev_mean);
     let target = if improved { cand_map } else { prev_map };
     (target, improved, prev_mean, cand_mean)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx(now_ms: u64, idle_ms: u64, current_map: [u8; 5]) -> PollCtx {
+        PollCtx {
+            connected: true,
+            switching: false,
+            queued: 0,
+            no_keys_held: true,
+            now_ms,
+            idle_ms,
+            current_map,
+        }
+    }
+
+    #[test]
+    fn mild_retries_without_three_failures_do_not_probe() {
+        let map = slots_to_map((1 << 1) | (1 << 3) | (1 << 6) | (1 << 12)); // ch 12, 20, 32, 56
+        let mut c = Controller::new(map);
+        // 1 failure + 29 high-retry successes on ch 12 -> high base_score, but failed < 3 must not probe.
+        c.on_event(EventOutcome { channel: 12, ok: false, tries: 96 }, 1_000);
+        for i in 1..30 {
+            c.on_event(EventOutcome { channel: 12, ok: true, tries: 20 }, 1_000 + i * 100);
+        }
+        assert_eq!(c.phase(), Phase::Monitoring);
+        assert!(c.poll(ctx(20_000, 10_000, map)).is_none());
+    }
+
+    #[test]
+    fn mild_degradation_waits_for_eight_second_idle() {
+        let map = slots_to_map((1 << 1) | (1 << 3) | (1 << 6) | (1 << 12));
+        let mut c = Controller::new(map);
+        // 5/30 failures on ch 12 (16.7% >= 15%, < 20% severe) -> mild WantProbe.
+        for i in 0..30 {
+            let ok = i >= 5;
+            c.on_event(EventOutcome { channel: 12, ok, tries: if ok { 1 } else { 96 } }, 1_000 + i * 100);
+        }
+        assert_eq!(c.phase(), Phase::WantProbe);
+        assert!(c.poll(ctx(5_000, 1_500, map)).is_none(), "mild probe must not fire at 1.5 s idle");
+        assert!(c.poll(ctx(10_000, 7_999, map)).is_none(), "mild probe must wait full 8 s idle");
+        let act = c.poll(ctx(10_001, 8_000, map)).expect("expected probe start");
+        assert!(act.entering_probe);
+        assert_eq!(act.map, srf::CHANNEL_MAP_WIDE);
+    }
+
+    #[test]
+    fn severe_degradation_escapes_after_short_idle_or_max_wait() {
+        let map = slots_to_map((1 << 2) | (1 << 8) | (1 << 11) | (1 << 14)); // 16 40 52 64
+        let mut c = Controller::new(map);
+        // 6/12 failures on ch 16 -> fast-fail AND severe (50% >= 20%).
+        for i in 0..12 {
+            let ok = i >= 6;
+            c.on_event(EventOutcome { channel: 16, ok, tries: if ok { 1 } else { 96 } }, 1_000 + i * 100);
+        }
+        assert_eq!(c.phase(), Phase::WantProbe);
+        assert!(c.poll(ctx(3_000, 500, map)).is_none(), "waits 1.5 s idle initially");
+        // After 5 s waiting, even a 300 ms typing gap triggers escape.
+        let act = c.poll(ctx(7_500, 300, map)).expect("expected urgent severe probe");
+        assert!(act.entering_probe);
+        assert_eq!(act.map, srf::CHANNEL_MAP_WIDE);
+
+        // Fresh controller: 1.5 s idle triggers immediately without waiting 5 s.
+        let mut c2 = Controller::new(map);
+        for i in 0..12 {
+            let ok = i >= 6;
+            c2.on_event(EventOutcome { channel: 16, ok, tries: if ok { 1 } else { 96 } }, 1_000 + i * 100);
+        }
+        let act2 = c2.poll(ctx(3_000, 1_500, map)).expect("expected 1.5 s severe probe");
+        assert!(act2.entering_probe);
+        assert_eq!(act2.map, srf::CHANNEL_MAP_WIDE);
+    }
+
+    #[test]
+    fn link_lost_upgrades_pending_probe_to_severe_escape() {
+        let map = slots_to_map((1 << 1) | (1 << 3) | (1 << 6) | (1 << 12));
+        let mut c = Controller::new(map);
+        for i in 0..30 {
+            let ok = i >= 5;
+            c.on_event(EventOutcome { channel: 12, ok, tries: if ok { 1 } else { 96 } }, 1_000 + i * 100);
+        }
+        assert_eq!(c.phase(), Phase::WantProbe);
+        assert!(c.poll(ctx(4_500, 1_500, map)).is_none());
+        c.on_link_lost(4_600);
+        let act = c.poll(ctx(4_700, 1_500, map)).expect("link loss must upgrade to severe escape");
+        assert!(act.entering_probe);
+        assert_eq!(act.map, srf::CHANNEL_MAP_WIDE);
+    }
+
+    #[test]
+    fn probe_selects_clean_map_and_applies_promptly() {
+        let bad_map = slots_to_map((1 << 2) | (1 << 8) | (1 << 11) | (1 << 14));
+        let mut c = Controller::new(bad_map);
+        c.on_link_lost(1_000);
+        let start = c.poll(ctx(2_500, 1_500, bad_map)).expect("severe probe starts after 1.5 s idle");
+        assert!(start.entering_probe);
+        assert_eq!(start.map, srf::CHANNEL_MAP_WIDE);
+        c.on_connected(srf::CHANNEL_MAP_WIDE, 3_000);
+        assert_eq!(c.phase(), Phase::Probing);
+
+        // Feed PROBE_EVENTS across all 18 slots; slots 0, 3, 6, 9 are spotless, others fail.
+        for i in 0..PROBE_EVENTS {
+            let slot = (i as usize) % SLOTS;
+            let ch = slot_to_rf(slot);
+            let ok = matches!(slot, 0 | 3 | 6 | 9);
+            c.on_event(EventOutcome { channel: ch, ok, tries: if ok { 1 } else { 96 } }, 3_500 + i as u64 * 100);
+        }
+        assert_eq!(c.phase(), Phase::WantApply);
+        assert!(c.poll(ctx(19_000, 500, srf::CHANNEL_MAP_WIDE)).is_none());
+        let act = c.poll(ctx(20_000, 1_500, srf::CHANNEL_MAP_WIDE)).expect("apply after 1.5 s idle");
+        assert!(!act.entering_probe);
+        let want = slots_to_map((1 << 0) | (1 << 3) | (1 << 6) | (1 << 9));
+        assert_eq!(act.map, want);
+    }
 }

@@ -466,6 +466,8 @@ def main():
                          "enable (silicon: the +0x38 period, 10 000 under fw 1.13); default 0: at the next step")
     ap.add_argument("--dump", action="append", default=[], metavar="ADDR:LEN",
                     help="print LEN bytes of memory at ADDR (hex) at the end (repeatable)")
+    ap.add_argument("--dump-iodma", action="store_true",
+                    help="snapshot --dump regions when IODMA starts (0xB0D00004=1) and print the last complete snapshot")
     args = ap.parse_args()
     engine_scale = args.srf_time_scale if args.srf_time_scale is not None else args.time_scale
 
@@ -558,6 +560,8 @@ def main():
     writes = collections.Counter()
     events = []
     mapped_late = []
+    dump_specs = [(int(a, 16), int(n, 16)) for a, n in (s.split(":") for s in args.dump)]
+    iodma_dumps = {}
 
     def on_write(uc, access, addr, size, value, _):
         st["idle"] = 0
@@ -600,6 +604,9 @@ def main():
             events.append(f"{st['insns']:>10}  TX ch {word(0xA0200134) & 0xFF} base {word(0xA0200024):#010x} "
                           f"a0200048 {word(0xA0200048):#x} a0200020 {word(0xA0200020):#010x} "
                           f"{n} bytes @{buf:#010x}: {data.hex(' ')}")
+        if args.dump_iodma and addr == 0xB0D00004 and value == 1:
+            for a, n in dump_specs:
+                iodma_dumps[(a, n)] = bytes(uc.mem_read(a, n))
         if traced(addr):
             pc = uc.reg_read(UC_RISCV_REG_PC)
             events.append(f"{st['insns']:>10}  pc {pc:#010x}  W {addr:#010x} = {value:#010x} ({size})")
@@ -1277,9 +1284,9 @@ def main():
         print(f"kscan: {kscan.delivered} events delivered, {kscan.missed} key changes while the block was off, "
               f"{len(kscan.script)} not reached; {kscan.wakes} idle sleeps ended by interrupt 45; keys down at the "
               f"end {sorted(kscan.down)}; {kscan.silent} silent changes")
-    for spec in args.dump:
-        a, n = (int(v, 16) for v in spec.split(":"))
-        print(f"dump {a:#010x}: {bytes(uc.mem_read(a, n)).hex(' ')}")
+    for a, n in dump_specs:
+        raw = iodma_dumps[(a, n)] if (args.dump_iodma and (a, n) in iodma_dumps) else bytes(uc.mem_read(a, n))
+        print(f"dump {a:#010x}: {raw.hex(' ')}")
     if srf is not None and srf["role"] == "device":
         print("srf device:", dict(srf["stats"]), f"phase {srf['phase']}")
         lat = srf["key_latency"]
