@@ -42,8 +42,8 @@ const URGENT_PROBE_EVENTS: u16 = 74;
 const PROBE_TIMEOUT_MS: u64 = 30_000;
 /// Minimum cooldown after a successful switch (ms).
 const COOLDOWN_MS: u64 = 180_000;
-/// Minimum spacing from `probe_started_ms` (~15 s after a switch) before severe loss or link loss can bypass cooldown.
-const EMERGENCY_FLOOR_MS: u64 = 30_000;
+/// Minimum spacing from `probe_started_ms` (~75 s after a 15 s probe) before severe loss or link loss can bypass cooldown.
+const EMERGENCY_FLOOR_MS: u64 = 90_000;
 /// Longer cooldown when a probe did not find a sufficiently better map (ms).
 const BACKOFF_COOLDOWN_MS: u64 = 300_000;
 /// Soft penalty (milli-penalty) carried into the next probe for channels that just degraded, so bursty interference
@@ -404,7 +404,7 @@ impl Controller {
                 let burst_severe = self.consec_failed >= SEVERE_CONSEC_FAILED;
 
                 if ch_bad || win_bad || burst_severe {
-                    let severe = burst_severe || (tot_fail >= 12 && tot_fail * 8 >= tot_ev);
+                    let severe = burst_severe || (tot_fail >= 20 && tot_fail * 4 >= tot_ev);
                     let can_probe = now_ms >= self.cooldown_until_ms
                         || (severe && now_ms >= self.probe_started_ms.saturating_add(EMERGENCY_FLOOR_MS));
                     if can_probe {
@@ -522,6 +522,14 @@ impl Controller {
                 self.phase = Phase::WantApply;
                 None
             }
+            Phase::Probing
+                if !self.forced
+                    && self.probe_events >= URGENT_PROBE_EVENTS
+                    && (!ctx.no_keys_held || ctx.queued > 0 || ctx.idle_ms < URGENT_PROBE_MS) =>
+            {
+                self.finish_probe(ctx.now_ms);
+                None
+            }
             Phase::Probing if ctx.now_ms.saturating_sub(self.probe_started_ms) >= PROBE_TIMEOUT_MS => {
                 if self.probe_events >= SLOTS as u16 {
                     self.finish_probe(ctx.now_ms);
@@ -566,7 +574,15 @@ impl Controller {
     fn finish_probe(&mut self, now_ms: u64) {
         self.last_probe = self.probe;
         self.has_probe = true;
-        let (target, improved, prev_mean, new_mean) = select_channels(&self.probe, self.prev_map, self.last_bad_mask);
+        let (target, mut improved, prev_mean, new_mean) =
+            select_channels(&self.probe, self.prev_map, self.last_bad_mask);
+        let mut probe_fail = 0u32;
+        for st in &self.probe {
+            probe_fail += st.failed as u32;
+        }
+        if new_mean >= 40 && probe_fail * 5 >= self.probe_events as u32 {
+            improved = false;
+        }
         self.target_map = target;
         self.improved = improved;
         self.prev_mean = prev_mean;
@@ -846,14 +862,52 @@ mod tests {
         c.on_connected(apply.map, 25_100);
         assert_eq!(c.phase(), Phase::Monitoring);
 
-        // 45 s after apply (past EMERGENCY_FLOOR_MS, well inside COOLDOWN_MS = 180 s): 6/18 fails on one channel
-        // while the other 3 channels are clean (6/126 = 4.8% overall) must NOT bypass cooldown.
+        // Past EMERGENCY_FLOOR_MS (90 s), still inside COOLDOWN_MS (180 s): 6/18 fails on one channel while the other
+        // 3 channels are clean (6/126 = 4.8% overall) and moderate 18% window noise (< 25%) must NOT bypass cooldown.
         let chs = [slot_to_rf(0), slot_to_rf(3), slot_to_rf(6), slot_to_rf(9)];
         for i in 0..126u64 {
             let ch = chs[(i % 4) as usize];
             let ok = !(ch == chs[0] && (i / 4) < 18 && (i / 4) % 3 == 0);
-            c.on_event(EventOutcome { channel: ch, ok, tries: if ok { 1 } else { 60 } }, 70_000 + i * 100);
+            c.on_event(EventOutcome { channel: ch, ok, tries: if ok { 1 } else { 60 } }, 110_000 + i * 100);
         }
         assert_eq!(c.phase(), Phase::Monitoring);
+        // 18% overall failure (24/133, non-consecutive) must also respect cooldown (< 25% severe threshold).
+        for i in 0..133u64 {
+            let ch = chs[(i % 4) as usize];
+            let ok = i % 6 != 0;
+            c.on_event(EventOutcome { channel: ch, ok, tries: if ok { 1 } else { 60 } }, 130_000 + i * 100);
+        }
+        assert_eq!(c.phase(), Phase::Monitoring);
+    }
+
+    #[test]
+    fn typing_shortens_idle_probe_and_broadband_noise_backs_off() {
+        let map = slots_to_map((1 << 1) | (1 << 3) | (1 << 6) | (1 << 12));
+        let mut c = Controller::new(map);
+        c.on_link_lost(1_000);
+        let start = c.poll(ctx(9_000, 8_000, map)).expect("idle probe start");
+        assert!(start.entering_probe);
+        c.on_connected(srf::CHANNEL_MAP_WIDE, 9_100);
+
+        // Feed URGENT_PROBE_EVENTS (74) under broadband noise (~45% fail overall, best slots still 1/4 fail >= 40).
+        for i in 0..URGENT_PROBE_EVENTS {
+            let slot = (i as usize) % SLOTS;
+            let round = i / SLOTS as u16;
+            let best = matches!(slot, 0 | 3 | 6 | 9);
+            let ok = if best { round > 0 } else { round % 2 == 0 };
+            c.on_event(EventOutcome { channel: slot_to_rf(slot), ok, tries: if ok { 3 } else { 60 } }, 9_200 + i as u64 * 100);
+        }
+        assert_eq!(c.phase(), Phase::Probing, "idle probe keeps running while user stays idle");
+
+        // Typing resumes mid-probe -> finishes immediately at URGENT_PROBE_EVENTS instead of waiting for 148.
+        assert!(c.poll(ctx(16_700, 200, srf::CHANNEL_MAP_WIDE)).is_none());
+        assert_eq!(c.phase(), Phase::WantApply);
+
+        let apply = c.poll(ctx(17_100, 300, srf::CHANNEL_MAP_WIDE)).expect("apply after 300 ms pause");
+        assert!(!apply.entering_probe);
+        c.on_connected(apply.map, 17_200);
+        assert_eq!(c.phase(), Phase::Monitoring);
+        // Broadband noise forces BACKOFF_COOLDOWN_MS (300 s) instead of COOLDOWN_MS (180 s).
+        assert_eq!(c.cooldown_remaining_ms(17_200), BACKOFF_COOLDOWN_MS);
     }
 }
