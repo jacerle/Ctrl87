@@ -105,17 +105,52 @@ struct Ring {
 static RING: Mutex<RefCell<Ring>> =
     Mutex::new(RefCell::new(Ring { buf: [0; RING_BYTES], head: 0, len: 0, dropped: 0 }));
 
-/// Append as much as fits; returns the number of bytes taken.
-fn push_some(data: &[u8]) -> usize {
+/// Append to `RING`; when `overwrite` is true, evict the oldest bytes (through the next newline) to make room.
+#[inline(never)]
+fn push_ring(mut data: &[u8], overwrite: bool) -> usize {
     critical_section::with(|cs| {
         let mut r = RING.borrow_ref_mut(cs);
         let cap = r.buf.len();
-        let n = data.len().min(cap - r.len);
-        for &b in &data[..n] {
-            let i = (r.head + r.len) % cap;
-            r.buf[i] = b;
-            r.len += 1;
+        if overwrite {
+            if data.len() > cap {
+                data = &data[data.len() - cap..];
+            }
+            let space = cap - r.len;
+            if data.len() > space {
+                let mut drop_n = data.len() - space;
+                r.head += drop_n;
+                if r.head >= cap {
+                    r.head -= cap;
+                }
+                r.len -= drop_n;
+                while r.len > 0 {
+                    let b = r.buf[r.head];
+                    r.head += 1;
+                    if r.head == cap {
+                        r.head = 0;
+                    }
+                    r.len -= 1;
+                    drop_n += 1;
+                    if b == b'\n' {
+                        break;
+                    }
+                }
+                r.dropped = r.dropped.wrapping_add(drop_n as u32);
+            }
         }
+        let n = data.len().min(cap - r.len);
+        let mut pos = r.head + r.len;
+        if pos >= cap {
+            pos -= cap;
+        }
+        for &b in &data[..n] {
+            r.buf[pos] = b;
+            pos += 1;
+            if pos == cap {
+                pos = 0;
+            }
+        }
+        r.len += n;
         n
     })
 }
@@ -128,7 +163,10 @@ pub fn pop(out: &mut [u8]) -> usize {
         let n = out.len().min(r.len);
         for o in &mut out[..n] {
             *o = r.buf[r.head];
-            r.head = (r.head + 1) % cap;
+            r.head += 1;
+            if r.head == cap {
+                r.head = 0;
+            }
             r.len -= 1;
         }
         n
@@ -139,13 +177,10 @@ pub fn pending() -> usize {
     critical_section::with(|cs| RING.borrow_ref(cs).len)
 }
 
-/// Log without waiting: what does not fit is dropped (and counted).
+/// Log without waiting: when full, the oldest bytes (up to the next newline) are overwritten.
 #[cfg(feature = "diag-logs")]
 pub fn log(data: &[u8]) {
-    let n = push_some(data);
-    if n < data.len() {
-        critical_section::with(|cs| RING.borrow_ref_mut(cs).dropped += 1);
-    }
+    push_ring(data, true);
 }
 
 #[cfg(not(feature = "diag-logs"))]
@@ -180,7 +215,7 @@ pub const fn diag_summary() -> &'static str {
 pub async fn out(data: &[u8]) {
     let mut rest = data;
     while !rest.is_empty() {
-        let n = push_some(rest);
+        let n = push_ring(rest, false);
         rest = &rest[n..];
         if !rest.is_empty() {
             yield_now().await;

@@ -398,6 +398,7 @@ fn kv_error(e: srf::KvError) -> &'static str {
     }
 }
 
+#[inline(never)]
 fn write_stats(l: &mut Line, s: &srf::Stats) {
     let mean = s.latency_sum_us / s.reports().max(1) as u64;
     let _ = write!(
@@ -943,11 +944,18 @@ pub async fn radio_status_rmk() {
         "USB"
     };
     let (ch, s) = with_link(|l| (l.device.channel(), l.device.stats));
+    let mut l = Line::new();
+    let _ = write!(l, "output: {out}; radio: ");
     if RADIO_ON.load(Ordering::Relaxed) {
-        outln!("output: {out}; radio: ch {ch} ok={} loss={}", s.events_ok, s.link_losses);
+        let _ = write!(l, "ch {ch} ok={} loss={}", s.events_ok, s.link_losses);
     } else {
-        outln!("output: {out}; radio: off");
+        let _ = l.write_str("off");
     }
+    if s.connects > 0 || s.requests > 0 {
+        let _ = l.write_str("\r\nradio: stats; ");
+        write_stats(&mut l, &s);
+    }
+    console::out_line(&l).await;
 }
 
 /// Compact `radio [on|off|pair|synth [on|off|US]|reset]` handler for `ctrl87-rmk`.
