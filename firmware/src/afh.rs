@@ -24,8 +24,14 @@ use srf::EventOutcome;
 
 /// Candidate 4 MHz slots (indices 2..=36 -> RF channels 8..=76).
 pub const SLOTS: usize = 18;
-/// Bonus (milli-penalty added to 3-channel sets) so 4 channels win unless the 4th channel is noisy.
-const FOUR_CH_BONUS: u32 = 15;
+/// Target channel count range for clean well-spaced (`>= 8 MHz`) maps: always pick at least `MIN_CH` when available,
+/// and widen up to `MAX_CH` when extra clean channels exist so a single new interferer affects fewer hops.
+const MIN_CH: usize = 4;
+const MAX_CH: usize = 6;
+/// Extra channels (5..=6) are only added when their effective score is within this margin of the current mean and
+/// their own base score stays at or below `MAX_EXTRA_CH_BASE`.
+const ADD_CH_MARGIN: u32 = 30;
+const MAX_EXTRA_CH_BASE: u32 = 60;
 /// Events per monitoring window before resetting stale stats (~20 s).
 const WINDOW_EVENTS: u16 = 200;
 /// Events per wide-band probe (~14.8 s, 4 full 37-event hop cycles).
@@ -39,11 +45,14 @@ const EMERGENCY_FLOOR_MS: u64 = 30_000;
 /// Longer cooldown when a probe did not find a sufficiently better map (ms).
 const BACKOFF_COOLDOWN_MS: u64 = 300_000;
 /// Soft penalty (milli-penalty) carried into the next probe for channels that just degraded, so bursty interference
-/// that pauses during the 15 s probe does not immediately get re-picked.
+/// that pauses during the probe does not immediately get re-picked.
 const BAD_SLOT_PENALTY: u32 = 120;
-/// Typing-idle pause before disconnecting to start a 15 s `wide` probe (ms), so probing never fires mid-typing.
+/// Preferred typing-idle pause before disconnecting to start a `wide` probe (ms).
 const IDLE_PROBE_MS: u64 = 8_000;
-/// Consecutive failed events (~400 ms stall) that arm a probe and bypass cooldown (still waiting for `IDLE_PROBE_MS`).
+/// Under severe loss, after waiting `MAX_WAIT_PROBE_MS` without an 8 s pause, start probing on a shorter key-up pause.
+const MAX_WAIT_PROBE_MS: u64 = 15_000;
+const URGENT_PROBE_MS: u64 = 1_000;
+/// Consecutive failed events (~400 ms stall) that arm a severe probe and bypass cooldown.
 const SEVERE_CONSEC_FAILED: u8 = 4;
 /// Preferred typing-idle pause before applying a finished probe's new map (ms).
 const IDLE_APPLY_MS: u64 = 1_500;
@@ -191,6 +200,7 @@ pub struct Controller {
     target_map: [u8; 5],
     reason: Reason,
     forced: bool,
+    severe_probe: bool,
     consec_failed: u8,
     improved: bool,
     prev_mean: u32,
@@ -219,6 +229,7 @@ impl Controller {
             target_map: initial_map,
             reason: Reason::ManualProbe,
             forced: false,
+            severe_probe: false,
             consec_failed: 0,
             improved: true,
             prev_mean: 0,
@@ -284,6 +295,7 @@ impl Controller {
             return None;
         }
         self.forced = false;
+        self.severe_probe = false;
         self.consec_failed = 0;
         let restore = match self.phase {
             Phase::EnteringProbe | Phase::Probing | Phase::WantApply => Some(self.prev_map),
@@ -302,6 +314,7 @@ impl Controller {
     pub fn on_manual_map(&mut self, map: [u8; 5]) {
         self.enabled = false;
         self.forced = false;
+        self.severe_probe = false;
         self.consec_failed = 0;
         self.phase = Phase::Monitoring;
         self.active_map = map;
@@ -316,6 +329,7 @@ impl Controller {
     #[inline(always)]
     pub fn on_stop(&mut self) -> [u8; 5] {
         self.forced = false;
+        self.severe_probe = false;
         self.consec_failed = 0;
         self.phase = Phase::Monitoring;
         self.last_bad_mask = 0;
@@ -348,6 +362,7 @@ impl Controller {
         {
             self.prev_map = self.active_map;
             self.last_bad_mask = 0;
+            self.severe_probe = true;
             self.reason = Reason::LinkLost;
             self.wait_since_ms = now_ms;
             self.phase = Phase::WantProbe;
@@ -368,11 +383,6 @@ impl Controller {
                     }
                     return;
                 }
-                let s = self.window[slot];
-                let ch_bad = (s.events >= 30 && s.failed as u32 * 20 >= s.events as u32 * 3)
-                    || (s.events >= 12 && s.failed >= 6)
-                    || s.failed >= 10;
-
                 let (mut tot_ev, mut tot_fail, mut bad_mask) = (0u32, 0u32, 0u32);
                 for (i, st) in self.window.iter().enumerate() {
                     tot_ev += st.events as u32;
@@ -381,6 +391,8 @@ impl Controller {
                         bad_mask |= 1 << i;
                     }
                 }
+                let s = self.window[slot];
+                let ch_bad = (bad_mask >> slot & 1) != 0;
                 let win_bad = (tot_ev >= 120 && tot_fail * 10 >= tot_ev) || tot_fail >= 20;
                 let burst_severe = self.consec_failed >= SEVERE_CONSEC_FAILED;
 
@@ -393,6 +405,7 @@ impl Controller {
                     if can_probe {
                         self.prev_map = self.active_map;
                         self.last_bad_mask = bad_mask | if ch_bad || burst_severe { 1 << slot } else { 0 };
+                        self.severe_probe = severe;
                         self.reason = if ch_bad {
                             Reason::ChannelDegraded { rf: ev.channel, failed: s.failed, events: s.events }
                         } else if win_bad {
@@ -408,6 +421,12 @@ impl Controller {
                 if self.window_events >= WINDOW_EVENTS {
                     self.window = [SlotStats::ZERO; SLOTS];
                     self.window_events = 0;
+                }
+            }
+            Phase::WantProbe => {
+                self.consec_failed = if ev.ok { 0 } else { self.consec_failed.saturating_add(1) };
+                if self.consec_failed >= SEVERE_CONSEC_FAILED {
+                    self.severe_probe = true;
                 }
             }
             Phase::Probing => {
@@ -428,6 +447,7 @@ impl Controller {
                 self.probe = [SlotStats::ZERO; SLOTS];
                 self.probe_events = 0;
                 self.probe_started_ms = now_ms;
+                self.severe_probe = false;
                 self.phase = Phase::Probing;
                 Some(LogEvent::ProbeStarted)
             }
@@ -439,6 +459,7 @@ impl Controller {
                 self.window_events = 0;
                 self.last_bad_mask = 0;
                 self.forced = false;
+                self.severe_probe = false;
                 self.probes = self.probes.saturating_add(1);
                 if changed {
                     self.switches = self.switches.saturating_add(1);
@@ -457,12 +478,15 @@ impl Controller {
 
     pub fn poll(&mut self, ctx: PollCtx) -> Option<Action> {
         let base_ready = ctx.connected && !ctx.switching && ctx.queued == 0 && ctx.no_keys_held;
-        let ready_to_probe = base_ready && (self.forced || ctx.idle_ms >= IDLE_PROBE_MS);
+        let waited = ctx.now_ms.saturating_sub(self.wait_since_ms);
+        let ready_to_probe = base_ready
+            && (self.forced
+                || ctx.idle_ms >= IDLE_PROBE_MS
+                || (self.severe_probe && waited >= MAX_WAIT_PROBE_MS && ctx.idle_ms >= URGENT_PROBE_MS));
         let ready_to_apply = base_ready
             && (self.forced
                 || ctx.idle_ms >= IDLE_APPLY_MS
-                || (ctx.now_ms.saturating_sub(self.wait_since_ms) >= MAX_WAIT_APPLY_MS
-                    && ctx.idle_ms >= URGENT_APPLY_MS));
+                || (waited >= MAX_WAIT_APPLY_MS && ctx.idle_ms >= URGENT_APPLY_MS));
 
         match self.phase {
             Phase::WantProbe if ready_to_probe => {
@@ -542,7 +566,7 @@ impl Controller {
     }
 }
 
-/// Select the optimal 3- or 4-channel well-spaced set (`>= 8 MHz` apart) from probe statistics.
+/// Select up to `MAX_CH` (4..=6) clean well-spaced (`>= 8 MHz` apart) channels from probe statistics.
 /// Returns `(chosen_map, improved_over_prev, prev_mean_score, candidate_mean_score)`.
 fn select_channels(probe: &[SlotStats; SLOTS], prev_map: [u8; 5], bad_mask: u32) -> ([u8; 5], bool, u32, u32) {
     let mut base = [u32::MAX / 2; SLOTS];
@@ -567,48 +591,42 @@ fn select_channels(probe: &[SlotStats; SLOTS], prev_map: [u8; 5], bad_mask: u32)
         eff[s] = base[s] + bleed / 16;
     }
 
-    let mut best_obj = u32::MAX;
     let mut best_mask = 0u32;
     let mut best_len = 0u32;
+    let mut sum_eff = 0u32;
 
-    for a in 0..SLOTS {
-        if probe[a].events == 0 {
-            continue;
-        }
-        for b in (a + 2)..SLOTS {
-            if probe[b].events == 0 {
+    while (best_len as usize) < MAX_CH {
+        let blocked = best_mask | (best_mask << 1) | (best_mask >> 1);
+        let near_lo = best_mask << 2;
+        let near_hi = best_mask >> 2;
+        let mut best_s = SLOTS;
+        let mut best_sc = u32::MAX;
+        for s in 0..SLOTS {
+            if probe[s].events == 0 || (blocked >> s & 1 != 0) {
                 continue;
             }
-            let pen_ab = ((b - a == 2) as u32) * 15;
-            for c in (b + 2)..SLOTS {
-                if probe[c].events == 0 {
-                    continue;
-                }
-                let pen_bc = ((c - b == 2) as u32) * 15;
-                let sum3 = eff[a] + eff[b] + eff[c] + pen_ab + pen_bc;
-                let obj3 = (sum3 / 3).saturating_add(FOUR_CH_BONUS);
-                if obj3 < best_obj {
-                    best_obj = obj3;
-                    best_mask = (1 << a) | (1 << b) | (1 << c);
-                    best_len = 3;
-                }
-                for d in (c + 2)..SLOTS {
-                    if probe[d].events == 0 {
-                        continue;
-                    }
-                    let pen_cd = ((d - c == 2) as u32) * 15;
-                    let obj4 = (eff[a] + eff[b] + eff[c] + eff[d] + pen_ab + pen_bc + pen_cd) / 4;
-                    if obj4 < best_obj || (obj4 == best_obj && best_len != 4) {
-                        best_obj = obj4;
-                        best_mask = (1 << a) | (1 << b) | (1 << c) | (1 << d);
-                        best_len = 4;
-                    }
-                }
+            let near = ((near_lo >> s) & 1) + ((near_hi >> s) & 1);
+            let score = eff[s].saturating_add(near * 15);
+            if score < best_sc {
+                best_sc = score;
+                best_s = s;
             }
         }
+        if best_s == SLOTS {
+            break;
+        }
+        if (best_len as usize) >= MIN_CH
+            && (base[best_s] > MAX_EXTRA_CH_BASE
+                || eff[best_s].saturating_mul(best_len) > sum_eff.saturating_add(ADD_CH_MARGIN * best_len))
+        {
+            break;
+        }
+        best_mask |= 1 << best_s;
+        best_len += 1;
+        sum_eff = sum_eff.saturating_add(eff[best_s]);
     }
 
-    if best_len == 0 {
+    if best_len < 2 {
         let mut s1 = None;
         let mut s2 = None;
         for s in 0..SLOTS {
@@ -675,41 +693,44 @@ mod tests {
     fn high_retries_below_fail_threshold_do_not_probe() {
         let map = slots_to_map((1 << 1) | (1 << 3) | (1 << 6) | (1 << 12)); // ch 12, 20, 32, 56
         let mut c = Controller::new(map);
-        // 4/30 failures (13.3% < 15%) + heavy idle retries must not kick AFH off an otherwise healthy map.
-        for i in 0..30 {
-            let ok = i % 8 != 0;
-            c.on_event(EventOutcome { channel: 12, ok, tries: if ok { 20 } else { 96 } }, 1_000 + i * 100);
+        // 4/40 failures (10% < 15%) + heavy idle retries must not kick AFH off an otherwise healthy map.
+        for i in 0..40 {
+            let ok = i % 10 != 9;
+            c.on_event(EventOutcome { channel: 12, ok, tries: if ok { 16 } else { 20 } }, 1_000 + i * 50);
         }
         assert_eq!(c.phase(), Phase::Monitoring);
         assert!(c.poll(ctx(20_000, 10_000, map)).is_none());
     }
 
     #[test]
-    fn degradation_and_burst_stall_wait_for_eight_second_idle() {
+    fn degradation_waits_for_idle_and_severe_uses_urgent_fallback() {
         let map = slots_to_map((1 << 1) | (1 << 3) | (1 << 6) | (1 << 12));
         let mut c = Controller::new(map);
-        // 5/30 failures on ch 12 (16.7% >= 15%) -> WantProbe, waiting full 8 s idle.
+        // 5/30 non-consecutive failures on ch 12 (16.7%, non-severe) -> WantProbe, waiting full 8 s idle past 15 s.
         for i in 0..30 {
             let ok = i % 6 != 0;
-            c.on_event(EventOutcome { channel: 12, ok, tries: if ok { 1 } else { 96 } }, 1_000 + i * 100);
+            c.on_event(EventOutcome { channel: 12, ok, tries: if ok { 1 } else { 60 } }, 1_000 + i * 100);
         }
         assert_eq!(c.phase(), Phase::WantProbe);
-        assert!(c.poll(ctx(5_000, 1_500, map)).is_none(), "probe must not fire mid-typing");
-        assert!(c.poll(ctx(10_000, 7_999, map)).is_none(), "probe must wait full 8 s idle");
-        let act = c.poll(ctx(10_001, 8_000, map)).expect("expected probe start");
+        assert!(c.poll(ctx(5_000, 1_500, map)).is_none(), "non-severe probe must not fire mid-typing");
+        assert!(c.poll(ctx(20_000, 7_999, map)).is_none(), "non-severe probe must wait full 8 s idle");
+        let act = c.poll(ctx(20_001, 8_000, map)).expect("expected probe start");
         assert!(act.entering_probe);
         assert_eq!(act.map, srf::CHANNEL_MAP_WIDE);
 
-        // 4 consecutive failures arm WantProbe (Reason::BurstStall) and still wait full 8 s idle.
+        // 8 consecutive failures arm severe WantProbe (Reason::BurstStall): waits 8 s initially, then falls back to
+        // 1 s pause after MAX_WAIT_PROBE_MS (15 s) so continuous typing cannot stay pinned on a dead map.
         let mut c2 = Controller::new(map);
-        for (i, ch) in [12u8, 20, 32, 56].into_iter().enumerate() {
-            c2.on_event(EventOutcome { channel: ch, ok: false, tries: 96 }, 1_000 + i as u64 * 100);
+        for i in 0..SEVERE_CONSEC_FAILED {
+            let ch = [12u8, 20, 32, 56][i as usize % 4];
+            c2.on_event(EventOutcome { channel: ch, ok: false, tries: 30 }, 1_000 + i as u64 * 25);
         }
         assert_eq!(c2.phase(), Phase::WantProbe);
-        assert!(c2.poll(ctx(9_000, 1_500, map)).is_none(), "burst stall must not probe mid-typing");
-        let act2 = c2.poll(ctx(9_500, 8_000, map)).expect("expected probe after 8 s idle");
+        assert!(c2.poll(ctx(9_000, 1_500, map)).is_none(), "must not urgent-probe before MAX_WAIT_PROBE_MS");
+        assert!(c2.poll(ctx(17_000, 999, map)).is_none(), "urgent probe still requires URGENT_PROBE_MS pause");
+        let act2 = c2.poll(ctx(17_000, 1_000, map)).expect("expected urgent probe after 15 s wait + 1 s pause");
         assert!(act2.entering_probe);
-        assert_eq!(act2.reason, Reason::BurstStall { consec: 4 });
+        assert_eq!(act2.reason, Reason::BurstStall { consec: SEVERE_CONSEC_FAILED });
     }
 
     #[test]
@@ -767,5 +788,18 @@ mod tests {
         assert!(!act.entering_probe);
         let want = slots_to_map((1 << 0) | (1 << 3) | (1 << 6) | (1 << 9));
         assert_eq!(act.map, want);
+
+        // When 6 well-spaced slots are spotless, AFH widens to 6 channels instead of stopping at 4.
+        let mut probe6 = [SlotStats::ZERO; SLOTS];
+        for s in 0..SLOTS {
+            let ok = matches!(s, 0 | 3 | 6 | 9 | 12 | 15);
+            for _ in 0..16 {
+                probe6[s].record(ok, if ok { 1 } else { 30 });
+            }
+        }
+        let (map6, improved, _, new_mean) = select_channels(&probe6, bad_map, 0);
+        assert!(improved);
+        assert_eq!(new_mean, 0);
+        assert_eq!(map6, slots_to_map((1 << 0) | (1 << 3) | (1 << 6) | (1 << 9) | (1 << 12) | (1 << 15)));
     }
 }

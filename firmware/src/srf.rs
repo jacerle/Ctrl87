@@ -242,6 +242,7 @@ const PAIR_WINDOW_US: u32 = 60_000_000;
 const CONNECT_CHANNEL: u8 = 4;
 /// The keyboard's SmartRF configuration (`0x2000BEA4`): the connection interval, the delay from the connect response
 /// to the first event (both µs), the 4-bit field of request byte 11, and the failed events that lose the link.
+/// Shorter intervals (25 ms, 50 ms) suffered repeated link losses on dongle silicon (2026-12-21), so keep 100 ms.
 const INTERVAL_US: u32 = 100_000;
 const FIRST_EVENT_US: u16 = 65_000;
 const REQUEST_FIELD: u8 = 0x0F;
@@ -259,9 +260,10 @@ const CONNECT_WINDOW_US: u32 = 20_000_000;
 /// Transmissions of an event's packet before giving up: fw 1.13 uses 21 (~6.6 ms), which cuts through ~5–10 ms fades
 /// at 2.5 m (2026-11-25) and forces a 100 ms wait because between-events sends pause after a failed event. 48 tries
 /// (~15–29 ms) for keep-alives and 60 (~18.8–37 ms) when a report is queued or in flight bridge those fades while
-/// adding < 0.05 % radio duty cycle at typical failure rates.
+/// `MAX_EVENT_SPAN_US` (50 ms) caps `fail_shift_us` so consecutive failures cannot ratchet into `BETWEEN_GUARD_US`.
 const EVENT_TRIES: u8 = 48;
 const EVENT_TRIES_REPORT: u8 = 60;
+const MAX_EVENT_SPAN_US: i32 = (INTERVAL_US / 2) as i32;
 /// Extra time (µs) the next event keeps trying past the previous failed event's span (`fail_shift_us`), so if the last
 /// try of a failed event was heard by dongle 1.05 and its answer lost on the downlink (shifting the dongle's next hop
 /// late by that event's duration), the next event still reaches past the dongle's hop and its aborted flag (~5 tries).
@@ -1384,7 +1386,10 @@ impl Device {
             let elapsed = self.last_tx.wrapping_sub(self.event_due) as i32;
             let past_shift = self.fail_shift_us == 0
                 || elapsed >= self.fail_shift_us.saturating_add(SHIFT_MARGIN_US) as i32;
-            if (self.tries >= base && past_shift) || until(self.next_event) < BETWEEN_GUARD_US as i32 {
+            let over_span = elapsed >= MAX_EVENT_SPAN_US;
+            if ((self.tries >= base || over_span) && past_shift)
+                || until(self.next_event) < BETWEEN_GUARD_US as i32
+            {
                 return self.end_event(r, false);
             }
             return self.event_try(r);
@@ -1512,7 +1517,8 @@ impl Device {
             self.fail_shift_us = 0;
             self.last_tx.wrapping_add(INTERVAL_US + self.event_delay)
         } else {
-            self.fail_shift_us = (self.last_tx.wrapping_sub(self.event_due) as i32).max(0) as u32;
+            self.fail_shift_us =
+                (self.last_tx.wrapping_sub(self.event_due) as i32).clamp(0, MAX_EVENT_SPAN_US) as u32;
             self.event_due.wrapping_add(INTERVAL_US)
         };
         self.log_exchange(if ok { b'E' } else { b'F' }, self.event_due, self.event_first);
@@ -1814,5 +1820,36 @@ mod tests {
         radio::set_timer(1_000_000 + CLOSE_LIMIT_US + 1);
         assert_eq!(dev.poll(&r), Some(Event::Closed { answered: false }));
         assert_eq!(dev.state, State::Off);
+    }
+
+    #[test]
+    fn consecutive_failed_events_cap_fail_shift_without_ratcheting() {
+        let (mut dev, r) = connected_device();
+        dev.next_event = 1_000_000;
+        for ev in 0..6u32 {
+            let due = dev.next_event;
+            let mut t = due;
+            radio::set_timer(t);
+            assert!(dev.poll(&r).is_none());
+            assert!(dev.in_event, "event {ev} must start at due time");
+            while dev.in_event {
+                t = t.wrapping_add(1_000); // ~1 ms/try silicon cadence
+                radio::set_timer(t);
+                assert!(dev.poll(&r).is_none());
+            }
+            let span = t.wrapping_sub(due);
+            assert!(
+                dev.fail_shift_us <= MAX_EVENT_SPAN_US as u32,
+                "event {ev}: fail_shift_us={} exceeded MAX_EVENT_SPAN_US={}",
+                dev.fail_shift_us,
+                MAX_EVENT_SPAN_US
+            );
+            assert!(
+                span < INTERVAL_US - BETWEEN_GUARD_US,
+                "event {ev}: span={span} us ratcheted into BETWEEN_GUARD_US"
+            );
+        }
+        assert_eq!(dev.stats.events_failed, 6);
+        assert_eq!(dev.stats.events_skipped, 0);
     }
 }

@@ -5,8 +5,7 @@ Goal: open-source firmware for the Focus Lab **CTRL87** keyboard (sold by Swagke
 
 ## Conversation and language
 
-- Reply to the user in **English** (since 2026-11-17; earlier sessions used Norwegian, and the user may still write
-  in Norwegian).
+- Reply to the user in **English** (the user may write in Norwegian).
 - Write everything in the repo (docs, code, comments, commits) in **English**, so it can be upstreamed.
 
 ## User approvals and `sudo`
@@ -45,11 +44,12 @@ The keyboard is the user's daily driver, and recovery paths are not yet proven.
   container via `tools/rust-env.sh <cmd>` (not on host `PATH`). Bank A XIP is near its `0x1306E000` ceiling: prefer
   small `const` tables and single `outln!` sites over extra format/division code (see `docs/firmware-plan.md`). Do not
   build or update M3 (`ctrl87-m3`) unless explicitly requested.
-- `tools/` – our scripts (fetch vendor files, Ghidra headless scripts, console/flashing). See
+- `tools/` – scripts for flashing (`xloader.py`, `c87-console.py loader`), vendor fetch, and Ghidra →
   [tools/README.md](tools/README.md). Live read-only diagnostics on `ctrl87-rmk`: `tools/c87-console.py info` (drains
   the buffered wireless session log on connect) and `tools/radio-session.py` (per-stretch wireless summary).
-- `work/` – git-ignored scratch; inventory and host tooling notes in [docs/work-files.md](docs/work-files.md). Host
-  Python is stdlib-only (`work/venv` holds pinned `unicorn` from `tools/requirements-emu.txt`).
+- `work/` – git-ignored scratch: decompiled vendor C/asm (`work/out/`), Ghidra projects, and host tooling →
+  [docs/work-files.md](docs/work-files.md). Host Python is stdlib-only (`work/venv` holds pinned `unicorn` from
+  `tools/requirements-emu.txt`).
 - **Companion flasher (`../../ctrl87-flasher`, read its `AGENTS.md` first):** changing CDC-ACM console output, Bank B
   Asset Partition, or release manifest? Update `crates/ctrl87-core/src/config.rs` and
   `crates/ctrl87-gtk/src/config_view.rs`, then verify with `./scripts/check.sh` and `./scripts/screenshot.sh`.

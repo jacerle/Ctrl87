@@ -143,6 +143,8 @@ jobs:
             groups: storage
           - label: battery & tilt
             groups: stored-cell,low-battery,tilt
+          - label: radio
+            groups: radio
     steps:
       - name: Checkout
         uses: actions/checkout@v7

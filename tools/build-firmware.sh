@@ -4,9 +4,9 @@
 #   tools/build-firmware.sh probe        # the RAM probe -> work/fwbuild/ctrl87-probe.bin (raw, for
 #                                        # tools/xloader.py run; never written to flash)
 # Env vars for faster iteration:
-#   CTRL87_EMU_GROUPS=smoke              # build + USB boot/SAR smoke test only (~25 s); or comma-separated subset of
-#                                        # backlight,crash,storage,stored-cell,low-battery,tilt,radio,kscan,
-#                                        # flash-clock,fullspeed,led,display,bankb (default: all)
+#   CTRL87_EMU_GROUPS=smoke              # build + USB boot/SAR smoke test only (~25 s; radio alone is ~130 s); or
+#                                        # comma-separated subset of backlight,crash,storage,stored-cell,low-battery,
+#                                        # tilt,radio,kscan,flash-clock,fullspeed,led,display,bankb (default: all)
 #   CTRL87_SKIP_BUILD=1                  # reuse work/fwbuild/ctrl87-<app>.* and run emulator checks only
 #   CTRL87_DIAG_FEATURES=none|diag-...   # override default diag-all (e.g. none or diag-crash,diag-logs)
 # Runs cargo and objcopy in the podman container of tools/rust-env.sh, then tools/check-xip.py (the code and data that
