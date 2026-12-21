@@ -25,6 +25,7 @@ RE_RADIO_LINE = re.compile(
     r"windows over (?P<over>\d+), engine timeouts (?P<timeouts>\d+)"
     r"(?:, latency mean (?P<lat_mean>\d+) us max (?P<lat_max>\d+) us)?"
 )
+RE_AFH_TRIGGER = re.compile(r"^afh: (.+), (?:probing|switching to) wide$")
 RE_AFH_PROBE = re.compile(r"^afh: probe started on wide")
 RE_AFH_APPLIED = re.compile(r"^afh: applied \([^)]*\), map: ([0-9 ]+)")
 RE_VERSION = re.compile(r"^([0-9]+\.[0-9]+\.[0-9]+); stack ")
@@ -52,6 +53,7 @@ def parse_sessions(text):
                 "stretches": [],
                 "prev": None,
                 "cur_map": "initial",
+                "trigger": "",
             }
             continue
         if cur is None:
@@ -61,11 +63,17 @@ def parse_sessions(text):
                 "stretches": [],
                 "prev": None,
                 "cur_map": "initial",
+                "trigger": "",
             }
 
         m_ver = RE_VERSION.match(line)
         if m_ver:
             cur["version"] = m_ver.group(1)
+            continue
+
+        m_trig = RE_AFH_TRIGGER.match(line)
+        if m_trig:
+            cur["trigger"] = m_trig.group(1)
             continue
 
         if RE_AFH_PROBE.match(line):
@@ -107,6 +115,7 @@ def parse_sessions(text):
                     "stretches": [],
                     "prev": None,
                     "cur_map": "initial",
+                    "trigger": "",
                 }
             cur["prev"] = snap
             continue
@@ -126,12 +135,19 @@ def parse_sessions(text):
                 fail_pct = (100.0 * d_fail / tot) if tot else 0.0
                 pkts = d_ok + d_ev_rep + d_betw_rep
                 ret_per_pkt = (d_ret / pkts) if pkts else 0.0
+                n0 = prev["ev_rep"] + prev["betw_rep"]
+                n1 = snap["ev_rep"] + snap["betw_rep"]
+                dn = n1 - n0
+                stretch_lat_mean = None
+                if dn > 0 and prev["lat_mean"] is not None and snap["lat_mean"] is not None:
+                    stretch_lat_mean = max(0.0, (snap["lat_mean"] * n1 - prev["lat_mean"] * n0) / dn)
                 label = f"{prev['connects']} -> {'USB' if kind.startswith('closed') else snap['connects']}"
                 if kind.startswith("link lost"):
                     label = f"{prev['connects']} -> LOSS"
                 cur["stretches"].append({
                     "label": label,
                     "map": cur["cur_map"],
+                    "dur_s": tot * 0.1,
                     "ok": d_ok,
                     "failed": d_fail,
                     "fail_pct": fail_pct,
@@ -140,10 +156,13 @@ def parse_sessions(text):
                     "betw_rep": d_betw_rep,
                     "repl": d_repl,
                     "lat_mean": snap["lat_mean"],
+                    "stretch_lat_mean": stretch_lat_mean,
                     "lat_max": snap["lat_max"],
                     "d_req": d_req,
                     "d_loss": d_loss,
+                    "trigger": cur["trigger"],
                 })
+                cur["trigger"] = ""
         cur["prev"] = snap
 
     finish_session()
@@ -154,17 +173,18 @@ def format_session(s):
     ver = f" ({s['version']})" if s["version"] else ""
     lines = [
         f"### Session {s['timestamp']}{ver}",
-        "| Stretch | Map | Events (ok/fail) | Fail % | Ret/pkt | Reports (ev/betw/repl) | Latency (mean/max ms) | +Reqs |",
-        "|---|---|---:|---:|---:|---|---|---:|",
+        "| Stretch | Map | Dur (s) | Events (ok/fail) | Fail % | Ret/pkt | Reports (ev/betw/repl) | Latency (stretch mean/max ms) | +Reqs | Trigger |",
+        "|---|---|---:|---:|---:|---:|---|---|---:|---|",
     ]
     for st in s["stretches"]:
         lat = "—"
-        if st["lat_mean"] is not None and st["lat_max"] is not None:
-            lat = f"{st['lat_mean']/1000:.1f} / {st['lat_max']/1000:.1f}"
+        if st["lat_max"] is not None:
+            mean_s = f"{st['stretch_lat_mean']/1000:.1f}" if st["stretch_lat_mean"] is not None else "—"
+            lat = f"{mean_s} / {st['lat_max']/1000:.1f}"
         lines.append(
-            f"| {st['label']} | `{st['map']}` | {st['ok']} / {st['failed']} | "
+            f"| {st['label']} | `{st['map']}` | {st['dur_s']:.1f} | {st['ok']} / {st['failed']} | "
             f"{st['fail_pct']:.2f}% | {st['ret_per_pkt']:.2f} | "
-            f"{st['ev_rep']} / {st['betw_rep']} / {st['repl']} | {lat} | +{st['d_req']} |"
+            f"{st['ev_rep']} / {st['betw_rep']} / {st['repl']} | {lat} | +{st['d_req']} | {st['trigger']} |"
         )
     return "\n".join(lines)
 

@@ -548,7 +548,7 @@ fn afh_step(event: Option<srf::Event>) {
     }
 }
 
-/// The radio's state and counters on the console (`radio`, `info`).
+/// [M3 only] The radio's state and counters on the console (`radio`, `info`); RMK uses `radio_status_rmk`.
 pub async fn radio_status() {
     let output = if RADIO_OUTPUT.load(Ordering::Relaxed) { "radio" } else { "USB" };
     outln!("output: {output} (since {})", WHY[OUTPUT_WHY.load(Ordering::Relaxed) as usize]);
@@ -820,7 +820,7 @@ async fn radio_map(rest: &str) {
     console::out_line(&l).await;
 }
 
-/// `radio afh [on|off|probe]`: automatic Adaptive Frequency Hopping status and control.
+/// [M3 only] `radio afh [on|off|probe]`: automatic Adaptive Frequency Hopping status and control.
 async fn radio_afh(arg: Option<&str>) {
     let now_ms = rt::mtime() / ((rt::mtime_hz() / 1000).max(1) as u64);
     match arg {
@@ -900,6 +900,7 @@ async fn radio_afh(arg: Option<&str>) {
     }
 }
 
+/// [M3 only] Full `radio` console command handler; RMK uses `radio_command_rmk`.
 pub async fn radio_command(args: &str) {
     let trimmed = args.trim_start();
     if let Some(rest) = trimmed.strip_prefix("map").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)) {

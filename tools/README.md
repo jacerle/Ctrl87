@@ -4,7 +4,9 @@
 
 - **Execute `tools/rust-env.sh <cmd>`, do not `source` it:** it runs commands inside the pinned Rust podman container (or host Rust when `CTRL87_USE_HOST_RUST=1`).
 - **`CTRL87_EMU_GROUPS` is comma-separated:** e.g. `CTRL87_EMU_GROUPS=smoke,backlight tools/build-firmware.sh rmk` (not space-separated). Use `CTRL87_SKIP_BUILD=1` to run additional emulator groups without rebuilding.
-- **Wireless console logs:** `tools/c87-console.py info` drains the buffered wireless session log on connect (saved to `work/console/<date>.txt`); `tools/radio-session.py` summarizes each AFH/channel-map stretch into a per-stretch table.
+- **Wireless console logs:** `tools/c87-console.py info` drains the buffered wireless session log on connect (saved to `work/console/<date>.txt`); `tools/radio-session.py` summarizes each AFH/channel-map stretch (duration, per-stretch mean/max latency, and AFH trigger). Read-only commands on `ctrl87-rmk` are `info` and `crash` (`radio afh` / `radio log` are M3-only).
+- **Flashing Bank A (`ctrl87-rmk`, requires explicit user approval & secure USB-C cable):**
+  `tools/c87-console.py loader && sleep 2 && tools/xloader.py write 0x2000 work/fwbuild/ctrl87-rmk-abin.bin --yes --reboot`, then `sleep 3 && tools/c87-console.py info` to verify boot.
 - **Updating `firmware/patches/rmk-0.9.0.patch`:** edit inside `work/rmk-0.9.0` and run `tools/update-rmk-patch.sh` (diffs against the cached crate and verifies `git apply --check`).
 - **Toggleable diagnostics (`CTRL87_DIAG_FEATURES`):** `firmware/Cargo.toml` defines `diag-crash` (`crash` console command), `diag-logs` (`console::log` / `log_line` boot/status logs), `diag-console` (bring-up subcommands `power test`, `radio synth`, `radio reset`), and `diag-all` (default). Override with `CTRL87_DIAG_FEATURES=none` (~3.1 KiB Bank A XIP saved) or a comma-separated subset like `CTRL87_DIAG_FEATURES=diag-crash tools/build-firmware.sh rmk`. The flashed image reports its active flags via `info` (`diag: crash,logs,console` or `none`).
 

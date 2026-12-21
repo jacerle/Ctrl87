@@ -5641,6 +5641,34 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
     - All 10 AFH reconnects (`connects 1 -> 11`) completed in **`33–35` requests** (~`46 ms`). Tagged and pushed as
       `v1.0.3`.
 
+## 2026-12-21
+
+- **`1.0.4` — sub-100 ms SmartRF interval silicon tests, AFH tuning, and drop-oldest console logging:**
+  - **Sub-100 ms `INTERVAL_US` (`25 ms` and `50 ms`) tested and reverted (`11:41–13:12`):**
+    - Confirmed statically (`work/out/d105-pair-st.txt`, `d105-llhost.txt`) that dongle 1.05 accepts arbitrary `u32`
+      `INTERVAL_US` values, and both `25 ms` and `50 ms` passed `tools/emu-vendor.py --srf-host-fw 105`.
+    - On real dongle 1.05 silicon (`work/console/2026-12-21.txt` `12:19`, `12:32`, `12:40`), both `25 ms` and `50 ms`
+      suffered 6–7 link losses in ~30 s (in the emulator, retries complete in ~20 µs vs ~1.05 ms on silicon with
+      `synth_gate` + executor yields, masking retry-window overrun and 1-hop phase lock). Reverted to `100 ms`.
+    - Committed surviving fixes as `0d96b32`: 4–6 clean channel AFH bitmask picker (`>= 8 MHz` spacing), `fail_shift_us`
+      cap (`MAX_EVENT_SPAN_US = INTERVAL_US / 2`) + unit test, and `15 s -> 1 s` urgent `WantProbe` fallback.
+  - **Console log preservation (`f1c2e3a`, flashed `15:16`):**
+    - Made `console::log` drop-oldest instead of drop-newest so long wireless sessions keep the latest tail, and added
+      final `radio: stats` to `info` when the radio is off.
+  - **AFH `wide`-probe typing lag diagnosed (`18:48`, ~3.5 h session, `68,250 ok / 1,794 failed`, `0` link losses):**
+    - First `~1h 52m` of radio time (`connects 1 -> 41`) held `2.15 %` fail, `0` replaced, `15.2 ms` mean / `440.4 ms`
+      max. In the final ~4 min (`connects 41 -> 49`), 4 back-to-back probes fired via `severe` cooldown bypass
+      (`s.failed >= 6 && >= 20 %` triggered probes even at `3.9–4.8 %` overall fail).
+    - During active typing on `47 -> 48` (`16 28 40 52`, `24.3 %` fail, `37.7 ms` stretch mean), `0d96b32`'s urgent
+      probe switched onto `wide` (`48 -> 49`), which failed **`41.3 %`** (`94.5 ms` stretch mean, **`574.3 ms`** max,
+      **`2` replaced reports**) and stayed on `wide` for `18.9 s` (`4.1 s` past `PROBE_EVENTS = 148`) waiting for
+      `IDLE_APPLY_MS = 1,500 ms`. Across every stretch that day, `wide` had 2×–4× higher loss than the map it left.
+  - **Fix (flashed to Bank A `CRC-32 0x6530E8AA`, SHA-256 `6ec527a8…`, pending live verification):**
+    - `firmware/src/afh.rs`: restrict urgent mid-typing `severe_probe` to `BurstStall` / `LinkLost` only; remove
+      single-channel `s.failed >= 6 && >= 20 %` from `severe` cooldown bypass; cut `WantApply` waits to `300 ms` /
+      `2,000 ms` / `100 ms`; shorten urgent mid-typing probes to `URGENT_PROBE_EVENTS = 74` (~7.4 s, ≥4 samples/ch)
+      while keeping `148` for idle probes. Bank A XIP: `92 B` free before `0x1306e000`.
+
 ## Open questions
 
 Highest priority first:

@@ -35,19 +35,40 @@ class RadioSessionTest(unittest.TestCase):
         st0, st1, st2 = s["stretches"]
         self.assertEqual(st0["map"], "initial")
         self.assertEqual((st0["ok"], st0["failed"], st0["d_req"]), (154, 7, 33))
+        self.assertAlmostEqual(st0["dur_s"], 16.1, places=1)
+        self.assertEqual(st0["trigger"], "ch 52 degraded (5/33 failed)")
+        self.assertIsNone(st0["stretch_lat_mean"])
 
         self.assertEqual(st1["map"], "wide")
         self.assertEqual((st1["ok"], st1["failed"], st1["d_req"]), (134, 14, 33))
+        self.assertEqual(st1["trigger"], "")
 
         self.assertEqual(st2["label"], "3 -> USB")
         self.assertEqual(st2["map"], "8 16 28 76")
         self.assertEqual((st2["ok"], st2["failed"]), (1000, 10))
+        self.assertAlmostEqual(st2["dur_s"], 101.0, places=1)
         self.assertEqual((st2["ev_rep"], st2["betw_rep"], st2["repl"]), (10, 90, 0))
         self.assertEqual((st2["lat_mean"], st2["lat_max"]), (5936, 82847))
+        self.assertAlmostEqual(st2["stretch_lat_mean"], 5936.0, places=1)
 
         out = rs.format_session(s)
         self.assertIn("`8 16 28 76`", out)
         self.assertIn("5.9 / 82.8", out)
+        self.assertIn("ch 52 degraded (5/33 failed)", out)
+
+    def test_computes_per_stretch_mean_latency_from_cumulative_stats(self):
+        log = """\
+=== 2026-12-21T18:48:13 /dev/ttyACM0
+radio: connected; connects 48, requests 2291, events 68047 ok 1710 failed (0 skipped), reports 181 at events 4487 between (0 replaced), retries 110351, leads 69756, link losses 0, windows over 0, engine timeouts 0, latency mean 17507 us max 440377 us, host data 49
+afh: probe started on wide (18 channels)
+radio: connected; connects 49, requests 2324, events 68158 ok 1788 failed (0 skipped), reports 188 at events 4612 between (2 replaced), retries 113919, leads 69945, link losses 0, windows over 0, engine timeouts 0, latency mean 19625 us max 574335 us, host data 50
+"""
+        sessions = rs.parse_sessions(log)
+        st = sessions[0]["stretches"][0]
+        self.assertAlmostEqual(st["dur_s"], 18.9, places=1)
+        self.assertAlmostEqual(st["stretch_lat_mean"] / 1000.0, 94.5, places=1)
+        out = rs.format_session(sessions[0])
+        self.assertIn("94.5 / 574.3", out)
 
 
 if __name__ == "__main__":
