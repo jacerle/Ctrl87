@@ -242,6 +242,7 @@ struct RfTunnel {
     cmd_buf: [u8; RF_CMD_CAP],
     cmd_len: usize,
     cmd_ready: bool,
+    rx_open: bool,
     last_rx_seq: u8,
     has_rx_seq: bool,
     capturing: bool,
@@ -255,6 +256,7 @@ static RF_TUNNEL: Mutex<RefCell<RfTunnel>> = Mutex::new(RefCell::new(RfTunnel {
     cmd_buf: [0; RF_CMD_CAP],
     cmd_len: 0,
     cmd_ready: false,
+    rx_open: false,
     last_rx_seq: 0,
     has_rx_seq: false,
     capturing: false,
@@ -294,18 +296,22 @@ pub fn on_rf_vendor_request(req: [u8; 32]) -> Option<[u8; 32]> {
             return None;
         }
         if fl & RF_FLAG_ACK != 0 {
-            return Some(rf_make_tx_chunk(&t, seq));
+            return if t.cmd_ready { None } else { Some(rf_make_tx_chunk(&t, seq)) };
         }
         if fl & RF_FLAG_RESET != 0 {
             t.cmd_len = 0;
             t.cmd_ready = false;
+            t.rx_open = true;
             t.has_rx_seq = false;
             t.tx_len = 0;
             t.reply = None;
         }
         let n = ((fl & RF_LEN_MASK) as usize).min(RF_PAYLOAD_MAX);
         let dup = t.has_rx_seq && t.last_rx_seq == seq;
-        if !dup && !t.cmd_ready {
+        if !dup {
+            if !t.rx_open || t.cmd_ready || (t.has_rx_seq && seq != t.last_rx_seq.wrapping_add(1)) {
+                return None;
+            }
             let space = RF_CMD_CAP - t.cmd_len;
             let copy = n.min(space);
             let start = t.cmd_len;
@@ -314,11 +320,11 @@ pub fn on_rf_vendor_request(req: [u8; 32]) -> Option<[u8; 32]> {
             t.last_rx_seq = seq;
             t.has_rx_seq = true;
             if fl & RF_FLAG_END != 0 {
+                t.rx_open = false;
                 t.cmd_ready = true;
                 return None;
             }
-        }
-        if fl & RF_FLAG_END != 0 {
+        } else if fl & RF_FLAG_END != 0 {
             // Duplicate final chunk: if response is already built, re-send chunk 0.
             return if !t.cmd_ready { Some(rf_make_tx_chunk(&t, 0)) } else { None };
         }
@@ -337,6 +343,32 @@ pub fn take_rf_reply() -> Option<[u8; 32]> {
     critical_section::with(|cs| RF_TUNNEL.borrow_ref_mut(cs).reply.take())
 }
 
+/// Clear buffered `AA C0` tunnel state on 2.4 GHz radio stop/start so stale replies are never sent across sessions.
+#[cfg(feature = "rmk")]
+pub fn reset_rf_tunnel() {
+    critical_section::with(|cs| {
+        let mut t = RF_TUNNEL.borrow_ref_mut(cs);
+        t.cmd_len = 0;
+        t.cmd_ready = false;
+        t.rx_open = false;
+        t.has_rx_seq = false;
+        t.tx_len = 0;
+        t.reply = None;
+    });
+}
+
+#[cfg(feature = "rmk")]
+fn rf_finish_capture() {
+    critical_section::with(|cs| {
+        let mut t = RF_TUNNEL.borrow_ref_mut(cs);
+        if t.capturing {
+            t.capturing = false;
+            t.cmd_ready = false;
+            t.reply = Some(rf_make_tx_chunk(&t, 0));
+        }
+    });
+}
+
 #[cfg(feature = "rmk")]
 async fn wait_rf_cmd(out: &mut [u8; RF_CMD_CAP]) -> usize {
     loop {
@@ -347,6 +379,7 @@ async fn wait_rf_cmd(out: &mut [u8; RF_CMD_CAP]) -> usize {
             }
             let n = t.cmd_len;
             out[..n].copy_from_slice(&t.cmd_buf[..n]);
+            t.cmd_len = 0;
             t.tx_len = 0;
             t.capturing = true;
             Some(n)
@@ -372,6 +405,9 @@ pub async fn out(data: &[u8]) {
             let start = t.tx_len;
             t.tx_buf[start..start + n].copy_from_slice(&data[..n]);
             t.tx_len += n;
+            if n < data.len() {
+                t.tx_buf[RF_TX_CAP - 5..RF_TX_CAP].copy_from_slice(b"...\r\n");
+            }
             true
         });
         if captured {
@@ -474,6 +510,8 @@ async fn drain() {
 
 /// Let the CDC writer send what is queued (up to about 1 s), then ask the main loop to end the session.
 pub async fn finish_and_request(r: Request) {
+    #[cfg(feature = "rmk")]
+    rf_finish_capture();
     drain().await;
     let start = rt::mcycle();
     while rt::mcycle().wrapping_sub(start) < rt::sysclk_hz() / 20 {
@@ -1008,12 +1046,7 @@ pub async fn serve<'d, D: Driver<'d>>(class: CdcAcmClass<'d, D>, app: &impl App)
                 }
                 if rf_len.is_some() {
                     #[cfg(feature = "rmk")]
-                    critical_section::with(|cs| {
-                        let mut t = RF_TUNNEL.borrow_ref_mut(cs);
-                        t.capturing = false;
-                        t.cmd_ready = false;
-                        t.reply = Some(rf_make_tx_chunk(&t, 0));
-                    });
+                    rf_finish_capture();
                 } else {
                     len = 0;
                 }

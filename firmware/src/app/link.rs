@@ -194,6 +194,8 @@ fn radio_on() -> Result<srf::PairInfo, srf::KvError> {
         l.radio.start(4, 24, false, Board::Keyboard);
         l.device.start(&l.radio, pair);
     });
+    #[cfg(feature = "rmk")]
+    console::reset_rf_tunnel();
     power::radio_started();
     RADIO_ON.store(true, Ordering::Relaxed);
     Ok(pair)
@@ -335,6 +337,8 @@ pub fn ble_sleep_state() -> BleSleepState {
 #[inline(never)]
 fn radio_off() {
     RADIO_ON.store(false, Ordering::Relaxed);
+    #[cfg(feature = "rmk")]
+    console::reset_rf_tunnel();
     with_link(|l| {
         l.device.stop();
         let restore = l.afh.on_stop();

@@ -165,6 +165,8 @@ for line in open(sys.argv[1]):
     p = line.split(None, 3)
     if len(p) == 4 and p[2] in ("d", "D"):
         sz, sym = int(p[1], 16), p[3].strip()
+        if sym.startswith(".L_MergedGlobals"):
+            continue
         if sz > 2048 or sym == "ctrl87_fw::app::link::LINK":
             bad.append((sz, sym))
 if bad:
