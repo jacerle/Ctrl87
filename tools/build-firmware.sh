@@ -40,13 +40,13 @@ esac
 [[ $# -le 1 ]] || { echo "usage: $0 [m3|rmk|probe]" >&2; exit 2; }
 
 # Validate CTRL87_EMU_GROUPS upfront so typos fail immediately instead of after a ~55 s build.
-if [[ -n "${CTRL87_EMU_GROUPS:-}" && "${CTRL87_EMU_GROUPS}" != "all" && "${CTRL87_EMU_GROUPS}" != "smoke" ]]; then
+if [[ -n "${CTRL87_EMU_GROUPS:-}" && "${CTRL87_EMU_GROUPS}" != "all" && "${CTRL87_EMU_GROUPS}" != "smoke" && "${CTRL87_EMU_GROUPS}" != "none" ]]; then
   IFS=',' read -ra _check_groups <<< "${CTRL87_EMU_GROUPS}"
   for _g in "${_check_groups[@]}"; do
     case "$_g" in
       smoke|backlight|crash|storage|stored-cell|low-battery|tilt|radio|kscan|flash-clock|fullspeed|led|display|bankb) ;;
       *)
-        echo "unknown CTRL87_EMU_GROUPS entry: $_g (valid: all, smoke, backlight, crash, storage, stored-cell, low-battery, tilt, radio, kscan, flash-clock, fullspeed, led, display, bankb)" >&2
+        echo "unknown CTRL87_EMU_GROUPS entry: $_g (valid: all, none, smoke, backlight, crash, storage, stored-cell, low-battery, tilt, radio, kscan, flash-clock, fullspeed, led, display, bankb)" >&2
         exit 2 ;;
     esac
   done
@@ -158,6 +158,20 @@ fi
   entry=$(printf '0x%08x' $((0x$(cat "$out/$name.entry") - 0x20000000)))
   require=(--require "<ctrl87_fw::xip::Hot<.*> as core::future::future::Future>::poll")
   python3 "$root/tools/check-xip.py" "$out/$name.asm" "$out/$name.nm" "${require[@]}"
+  python3 - "$out/$name.nm" <<'PY'
+import sys
+bad = []
+for line in open(sys.argv[1]):
+    p = line.split(None, 3)
+    if len(p) == 4 and p[2] in ("d", "D"):
+        sz, sym = int(p[1], 16), p[3].strip()
+        if sz > 2048 or sym == "ctrl87_fw::app::link::LINK":
+            bad.append((sz, sym))
+if bad:
+    for sz, sym in sorted(bad, reverse=True):
+        print(f"error: large/disallowed .data symbol ({sz} B, consumes Bank A XIP LMA): {sym}", file=sys.stderr)
+    sys.exit(1)
+PY
   python3 "$root/tools/abin.py" wrap "$out/$name.bin" "$out/$name-abin.bin" --entry "$entry" --boot-ver 2 \
     --copy-end "0x$(cat "$out/$name.copy_end")"
   python3 "$root/tools/test-abin-entry.py"
@@ -184,7 +198,7 @@ elif [[ "${CTRL87_REQUIRE_EMU:-0}" == "1" ]]; then
   echo "CTRL87_REQUIRE_EMU=1 but unicorn is not installed in work/venv" >&2
   exit 1
 fi
-if [[ "$have_emu" == "1" ]]; then
+if [[ "$have_emu" == "1" && "${CTRL87_EMU_GROUPS:-all}" != "none" ]]; then
   if [[ "${CTRL87_SKIP_BUILD:-0}" != "1" ]]; then
     "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")" \
       --bss-end "0x$(cat "$out/$name.bss_end")" --max-insns 400000000 --log --flash-out "$out/emu-flash.bin" > "$out/emu-$app.txt" || { tail -40 "$out/emu-$app.txt"; echo "emulator smoke test FAILED" >&2; exit 1; }
