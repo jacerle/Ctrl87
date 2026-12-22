@@ -15,6 +15,28 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    name: Lint workflows & scripts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Check bash syntax & shellcheck
+        run: |
+          bash -n tools/*.sh
+          shellcheck -S error tools/rust-env.sh tools/build-firmware.sh tools/update-rmk-patch.sh
+
+      - name: Lint GitHub Actions workflows (actionlint)
+        run: |
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash) 1.7.7
+          ./actionlint
+
+      - name: Run host Python unit tests
+        run: |
+          python3 tools/test-release-manifest.py
+          python3 -m unittest tools/test_abin.py tools/test_battery_report.py tools/test_check_xip.py tools/test_xloader.py tools/test_radio_session.py
+
   build:
     name: Build & smoke test M4 (RMK)
     runs-on: ubuntu-latest
@@ -71,9 +93,6 @@ jobs:
           python3 -m venv work/venv
           work/venv/bin/pip install --upgrade pip
           work/venv/bin/pip install -r tools/requirements-emu.txt
-
-      - name: Run release-manifest unit tests
-        run: python3 tools/test-release-manifest.py
 
       - name: Build ctrl87-rmk and run smoke test
         env:
@@ -163,7 +182,7 @@ jobs:
 
   publish:
     name: Package & publish release
-    needs: [build, emu]
+    needs: [lint, build, emu]
     runs-on: ubuntu-latest
     permissions:
       contents: write
