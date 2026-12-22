@@ -5690,6 +5690,19 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
     the bottom two rows when rainbow was disabled on `FLAG_MONO_GRADIENT` slots like Slot 1 Blinking Eyes). Non-rainbow
     monochrome slots now render in solid fixed colour across all rows.
 
+## 2026-12-22 (cont.) – Live 16-band audio spectrum overlay (`display spec` / `AA C1`) and procedural APNG generator (M4 `1.2.0`)
+
+- **Live audio spectrum overlay (`firmware/src/app/dotmatrix.rs`, `firmware/src/app/link.rs`):** Added a 16-column
+  live spectrum renderer (`0..=96` per column = 12 rows × 8 brightness sub-levels, on-device peak-hold with 120 ms
+  decay, 3 styles: `0` VU green/yellow/red, `1` active display colour/rainbow, `2` synthwave cyan/magenta/pink, and
+  automatic 2 s idle timeout back to the active Bank B slot). Driven over USB CDC-ACM (`display spec <0-2> <32hex>` /
+  `display spec off`) or fire-and-forget 2.4 GHz dongle vendor HID reports (`[0xAA, 0xC1, style, flags, bars[0..16]]`).
+- **Default diagnostic feature (`firmware/Cargo.toml`):** Changed default from `diag-all` to `diag-logs` (keeps boot/status
+  logs required by the emulator suite and hardware `.noinit` trap capture while leaving 296 B free before `0x1306E000`).
+- **Host tools:** Added `tools/gen-animations.py` (stdlib-only 16 × 12 APNG loops: campfire, plasma, lava-lamp, snow,
+  aquarium) and `tools/c87-spectrum.py` (stdlib-only PipeWire/PulseAudio 1024-pt FFT daemon with USB, 2.4 GHz, and
+  terminal ANSI preview modes). Confirmed on real hardware (Bank A flash + live 30 fps USB streaming across all 3 styles).
+
 ## Open questions
 
 Highest priority first:
