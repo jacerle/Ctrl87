@@ -21,7 +21,7 @@ The keyboard is the user's daily driver, and recovery paths are not yet proven.
 
 - **Never send anything to the keyboard** (HID output/feature reports, vendor commands,
   firmware) without the user's explicit approval *for that specific action*. Read-only probing
-  of what Windows already exposes (PnP properties, descriptors) is fine.
+  of what the OS already exposes (sysfs/PnP descriptors) is fine.
 - Before any flashing experiment, [docs/safety.md](docs/safety.md) must show a verified way
   back to the original firmware. Update it when you learn something new.
 - The USB-C connection on the keyboard can drop out (observed 2026-10-31). Ask the user to
@@ -38,15 +38,16 @@ The keyboard is the user's daily driver, and recovery paths are not yet proven.
 ## Repo layout
 
 - `docs/` – everything we have learned. Start with [docs/README.md](docs/README.md).
-- `firmware/` – open-source firmware. **Active target is M4 (RMK)**; use
-  `CTRL87_EMU_GROUPS=smoke tools/build-firmware.sh rmk` for fast iteration (~25 s), `CTRL87_SKIP_BUILD=1` to reuse the
+- `firmware/` – open-source firmware (`firmware/src/`: `srf.rs`, `afh.rs`, `app/link.rs`, `bin/rmk/main.rs`). **Active
+  target is M4 (RMK)**; use `CTRL87_EMU_GROUPS=none tools/build-firmware.sh rmk` (~10 s, host unit tests + release build
+  + XIP/manifest checks) or `CTRL87_EMU_GROUPS=smoke` (~25 s) for fast iteration, `CTRL87_SKIP_BUILD=1` to reuse the
   last build for emulator groups, and full `tools/build-firmware.sh rmk` before final commit/push. Rust runs in a
   container via `tools/rust-env.sh <cmd>` (not on host `PATH`). Bank A XIP is near its `0x1306E000` ceiling: prefer
   small `const` tables and single `outln!` sites over extra format/division code (see `docs/firmware-plan.md`). Do not
   build or update M3 (`ctrl87-m3`) unless explicitly requested.
 - `tools/` – scripts for flashing (`xloader.py`, `c87-console.py loader`), vendor fetch, and Ghidra →
-  [tools/README.md](tools/README.md). Live read-only diagnostics on `ctrl87-rmk`: `tools/c87-console.py info` (drains
-  the buffered wireless session log on connect) and `tools/radio-session.py` (per-stretch wireless summary).
+  [tools/README.md](tools/README.md). Live read-only diagnostics on `ctrl87-rmk`: `tools/c87-console.py info` and
+  `tools/radio-session.py --drain` (drains buffered wireless log and prints per-stretch summary).
 - `work/` – git-ignored scratch: decompiled vendor C/asm (`work/out/`), Ghidra projects, and host tooling →
   [docs/work-files.md](docs/work-files.md). Host Python is stdlib-only (`work/venv` holds pinned `unicorn` from
   `tools/requirements-emu.txt`).
@@ -66,4 +67,5 @@ The keyboard is the user's daily driver, and recovery paths are not yet proven.
 - **Filing, querying, or updating GitHub issues** on `jacerle/Ctrl87` (`gh` CLI) → `docs/agents/issue-tracker.md`.
 - **Triaging or labelling issues** (canonical five labels) → `docs/agents/triage-labels.md`.
 - **Adding or checking domain terms / ADRs** (`GLOSSARY.md`, `docs/adr/`) → `docs/agents/domain.md`.
+- **Tagging a firmware release or flashing** → `docs/agents/release.md`.
 - **Ending a session** (`"wrap up"` / `"avslutt nå"`, or after a finished milestone) → `docs/agents/wrap-up.md`.

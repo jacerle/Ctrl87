@@ -132,14 +132,16 @@ mod soc {
 #[cfg(test)]
 #[allow(dead_code)]
 mod radio {
+    use core::cell::Cell;
     use core::ops::Deref;
-    use core::sync::atomic::{AtomicU32, Ordering};
-    static NOW: AtomicU32 = AtomicU32::new(0);
+    std::thread_local! {
+        static NOW: Cell<u32> = const { Cell::new(0) };
+    }
     pub fn set_timer(t: u32) {
-        NOW.store(t, Ordering::Relaxed);
+        NOW.with(|now| now.set(t));
     }
     pub fn timer() -> u32 {
-        NOW.load(Ordering::Relaxed)
+        NOW.with(|now| now.get())
     }
     pub fn timer_start() {}
     pub fn timer_latch() -> u32 {
@@ -1945,5 +1947,30 @@ mod tests {
         }
         assert_eq!(dev.stats.events_failed, 6);
         assert_eq!(dev.stats.events_skipped, 0);
+    }
+
+    #[test]
+    fn link_lost_fires_at_configured_event_limit() {
+        let (mut dev, r) = connected_device();
+        dev.next_event = 1_000_000;
+        for ev in 0..LINK_LOST_EVENTS {
+            let mut t = dev.next_event;
+            radio::set_timer(t);
+            let mut got = dev.poll(&r);
+            while dev.in_event && got.is_none() {
+                t = t.wrapping_add(1_000);
+                radio::set_timer(t);
+                got = dev.poll(&r);
+            }
+            if ev + 1 < LINK_LOST_EVENTS {
+                assert!(got.is_none(), "unexpected event on failed event {}", ev + 1);
+                assert_eq!(dev.state, State::Connected);
+            } else {
+                assert_eq!(got, Some(Event::LinkLost));
+                assert_eq!(dev.state, State::Connecting);
+                assert_eq!(dev.stats.link_losses, 1);
+            }
+        }
+        assert_eq!(dev.stats.events_failed, LINK_LOST_EVENTS as u32);
     }
 }

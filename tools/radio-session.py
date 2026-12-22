@@ -3,6 +3,7 @@
 
 Usage:
   tools/radio-session.py                            # latest work/console/*.txt, last wireless session
+  tools/radio-session.py --drain                    # drain live buffer via c87-console.py info, then summarize
   tools/radio-session.py work/console/2026-12-20.txt
   tools/radio-session.py --all work/console/2026-12-20.txt
   tools/radio-session.py - < session.txt
@@ -11,6 +12,7 @@ import argparse
 import glob
 import os
 import re
+import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -198,7 +200,21 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", nargs="?", help="console log file (default: latest work/console/*.txt; '-' for stdin)")
     ap.add_argument("--all", action="store_true", help="show all wireless sessions in the file (default: last only)")
+    ap.add_argument(
+        "--drain",
+        action="store_true",
+        help="drain the live wireless log via tools/c87-console.py info first, then summarize the latest log",
+    )
     args = ap.parse_args()
+
+    if args.drain:
+        if args.file:
+            raise SystemExit("--drain cannot be combined with an explicit file argument")
+        subprocess.run(
+            [sys.executable, os.path.join(ROOT, "tools", "c87-console.py"), "info"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
 
     if args.file == "-":
         text = sys.stdin.read()
