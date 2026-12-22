@@ -53,6 +53,10 @@ const FRAME_MS: u64 = 20;
 const MAX_CATCH_UP_MS: u64 = 100;
 /// Fallback delay (ms) for multi-frame slots whose per-step and default delays are both 0.
 const MIN_STEP_DELAY_MS: u16 = 16;
+/// Live audio spectrum: max bar level (`12 rows * 8 sub-levels`), idle timeout, and peak decay period (ms).
+const SPEC_MAX_LEVEL: u8 = (DISPLAY_ROWS * 8) as u8;
+const SPEC_TIMEOUT_MS: u64 = 2000;
+const SPEC_PEAK_DECAY_MS: u8 = 120;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Settings {
@@ -88,6 +92,12 @@ struct State {
     /// Key label overlay: `(key_index, expire_mtime)` and hue turn counter.
     label: Option<(u8, u64)>,
     label_turn: u8,
+    /// Live host-streamed 16-band audio spectrum overlay (`spec_until == 0` when inactive).
+    spec_until: u64,
+    spec_style: u8,
+    spec_bars: [u8; DISPLAY_COLS],
+    spec_peaks: [u8; DISPLAY_COLS],
+    spec_peak_ms: u8,
     /// Render bookkeeping.
     dirty: bool,
     last_frame: u64,
@@ -111,6 +121,11 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     held: 0,
     label: None,
     label_turn: 0,
+    spec_until: 0,
+    spec_style: 0,
+    spec_bars: [0; DISPLAY_COLS],
+    spec_peaks: [0; DISPLAY_COLS],
+    spec_peak_ms: 0,
     dirty: true,
     last_frame: 0,
     shown_level: 0,
@@ -175,6 +190,28 @@ impl State {
 
     /// Advance animation timers by 1 ms.
     fn step_ms(&mut self) {
+        if self.spec_until != 0 {
+            self.spec_peak_ms = self.spec_peak_ms.saturating_add(1);
+            if self.spec_peak_ms >= SPEC_PEAK_DECAY_MS {
+                self.spec_peak_ms = 0;
+                for c in 0..DISPLAY_COLS {
+                    let bar_rows = self.spec_bars[c].saturating_add(7) / 8;
+                    if self.spec_peaks[c] > bar_rows {
+                        self.spec_peaks[c] -= 1;
+                        self.dirty = true;
+                    }
+                }
+            }
+            if self.spec_style == 1 && self.set.rainbow {
+                self.phase_ms = self.phase_ms.saturating_add(1);
+                if self.phase_ms >= 40 {
+                    self.phase_ms = 0;
+                    self.phase = self.phase.wrapping_add(1);
+                    self.dirty = true;
+                }
+            }
+            return;
+        }
         let Some(desc) = self.desc else {
             return;
         };
@@ -225,6 +262,10 @@ impl State {
     fn animated(&self) -> bool {
         if !self.set.on || self.set.level == 0 {
             return false;
+        }
+        if self.spec_until != 0 {
+            return (self.spec_style == 1 && self.set.rainbow)
+                || self.spec_peaks.iter().zip(self.spec_bars.iter()).any(|(&p, &b)| p > b.saturating_add(7) / 8);
         }
         let Some(desc) = self.desc else {
             return false;
@@ -415,14 +456,54 @@ pub fn vendor_key(func: u8, down: bool) {
     }
 }
 
+/// Update the live 16-band audio spectrum overlay (`bars[c]` in `0..=96`, 8 sub-levels per row).
+/// Automatically times out back to the active Bank B slot after `SPEC_TIMEOUT_MS` without updates.
+#[inline(never)]
+pub fn set_spectrum(style: u8, bars: &[u8; DISPLAY_COLS]) {
+    let until = rt::mtime() + ticks(SPEC_TIMEOUT_MS);
+    with_state(|s| {
+        s.spec_until = until;
+        s.spec_style = style;
+        for c in 0..DISPLAY_COLS {
+            let v = bars[c].min(SPEC_MAX_LEVEL);
+            s.spec_bars[c] = v;
+            let rows = v.saturating_add(7) / 8;
+            if rows > s.spec_peaks[c] {
+                s.spec_peaks[c] = rows;
+            }
+        }
+        s.dirty = true;
+    });
+}
+
+/// Immediately end the live audio spectrum overlay and return to the active Bank B slot.
+#[inline(never)]
+pub fn clear_spectrum() {
+    with_state(|s| {
+        if s.spec_until != 0 {
+            s.spec_until = 0;
+            s.spec_peaks = [0; DISPLAY_COLS];
+            s.dirty = true;
+        }
+    });
+}
+
 /// When the polling loop must run again for the next frame (`u64::MAX`: nothing to do).
 #[inline(never)]
 pub fn wake_at() -> u64 {
-    let Some((dirty, last_frame, label_until, animating, lit, shown_level)) = with_state(|s| {
+    let Some((dirty, last_frame, label_until, spec_until, animating, lit, shown_level)) = with_state(|s| {
         if !s.set.on && !s.lit {
             return None;
         }
-        Some((s.dirty, s.last_frame, s.label.map(|(_, u)| u), s.lit && s.animated(), s.lit, s.shown_level))
+        Some((
+            s.dirty,
+            s.last_frame,
+            s.label.map(|(_, u)| u),
+            (s.spec_until != 0).then_some(s.spec_until),
+            s.lit && s.animated(),
+            s.lit,
+            s.shown_level,
+        ))
     }) else {
         return u64::MAX;
     };
@@ -434,6 +515,9 @@ pub fn wake_at() -> u64 {
         wake = wake.min((last_frame + ticks(FRAME_MS)).max(led::ready_at()));
     }
     if let Some(until) = label_until {
+        wake = wake.min(until);
+    }
+    if let Some(until) = spec_until {
         wake = wake.min(until);
     }
     if animating {
@@ -471,6 +555,11 @@ fn step() {
             s.label = None;
             s.dirty = true;
         }
+        if s.spec_until != 0 && now >= s.spec_until {
+            s.spec_until = 0;
+            s.spec_peaks = [0; DISPLAY_COLS];
+            s.dirty = true;
+        }
         if s.covered && !covered {
             s.dirty = true;
         }
@@ -501,6 +590,10 @@ fn render(level: u32) {
         step: s.step,
         label: s.label.map(|(n, _)| n),
         turn: s.label_turn,
+        spec_active: s.spec_until != 0,
+        spec_style: s.spec_style,
+        spec_bars: s.spec_bars,
+        spec_peaks: s.spec_peaks,
     });
     if s.set.on && level > 0 && s.set.level > 0 {
         compose(&s, &mut px);
@@ -526,10 +619,51 @@ struct Snapshot {
     step: u16,
     label: Option<u8>,
     turn: u8,
+    spec_active: bool,
+    spec_style: u8,
+    spec_bars: [u8; DISPLAY_COLS],
+    spec_peaks: [u8; DISPLAY_COLS],
+}
+
+const SPEC_PALETTE: [[[u8; 3]; 3]; 2] = [
+    [[0, 220, 40], [255, 190, 0], [255, 25, 15]],     // 0: VU (green -> yellow -> red)
+    [[0, 210, 255], [220, 25, 235], [255, 110, 210]], // 2: Synthwave (cyan -> magenta -> pink)
+];
+
+#[inline(never)]
+fn draw_spectrum(s: &Snapshot, px: &mut Pixels, fixed: [u8; 3]) {
+    for c in 0..DISPLAY_COLS {
+        let level = s.spec_bars[c].min(SPEC_MAX_LEVEL);
+        let full = (level >> 3) as usize;
+        let rem = (level & 7) as u16;
+        let peak = s.spec_peaks[c] as usize;
+        let col_theme = if s.set.rainbow { effects::wheel(s.phase.wrapping_add((c as u8) << 4)) } else { fixed };
+        for h in 0..DISPLAY_ROWS {
+            let r = DISPLAY_ROWS - 1 - h;
+            let rgb = if peak > 0 && h == peak - 1 && h >= full {
+                [255, 255, 255]
+            } else if h < full || (h == full && rem > 0) {
+                let base = if s.spec_style == 1 {
+                    col_theme
+                } else {
+                    let band = if h <= 5 { 0 } else if h <= 8 { 1 } else { 2 };
+                    SPEC_PALETTE[usize::from(s.spec_style == 2)][band]
+                };
+                if h < full { base } else { base.map(|ch| ((ch as u16 * rem) >> 3) as u8) }
+            } else {
+                continue;
+            };
+            px[r * DISPLAY_COLS + c] = rgb;
+        }
+    }
 }
 
 fn compose(s: &Snapshot, px: &mut Pixels) {
     let fixed = COLOURS[s.set.colour as usize % 8];
+    if s.spec_active {
+        draw_spectrum(s, px, fixed);
+        return;
+    }
     if let Some(n) = s.label {
         if let Ok(image) = display::key_label(n as usize) {
             draw_mono(&image, px, s.set.rainbow, s.turn.wrapping_mul(12), true, fixed);
@@ -602,12 +736,46 @@ impl core::fmt::Display for Text<'_> {
     }
 }
 
-const USAGE: &str = "usage: display [on|off|slot 0-N|level 0-10|speed 0-4|colour 0-7|colour rainbow|labels on|off]";
+const USAGE: &str = "usage: display [on|off|slot 0-N|level 0-10|speed 0-4|colour 0-7|colour rainbow|labels on|off|spec off|<0-2> <32hex>]";
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn parse_hex_bars(hex: &str) -> Option<[u8; DISPLAY_COLS]> {
+    let b = hex.as_bytes();
+    if b.len() != DISPLAY_COLS * 2 {
+        return None;
+    }
+    let mut out = [0u8; DISPLAY_COLS];
+    for i in 0..DISPLAY_COLS {
+        out[i] = (hex_nibble(b[i * 2])? << 4) | hex_nibble(b[i * 2 + 1])?;
+    }
+    Some(out)
+}
 
 /// Console `display`: show settings and loaded slot count, or change one.
 pub async fn command(args: &str) {
     let mut w = args.split_ascii_whitespace();
     let (a, b) = (w.next(), w.next());
+    if a == Some("spec") {
+        if b == Some("off") {
+            clear_spectrum();
+            return outln!("display: spectrum off");
+        }
+        if let (Some(style), Some(bars)) = (b.and_then(|v| v.parse::<u8>().ok()), w.next().and_then(parse_hex_bars)) {
+            if style <= 2 {
+                set_spectrum(style, &bars);
+                return;
+            }
+        }
+        return outln!("{USAGE}");
+    }
     let n = b.and_then(|v| v.parse::<u8>().ok());
     let ok = with_state(|s| {
         let max_slot = s.slot_count;

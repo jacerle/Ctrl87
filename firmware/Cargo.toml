@@ -34,9 +34,10 @@ test = false
 bench = false
 
 [features]
-# Standard builds include all diagnostics (`diag-all`). Strip selectively via `--no-default-features --features rmk,...`
-# or `CTRL87_DIAG_FEATURES=none|diag-crash,... tools/build-firmware.sh rmk` when reclaiming Bank A XIP space.
-default = ["diag-all"]
+# Standard builds include `diag-logs` (keeps boot/status logs required by the emulator suite and hardware trap capture
+# in `.noinit` while leaving Bank A XIP headroom). Override via `--no-default-features --features rmk,...` or
+# `CTRL87_DIAG_FEATURES=none|diag-crash|diag-all|... tools/build-firmware.sh rmk`.
+default = ["diag-logs"]
 rmk = ["dep:rmk", "dep:bt-hci", "dep:embedded-io", "dep:postcard", "dep:static_cell", "dep:xz2", "dep:embedded-storage-async"]
 
 # Toggleable diagnostic features (single source of truth for what can be disabled for Bank A XIP headroom):

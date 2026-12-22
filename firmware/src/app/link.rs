@@ -1128,6 +1128,12 @@ pub fn poll_step(test: &mut SelfTest) {
                 if let Some(reply) = console::on_rf_vendor_request(request) {
                     with_link(|l| l.device.queue(srf::Report::Vendor(reply)));
                 }
+            } else if request[1] == 0xC1 {
+                if request[3] & 1 != 0 {
+                    super::dotmatrix::clear_spectrum();
+                } else if let Ok(bars) = request[4..20].try_into() {
+                    super::dotmatrix::set_spectrum(request[2], &bars);
+                }
             } else {
                 let charge = battery::status();
                 with_link(|l| {

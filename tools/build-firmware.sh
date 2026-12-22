@@ -8,7 +8,7 @@
 #                                        # comma-separated subset of backlight,crash,storage,stored-cell,low-battery,
 #                                        # tilt,radio,kscan,flash-clock,fullspeed,led,display,bankb (default: all)
 #   CTRL87_SKIP_BUILD=1                  # reuse work/fwbuild/ctrl87-<app>.* and run emulator checks only
-#   CTRL87_DIAG_FEATURES=none|diag-...   # override default diag-all (e.g. none or diag-crash,diag-logs)
+#   CTRL87_DIAG_FEATURES=none|diag-...   # override default diag-logs (e.g. none, diag-crash, or diag-all)
 # Runs cargo and objcopy in the podman container of tools/rust-env.sh, then tools/check-xip.py (the code and data that
 # must stay in SRAM do not reach the XIP part) and tools/abin.py on the host. If the flash
 # backup work/xloader/flash-1.bin exists, it also checks that the bootloader would boot the image from bank A, and with
