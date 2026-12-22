@@ -20,7 +20,7 @@
 //!   answer, `0x3000A3A8`–`0x3000A3C8` store), so the answer to a new packet carries the previous PID and only a
 //!   retransmission is answered with its own. Both mean that the dongle has the packet (confirmed on the keyboard
 //!   2026-11-15: the retransmission after an answer with the previous PID was always answered with the PID sent).
-//!   16 failed events in a row lose the link: back to connect requests.
+//!   8 failed events in a row lose the link: back to connect requests (negotiated via connect request byte 12).
 //! - **Re-anchoring:** after an answered event the next one is due at the start of the answered try plus the interval,
 //!   as in fw 1.13 (transport `0x3000AB08`: events 12, 13 and 14 set the compare to `0xA0200094` + 100 000, read after
 //!   the transmit start and after the answer). The dongle re-anchors its own next event on every event packet it
@@ -246,7 +246,7 @@ const CONNECT_CHANNEL: u8 = 4;
 const INTERVAL_US: u32 = 100_000;
 const FIRST_EVENT_US: u16 = 65_000;
 const REQUEST_FIELD: u8 = 0x0F;
-const LINK_LOST_EVENTS: u8 = 16;
+const LINK_LOST_EVENTS: u8 = 8;
 /// The hop increment and default channel map of the request (fw 1.13: indices 6, 20 and 32 -> RF 16, 44, 68).
 const HOP_INCREMENT: u8 = 5;
 pub const CHANNEL_MAP_VENDOR: [u8; 5] = [0x40, 0x00, 0x10, 0x00, 0x01];
@@ -585,7 +585,7 @@ pub enum Event {
     /// The 60 s pairing window ended without a response.
     PairFailed,
     Connected,
-    /// 16 failed events in a row; connecting again.
+    /// 8 failed events in a row; connecting again.
     LinkLost,
     /// The connect window is over.
     ConnectFailed,
@@ -1346,7 +1346,7 @@ impl Device {
                     }
                     // `CLOSE_LIMIT_US` elapsed without `OP_DISCONNECT_RESPONSE`: wait for any active event exchange to
                     // finish, then cancel the map switch and stay connected instead of unilaterally jumping to ch 4
-                    // while the dongle is still connected (`LINK_LOST_EVENTS` = 1.6 s blackout).
+                    // while the dongle is still connected (`LINK_LOST_EVENTS` = 0.8 s blackout).
                     if !self.in_event {
                         self.pending_map = None;
                         self.closing = None;
@@ -1872,6 +1872,7 @@ mod tests {
         let (mut dev, r) = connected_device();
         assert!(dev.switch_channel_map(&r, CHANNEL_MAP_WIDE));
         dev.in_event = true;
+        dev.tries = 1;
         radio::set_timer(1_000_000 + CLOSE_LIMIT_US + 1);
         // While in_event is true, abort waits instead of tearing down mid-event.
         assert!(dev.poll(&r).is_none());

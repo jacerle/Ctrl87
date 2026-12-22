@@ -42,8 +42,8 @@ const URGENT_PROBE_EVENTS: u16 = 74;
 const PROBE_TIMEOUT_MS: u64 = 30_000;
 /// Minimum cooldown after a successful switch (ms).
 const COOLDOWN_MS: u64 = 180_000;
-/// Minimum spacing from `probe_started_ms` (~75 s after a 15 s probe) before severe loss or link loss can bypass cooldown.
-const EMERGENCY_FLOOR_MS: u64 = 90_000;
+/// Minimum spacing from `probe_started_ms` (~30 s after a 15 s probe) before severe loss or link loss can bypass cooldown.
+const EMERGENCY_FLOOR_MS: u64 = 45_000;
 /// Longer cooldown when a probe did not find a sufficiently better map (ms).
 const BACKOFF_COOLDOWN_MS: u64 = 300_000;
 /// Soft penalty (milli-penalty) carried into the next probe for channels that just degraded, so bursty interference
@@ -902,7 +902,7 @@ mod tests {
         c.on_connected(apply.map, 25_100);
         assert_eq!(c.phase(), Phase::Monitoring);
 
-        // Past EMERGENCY_FLOOR_MS (90 s), still inside COOLDOWN_MS (180 s): 6/18 fails on one channel while the other
+        // Past EMERGENCY_FLOOR_MS (45 s), still inside COOLDOWN_MS (180 s): 6/18 fails on one channel while the other
         // 3 channels are clean (6/126 = 4.8% overall) and moderate 18% window noise (< 25%) must NOT bypass cooldown.
         let chs = [slot_to_rf(0), slot_to_rf(3), slot_to_rf(6), slot_to_rf(9)];
         for i in 0..126u64 {
