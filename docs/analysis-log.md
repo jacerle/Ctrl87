@@ -5669,6 +5669,27 @@ which passes every `tools/build-firmware.sh rmk` check but has not been flashed 
       `2,000 ms` / `100 ms`; shorten urgent mid-typing probes to `URGENT_PROBE_EVENTS = 74` (~7.4 s, ≥4 samples/ch)
       while keeping `148` for idle probes. Bank A XIP: `92 B` free before `0x1306e000`.
 
+## 2026-12-22 – 2.4 GHz `AA C0` console tunnel, Bank A `.bss` headroom, and solid-colour mono display (M4 `1.1.0`)
+
+- **2.4 GHz `AA C0` console tunnel (confirmed on stock dongle `0x0102` + `ctrl87-flasher` `1.7.0`):**
+  - Widened `srf::VENDOR_LEN` from `10` to `32` bytes (`Device::tx` `[u8; 33]`), leaving `AA 10`/`11`/`30` battery
+    queries intact.
+  - Added stop-and-wait chunked console framing on `AA C0` (`[0xAA, 0xC0, seq, flags_len, payload[0..28]]`, flags
+    `0x20` END, `0x40` RESET, `0x80` ACK) in `firmware/src/console.rs` and `firmware/src/app/link.rs`, capturing
+    console output in a 1024 B buffer without blocking on USB CDC-ACM.
+  - Verified live over 2.4 GHz with `ctrl87-flasher` (live configuration, display/lighting control, and firmware info
+    work wirelessly through the unmodified stock dongle `36b0:2002`; flashing remains USB-only).
+  - Re-confirmed the stock `0x0102` dongle `gp+168` IN-busy hang (2026-11-17): unplugging/replugging the dongle
+    clears it immediately.
+- **Bank A XIP headroom (+3.1 KiB reclaimed):**
+  - Moved `app::link::LINK` (`~3.1 KiB`) from `.data` to `.bss` via `zeroed()`/`init_defaults()` in `radio.rs`,
+    `afh.rs`, `srf.rs`, and `app/link.rs` (removing niche `Option` discriminants in `srf::Device`). Default `diag-all`
+    links with **392 B free** before `0x1306E000`.
+- **Non-rainbow monochrome display fix (`firmware/src/app/dotmatrix.rs`):**
+  - Removed the static `effects::breath((4 * r) % 127)` mask in `draw_mono` (which left rows 0–9 dark and froze only
+    the bottom two rows when rainbow was disabled on `FLAG_MONO_GRADIENT` slots like Slot 1 Blinking Eyes). Non-rainbow
+    monochrome slots now render in solid fixed colour across all rows.
+
 ## Open questions
 
 Highest priority first:

@@ -420,6 +420,31 @@ impl Radio {
         self
     }
 
+    /// All-zero state for `.bss` placement; call [`Self::init_defaults`] before use.
+    pub const fn zeroed() -> Self {
+        Radio {
+            synth: SynthCal { table: [0; CHANNELS], timeouts: 0, repeats: 0, given_up: 0 },
+            iq: [0; 80],
+            seeds: [0; 15],
+            saved_clock: 0,
+            iq_timeouts: 0,
+            rate: 0,
+            gate: false,
+            gated: core::cell::Cell::new(false),
+            running: core::cell::Cell::new(false),
+            synth_gate: false,
+            synth_on: core::cell::Cell::new(false),
+            synth_settle_us: 0,
+        }
+    }
+
+    pub fn init_defaults(&mut self, gate: bool, synth_gate: bool) {
+        self.seeds = SEEDS;
+        self.gate = gate;
+        self.synth_gate = synth_gate;
+        self.synth_settle_us = 300;
+    }
+
     /// Switch `synth_hold` gating between transfers on or off. Turning it off while SmartRF is running restores
     /// `synth_hold(true)` immediately so the synthesizer is already locked before the next transfer.
     pub fn set_synth_gate(&mut self, on: bool) {

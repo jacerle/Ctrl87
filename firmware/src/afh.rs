@@ -253,6 +253,46 @@ impl Controller {
         }
     }
 
+    /// All-zero state for `.bss` placement; call [`Self::init_defaults`] before use.
+    pub const fn zeroed() -> Self {
+        Self {
+            enabled: false,
+            phase: Phase::Monitoring,
+            active_map: [0; 5],
+            prev_map: [0; 5],
+            target_map: [0; 5],
+            reason: Reason::ChannelDegraded { rf: 0, failed: 0, events: 0 },
+            forced: false,
+            severe_probe: false,
+            urgent_probe: false,
+            consec_failed: 0,
+            improved: false,
+            prev_mean: 0,
+            new_mean: 0,
+            wait_since_ms: 0,
+            probe_started_ms: 0,
+            cooldown_until_ms: 0,
+            last_bad_mask: 0,
+            window: [SlotStats::ZERO; SLOTS],
+            window_events: 0,
+            probe: [SlotStats::ZERO; SLOTS],
+            probe_events: 0,
+            last_probe: [SlotStats::ZERO; SLOTS],
+            has_probe: false,
+            probes: 0,
+            switches: 0,
+        }
+    }
+
+    pub fn init_defaults(&mut self, initial_map: [u8; 5]) {
+        self.enabled = true;
+        self.active_map = initial_map;
+        self.prev_map = initial_map;
+        self.target_map = initial_map;
+        self.reason = Reason::ManualProbe;
+        self.improved = true;
+    }
+
     pub fn enabled(&self) -> bool {
         self.enabled
     }

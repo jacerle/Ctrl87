@@ -8,6 +8,8 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
 use critical_section::Mutex;
 use embassy_futures::join::join;
+#[cfg(feature = "rmk")]
+use embassy_futures::select::{Either, select};
 use embassy_futures::yield_now;
 use embassy_usb::class::cdc_acm::CdcAcmClass;
 use embassy_usb::driver::Driver;
@@ -211,8 +213,171 @@ pub const fn diag_summary() -> &'static str {
     }
 }
 
+/// `AA C0` console tunnel over the 2.4 GHz dongle's interface-1 vendor channel (32-byte HID reports).
+///
+/// Frame layout: `[0xAA, 0xC0, seq, flags_len, payload[0..28]]`
+/// - `flags_len & 0x1F`: payload length (`0..=28`)
+/// - `0x20` (`RF_FLAG_END`): last chunk of command (Host→Kbd) or response (Kbd→Host)
+/// - `0x40` (`RF_FLAG_RESET`): Host→Kbd first chunk of a new command (clears RX/TX buffers)
+/// - `0x80` (`RF_FLAG_ACK`): Kbd→Host ACK of non-final command chunk `seq`; Host→Kbd pull response chunk `seq`
+#[cfg(feature = "rmk")]
+pub const RF_CMD_TUNNEL: u8 = 0xC0;
+#[cfg(feature = "rmk")]
+const RF_PAYLOAD_MAX: usize = 28;
+#[cfg(feature = "rmk")]
+const RF_LEN_MASK: u8 = 0x1F;
+#[cfg(feature = "rmk")]
+const RF_FLAG_END: u8 = 0x20;
+#[cfg(feature = "rmk")]
+const RF_FLAG_RESET: u8 = 0x40;
+#[cfg(feature = "rmk")]
+const RF_FLAG_ACK: u8 = 0x80;
+#[cfg(feature = "rmk")]
+const RF_CMD_CAP: usize = 128;
+#[cfg(feature = "rmk")]
+const RF_TX_CAP: usize = 1024;
+
+#[cfg(feature = "rmk")]
+struct RfTunnel {
+    cmd_buf: [u8; RF_CMD_CAP],
+    cmd_len: usize,
+    cmd_ready: bool,
+    last_rx_seq: u8,
+    has_rx_seq: bool,
+    capturing: bool,
+    tx_buf: [u8; RF_TX_CAP],
+    tx_len: usize,
+    reply: Option<[u8; 32]>,
+}
+
+#[cfg(feature = "rmk")]
+static RF_TUNNEL: Mutex<RefCell<RfTunnel>> = Mutex::new(RefCell::new(RfTunnel {
+    cmd_buf: [0; RF_CMD_CAP],
+    cmd_len: 0,
+    cmd_ready: false,
+    last_rx_seq: 0,
+    has_rx_seq: false,
+    capturing: false,
+    tx_buf: [0; RF_TX_CAP],
+    tx_len: 0,
+    reply: None,
+}));
+
+#[cfg(feature = "rmk")]
+fn rf_make_tx_chunk(t: &RfTunnel, seq: u8) -> [u8; 32] {
+    let mut pkt = [0u8; 32];
+    pkt[0] = 0xAA;
+    pkt[1] = RF_CMD_TUNNEL;
+    pkt[2] = seq;
+    let offset = (seq as usize) * RF_PAYLOAD_MAX;
+    if offset >= t.tx_len {
+        pkt[3] = RF_FLAG_END;
+    } else {
+        let rem = t.tx_len - offset;
+        let n = rem.min(RF_PAYLOAD_MAX);
+        let end = if offset + n >= t.tx_len { RF_FLAG_END } else { 0 };
+        pkt[3] = (n as u8) | end;
+        pkt[4..4 + n].copy_from_slice(&t.tx_buf[offset..offset + n]);
+    }
+    pkt
+}
+
+/// Handle an incoming `AA C0` vendor report from the 2.4 GHz dongle. Returns an immediate reply packet when one is
+/// ready (ACK for a non-final command chunk, or the requested response chunk on `RF_FLAG_ACK`).
+#[cfg(feature = "rmk")]
+pub fn on_rf_vendor_request(req: [u8; 32]) -> Option<[u8; 32]> {
+    let seq = req[2];
+    let fl = req[3];
+    critical_section::with(|cs| {
+        let mut t = RF_TUNNEL.borrow_ref_mut(cs);
+        if t.capturing {
+            return None;
+        }
+        if fl & RF_FLAG_ACK != 0 {
+            return Some(rf_make_tx_chunk(&t, seq));
+        }
+        if fl & RF_FLAG_RESET != 0 {
+            t.cmd_len = 0;
+            t.cmd_ready = false;
+            t.has_rx_seq = false;
+            t.tx_len = 0;
+            t.reply = None;
+        }
+        let n = ((fl & RF_LEN_MASK) as usize).min(RF_PAYLOAD_MAX);
+        let dup = t.has_rx_seq && t.last_rx_seq == seq;
+        if !dup && !t.cmd_ready {
+            let space = RF_CMD_CAP - t.cmd_len;
+            let copy = n.min(space);
+            let start = t.cmd_len;
+            t.cmd_buf[start..start + copy].copy_from_slice(&req[4..4 + copy]);
+            t.cmd_len += copy;
+            t.last_rx_seq = seq;
+            t.has_rx_seq = true;
+            if fl & RF_FLAG_END != 0 {
+                t.cmd_ready = true;
+                return None;
+            }
+        }
+        if fl & RF_FLAG_END != 0 {
+            // Duplicate final chunk: if response is already built, re-send chunk 0.
+            return if !t.cmd_ready { Some(rf_make_tx_chunk(&t, 0)) } else { None };
+        }
+        let mut ack = [0u8; 32];
+        ack[0] = 0xAA;
+        ack[1] = RF_CMD_TUNNEL;
+        ack[2] = seq;
+        ack[3] = RF_FLAG_ACK;
+        Some(ack)
+    })
+}
+
+/// Take the next queued `AA C0` reply packet (chunk 0 after a tunneled command finishes).
+#[cfg(feature = "rmk")]
+pub fn take_rf_reply() -> Option<[u8; 32]> {
+    critical_section::with(|cs| RF_TUNNEL.borrow_ref_mut(cs).reply.take())
+}
+
+#[cfg(feature = "rmk")]
+async fn wait_rf_cmd(out: &mut [u8; RF_CMD_CAP]) -> usize {
+    loop {
+        let len = critical_section::with(|cs| {
+            let mut t = RF_TUNNEL.borrow_ref_mut(cs);
+            if !t.cmd_ready {
+                return None;
+            }
+            let n = t.cmd_len;
+            out[..n].copy_from_slice(&t.cmd_buf[..n]);
+            t.tx_len = 0;
+            t.capturing = true;
+            Some(n)
+        });
+        if let Some(n) = len {
+            return n;
+        }
+        yield_now().await;
+    }
+}
+
 /// Write everything, waiting for the CDC writer to make room.
 pub async fn out(data: &[u8]) {
+    #[cfg(feature = "rmk")]
+    {
+        let captured = critical_section::with(|cs| {
+            let mut t = RF_TUNNEL.borrow_ref_mut(cs);
+            if !t.capturing {
+                return false;
+            }
+            let space = RF_TX_CAP - t.tx_len;
+            let n = data.len().min(space);
+            let start = t.tx_len;
+            t.tx_buf[start..start + n].copy_from_slice(&data[..n]);
+            t.tx_len += n;
+            true
+        });
+        if captured {
+            return;
+        }
+    }
     let mut rest = data;
     while !rest.is_empty() {
         let n = push_ring(rest, false);
@@ -768,28 +933,89 @@ pub async fn serve<'d, D: Driver<'d>>(class: CdcAcmClass<'d, D>, app: &impl App)
         let mut pkt = [0u8; 512];
         let mut line = [0u8; 80];
         let mut len = 0;
+        #[cfg(feature = "rmk")]
+        let mut rf_cmd = [0u8; RF_CMD_CAP];
+        let mut pending_usb_start = 0usize;
+        let mut pending_usb_len = 0usize;
         loop {
-            rx.wait_connection().await;
-            let Ok(n) = rx.read_packet(&mut pkt).await else { continue };
-            for &b in &pkt[..n] {
-                match b {
-                    b'\r' | b'\n' => {
-                        out(b"\r\n").await;
-                        if let Ok(s) = core::str::from_utf8(&line[..len]) {
-                            crate::xip::cold(run_command(s, app)).await;
+            let mut rf_len: Option<usize> = None;
+            if pending_usb_start >= pending_usb_len {
+                pending_usb_start = 0;
+                pending_usb_len = 0;
+                #[cfg(feature = "rmk")]
+                match select(
+                    async {
+                        rx.wait_connection().await;
+                        rx.read_packet(&mut pkt).await
+                    },
+                    wait_rf_cmd(&mut rf_cmd),
+                )
+                .await
+                {
+                    Either::First(Ok(n)) => pending_usb_len = n,
+                    Either::First(Err(_)) => continue,
+                    Either::Second(n) => rf_len = Some(n),
+                }
+                #[cfg(not(feature = "rmk"))]
+                {
+                    rx.wait_connection().await;
+                    let Ok(n) = rx.read_packet(&mut pkt).await else { continue };
+                    pending_usb_len = n;
+                }
+            }
+            let mut exec_usb = false;
+            if rf_len.is_none() {
+                while pending_usb_start < pending_usb_len {
+                    let b = pkt[pending_usb_start];
+                    pending_usb_start += 1;
+                    match b {
+                        b'\r' | b'\n' => {
+                            out(b"\r\n").await;
+                            exec_usb = true;
+                            break;
                         }
-                        len = 0;
+                        0x08 | 0x7F if len > 0 => {
+                            len -= 1;
+                            out(b"\x08 \x08").await;
+                        }
+                        0x20..=0x7E if len < line.len() => {
+                            line[len] = b;
+                            len += 1;
+                            out(&[b]).await;
+                        }
+                        _ => {}
                     }
-                    0x08 | 0x7F if len > 0 => {
-                        len -= 1;
-                        out(b"\x08 \x08").await;
-                    }
-                    0x20..=0x7E if len < line.len() => {
-                        line[len] = b;
-                        len += 1;
-                        out(&[b]).await;
-                    }
-                    _ => {}
+                }
+            }
+            let cmd_bytes: Option<&[u8]> = if let Some(n) = rf_len {
+                #[cfg(feature = "rmk")]
+                {
+                    Some(&rf_cmd[..n])
+                }
+                #[cfg(not(feature = "rmk"))]
+                {
+                    let _ = n;
+                    None
+                }
+            } else if exec_usb {
+                Some(&line[..len])
+            } else {
+                None
+            };
+            if let Some(bytes) = cmd_bytes {
+                if let Ok(s) = core::str::from_utf8(bytes) {
+                    crate::xip::cold(run_command(s, app)).await;
+                }
+                if rf_len.is_some() {
+                    #[cfg(feature = "rmk")]
+                    critical_section::with(|cs| {
+                        let mut t = RF_TUNNEL.borrow_ref_mut(cs);
+                        t.capturing = false;
+                        t.cmd_ready = false;
+                        t.reply = Some(rf_make_tx_chunk(&t, 0));
+                    });
+                } else {
+                    len = 0;
                 }
             }
         }

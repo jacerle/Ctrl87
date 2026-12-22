@@ -532,7 +532,7 @@ fn compose(s: &Snapshot, px: &mut Pixels) {
     let fixed = COLOURS[s.set.colour as usize % 8];
     if let Some(n) = s.label {
         if let Ok(image) = display::key_label(n as usize) {
-            draw_mono(&image, px, s.set.rainbow, false, s.turn.wrapping_mul(12), true, fixed);
+            draw_mono(&image, px, s.set.rainbow, s.turn.wrapping_mul(12), true, fixed);
         }
         return;
     }
@@ -552,7 +552,7 @@ fn compose(s: &Snapshot, px: &mut Pixels) {
             for (row, pair) in image.iter_mut().zip(buf[..MONO_LEN].chunks_exact(2)) {
                 *row = u16::from_le_bytes([pair[0], pair[1]]);
             }
-            draw_mono(&image, px, s.set.rainbow, desc.flags & FLAG_MONO_GRADIENT != 0, s.phase, false, fixed);
+            draw_mono(&image, px, s.set.rainbow, s.phase, false, fixed);
         }
         SlotEncoding::Rgb565 => {
             for (o, i) in px.iter_mut().zip(buf[..RGB565_LEN].chunks_exact(2)) {
@@ -573,7 +573,6 @@ fn draw_mono(
     image: &display::Image,
     px: &mut Pixels,
     rainbow: bool,
-    gradient: bool,
     phase: u8,
     by_col: bool,
     fixed: [u8; 3],
@@ -584,9 +583,6 @@ fn draw_mono(
                 px[r * DISPLAY_COLS + c] = if rainbow {
                     let step = if by_col { (c as u8) * 16 } else { (r as u8) * 8 };
                     effects::wheel(phase.wrapping_add(step))
-                } else if gradient {
-                    let b = effects::breath((4 * r as u8) % 127) as u32;
-                    fixed.map(|v| (v as u32 * b >> 8) as u8)
                 } else {
                     fixed
                 };

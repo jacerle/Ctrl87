@@ -339,9 +339,8 @@ const HOST_VENDOR: u8 = 2;
 /// Byte 1 of an answer that carries the host's keyboard LED state in byte 2 (bit 0 Num Lock, bit 1 Caps Lock, as in a
 /// HID LED report; fw 1.13's callback `0x30008E46` stores it at `0x2001AD02`; `00 01` seen with Num Lock on).
 const HOST_LEDS: u8 = 0;
-/// Bytes of a vendor request or reply that we use: `AA`, the command, five bytes the reply repeats, the status, and
-/// two of data.
-pub const VENDOR_LEN: usize = 10;
+/// Full 32-byte vendor HID report on the dongle's interface 1 (`0xFF60`/`0x61`), starting with `0xAA`.
+pub const VENDOR_LEN: usize = 32;
 /// Opcodes of control packets (bytes 1–4).
 const OP_CONNECT_REQUEST: u32 = 0;
 const OP_CONNECT_RESPONSE: u32 = 1;
@@ -813,21 +812,39 @@ struct Queued {
     at: u32,
 }
 
-/// What the data packet in flight carries.
+/// What the data packet in flight carries (`None = 0` so `Device::zeroed` is all-zero for `.bss`).
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 enum Packet {
-    KeepAlive,
+    None = 0,
+    KeepAlive = 1,
     /// The queue's head, removed when answered.
-    Report,
+    Report = 2,
     /// The disconnect request of `close`.
-    Disconnect,
+    Disconnect = 3,
 }
 
-/// The packet in `Device::tx` that waits for its answer.
+/// The packet in `Device::tx` that waits for its answer (`kind == Packet::None` when idle).
 #[derive(Clone, Copy)]
 struct Inflight {
     len: u8,
     kind: Packet,
+}
+
+impl Inflight {
+    const NONE: Self = Self { len: 0, kind: Packet::None };
+
+    fn is_some(self) -> bool {
+        self.kind != Packet::None
+    }
+
+    fn is_none(self) -> bool {
+        self.kind == Packet::None
+    }
+
+    fn is(self, kind: Packet) -> bool {
+        self.kind == kind
+    }
 }
 
 /// The device's link layer. One instance, used by the polling loop only.
@@ -873,7 +890,7 @@ pub struct Device {
     had_event: bool,
     /// No data packet has been answered since the connection: the next fresh packet is a keep-alive.
     fresh: bool,
-    inflight: Option<Inflight>,
+    inflight: Inflight,
     /// `close` was called: its deadline. No more reports are queued; after the queue the disconnect request goes out.
     closing: Option<u32>,
     /// The disconnect request was answered.
@@ -886,7 +903,7 @@ pub struct Device {
     queue: [Queued; QUEUE],
     head: usize,
     len: usize,
-    tx: [u8; 25],
+    tx: [u8; 33],
     rx: RxBuf,
     pub stats: Stats,
     try_stats: TryStats,
@@ -900,8 +917,9 @@ pub struct Device {
     vendor_request: Option<[u8; VENDOR_LEN]>,
     /// The host's keyboard LED state from the last answer that carried it (`HOST_LEDS`).
     host_leds: Option<u8>,
-    /// Most recent finished connection event (consumed by `take_outcome`).
-    last_outcome: Option<EventOutcome>,
+    /// Most recent finished connection event (consumed by `take_outcome`; flat bool avoids `Option<bool>` niche).
+    last_outcome: EventOutcome,
+    has_outcome: bool,
     /// Next channel map to apply via a polite disconnect and reconnect without stopping the PHY or clearing stats/queue.
     pending_map: Option<[u8; 5]>,
 }
@@ -932,7 +950,7 @@ impl Device {
             fail_shift_us: 0,
             had_event: false,
             fresh: true,
-            inflight: None,
+            inflight: Inflight::NONE,
             closing: None,
             closed: false,
             last_tx: 0,
@@ -941,7 +959,7 @@ impl Device {
             queue: [Queued { report: Report::Consumer(0), at: 0 }; QUEUE],
             head: 0,
             len: 0,
-            tx: [0; 25],
+            tx: [0; 33],
             rx: RxBuf::new(),
             stats: Stats::new(),
             try_stats: TryStats::new(),
@@ -951,9 +969,71 @@ impl Device {
             channels: [ChannelCount { ok: 0, failed: 0 }; CHANNEL_INDICES],
             vendor_request: None,
             host_leds: None,
-            last_outcome: None,
+            last_outcome: EventOutcome { channel: 0, ok: false, tries: 0 },
+            has_outcome: false,
             pending_map: None,
         }
+    }
+
+    /// All-zero state for `.bss` placement; call [`Self::init_defaults`] before use.
+    pub const fn zeroed() -> Self {
+        Device {
+            state: State::Off,
+            pair: PairInfo { device: 0, host: 0, generator: 0, check: 0 },
+            hop: Hop { index: 0, increment: 0, map: [0; 5] },
+            channel: 0,
+            channel_index: 0,
+            pid: 0,
+            pid_sent: 0,
+            deadline: 0,
+            next_try: 0,
+            connected_at: 0,
+            next_event: 0,
+            event_delay: 0,
+            lead: None,
+            tune_ahead: false,
+            tuned: 0,
+            in_event: false,
+            event_due: 0,
+            event_first: 0,
+            tries: 0,
+            failed: 0,
+            fail_shift_us: 0,
+            had_event: false,
+            fresh: false,
+            inflight: Inflight::NONE,
+            closing: None,
+            closed: false,
+            last_tx: 0,
+            last_latch: 0,
+            last_answer: 0,
+            queue: [Queued { report: Report::Keyboard([0; 8]), at: 0 }; QUEUE],
+            head: 0,
+            len: 0,
+            tx: [0; 33],
+            rx: RxBuf::new(),
+            stats: Stats::new(),
+            try_stats: TryStats::new(),
+            first_try: 0,
+            log: [LogEntry::EMPTY; LOG_ENTRIES],
+            logged: 0,
+            channels: [ChannelCount { ok: 0, failed: 0 }; CHANNEL_INDICES],
+            vendor_request: None,
+            host_leds: None,
+            last_outcome: EventOutcome { channel: 0, ok: false, tries: 0 },
+            has_outcome: false,
+            pending_map: None,
+        }
+    }
+
+    pub fn init_defaults(&mut self) {
+        self.hop.increment = HOP_INCREMENT;
+        self.hop.map = CHANNEL_MAP;
+        self.channel = CONNECT_CHANNEL;
+        self.event_delay = EVENT_DELAY_US;
+        self.lead = Some(LEAD_GAP_US);
+        self.tune_ahead = true;
+        self.fresh = true;
     }
 
     pub fn state(&self) -> State {
@@ -1040,7 +1120,12 @@ impl Device {
 
     /// Take the most recent finished connection event outcome, if any.
     pub fn take_outcome(&mut self) -> Option<EventOutcome> {
-        self.last_outcome.take()
+        if self.has_outcome {
+            self.has_outcome = false;
+            Some(self.last_outcome)
+        } else {
+            None
+        }
     }
 
     /// Whether a soft channel-map switch (`switch_channel_map`) is in progress.
@@ -1105,7 +1190,7 @@ impl Device {
         self.logged = 0;
         self.channels = [ChannelCount { ok: 0, failed: 0 }; CHANNEL_INDICES];
         self.len = 0;
-        self.last_outcome = None;
+        self.has_outcome = false;
         self.pending_map = None;
         self.connect(r);
     }
@@ -1120,10 +1205,10 @@ impl Device {
         self.logged = 0;
         self.channels = [ChannelCount { ok: 0, failed: 0 }; CHANNEL_INDICES];
         self.len = 0;
-        self.inflight = None;
+        self.inflight = Inflight::NONE;
         self.closing = None;
         self.closed = false;
-        self.last_outcome = None;
+        self.has_outcome = false;
         self.pending_map = None;
         r.set_address(PAIR_BASE, &[(PAIR_PIPE, PAIR_PREFIX)]);
         r.set_channel(CONNECT_CHANNEL);
@@ -1140,11 +1225,11 @@ impl Device {
     pub fn stop(&mut self) {
         self.state = State::Off;
         self.len = 0;
-        self.inflight = None;
+        self.inflight = Inflight::NONE;
         self.fail_shift_us = 0;
         self.closing = None;
         self.closed = false;
-        self.last_outcome = None;
+        self.has_outcome = false;
         self.pending_map = None;
     }
 
@@ -1214,7 +1299,7 @@ impl Device {
         if self.closing.is_some()
             && self.pending_map.is_some()
             && matches!(report, Report::Keyboard(_) | Report::Consumer(_))
-            && !self.inflight.is_some_and(|p| p.kind == Packet::Disconnect)
+            && !self.inflight.is(Packet::Disconnect)
         {
             self.closing = None;
             self.pending_map = None;
@@ -1251,7 +1336,7 @@ impl Device {
                         let map = self.pending_map.take().unwrap();
                         self.closing = None;
                         self.closed = false;
-                        self.inflight = None;
+                        self.inflight = Inflight::NONE;
                         self.fail_shift_us = 0;
                         self.in_event = false;
                         self.hop.map = map;
@@ -1265,8 +1350,8 @@ impl Device {
                     if !self.in_event {
                         self.pending_map = None;
                         self.closing = None;
-                        if self.inflight.is_some_and(|p| p.kind == Packet::Disconnect) {
-                            self.inflight = None;
+                        if self.inflight.is(Packet::Disconnect) {
+                            self.inflight = Inflight::NONE;
                         }
                     }
                 } else {
@@ -1365,7 +1450,7 @@ impl Device {
         // 0xFF1000FF). The dongle only stores the PID of each packet it accepts (dongle `0x3000A3B0`), so it may still
         // hold any PID: the first packet is a keep-alive, which is harmless if it is dropped as a duplicate.
         self.pid = 0;
-        self.inflight = None;
+        self.inflight = Inflight::NONE;
         self.fresh = true;
         self.in_event = false;
         self.failed = 0;
@@ -1378,7 +1463,7 @@ impl Device {
 
     fn poll_connected(&mut self, r: &Radio) -> Option<Event> {
         if self.in_event {
-            let base = if self.len > 0 || self.inflight.is_some_and(|p| p.kind == Packet::Report) {
+            let base = if self.len > 0 || self.inflight.is(Packet::Report) {
                 EVENT_TRIES_REPORT
             } else {
                 EVENT_TRIES
@@ -1430,7 +1515,7 @@ impl Device {
                     self.load_disconnect(EVENT_START);
                 } else if self.fresh || self.len == 0 {
                     self.tx[0] = TYPE_DATA | EVENT_START;
-                    self.inflight = Some(Inflight { len: 1, kind: Packet::KeepAlive });
+                    self.inflight = Inflight { len: 1, kind: Packet::KeepAlive };
                 } else {
                     self.load_report(EVENT_START);
                 }
@@ -1458,7 +1543,7 @@ impl Device {
                 self.load_report(0);
             }
         }
-        let report = self.inflight.is_some_and(|p| p.kind == Packet::Report);
+        let report = self.inflight.is(Packet::Report);
         self.tries = self.tries.saturating_add(1);
         if !self.send(r) {
             self.stats.retries += 1;
@@ -1476,7 +1561,7 @@ impl Device {
             self.send_lead(r);
         }
         self.tries = self.tries.saturating_add(1);
-        let report = self.inflight.is_some_and(|p| p.kind == Packet::Report);
+        let report = self.inflight.is(Packet::Report);
         let answered = self.send(r);
         if self.tries == 1 {
             self.event_first = self.last_tx;
@@ -1495,7 +1580,11 @@ impl Device {
     /// The lead (module doc): the packet in flight once, unchanged and under its PID, with no receive window, then the
     /// gap. Not for the disconnect request, and not when the lead is off.
     fn send_lead(&mut self, r: &Radio) {
-        let (Some(gap), Some(p)) = (self.lead, self.inflight) else { return };
+        let Some(gap) = self.lead else { return };
+        if self.inflight.is_none() {
+            return;
+        }
+        let p = self.inflight;
         if p.kind == Packet::Disconnect || self.transmit(r, p.len as usize, self.pid).is_err() {
             return;
         }
@@ -1524,7 +1613,8 @@ impl Device {
         self.log_exchange(if ok { b'E' } else { b'F' }, self.event_due, self.event_first);
         self.count(self.channel_index, ok);
         if !self.closed {
-            self.last_outcome = Some(EventOutcome { channel: self.channel, ok, tries: self.tries });
+            self.last_outcome = EventOutcome { channel: self.channel, ok, tries: self.tries };
+            self.has_outcome = true;
         }
         if ok {
             self.failed = 0;
@@ -1599,7 +1689,7 @@ impl Device {
                 1 + VENDOR_LEN as u8
             }
         };
-        self.inflight = Some(Inflight { len, kind: Packet::Report });
+        self.inflight = Inflight { len, kind: Packet::Report };
     }
 
     /// Make the disconnect request the packet in flight: `10 02 00 00 00`, with header `flags` (fw 1.13 `0x13031532`
@@ -1607,7 +1697,7 @@ impl Device {
     fn load_disconnect(&mut self, flags: u8) {
         self.tx[0] = TYPE_CONTROL | flags;
         self.tx[1..5].copy_from_slice(&OP_DISCONNECT_REQUEST.to_le_bytes());
-        self.inflight = Some(Inflight { len: 5, kind: Packet::Disconnect });
+        self.inflight = Inflight { len: 5, kind: Packet::Disconnect };
     }
 
     fn pop_report(&mut self) {
@@ -1624,7 +1714,10 @@ impl Device {
     /// the disconnect response (`10 03 00 00 00`, dongle `0x13011962`; its PID is not checked), which ends `close`. The
     /// result is counted in `try_stats`.
     fn send(&mut self, r: &Radio) -> bool {
-        let Some(p) = self.inflight else { return false };
+        if self.inflight.is_none() {
+            return false;
+        }
+        let p = self.inflight;
         self.pid_sent = self.pid;
         let answer = self.exchange(r, p.len as usize, self.pid);
         self.last_latch = radio::timer_latch();
@@ -1649,7 +1742,7 @@ impl Device {
         self.count_try(t, got);
         let Ok((info, _)) = result else { return false };
         self.last_answer = if info.time != 0 { info.time } else { radio::timer() };
-        self.inflight = None;
+        self.inflight = Inflight::NONE;
         if disconnect {
             self.closed = true;
             return true;
@@ -1764,7 +1857,7 @@ mod tests {
         let orig_map = dev.hop.map;
         assert!(dev.switch_channel_map(&r, CHANNEL_MAP_WIDE));
         assert!(dev.switching());
-        dev.inflight = Some(Inflight { kind: Packet::Disconnect, len: 5 });
+        dev.inflight = Inflight { kind: Packet::Disconnect, len: 5 };
         radio::set_timer(1_000_000 + CLOSE_LIMIT_US + 1);
         assert!(dev.poll(&r).is_none());
         assert_eq!(dev.state, State::Connected, "must stay connected on switch timeout");

@@ -45,12 +45,14 @@ pub(super) struct Link {
     pub(super) radio: radio::Radio,
     pub(super) device: srf::Device,
     afh: afh::Controller,
+    /// Runtime defaults have been populated (keeps `LINK` in `.bss`, saving ~3.1 KiB of Bank A flash LMA).
+    inited: bool,
     /// The vendor's early step (`radio::early_setup`) has run: once, before the first start.
     early_done: bool,
     /// The host's vendor session (`vendor_reply`), the requests answered since start-up and the last reply.
     vendor_session: bool,
     vendor_requests: u32,
-    vendor_last: [u8; srf::VENDOR_LEN],
+    vendor_last: [u8; 10],
 }
 
 struct BlePair {
@@ -66,17 +68,32 @@ static BLE: Mutex<RefCell<BlePair>> = Mutex::new(RefCell::new(BlePair {
 }));
 
 static LINK: Mutex<RefCell<Link>> = Mutex::new(RefCell::new(Link {
-    radio: radio::Radio::new().with_gate(true).with_synth_gate(true),
-    device: srf::Device::new(),
-    afh: afh::Controller::new(srf::CHANNEL_MAP_VENDOR),
+    radio: radio::Radio::zeroed(),
+    device: srf::Device::zeroed(),
+    afh: afh::Controller::zeroed(),
+    inited: false,
     early_done: false,
     vendor_session: false,
     vendor_requests: 0,
-    vendor_last: [0; srf::VENDOR_LEN],
+    vendor_last: [0; 10],
 }));
 
+#[inline(never)]
+fn init_link(l: &mut Link) {
+    l.radio.init_defaults(true, true);
+    l.device.init_defaults();
+    l.afh.init_defaults(srf::CHANNEL_MAP_VENDOR);
+    l.inited = true;
+}
+
 pub(super) fn with_link<R>(f: impl FnOnce(&mut Link) -> R) -> R {
-    critical_section::with(|cs| f(&mut LINK.borrow_ref_mut(cs)))
+    critical_section::with(|cs| {
+        let mut l = LINK.borrow_ref_mut(cs);
+        if !l.inited {
+            init_link(&mut l);
+        }
+        f(&mut l)
+    })
 }
 
 fn with_ble<R>(f: impl FnOnce(&mut BlePair) -> R) -> R {
@@ -154,7 +171,7 @@ fn vendor_reply(l: &mut Link, request: [u8; srf::VENDOR_LEN], charge: Option<(u8
         _ => {}
     }
     l.vendor_requests += 1;
-    l.vendor_last = reply;
+    l.vendor_last.copy_from_slice(&reply[..10]);
     reply
 }
 
@@ -1102,11 +1119,30 @@ pub fn poll_step(test: &mut SelfTest) {
             afh_step(event);
         }
         if let Some(request) = with_link(|l| l.device.take_vendor_request()) {
-            let charge = battery::status();
-            with_link(|l| {
-                let reply = vendor_reply(l, request, charge);
-                l.device.queue(srf::Report::Vendor(reply));
-            });
+            #[cfg(feature = "rmk")]
+            if request[1] == console::RF_CMD_TUNNEL {
+                if let Some(reply) = console::on_rf_vendor_request(request) {
+                    with_link(|l| l.device.queue(srf::Report::Vendor(reply)));
+                }
+            } else {
+                let charge = battery::status();
+                with_link(|l| {
+                    let reply = vendor_reply(l, request, charge);
+                    l.device.queue(srf::Report::Vendor(reply));
+                });
+            }
+            #[cfg(not(feature = "rmk"))]
+            {
+                let charge = battery::status();
+                with_link(|l| {
+                    let reply = vendor_reply(l, request, charge);
+                    l.device.queue(srf::Report::Vendor(reply));
+                });
+            }
+        }
+        #[cfg(feature = "rmk")]
+        if let Some(reply) = console::take_rf_reply() {
+            with_link(|l| l.device.queue(srf::Report::Vendor(reply)));
         }
         if progress {
             let mut l = Line::new();

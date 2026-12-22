@@ -721,8 +721,9 @@ if consumer < 2 or first("output: USB (self-test)") is None or closed is None or
              "USB with the disconnect request answered: " + ("yes" if closed is not None else "no") +
              f", {slept} instructions slept in wfi (more than 0)")
 vendor = next((l for l in lines if l.startswith("srf host vendor replies: ")), "").split(": ", 1)[-1]
-want = ("aa 30 00 00 20 00 00 0f 00 00 | aa 10 00 00 20 00 00 55 00 00 | aa 30 00 00 20 00 00 55 64 02 | "
-        "aa 11 00 00 20 00 00 55 00 00")
+pad22 = " ".join(["00"] * 22)
+want = (f"aa 30 00 00 20 00 00 0f 00 00 {pad22} | aa 10 00 00 20 00 00 55 00 00 {pad22} | "
+        f"aa 30 00 00 20 00 00 55 64 02 {pad22} | aa 11 00 00 20 00 00 55 00 00 {pad22}")
 if vendor != want:
     sys.exit(f"radio link: vendor replies\n  got  {vendor}\n  want {want}")
 m = re.search(r"^srf host 1\.05: (\d+) packets dropped by the aborted flag.*?(\d+) answered packets followed one(?:, "
