@@ -99,7 +99,8 @@ if [[ "${CTRL87_SKIP_BUILD:-0}" != "1" ]]; then
     /tmp/test_afh
     rustc --edition 2024 --test src/srf.rs -o /tmp/test_srf
     /tmp/test_srf --test-threads=1
-    cargo build --profile $profile --bin $bin $features
+    CARGO_ENCODED_RUSTFLAGS=\$' -C\x1flink-arg=--no-relax\x1f-D\x1fwarnings'
+    CARGO_ENCODED_RUSTFLAGS=\"\${CARGO_ENCODED_RUSTFLAGS# }\" cargo build --profile $profile --bin $bin $features
   llvm-objcopy -O binary -j .text -j .rodata -j .data -j .xip -j .xip.rodata $elf ../work/fwbuild/$name.bin
   llvm-nm $elf | awk '\$3 == \"_image_end_load\" { print \$1 }' > ../work/fwbuild/$name.copy_end
   llvm-nm -S -C -n --defined-only $elf > ../work/fwbuild/$name.nm
@@ -200,8 +201,15 @@ elif [[ "${CTRL87_REQUIRE_EMU:-0}" == "1" ]]; then
   echo "CTRL87_REQUIRE_EMU=1 but unicorn is not installed in work/venv" >&2
   exit 1
 fi
+if [[ "${CTRL87_SKIP_BUILD:-0}" != "1" ]]; then
+  rm -f "$out/emu-$app.txt" "$out/emu-flash.bin"
+fi
 if [[ "$have_emu" == "1" && "${CTRL87_EMU_GROUPS:-all}" != "none" ]]; then
-  if [[ "${CTRL87_SKIP_BUILD:-0}" != "1" ]]; then
+  if [[ "$app" == rmk && -n "${CTRL87_DIAG_FEATURES:-}" && ",${CTRL87_DIAG_FEATURES}," != *",diag-logs,"* && ",${CTRL87_DIAG_FEATURES}," != *",diag-all,"* ]]; then
+    echo "emulator groups require diag-logs (set CTRL87_EMU_GROUPS=none when building with CTRL87_DIAG_FEATURES=${CTRL87_DIAG_FEATURES})" >&2
+    exit 2
+  fi
+  if [[ "${CTRL87_SKIP_BUILD:-0}" != "1" || ! -f "$out/emu-$app.txt" || ! -f "$out/emu-flash.bin" ]]; then
     "$root/work/venv/bin/python" "$root/tools/emu-firmware.py" "$out/$name-abin.bin" --trap "0x$(cat "$out/$name.trap")" \
       --bss-end "0x$(cat "$out/$name.bss_end")" --max-insns 400000000 --log --flash-out "$out/emu-flash.bin" > "$out/emu-$app.txt" || { tail -40 "$out/emu-$app.txt"; echo "emulator smoke test FAILED" >&2; exit 1; }
     grep -E "^deepest|settled" "$out/emu-$app.txt"

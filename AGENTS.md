@@ -38,10 +38,11 @@ The keyboard is the user's daily driver, and recovery paths are not yet proven.
 ## Repo layout
 
 - `docs/` – everything we have learned. Start with [docs/README.md](docs/README.md).
-- `firmware/` – open-source firmware (`firmware/src/`: `srf.rs`, `afh.rs`, `app/link.rs`, `bin/rmk/main.rs`). **Active
-  target is M4 (RMK)**; use `CTRL87_EMU_GROUPS=none tools/build-firmware.sh rmk` (~10 s, host unit tests + release build
-  + XIP/manifest checks) or `CTRL87_EMU_GROUPS=smoke` (~25 s) for fast iteration, `CTRL87_SKIP_BUILD=1` to reuse the
-  last build for emulator groups, and full `tools/build-firmware.sh rmk` before final commit/push. Rust runs in a
+- `firmware/` – open-source firmware (`firmware/src/`: `srf.rs`, `afh.rs`, `assets.rs`, `app/link.rs`, `app/dotmatrix.rs`,
+  `bin/rmk/main.rs`). **Active target is M4 (RMK)**; use `CTRL87_EMU_GROUPS=none tools/build-firmware.sh rmk` (~10 s,
+  host unit tests + release build + XIP/manifest checks) or `CTRL87_EMU_GROUPS=smoke` (~25 s) for fast iteration,
+  `CTRL87_SKIP_BUILD=1` to reuse the last build for emulator groups, and full `tools/build-firmware.sh rmk` (~5–6 min,
+  pass timeout ≥ 600 s) before final commit/push. Rust runs in a
   container via `tools/rust-env.sh <cmd>` (not on host `PATH`). Bank A XIP is near its `0x1306E000` ceiling: prefer
   small `const` tables and single `outln!` sites over extra format/division code (see `docs/firmware-plan.md`). Do not
   build or update M3 (`ctrl87-m3`) unless explicitly requested.
