@@ -605,9 +605,12 @@ async fn run(high_speed: bool) -> Request {
                             rmk::state::switch_ble_profile(slot);
                         }
                     }
-                    let mut l = Line::new();
-                    let _ = write!(l, "output: BT{}{}", slot + 1, if pair { " (pairing)" } else { "" });
-                    console::log_line(&l);
+                    #[cfg(feature = "diag-logs")]
+                    {
+                        let mut l = Line::new();
+                        let _ = write!(l, "output: BT{}{}", slot + 1, if pair { " (pairing)" } else { "" });
+                        console::log_line(&l);
+                    }
                     screen::output();
                 }
                 _ => {}

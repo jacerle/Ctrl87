@@ -167,11 +167,18 @@ pub fn load() {
     let (lo, hi) = if kept { (s.lo, s.hi) } else { (0, FULL) };
     with_state(|st| (st.lo, st.hi) = (lo, hi));
     save(lo, hi);
-    let mut l = Line::new();
-    let _ = write!(l, "tilt: position ");
-    percent(&mut l, lo, hi);
-    let _ = write!(l, "{}", if kept { ", kept across the restart" } else { " (not known: no record from before)" });
-    console::log_line(&l);
+    #[cfg(feature = "diag-logs")]
+    {
+        let mut l = Line::new();
+        let _ = write!(l, "tilt: position ");
+        percent(&mut l, lo, hi);
+        let _ = write!(
+            l,
+            "{}",
+            if kept { ", kept across the restart" } else { " (not known: no record from before)" }
+        );
+        console::log_line(&l);
+    }
 }
 
 fn percent(l: &mut Line, lo: u32, hi: u32) {
@@ -227,18 +234,23 @@ fn finish(end: End) {
         return;
     };
     save(lo, hi);
-    let mut l = Line::new();
-    let _ = write!(l, "tilt: {} ran {ms} ms, ", run.dir.name());
-    let _ = match end {
-        End::Released => write!(l, "button released"),
-        End::Limit if run.to_end => write!(l, "stopped at its {} ms limit (the end)", run.limit_ms),
-        End::Limit => write!(l, "stopped after its {} ms", run.limit_ms),
-        End::Pressed => write!(l, "stopped: a tilt button went down"),
-        End::Console => write!(l, "stopped from the console"),
-    };
-    let _ = write!(l, "; position ");
-    percent(&mut l, lo, hi);
-    console::log_line(&l);
+    #[cfg(feature = "diag-logs")]
+    {
+        let mut l = Line::new();
+        let _ = write!(l, "tilt: {} ran {ms} ms, ", run.dir.name());
+        let _ = match end {
+            End::Released => write!(l, "button released"),
+            End::Limit if run.to_end => write!(l, "stopped at its {} ms limit (the end)", run.limit_ms),
+            End::Limit => write!(l, "stopped after its {} ms", run.limit_ms),
+            End::Pressed => write!(l, "stopped: a tilt button went down"),
+            End::Console => write!(l, "stopped from the console"),
+        };
+        let _ = write!(l, "; position ");
+        percent(&mut l, lo, hi);
+        console::log_line(&l);
+    }
+    #[cfg(not(feature = "diag-logs"))]
+    let _ = (run, ms, end);
 }
 
 /// A tilt button went down or up (`keymap::VENDOR_TILT_*`; other functions are ignored).

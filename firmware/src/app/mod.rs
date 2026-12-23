@@ -9,6 +9,7 @@ pub mod dotmatrix;
 pub mod link;
 pub mod power;
 pub mod screen;
+pub mod spectrum_fx;
 pub mod tilt;
 
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};

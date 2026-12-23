@@ -241,6 +241,13 @@ struct State {
     paint: Option<([u8; 3], u64)>,
     /// Bitmask of keys whose press was consumed by paint mode, so their matching release is suppressed too.
     paint_suppressed: [u16; matrix::ROWS],
+    /// Live host-streamed 16-band audio spectrum overlay (`spec_until == 0` when inactive).
+    spec_until: u64,
+    spec_style: u8,
+    spec_bars: [u8; led::DISPLAY_COLS],
+    spec_peaks: [u8; led::DISPLAY_COLS],
+    spec_peak_ms: u8,
+    spec_meta: super::spectrum_fx::Meta,
     saves: u32,
     erases: u32,
     last_save_us: u32,
@@ -270,6 +277,12 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     next_slot: None,
     paint: None,
     paint_suppressed: [0; matrix::ROWS],
+    spec_until: 0,
+    spec_style: 0,
+    spec_bars: [0; led::DISPLAY_COLS],
+    spec_peaks: [0; led::DISPLAY_COLS],
+    spec_peak_ms: 0,
+    spec_meta: super::spectrum_fx::Meta::ZERO,
     saves: 0,
     erases: 0,
     last_save_us: 0,
@@ -433,27 +446,54 @@ impl State {
         if level == 0 {
             return out;
         }
-        // In 256ths of an output step.
-        if self.keys.on && self.keys.brightness > 0 {
-            let cap = self.keys.brightness.min(led::MAX_LEVEL) as u32 * level;
+        if self.spec_until != 0 {
+            let mut keys_rgb = [[0u8; 3]; KEYS];
+            let mut logo_rgb = [[0u8; 3]; LOGO_LEDS];
+            let fixed = self.keys.look().colour;
+            super::spectrum_fx::draw_keys(
+                self.spec_style,
+                &self.spec_bars,
+                &self.spec_peaks,
+                self.spec_meta,
+                self.keys.rainbow,
+                fixed,
+                &mut keys_rgb,
+                &mut logo_rgb,
+            );
+            let key_bri = if self.keys.brightness > 0 { self.keys.brightness } else { led::MAX_LEVEL / 2 };
+            let key_cap = key_bri.min(led::MAX_LEVEL) as u32 * level;
             for k in 0..KEYS {
-                let c = self.key_colour(k);
                 let i = led::FIRST_KEY + k;
-                out[i] = if fading { dither(c, cap, &mut self.rest[i]) } else { scale(c, cap) };
+                out[i] = if fading { dither(keys_rgb[k], key_cap, &mut self.rest[i]) } else { scale(keys_rgb[k], key_cap) };
             }
-        }
-        if self.logo.on && self.logo.brightness > 0 {
-            let cap = self.logo.brightness.min(led::MAX_LEVEL) as u32 * level;
-            let dithered = fading || self.logo_dithered();
+            let logo_bri = if self.logo.brightness > 0 { self.logo.brightness } else { key_bri };
+            let logo_cap = logo_bri.min(led::MAX_LEVEL) as u32 * level;
             for i in 0..LOGO_LEDS {
-                let c = if self.logo.mode == LOGO_FOLLOW {
-                    self.key_colour(0)
-                } else if self.logo_animated() {
-                    self.fx_logo.colours()[i]
-                } else {
-                    continue;
-                };
-                out[i] = if dithered { dither(c, cap, &mut self.rest[i]) } else { scale(c, cap) };
+                out[i] = if fading { dither(logo_rgb[i], logo_cap, &mut self.rest[i]) } else { scale(logo_rgb[i], logo_cap) };
+            }
+        } else {
+            // In 256ths of an output step.
+            if self.keys.on && self.keys.brightness > 0 {
+                let cap = self.keys.brightness.min(led::MAX_LEVEL) as u32 * level;
+                for k in 0..KEYS {
+                    let c = self.key_colour(k);
+                    let i = led::FIRST_KEY + k;
+                    out[i] = if fading { dither(c, cap, &mut self.rest[i]) } else { scale(c, cap) };
+                }
+            }
+            if self.logo.on && self.logo.brightness > 0 {
+                let cap = self.logo.brightness.min(led::MAX_LEVEL) as u32 * level;
+                let dithered = fading || self.logo_dithered();
+                for i in 0..LOGO_LEDS {
+                    let c = if self.logo.mode == LOGO_FOLLOW {
+                        self.key_colour(0)
+                    } else if self.logo_animated() {
+                        self.fx_logo.colours()[i]
+                    } else {
+                        continue;
+                    };
+                    out[i] = if dithered { dither(c, cap, &mut self.rest[i]) } else { scale(c, cap) };
+                }
             }
         }
         let ind_bri = indicator_brightness(self.logo.on, self.logo.brightness, self.keys.on, self.keys.brightness);
@@ -464,6 +504,13 @@ impl State {
             None => {}
         }
         out
+    }
+
+    fn spec_animated(&self) -> bool {
+        self.spec_until != 0
+            && (super::spectrum_fx::is_self_animated(self.spec_style)
+                || (self.spec_style == super::spectrum_fx::STYLE_THEME && self.keys.rainbow)
+                || self.spec_peaks.iter().zip(self.spec_bars.iter()).any(|(&p, &b)| p > b.saturating_add(7) / 8))
     }
 }
 
@@ -639,18 +686,25 @@ fn decode(r: &[u8; MAX_RECORD]) -> Option<Stored> {
 /// settings sector, and log what was found.
 #[inline(never)]
 pub fn load() {
-    let mut l = Line::new();
-    let _ = match crate::assets::init() {
-        Ok(info) => write!(l, "assets: bank B valid ({} B, {} display slot(s))", info.total_len, info.slot_count),
-        Err(e) => write!(l, "assets: bank B unavailable ({})", e.as_str()),
-    };
-    console::log_line(&l);
-    let mut l = Line::new();
-    let _ = match effects::load_tables() {
-        Ok(()) => l.write_str("lighting: effect tables loaded from bank B asset partition"),
-        Err(e) => write!(l, "lighting: no effect tables ({e})"),
-    };
-    console::log_line(&l);
+    let assets_res = crate::assets::init();
+    let tables_res = effects::load_tables();
+    #[cfg(feature = "diag-logs")]
+    {
+        let mut l = Line::new();
+        let _ = match assets_res {
+            Ok(info) => write!(l, "assets: bank B valid ({} B, {} display slot(s))", info.total_len, info.slot_count),
+            Err(e) => write!(l, "assets: bank B unavailable ({})", e.as_str()),
+        };
+        console::log_line(&l);
+        let mut l = Line::new();
+        let _ = match tables_res {
+            Ok(()) => l.write_str("lighting: effect tables loaded from bank B asset partition"),
+            Err(e) => write!(l, "lighting: no effect tables ({e})"),
+        };
+        console::log_line(&l);
+    }
+    #[cfg(not(feature = "diag-logs"))]
+    let _ = (assets_res, tables_res);
     let now = rt::mtime();
     with_state(|s| {
         s.stepped = now;
@@ -691,19 +745,22 @@ pub fn load() {
         s.fx_keys.reset(&keys);
         s.fx_logo.reset(&logo);
     });
-    let mut l = Line::new();
-    let _ = match found {
-        Some((slot, format, (keys, logo, _, _, _, _))) => write!(
-            l,
-            "backlight: record {} of {SLOTS} (format {format}) in the settings sector {sector:#x}: keys {}, logo {}",
-            slot + 1,
-            ZoneText(&keys, CUSTOM),
-            ZoneText(&logo, 0)
-        ),
-        None if used == 0 => write!(l, "backlight: settings sector {sector:#x} empty: defaults (off)"),
-        None => write!(l, "backlight: no valid record in {used} used slot(s) of {sector:#x}: defaults (off)"),
-    };
-    console::log_line(&l);
+    #[cfg(feature = "diag-logs")]
+    {
+        let mut l = Line::new();
+        let _ = match found {
+            Some((slot, format, (keys, logo, _, _, _, _))) => write!(
+                l,
+                "backlight: record {} of {SLOTS} (format {format}) in the settings sector {sector:#x}: keys {}, logo {}",
+                slot + 1,
+                ZoneText(&keys, CUSTOM),
+                ZoneText(&logo, 0)
+            ),
+            None if used == 0 => write!(l, "backlight: settings sector {sector:#x} empty: defaults (off)"),
+            None => write!(l, "backlight: no valid record in {used} used slot(s) of {sector:#x}: defaults (off)"),
+        };
+        console::log_line(&l);
+    }
     super::dotmatrix::restore(found.map(|(_, _, (_, _, _, display, _, _))| display));
 }
 
@@ -1032,6 +1089,40 @@ pub fn paint_key(e: &Event) -> bool {
     true
 }
 
+/// Update the live 16-band audio spectrum overlay on the 84 keys and 5 Esc logo LEDs.
+/// Automatically times out back to normal key lighting after `SPEC_TIMEOUT_MS` without updates.
+#[inline(never)]
+pub fn set_spectrum(style: u8, bars: &[u8; led::DISPLAY_COLS], meta: [u8; 4]) {
+    let until = rt::mtime() + ticks(super::spectrum_fx::SPEC_TIMEOUT_MS);
+    let meta = super::spectrum_fx::Meta::from_bytes_or_bars(meta, bars);
+    with_state(|s| {
+        s.spec_until = until;
+        s.spec_style = style.min(super::spectrum_fx::MAX_STYLE);
+        s.spec_meta = meta;
+        for c in 0..led::DISPLAY_COLS {
+            let v = bars[c].min(super::spectrum_fx::MAX_LEVEL);
+            s.spec_bars[c] = v;
+            let rows = v.saturating_add(7) / 8;
+            if rows > s.spec_peaks[c] {
+                s.spec_peaks[c] = rows;
+            }
+        }
+        s.dirty = true;
+    });
+}
+
+/// Immediately end the live audio spectrum overlay on the keys and return to normal key lighting.
+#[inline(never)]
+pub fn clear_spectrum() {
+    with_state(|s| {
+        if s.spec_until != 0 {
+            s.spec_until = 0;
+            s.spec_peaks = [0; led::DISPLAY_COLS];
+            s.dirty = true;
+        }
+    });
+}
+
 /// The `mtime` by which the polling loop must run again for the lighting (the idle sleep's limit): the next frame
 /// while something moves or fades, the next idle step while something is lit, else never.
 pub fn wake_at() -> u64 {
@@ -1044,16 +1135,20 @@ pub fn wake_at() -> u64 {
         if s.dirty {
             return Need::Dirty;
         }
-        if !s.lit {
+        if !s.lit && s.spec_until == 0 {
             return Need::At(u64::MAX);
         }
         let now = rt::mtime();
         // Only while lit: nothing fades in.
-        let fading = s.fading(now);
-        if fading || s.keys_animated() || s.logo_animated() || s.blink.is_some() {
-            Need::Frame(s.last_frame + ticks(s.frame_ms(s.shown_caps, fading)))
+        let fading = s.lit && s.fading(now);
+        if fading || s.spec_animated() || s.keys_animated() || s.logo_animated() || s.blink.is_some() {
+            let next = s.last_frame + ticks(s.frame_ms(s.shown_caps, fading));
+            let at = if s.spec_until != 0 { next.min(s.spec_until) } else { next };
+            Need::Frame(at)
         } else {
-            Need::At(s.next_idle_at(now))
+            let idle_at = if s.lit { s.next_idle_at(now) } else { u64::MAX };
+            let at = if s.spec_until != 0 { idle_at.min(s.spec_until) } else { idle_at };
+            Need::At(at)
         }
     });
     match need {
@@ -1077,20 +1172,41 @@ pub fn poll() {
         let gap = now.saturating_sub(s.stepped);
         let n = if gap < ms { 0 } else { gap / ms };
         s.stepped = if n > MAX_CATCH_UP_MS { now } else { s.stepped + n * ms };
+        if s.spec_until != 0 && now >= s.spec_until {
+            s.spec_until = 0;
+            s.spec_peaks = [0; led::DISPLAY_COLS];
+            s.dirty = true;
+        }
         let idle = s.idle(now);
         let steps = if idle == Idle::Dark { 0 } else { n.min(MAX_CATCH_UP_MS) };
-        if s.keys_animated() {
-            let look = s.keys.look();
-            (0..steps).for_each(|_| s.fx_keys.tick_ms(&look));
-        }
-        if s.logo_animated() {
-            let look = s.logo.look();
-            (0..steps).for_each(|_| s.fx_logo.tick_ms(&look));
+        if s.spec_until != 0 {
+            for _ in 0..steps {
+                s.spec_peak_ms = s.spec_peak_ms.saturating_add(1);
+                if s.spec_peak_ms >= super::spectrum_fx::SPEC_PEAK_DECAY_MS {
+                    s.spec_peak_ms = 0;
+                    for c in 0..led::DISPLAY_COLS {
+                        let bar_rows = s.spec_bars[c].saturating_add(7) / 8;
+                        if s.spec_peaks[c] > bar_rows {
+                            s.spec_peaks[c] -= 1;
+                            s.dirty = true;
+                        }
+                    }
+                }
+            }
+        } else {
+            if s.keys_animated() {
+                let look = s.keys.look();
+                (0..steps).for_each(|_| s.fx_keys.tick_ms(&look));
+            }
+            if s.logo_animated() {
+                let look = s.logo.look();
+                (0..steps).for_each(|_| s.fx_logo.tick_ms(&look));
+            }
         }
         // A new frame when a setting changed, every `frame_ms` while something moves or fades, and when Caps Lock
         // changed.
         let fading = s.lit && s.fading(now);
-        let moving = fading || s.keys_animated() || s.logo_animated() || s.blink.is_some();
+        let moving = fading || s.spec_animated() || s.keys_animated() || s.logo_animated() || s.blink.is_some();
         let due = moving && now.saturating_sub(s.last_frame) >= ticks(s.frame_ms(caps, fading));
         if !(s.dirty || due || caps != s.shown_caps) {
             return None;
@@ -1100,6 +1216,9 @@ pub fn poll() {
         if !led::ready() {
             s.dirty = true;
             return None;
+        }
+        if s.spec_until != 0 {
+            super::spectrum_fx::step_fx(s.spec_style, &s.spec_bars, s.spec_meta);
         }
         let level = s.brightness(now);
         let out = s.compose(now, caps, level, fading);

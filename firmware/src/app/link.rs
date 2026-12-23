@@ -446,6 +446,7 @@ fn write_stats(l: &mut Line, s: &srf::Stats) {
     );
 }
 
+#[cfg(feature = "diag-logs")]
 fn log_radio_event(e: srf::Event, s: &srf::Stats) {
     let mut l = Line::new();
     let _ = write!(
@@ -467,6 +468,10 @@ fn log_radio_event(e: srf::Event, s: &srf::Stats) {
     console::log_line(&l);
 }
 
+#[cfg(not(feature = "diag-logs"))]
+#[inline]
+fn log_radio_event(_e: srf::Event, _s: &srf::Stats) {}
+
 #[inline(never)]
 fn write_map_channels(l: &mut Line, map: [u8; 5]) {
     let mut last = 0u8;
@@ -481,6 +486,7 @@ fn write_map_channels(l: &mut Line, map: [u8; 5]) {
     }
 }
 
+#[cfg(feature = "diag-logs")]
 #[inline(never)]
 fn log_afh_action(a: &afh::Action) {
     let mut l = Line::new();
@@ -510,6 +516,11 @@ fn log_afh_action(a: &afh::Action) {
     console::log_line(&l);
 }
 
+#[cfg(not(feature = "diag-logs"))]
+#[inline]
+fn log_afh_action(_a: &afh::Action) {}
+
+#[cfg(feature = "diag-logs")]
 #[inline(never)]
 fn log_afh_event(e: afh::LogEvent) {
     let mut l = Line::new();
@@ -528,6 +539,10 @@ fn log_afh_event(e: afh::LogEvent) {
     }
     console::log_line(&l);
 }
+
+#[cfg(not(feature = "diag-logs"))]
+#[inline]
+fn log_afh_event(_e: afh::LogEvent) {}
 
 #[inline(never)]
 fn afh_step(event: Option<srf::Event>) {
@@ -1107,12 +1122,17 @@ pub fn poll_step(test: &mut SelfTest) {
                     Ok(false) => super::backlight::rewrite_sector(Some(p), None, None),
                     Err(err) => Err(err),
                 };
-                let mut l = Line::new();
-                let _ = match res {
-                    Ok(()) => write!(l, "radio: pair saved (host {:08x}, prefix {:02x})", p.host, p.prefix()),
-                    Err(err) => write!(l, "radio: pair save failed ({err})"),
-                };
-                console::log_line(&l);
+                #[cfg(feature = "diag-logs")]
+                {
+                    let mut l = Line::new();
+                    let _ = match res {
+                        Ok(()) => write!(l, "radio: pair saved (host {:08x}, prefix {:02x})", p.host, p.prefix()),
+                        Err(err) => write!(l, "radio: pair save failed ({err})"),
+                    };
+                    console::log_line(&l);
+                }
+                #[cfg(not(feature = "diag-logs"))]
+                let _ = res;
             }
             if let srf::Event::Closed { .. } = e {
                 radio_off();
@@ -1129,10 +1149,24 @@ pub fn poll_step(test: &mut SelfTest) {
                     with_link(|l| l.device.queue(srf::Report::Vendor(reply)));
                 }
             } else if request[1] == 0xC1 {
-                if request[3] & 1 != 0 {
+                let (clear, disp, keys) = super::spectrum_fx::decode_flags(request[3]);
+                if clear {
                     super::dotmatrix::clear_spectrum();
-                } else if let Ok(bars) = request[4..20].try_into() {
-                    super::dotmatrix::set_spectrum(request[2], &bars);
+                    super::backlight::clear_spectrum();
+                } else if request[2] <= super::spectrum_fx::MAX_STYLE {
+                    if let Ok(bars) = request[4..20].try_into() {
+                        let meta: [u8; 4] = request[20..24].try_into().unwrap_or([0; 4]);
+                        if disp {
+                            super::dotmatrix::set_spectrum(request[2], &bars, meta);
+                        } else {
+                            super::dotmatrix::clear_spectrum();
+                        }
+                        if keys {
+                            super::backlight::set_spectrum(request[2], &bars, meta);
+                        } else {
+                            super::backlight::clear_spectrum();
+                        }
+                    }
                 }
             } else {
                 let charge = battery::status();

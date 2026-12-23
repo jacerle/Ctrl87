@@ -89,7 +89,8 @@ if [[ "${CTRL87_SKIP_BUILD:-0}" != "1" ]]; then
   unpack_patched rmk-0.9.0 b6e673c9d3f508dfed96a3eba93de67b7b5ad3de8b48068fdeb73334b4de06ec
   unpack_patched rmk-types-0.4.0 e99d79529fd045848d7692504eb733fb4dd7407f2ba1cf11397508cc68125140
 
-  "$root/tools/rust-env.sh" bash -ec "
+  rm -f "$out/$name.map"
+  if ! "$root/tools/rust-env.sh" bash -ec "
     set -euo pipefail
     rustc --edition 2024 --test src/vialrgb.rs -o /tmp/test_vialrgb
     /tmp/test_vialrgb
@@ -99,7 +100,7 @@ if [[ "${CTRL87_SKIP_BUILD:-0}" != "1" ]]; then
     /tmp/test_afh
     rustc --edition 2024 --test src/srf.rs -o /tmp/test_srf
     /tmp/test_srf --test-threads=1
-    CARGO_ENCODED_RUSTFLAGS=\$' -C\x1flink-arg=--no-relax\x1f-D\x1fwarnings'
+    CARGO_ENCODED_RUSTFLAGS=\$' -C\x1flink-arg=--no-relax\x1f-C\x1flink-arg=--Map=../work/fwbuild/$name.map\x1f-D\x1fwarnings'
     CARGO_ENCODED_RUSTFLAGS=\"\${CARGO_ENCODED_RUSTFLAGS# }\" cargo build --profile $profile --bin $bin $features
   llvm-objcopy -O binary -j .text -j .rodata -j .data -j .xip -j .xip.rodata $elf ../work/fwbuild/$name.bin
   llvm-nm $elf | awk '\$3 == \"_image_end_load\" { print \$1 }' > ../work/fwbuild/$name.copy_end
@@ -114,7 +115,34 @@ if [[ "${CTRL87_SKIP_BUILD:-0}" != "1" ]]; then
     printf 'bank A XIP: end 0x%s (%d bytes free before 0x1306e000)\n' \"\$xip_end\" \"\$free\"
   fi
   llvm-objdump -d --no-show-raw-insn $elf > ../work/fwbuild/$name.asm
-"
+"; then
+    if [[ -s "$out/$name.map" ]]; then
+      python3 - "$out/$name.map" <<'PY' >&2 || true
+import sys
+lines = open(sys.argv[1]).readlines()
+xip_end = None
+items = []
+for l in lines:
+    if "__xip_end" in l:
+        xip_end = int(l.split()[0], 16)
+    p = l.split()
+    if len(p) >= 5 and not l.startswith(" ") and p[4].startswith("/") and (p[0].startswith("130") or p[0].startswith("200")):
+        try:
+            sz = int(p[2], 16)
+        except ValueError:
+            continue
+        if sz >= 256:
+            items.append((sz, p[0], p[4].split(":")[-1]))
+if xip_end is not None and xip_end > 0x1306E000:
+    print(f"bank A XIP overflow: __xip_end=0x{xip_end:08x} (+{xip_end - 0x1306E000} bytes over 0x1306e000)", file=sys.stderr)
+    items.sort(reverse=True)
+    print("top 10 largest .xip/.data sections:", file=sys.stderr)
+    for sz, addr, sym in items[:10]:
+        print(f"  {sz:6d} B  0x{addr}  {sym[:90]}", file=sys.stderr)
+PY
+    fi
+    exit 1
+  fi
 
 if [[ "$app" == probe ]]; then
   # The probe may only write the registers of the USB start-up (src/soc.rs usb_prelude: USB clock, pinmux of pins

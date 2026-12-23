@@ -31,7 +31,7 @@ use crate::led::{self, DISPLAY_COLS, DISPLAY_ROWS};
 use crate::matrix::Event;
 use crate::rt;
 
-use super::{alert, backlight, screen};
+use super::{alert, backlight, screen, spectrum_fx};
 
 const PIXELS: usize = DISPLAY_ROWS * DISPLAY_COLS;
 type Pixels = [[u8; 3]; PIXELS];
@@ -98,6 +98,7 @@ struct State {
     spec_bars: [u8; DISPLAY_COLS],
     spec_peaks: [u8; DISPLAY_COLS],
     spec_peak_ms: u8,
+    spec_meta: spectrum_fx::Meta,
     /// Render bookkeeping.
     dirty: bool,
     last_frame: u64,
@@ -126,6 +127,7 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     spec_bars: [0; DISPLAY_COLS],
     spec_peaks: [0; DISPLAY_COLS],
     spec_peak_ms: 0,
+    spec_meta: spectrum_fx::Meta::ZERO,
     dirty: true,
     last_frame: 0,
     shown_level: 0,
@@ -202,9 +204,11 @@ impl State {
                     }
                 }
             }
-            if self.spec_style == 1 && self.set.rainbow {
+            if (self.spec_style == spectrum_fx::STYLE_THEME && self.set.rainbow)
+                || spectrum_fx::is_self_animated(self.spec_style)
+            {
                 self.phase_ms = self.phase_ms.saturating_add(1);
-                if self.phase_ms >= 40 {
+                if self.phase_ms >= 20 {
                     self.phase_ms = 0;
                     self.phase = self.phase.wrapping_add(1);
                     self.dirty = true;
@@ -264,7 +268,8 @@ impl State {
             return false;
         }
         if self.spec_until != 0 {
-            return (self.spec_style == 1 && self.set.rainbow)
+            return (self.spec_style == spectrum_fx::STYLE_THEME && self.set.rainbow)
+                || spectrum_fx::is_self_animated(self.spec_style)
                 || self.spec_peaks.iter().zip(self.spec_bars.iter()).any(|(&p, &b)| p > b.saturating_add(7) / 8);
         }
         let Some(desc) = self.desc else {
@@ -459,11 +464,13 @@ pub fn vendor_key(func: u8, down: bool) {
 /// Update the live 16-band audio spectrum overlay (`bars[c]` in `0..=96`, 8 sub-levels per row).
 /// Automatically times out back to the active Bank B slot after `SPEC_TIMEOUT_MS` without updates.
 #[inline(never)]
-pub fn set_spectrum(style: u8, bars: &[u8; DISPLAY_COLS]) {
+pub fn set_spectrum(style: u8, bars: &[u8; DISPLAY_COLS], meta: [u8; 4]) {
     let until = rt::mtime() + ticks(SPEC_TIMEOUT_MS);
+    let meta = spectrum_fx::Meta::from_bytes_or_bars(meta, bars);
     with_state(|s| {
         s.spec_until = until;
-        s.spec_style = style;
+        s.spec_style = style.min(spectrum_fx::MAX_STYLE);
+        s.spec_meta = meta;
         for c in 0..DISPLAY_COLS {
             let v = bars[c].min(SPEC_MAX_LEVEL);
             s.spec_bars[c] = v;
@@ -569,6 +576,9 @@ fn step() {
         }
         let want = s.dirty && !covered && now.saturating_sub(s.last_frame) >= ticks(FRAME_MS);
         (want && led::ready()).then(|| {
+            if s.spec_until != 0 {
+                spectrum_fx::step_fx(s.spec_style, &s.spec_bars, s.spec_meta);
+            }
             s.dirty = false;
             s.last_frame = now;
             s.shown_level = level;
@@ -594,6 +604,7 @@ fn render(level: u32) {
         spec_style: s.spec_style,
         spec_bars: s.spec_bars,
         spec_peaks: s.spec_peaks,
+        spec_meta: s.spec_meta,
     });
     if s.set.on && level > 0 && s.set.level > 0 {
         compose(&s, &mut px);
@@ -623,39 +634,21 @@ struct Snapshot {
     spec_style: u8,
     spec_bars: [u8; DISPLAY_COLS],
     spec_peaks: [u8; DISPLAY_COLS],
+    spec_meta: spectrum_fx::Meta,
 }
-
-const SPEC_PALETTE: [[[u8; 3]; 3]; 2] = [
-    [[0, 220, 40], [255, 190, 0], [255, 25, 15]],     // 0: VU (green -> yellow -> red)
-    [[0, 210, 255], [220, 25, 235], [255, 110, 210]], // 2: Synthwave (cyan -> magenta -> pink)
-];
 
 #[inline(never)]
 fn draw_spectrum(s: &Snapshot, px: &mut Pixels, fixed: [u8; 3]) {
-    for c in 0..DISPLAY_COLS {
-        let level = s.spec_bars[c].min(SPEC_MAX_LEVEL);
-        let full = (level >> 3) as usize;
-        let rem = (level & 7) as u16;
-        let peak = s.spec_peaks[c] as usize;
-        let col_theme = if s.set.rainbow { effects::wheel(s.phase.wrapping_add((c as u8) << 4)) } else { fixed };
-        for h in 0..DISPLAY_ROWS {
-            let r = DISPLAY_ROWS - 1 - h;
-            let rgb = if peak > 0 && h == peak - 1 && h >= full {
-                [255, 255, 255]
-            } else if h < full || (h == full && rem > 0) {
-                let base = if s.spec_style == 1 {
-                    col_theme
-                } else {
-                    let band = if h <= 5 { 0 } else if h <= 8 { 1 } else { 2 };
-                    SPEC_PALETTE[usize::from(s.spec_style == 2)][band]
-                };
-                if h < full { base } else { base.map(|ch| ((ch as u16 * rem) >> 3) as u8) }
-            } else {
-                continue;
-            };
-            px[r * DISPLAY_COLS + c] = rgb;
-        }
-    }
+    spectrum_fx::draw_display(
+        s.spec_style,
+        &s.spec_bars,
+        &s.spec_peaks,
+        s.spec_meta,
+        s.set.rainbow,
+        s.phase,
+        fixed,
+        px,
+    );
 }
 
 fn compose(s: &Snapshot, px: &mut Pixels) {
@@ -736,7 +729,28 @@ impl core::fmt::Display for Text<'_> {
     }
 }
 
-const USAGE: &str = "usage: display [on|off|slot 0-N|level 0-10|speed 0-4|colour 0-7|colour rainbow|labels on|off|spec off|<0-2> <32hex>]";
+const USAGE: &str = "usage: display [on|off|slot 0-N|level 0-10|speed 0-4|colour 0-7|colour rainbow|labels on|off|spec off|<0-9> <32hex> [flags] [meta8hex]]";
+
+fn parse_hex_u8(hex: &str) -> Option<u8> {
+    let b = hex.as_bytes();
+    match b.len() {
+        1 => hex_nibble(b[0]),
+        2 => Some((hex_nibble(b[0])? << 4) | hex_nibble(b[1])?),
+        _ => None,
+    }
+}
+
+fn parse_hex_meta(hex: &str) -> Option<[u8; 4]> {
+    let b = hex.as_bytes();
+    if b.len() != 8 {
+        return None;
+    }
+    let mut out = [0u8; 4];
+    for i in 0..4 {
+        out[i] = (hex_nibble(b[i * 2])? << 4) | hex_nibble(b[i * 2 + 1])?;
+    }
+    Some(out)
+}
 
 fn hex_nibble(b: u8) -> Option<u8> {
     match b {
@@ -766,11 +780,29 @@ pub async fn command(args: &str) {
     if a == Some("spec") {
         if b == Some("off") {
             clear_spectrum();
+            backlight::clear_spectrum();
             return outln!("display: spectrum off");
         }
         if let (Some(style), Some(bars)) = (b.and_then(|v| v.parse::<u8>().ok()), w.next().and_then(parse_hex_bars)) {
-            if style <= 2 {
-                set_spectrum(style, &bars);
+            if style <= spectrum_fx::MAX_STYLE {
+                let flags = w.next().and_then(parse_hex_u8).unwrap_or(spectrum_fx::FLAG_DISPLAY);
+                let meta = w.next().and_then(parse_hex_meta).unwrap_or([0; 4]);
+                let (clear, disp, keys) = spectrum_fx::decode_flags(flags);
+                if clear {
+                    clear_spectrum();
+                    backlight::clear_spectrum();
+                } else {
+                    if disp {
+                        set_spectrum(style, &bars, meta);
+                    } else {
+                        clear_spectrum();
+                    }
+                    if keys {
+                        backlight::set_spectrum(style, &bars, meta);
+                    } else {
+                        backlight::clear_spectrum();
+                    }
+                }
                 return;
             }
         }

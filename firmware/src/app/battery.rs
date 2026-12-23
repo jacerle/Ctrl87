@@ -441,12 +441,17 @@ pub fn load() {
         s.stored_mv = found;
         s.cell_mv = found;
     });
-    let mut l = Line::new();
-    let _ = match found {
-        Some(mv) => write!(l, "battery: stored cell reading {mv} mV ({used} of {STORE_SLOTS} slots used, {sector:#x})"),
-        None => write!(l, "battery: no stored cell reading ({used} of {STORE_SLOTS} slots used, {sector:#x})"),
-    };
-    console::log_line(&l);
+    #[cfg(feature = "diag-logs")]
+    {
+        let mut l = Line::new();
+        let _ = match found {
+            Some(mv) => {
+                write!(l, "battery: stored cell reading {mv} mV ({used} of {STORE_SLOTS} slots used, {sector:#x})")
+            }
+            None => write!(l, "battery: no stored cell reading ({used} of {STORE_SLOTS} slots used, {sector:#x})"),
+        };
+        console::log_line(&l);
+    }
 }
 
 /// Write the waiting cell reading as the next record (erasing the sector first when it is full). Runs from XIP
@@ -479,17 +484,20 @@ fn store() {
             s.store_slot = Some(STORE_SLOTS);
         }
     });
-    let mut l = Line::new();
-    let _ = match result {
-        Ok(()) => write!(
-            l,
-            "battery: cell reading {mv} mV stored (record {} of {STORE_SLOTS}{})",
-            slot + 1,
-            if erase { ", sector erased first" } else { "" }
-        ),
-        Err(e) => write!(l, "battery: storing the cell reading failed ({e})"),
-    };
-    console::log_line(&l);
+    #[cfg(feature = "diag-logs")]
+    {
+        let mut l = Line::new();
+        let _ = match result {
+            Ok(()) => write!(
+                l,
+                "battery: cell reading {mv} mV stored (record {} of {STORE_SLOTS}{})",
+                slot + 1,
+                if erase { ", sector erased first" } else { "" }
+            ),
+            Err(e) => write!(l, "battery: storing the cell reading failed ({e})"),
+        };
+        console::log_line(&l);
+    }
 }
 
 /// Reference, trim, calibration and set-up time.
