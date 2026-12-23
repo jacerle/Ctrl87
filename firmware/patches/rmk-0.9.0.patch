@@ -132,7 +132,7 @@ index 5138c8b..a2dfb9c 100644
          };
          AdvertisementParameters {
 diff --git a/src/ble/ble_server.rs b/src/ble/ble_server.rs
-index 1077c0a..ea54ff3 100644
+index 1077c0a..4868b2b 100644
 --- a/src/ble/ble_server.rs
 +++ b/src/ble/ble_server.rs
 @@ -9,7 +9,7 @@ use super::device_info::DeviceConfigurationService;
@@ -153,7 +153,25 @@ index 1077c0a..ea54ff3 100644
      pub(crate) vial_service: VialGattService,
      #[cfg(feature = "rynk")]
      pub(crate) rynk_service: RynkGattService,
-@@ -95,7 +95,7 @@ pub(crate) struct RynkHidService {
+@@ -39,6 +39,17 @@ pub(crate) struct Server {
+     pub(crate) device_config_service: DeviceConfigurationService,
+     #[cfg(all(feature = "dongle", feature = "host"))]
+     pub(crate) dongle_event_service: DongleEventService,
++    #[cfg(target_arch = "riscv32")]
++    pub(crate) ctrl87_vendor_service: Ctrl87VendorService,
++}
++
++/// Compact 32-byte bidirectional vendor tunnel carrying `AA C0` console chunks
++/// and `AA C1` spectrum frames over BLE GATT (reusing the 2.4 GHz wire format).
++#[cfg(target_arch = "riscv32")]
++#[gatt_service(uuid = "c8700001-7370-6563-7472-756d6374726c")]
++pub(crate) struct Ctrl87VendorService {
++    #[characteristic(uuid = "c8700002-7370-6563-7472-756d6374726c", write, write_without_response, notify, permissions(encrypted))]
++    pub(crate) io: [u8; 32],
+ }
+ 
+ /// One postcard-encoded [`crate::dongle::event::DongleEvent`] per notification.
+@@ -95,7 +106,7 @@ pub(crate) struct RynkHidService {
  /// `input_data` notify; hosts push requests through `output_data`. `gatt_events_task`
  /// forwards `output_data` writes into [`crate::channel::VIAL_BLE_RX_CHANNEL`] for
  /// [`crate::ble::host::HostGattHandler::run`] to drain.
@@ -162,8 +180,129 @@ index 1077c0a..ea54ff3 100644
  #[gatt_service(uuid = service::HUMAN_INTERFACE_DEVICE)]
  pub(crate) struct VialGattService {
      #[characteristic(uuid = "2a4a", read, value = [0x01, 0x01, 0x00, 0x03])]
+@@ -145,7 +156,24 @@ pub(crate) struct HidService {
+     pub(crate) system_report: [u8; 1],
+ }
+ 
++/// Monomorphization-deduplicated GATT notification helper using `Characteristic<u8>`
++/// so HID reports and vendor frames share a single `notify_raw` instantiation in XIP.
++#[inline(never)]
++pub(crate) async fn notify_bytes<P: PacketPool>(
++    mut template: Characteristic<u8>,
++    conn: &GattConnection<'_, '_, P>,
++    handle: u16,
++    cccd_handle: Option<u16>,
++    bytes: &[u8],
++    store: bool,
++) -> Result<(), Error> {
++    template.handle = handle;
++    template.cccd_handle = cccd_handle;
++    template.notify_raw(conn, bytes, store).await
++}
++
+ pub(crate) struct BleHidServer<'stack, 'server, 'conn, P: PacketPool> {
++    template: Characteristic<u8>,
+     input_keyboard: Characteristic<[u8; 8]>,
+     mouse_report: Characteristic<[u8; 5]>,
+     media_report: Characteristic<[u8; 2]>,
+@@ -156,6 +184,7 @@ pub(crate) struct BleHidServer<'stack, 'server, 'conn, P: PacketPool> {
+ impl<'stack, 'server, 'conn, P: PacketPool> BleHidServer<'stack, 'server, 'conn, P> {
+     pub(crate) fn new(server: &Server, conn: &'conn GattConnection<'stack, 'server, P>) -> Self {
+         Self {
++            template: server.battery_service.level,
+             input_keyboard: server.hid_service.input_keyboard,
+             mouse_report: server.hid_service.mouse_report,
+             media_report: server.hid_service.media_report,
+@@ -164,18 +193,51 @@ impl<'stack, 'server, 'conn, P: PacketPool> BleHidServer<'stack, 'server, 'conn,
+         }
+     }
+ 
+-    async fn notify_report<R: AsInputReport, const N: usize>(
++    pub(crate) fn encode_report(&self, report: &Report, buf: &mut [u8]) -> Result<Option<(u16, Option<u16>, usize)>, HidError> {
++        let res = match report {
++            Report::KeyboardReport(r) => Some((
++                self.input_keyboard.handle,
++                self.input_keyboard.cccd_handle,
++                r.serialize(&mut buf[..8]).map_err(|_| HidError::ReportSerializeError)?,
++            )),
++            Report::MouseReport(r) => Some((
++                self.mouse_report.handle,
++                self.mouse_report.cccd_handle,
++                r.serialize(&mut buf[..5]).map_err(|_| HidError::ReportSerializeError)?,
++            )),
++            Report::MediaKeyboardReport(r) => Some((
++                self.media_report.handle,
++                self.media_report.cccd_handle,
++                r.serialize(&mut buf[..2]).map_err(|_| HidError::ReportSerializeError)?,
++            )),
++            Report::SystemControlReport(r) => Some((
++                self.system_report.handle,
++                self.system_report.cccd_handle,
++                r.serialize(&mut buf[..1]).map_err(|_| HidError::ReportSerializeError)?,
++            )),
++            #[cfg(feature = "steno")]
++            Report::StenoReport(_) => {
++                debug!("Steno chord dropped: Plover HID over BLE is not supported");
++                None
++            }
++        };
++        Ok(res)
++    }
++
++    pub(crate) async fn notify_raw_slice(
+         &self,
+-        characteristic: Characteristic<[u8; N]>,
+-        report: &R,
+-    ) -> Result<usize, HidError> {
+-        let mut buf = [0u8; N];
+-        let n = report.serialize(&mut buf).map_err(|_| HidError::ReportSerializeError)?;
+-        characteristic.notify(self.conn, &buf, true).await.map_err(|e| {
+-            error!("Failed to notify HID report: {:?}", e);
+-            HidError::BleError
+-        })?;
+-        Ok(n)
++        handle: u16,
++        cccd: Option<u16>,
++        bytes: &[u8],
++        store: bool,
++    ) -> Result<(), HidError> {
++        notify_bytes(self.template, self.conn, handle, cccd, bytes, store)
++            .await
++            .map_err(|_e| {
++                #[cfg(not(target_arch = "riscv32"))]
++                error!("Failed to notify HID report: {:?}", _e);
++                HidError::BleError
++            })
+     }
+ }
+ 
+@@ -183,18 +245,11 @@ impl<P: PacketPool> HidWriterTrait for BleHidServer<'_, '_, '_, P> {
+     type ReportType = Report;
+ 
+     async fn write_report(&mut self, report: &Self::ReportType) -> Result<usize, HidError> {
+-        match report {
+-            Report::KeyboardReport(r) => self.notify_report(self.input_keyboard, r).await,
+-            Report::MouseReport(r) => self.notify_report(self.mouse_report, r).await,
+-            Report::MediaKeyboardReport(r) => self.notify_report(self.media_report, r).await,
+-            Report::SystemControlReport(r) => self.notify_report(self.system_report, r).await,
+-            // Plover HID over BLE is not supported: the stock HID-over-GATT service
+-            // has no stenography characteristic. Drop silently at the writer.
+-            #[cfg(feature = "steno")]
+-            Report::StenoReport(_) => {
+-                debug!("Steno chord dropped: Plover HID over BLE is not supported");
+-                Ok(0)
+-            }
+-        }
++        let mut buf = [0u8; 8];
++        let Some((handle, cccd, n)) = self.encode_report(report, &mut buf)? else {
++            return Ok(0);
++        };
++        self.notify_raw_slice(handle, cccd, &buf[..n], true).await?;
++        Ok(n)
+     }
+ }
 diff --git a/src/ble/mod.rs b/src/ble/mod.rs
-index be2bd1f..15ccfd0 100644
+index be2bd1f..eeff495 100644
 --- a/src/ble/mod.rs
 +++ b/src/ble/mod.rs
 @@ -22,7 +22,7 @@ use crate::ble::battery_service::BleBatteryServer;
@@ -175,7 +314,18 @@ index be2bd1f..15ccfd0 100644
  use crate::ble::host::{HOST_WRITE_BUFFER_SIZE, HostGattHandler, HostWriteOutcome};
  use crate::ble::led::BleLedReader;
  #[cfg(feature = "passkey_entry")]
-@@ -44,7 +44,7 @@ pub(crate) mod adv;
+@@ -33,7 +33,9 @@ use crate::channel::{BLE_REPORT_CHANNEL, LED_SIGNAL};
+ use crate::config::{BleBatteryConfig, DeviceConfig, RmkConfig};
+ use crate::core_traits::Runnable;
+ use crate::event::SubscribableEvent;
+-use crate::hid::{HidWriterTrait, run_led_reader};
++#[cfg(not(target_arch = "riscv32"))]
++use crate::hid::HidWriterTrait;
++use crate::hid::run_led_reader;
+ #[cfg(feature = "split")]
+ use crate::split::PeripheralMatrixConfig;
+ #[cfg(feature = "split")]
+@@ -44,7 +46,7 @@ pub(crate) mod adv;
  pub(crate) mod battery_service;
  pub(crate) mod ble_server;
  pub(crate) mod device_info;
@@ -184,12 +334,18 @@ index be2bd1f..15ccfd0 100644
  pub(crate) mod host;
  pub(crate) mod led;
  #[cfg(feature = "_nrf_ble")]
-@@ -58,6 +58,12 @@ pub(crate) mod sleep;
+@@ -58,6 +60,18 @@ pub(crate) mod sleep;
  #[cfg(all(feature = "subrating", feature = "_no_subrating"))]
  compile_error!("You may not enable feature `subrating` on unsupported platforms!");
  
 +/// Current keyboard LED state received over BLE HOGP (bit 1 = Caps Lock).
 +pub static BLE_LED_STATES: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
++/// Incoming 32-byte `AA C0`/`AA C1` frame written to `Ctrl87VendorService::tx`.
++#[cfg(target_arch = "riscv32")]
++pub static BLE_VENDOR_RX: Signal<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, [u8; 32]> = Signal::new();
++/// Outgoing 32-byte `AA C0` reply frame notified via `Ctrl87VendorService::rx`.
++#[cfg(target_arch = "riscv32")]
++pub static BLE_VENDOR_TX: Signal<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, [u8; 32]> = Signal::new();
 +/// Last SMP pairing error code (`0` = none, `1..=0xFE` = SMP `Reason`, `0xFF` = other `Error`).
 +pub static BLE_LAST_PAIR_ERR: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 +/// Last GATT connection disconnect status byte.
@@ -197,7 +353,7 @@ index be2bd1f..15ccfd0 100644
  /// Max number of connections of a keyboard's BLE stack; a dongle sizes its
  /// own — see [`crate::dongle::Dongle`].
  const CONNECTIONS_MAX: usize = crate::SPLIT_PERIPHERALS_NUM + 1;
-@@ -131,10 +137,12 @@ where
+@@ -131,10 +145,12 @@ where
      C: Controller + ControllerCmdAsync<LeSetPhy> + ControllerCmdSync<LeReadLocalSupportedFeatures>,
  {
      async fn run(&mut self) -> ! {
@@ -213,7 +369,7 @@ index be2bd1f..15ccfd0 100644
          let controller = self.controller.take().expect("BleTransport::run called twice");
          // Exactly one link — the host.
          let mut resources: HostResources<DefaultPacketPool, CONNECTIONS_MAX, L2CAP_CHANNELS_MAX> = HostResources::new();
-@@ -162,7 +170,6 @@ impl<
+@@ -162,7 +178,6 @@ impl<
      #[cfg(feature = "subrating")] C: Controller
          + ControllerCmdAsync<LeSetPhy>
          + ControllerCmdSync<LeReadLocalSupportedFeatures>
@@ -221,7 +377,7 @@ index be2bd1f..15ccfd0 100644
          + ControllerCmdAsync<LeSubrateRequest>,
  > Runnable for BleTransport<'a, C>
  {
-@@ -439,7 +446,7 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
+@@ -439,7 +454,7 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
      #[cfg(feature = "passkey_entry")]
      let mut passkey_state = PasskeyInputState::new();
  
@@ -230,7 +386,7 @@ index be2bd1f..15ccfd0 100644
      let mut host_gatt_handler = HostGattHandler::new(server);
  
      loop {
-@@ -454,12 +461,15 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
+@@ -454,12 +469,15 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
              GattConnectionEvent::Disconnected { reason } => {
                  #[cfg(feature = "passkey_entry")]
                  passkey_state.clear();
@@ -246,7 +402,7 @@ index be2bd1f..15ccfd0 100644
                  info!("[gatt] pairing complete: {:?}", security_level);
                  let profile = crate::state::current_profile();
                  if let Some(bond_info) = bond {
-@@ -479,6 +489,12 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
+@@ -479,6 +497,12 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
              GattConnectionEvent::PairingFailed(err) => {
                  #[cfg(feature = "passkey_entry")]
                  passkey_state.clear();
@@ -259,7 +415,7 @@ index be2bd1f..15ccfd0 100644
                  error!("[gatt] pairing error: {:?}", err);
              }
              GattConnectionEvent::Encrypted { security_level, .. } => {
-@@ -518,9 +534,9 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
+@@ -518,9 +542,9 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
                          // trouble-host 0.7 exposes written bytes via a closure; copy them out
                          // once so the dispatch below (which awaits) can use them freely.
                          // Sized for the active host protocol's largest BLE write.
@@ -271,7 +427,7 @@ index be2bd1f..15ccfd0 100644
                          let mut data_buf = [0u8; 32];
                          let data_len = event.with_data(|_, data| {
                              let n = data.len().min(data_buf.len());
-@@ -532,6 +548,7 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
+@@ -532,36 +556,61 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
  
                          if event.handle() == output_keyboard.handle {
                              if data_len == 1 {
@@ -279,16 +435,71 @@ index be2bd1f..15ccfd0 100644
                                  let led_indicator = LedIndicator::from_bits(data[0]);
                                  debug!("Got keyboard state: {:?}", led_indicator);
                                  LED_SIGNAL.signal(led_indicator);
-@@ -561,7 +578,7 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
+                             } else {
+                                 warn!("Wrong keyboard state data: {:?}", data);
+                             }
+-                        } else if event.handle() == input_keyboard.cccd_handle.expect("No CCCD for input keyboard")
+-                            || event.handle() == mouse.cccd_handle.expect("No CCCD for mouse report")
+-                            || event.handle() == media.cccd_handle.expect("No CCCD for media report")
+-                            || event.handle() == system_control.cccd_handle.expect("No CCCD for system report")
+-                            || event.handle() == level.cccd_handle.expect("No CCCD for battery level")
++                        } else if input_keyboard.cccd_handle == Some(event.handle())
++                            || mouse.cccd_handle == Some(event.handle())
++                            || media.cccd_handle == Some(event.handle())
++                            || system_control.cccd_handle == Some(event.handle())
++                            || level.cccd_handle == Some(event.handle())
+                             || {
+                                 #[cfg(feature = "split")]
+                                 {
+-                                    peripheral_levels.iter().any(|level| {
+-                                        event.handle()
+-                                            == level.cccd_handle.expect("No CCCD for peripheral battery level")
+-                                    })
++                                    peripheral_levels.iter().any(|level| level.cccd_handle == Some(event.handle()))
+                                 }
+                                 #[cfg(not(feature = "split"))]
+                                 {
+                                     false
+                                 }
+                             }
++                            || {
++                                #[cfg(target_arch = "riscv32")]
++                                {
++                                    server.ctrl87_vendor_service.io.cccd_handle == Some(event.handle())
++                                }
++                                #[cfg(not(target_arch = "riscv32"))]
++                                {
++                                    false
++                                }
++                            }
+                         {
+                             cccd_updated = true;
                          } else if event.handle() == hid_control_point.handle {
                              control_point_write = true;
++                        } else if {
++                            #[cfg(target_arch = "riscv32")]
++                            {
++                                event.handle() == server.ctrl87_vendor_service.io.handle
++                            }
++                            #[cfg(not(target_arch = "riscv32"))]
++                            {
++                                false
++                            }
++                        } {
++                            #[cfg(target_arch = "riscv32")]
++                            if encrypted {
++                                let mut frame = [0u8; 32];
++                                let n = data.len().min(32);
++                                frame[..n].copy_from_slice(&data[..n]);
++                                BLE_VENDOR_RX.signal(frame);
++                            }
                          } else {
 -                            #[cfg(feature = "host")]
 +                            #[cfg(all(feature = "host", not(target_arch = "riscv32")))]
                              match host_gatt_handler.handle_write(event.handle(), data, encrypted).await {
                                  HostWriteOutcome::Handled => {}
                                  HostWriteOutcome::CccdUpdated => cccd_updated = true,
-@@ -570,7 +587,7 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
+@@ -570,7 +619,7 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
                                      debug!("Write GATT Event to Unknown: {:?}", event.handle())
                                  }
                              }
@@ -297,7 +508,7 @@ index be2bd1f..15ccfd0 100644
                              debug!("Write GATT Event to Unknown: {:?}", event.handle());
                          }
  
-@@ -741,30 +758,37 @@ pub(crate) async fn set_conn_params<
+@@ -741,30 +790,37 @@ pub(crate) async fn set_conn_params<
      stack: &Stack<'_, C, P>,
      conn: &GattConnection<'a, 'b, P>,
  ) {
@@ -359,7 +570,7 @@ index be2bd1f..15ccfd0 100644
      }
  
      // Wait forever. This is because we want the conn params setting can be interrupted when the connection is lost.
-@@ -784,7 +808,8 @@ async fn serve_keyboard_connection<
+@@ -784,8 +840,10 @@ async fn serve_keyboard_connection<
      stack: &Stack<'_, C, DefaultPacketPool>,
      active_bond_info: Option<crate::ble::profile::ProfileInfo>,
      config: &BleBatteryConfig<'a>,
@@ -367,9 +578,11 @@ index be2bd1f..15ccfd0 100644
 +    #[cfg(all(feature = "host", not(target_arch = "riscv32")))] host_service: Option<&'r crate::host::HostService<'r>>,
 +    #[cfg(all(feature = "host", target_arch = "riscv32"))] _host_service: Option<&'r crate::host::HostService<'r>>,
  ) {
++    #[allow(unused_mut)]
      let mut ble_hid_server = BleHidServer::new(server, conn);
      let mut ble_led_reader = BleLedReader;
-@@ -811,13 +836,16 @@ async fn serve_keyboard_connection<
+     let mut ble_battery_server = config.enabled.then(|| BleBatteryServer::new(server, conn));
+@@ -811,13 +869,16 @@ async fn serve_keyboard_connection<
      #[cfg(feature = "dongle")]
      let dongle_link = crate::state::current_profile() == crate::ble::profile::DONGLE_PROFILE;
      #[cfg(not(feature = "dongle"))]
@@ -393,7 +606,35 @@ index be2bd1f..15ccfd0 100644
  
      #[cfg(not(feature = "split"))]
      let battery_task = ble_battery_server.run();
-@@ -847,7 +875,7 @@ async fn serve_keyboard_connection<
+@@ -836,6 +897,7 @@ async fn serve_keyboard_connection<
+         }
+     };
+ 
++    #[cfg(not(target_arch = "riscv32"))]
+     let writer_task = async {
+         loop {
+             let report = BLE_REPORT_CHANNEL.receive().await;
+@@ -844,10 +906,27 @@ async fn serve_keyboard_connection<
+             }
+         }
+     };
++    #[cfg(target_arch = "riscv32")]
++    let writer_task = async {
++        let rx = server.ctrl87_vendor_service.io;
++        let mut buf = [0u8; 32];
++        loop {
++            let target = match select(BLE_REPORT_CHANNEL.receive(), BLE_VENDOR_TX.wait()).await {
++                Either::First(report) => ble_hid_server.encode_report(&report, &mut buf).ok().flatten().map(|(h, c, n)| (h, c, n, true)),
++                Either::Second(frame) => {
++                    buf.copy_from_slice(&frame);
++                    Some((rx.handle, rx.cccd_handle, 32, false))
++                }
++            };
++            if let Some((handle, cccd, n, store)) = target {
++                let _ = ble_hid_server.notify_raw_slice(handle, cccd, &buf[..n], store).await;
++            }
++        }
++    };
  
      let led_task = run_led_reader(&mut ble_led_reader, ConnectionType::Ble);
  
@@ -402,7 +643,7 @@ index be2bd1f..15ccfd0 100644
      let host_task = async {
          if let Some(service) = host_service {
              // Restart after a session-fatal TX error so Rynk survives the rest
-@@ -859,7 +887,7 @@ async fn serve_keyboard_connection<
+@@ -859,7 +938,7 @@ async fn serve_keyboard_connection<
              core::future::pending::<()>().await;
          }
      };

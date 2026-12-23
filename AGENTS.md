@@ -46,6 +46,7 @@ The keyboard is the user's daily driver, and recovery paths are not yet proven.
   container via `tools/rust-env.sh <cmd>` (not on host `PATH`). Bank A XIP is near its `0x1306E000` ceiling: prefer
   small `const` tables and single `outln!` sites over extra format/division code (see `docs/firmware-plan.md`). Do not
   build or update M3 (`ctrl87-m3`) unless explicitly requested.
+- **RMK BLE GATT:** Edit `work/rmk-0.9.0/` and run `tools/update-rmk-patch.sh` to update `firmware/patches/rmk-0.9.0.patch`. Append new services at the end of `ble_server::Server` (preserves bonded hosts' cached GATT handles) and route notifications through `ble_server::notify_bytes` to avoid per-length `Characteristic::notify` XIP monomorphization bloat.
 - `tools/` – scripts for flashing (`xloader.py`, `c87-console.py loader`), vendor fetch, and Ghidra →
   [tools/README.md](tools/README.md). Live read-only diagnostics on `ctrl87-rmk`: `tools/c87-console.py info` and
   `tools/radio-session.py --drain` (drains buffered wireless log and prints per-stretch summary).

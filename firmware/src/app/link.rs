@@ -1144,30 +1144,9 @@ pub fn poll_step(test: &mut SelfTest) {
         }
         if let Some(request) = with_link(|l| l.device.take_vendor_request()) {
             #[cfg(feature = "rmk")]
-            if request[1] == console::RF_CMD_TUNNEL {
-                if let Some(reply) = console::on_rf_vendor_request(request) {
+            if let Some(reply) = handle_rmk_vendor_frame(&request) {
+                if let Some(reply) = reply {
                     with_link(|l| l.device.queue(srf::Report::Vendor(reply)));
-                }
-            } else if request[1] == 0xC1 {
-                let (clear, disp, keys) = super::spectrum_fx::decode_flags(request[3]);
-                let theme = super::spectrum_fx::decode_theme(request[3]);
-                if clear {
-                    super::dotmatrix::clear_spectrum();
-                    super::backlight::clear_spectrum();
-                } else if request[2] <= super::spectrum_fx::MAX_STYLE {
-                    if let Ok(bars) = request[4..20].try_into() {
-                        let meta: [u8; 4] = request[20..24].try_into().unwrap_or([0; 4]);
-                        if disp {
-                            super::dotmatrix::set_spectrum(request[2], theme, &bars, meta);
-                        } else {
-                            super::dotmatrix::clear_spectrum();
-                        }
-                        if keys {
-                            super::backlight::set_spectrum(request[2], theme, &bars, meta);
-                        } else {
-                            super::backlight::clear_spectrum();
-                        }
-                    }
                 }
             } else {
                 let charge = battery::status();
@@ -1203,9 +1182,55 @@ pub fn poll_step(test: &mut SelfTest) {
             b.hci.drain_ll_events(&mut b.ble);
             BLE_CLOSING.load(Ordering::Relaxed) && b.ble.mode != ble_ll::Mode::Connected
         });
+        #[cfg(all(feature = "rmk", target_arch = "riscv32"))]
+        {
+            if let Some(request) = rmk::ble::BLE_VENDOR_RX.try_take() {
+                if let Some(Some(reply)) = handle_rmk_vendor_frame(&request) {
+                    rmk::ble::BLE_VENDOR_TX.signal(reply);
+                }
+            }
+            if let Some(reply) = console::take_rf_reply() {
+                rmk::ble::BLE_VENDOR_TX.signal(reply);
+            }
+        }
         if done_closing {
             ble_off();
         }
+    }
+}
+
+#[cfg(feature = "rmk")]
+#[inline(never)]
+fn handle_rmk_vendor_frame(request: &[u8; 32]) -> Option<Option<[u8; 32]>> {
+    if request[0] != 0xAA {
+        return None;
+    }
+    if request[1] == console::RF_CMD_TUNNEL {
+        Some(console::on_rf_vendor_request(*request))
+    } else if request[1] == 0xC1 {
+        let (clear, disp, keys) = super::spectrum_fx::decode_flags(request[3]);
+        let theme = super::spectrum_fx::decode_theme(request[3]);
+        if clear {
+            super::dotmatrix::clear_spectrum();
+            super::backlight::clear_spectrum();
+        } else if request[2] <= super::spectrum_fx::MAX_STYLE {
+            if let Ok(bars) = request[4..20].try_into() {
+                let meta: [u8; 4] = request[20..24].try_into().unwrap_or([0; 4]);
+                if disp {
+                    super::dotmatrix::set_spectrum(request[2], theme, &bars, meta);
+                } else {
+                    super::dotmatrix::clear_spectrum();
+                }
+                if keys {
+                    super::backlight::set_spectrum(request[2], theme, &bars, meta);
+                } else {
+                    super::backlight::clear_spectrum();
+                }
+            }
+        }
+        Some(None)
+    } else {
+        None
     }
 }
 

@@ -115,30 +115,45 @@ if [[ "${CTRL87_SKIP_BUILD:-0}" != "1" ]]; then
     printf 'bank A XIP: end 0x%s (%d bytes free before 0x1306e000)\n' \"\$xip_end\" \"\$free\"
   fi
   llvm-objdump -d --no-show-raw-insn $elf > ../work/fwbuild/$name.asm
+  cp -f ../work/fwbuild/$name.map ../work/fwbuild/$name.map.prev
 "; then
     if [[ -s "$out/$name.map" ]]; then
-      python3 - "$out/$name.map" <<'PY' >&2 || true
-import sys
-lines = open(sys.argv[1]).readlines()
-xip_end = None
-items = []
-for l in lines:
-    if "__xip_end" in l:
-        xip_end = int(l.split()[0], 16)
-    p = l.split()
-    if len(p) >= 5 and not l.startswith(" ") and p[4].startswith("/") and (p[0].startswith("130") or p[0].startswith("200")):
-        try:
-            sz = int(p[2], 16)
-        except ValueError:
-            continue
-        if sz >= 256:
-            items.append((sz, p[0], p[4].split(":")[-1]))
+      python3 - "$out/$name.map" "$out/$name.map.prev" <<'PY' >&2 || true
+import os, sys
+def parse_map(path):
+    xip_end = None
+    items = []
+    by_sym = {}
+    for l in open(path):
+        if "__xip_end" in l:
+            xip_end = int(l.split()[0], 16)
+        p = l.split()
+        if len(p) >= 5 and not l.startswith(" ") and p[4].startswith("/") and (p[0].startswith("130") or p[0].startswith("200")):
+            try:
+                sz = int(p[2], 16)
+            except ValueError:
+                continue
+            sym = p[4].split(":")[-1]
+            by_sym[sym] = by_sym.get(sym, 0) + sz
+            if sz >= 256:
+                items.append((sz, p[0], sym))
+    return xip_end, items, by_sym
+
+xip_end, items, cur = parse_map(sys.argv[1])
 if xip_end is not None and xip_end > 0x1306E000:
     print(f"bank A XIP overflow: __xip_end=0x{xip_end:08x} (+{xip_end - 0x1306E000} bytes over 0x1306e000)", file=sys.stderr)
     items.sort(reverse=True)
     print("top 10 largest .xip/.data sections:", file=sys.stderr)
     for sz, addr, sym in items[:10]:
         print(f"  {sz:6d} B  0x{addr}  {sym[:90]}", file=sys.stderr)
+    if os.path.exists(sys.argv[2]):
+        _, _, prev = parse_map(sys.argv[2])
+        deltas = [(sz - prev.get(sym, 0), sz, sym) for sym, sz in cur.items() if sz > prev.get(sym, 0)]
+        deltas.sort(reverse=True)
+        if deltas:
+            print("top 10 largest .xip/.data deltas vs previous build:", file=sys.stderr)
+            for delta, sz, sym in deltas[:10]:
+                print(f"  +{delta:5d} B (now {sz:6d} B)  {sym[:80]}", file=sys.stderr)
 PY
     fi
     exit 1
