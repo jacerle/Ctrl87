@@ -17,7 +17,7 @@ use critical_section::Mutex;
 
 use crate::assets::{self, FLAG_MONO_GRADIENT, FLAG_REACTIVE_SPEED, SlotDescriptor, SlotEncoding};
 use crate::backlight_cfg::{
-    BRIGHTNESS_LEVELS, brightness_for_level, legacy_display_level, popup_brightness as popup_bri_for_level,
+    BRIGHTNESS_LEVELS, brightness_for_level, idle_cap, legacy_display_level, popup_brightness as popup_bri_for_level,
     scale_channel, to_legacy_display_level,
 };
 use crate::console::{self, Line};
@@ -95,6 +95,7 @@ struct State {
     /// Live host-streamed 16-band audio spectrum overlay (`spec_until == 0` when inactive).
     spec_until: u64,
     spec_style: u8,
+    spec_theme: u8,
     spec_bars: [u8; DISPLAY_COLS],
     spec_peaks: [u8; DISPLAY_COLS],
     spec_peak_ms: u8,
@@ -124,6 +125,7 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     label_turn: 0,
     spec_until: 0,
     spec_style: 0,
+    spec_theme: 0,
     spec_bars: [0; DISPLAY_COLS],
     spec_peaks: [0; DISPLAY_COLS],
     spec_peak_ms: 0,
@@ -204,7 +206,7 @@ impl State {
                     }
                 }
             }
-            if (self.spec_style == spectrum_fx::STYLE_THEME && self.set.rainbow)
+            if (spectrum_fx::uses_keyboard_theme(self.spec_style, self.spec_theme) && self.set.rainbow)
                 || spectrum_fx::is_self_animated(self.spec_style)
             {
                 self.phase_ms = self.phase_ms.saturating_add(1);
@@ -268,7 +270,7 @@ impl State {
             return false;
         }
         if self.spec_until != 0 {
-            return (self.spec_style == spectrum_fx::STYLE_THEME && self.set.rainbow)
+            return (spectrum_fx::uses_keyboard_theme(self.spec_style, self.spec_theme) && self.set.rainbow)
                 || spectrum_fx::is_self_animated(self.spec_style)
                 || self.spec_peaks.iter().zip(self.spec_bars.iter()).any(|(&p, &b)| p > b.saturating_add(7) / 8);
         }
@@ -372,7 +374,7 @@ pub fn selftest(slot: u8) {
         s.dirty = false;
         s.last_frame = rt::mtime();
     });
-    render(256);
+    render(256, false);
 }
 
 /// Something of the display is lit by the Display Slots or Key Labels.
@@ -464,12 +466,14 @@ pub fn vendor_key(func: u8, down: bool) {
 /// Update the live 16-band audio spectrum overlay (`bars[c]` in `0..=96`, 8 sub-levels per row).
 /// Automatically times out back to the active Bank B slot after `SPEC_TIMEOUT_MS` without updates.
 #[inline(never)]
-pub fn set_spectrum(style: u8, bars: &[u8; DISPLAY_COLS], meta: [u8; 4]) {
+pub fn set_spectrum(style: u8, theme: u8, bars: &[u8; DISPLAY_COLS], meta: [u8; 4]) {
     let until = rt::mtime() + ticks(SPEC_TIMEOUT_MS);
+    let (style, theme) = spectrum_fx::normalize_style_theme(style, theme);
     let meta = spectrum_fx::Meta::from_bytes_or_bars(meta, bars);
     with_state(|s| {
         s.spec_until = until;
         s.spec_style = style.min(spectrum_fx::MAX_STYLE);
+        s.spec_theme = theme;
         s.spec_meta = meta;
         for c in 0..DISPLAY_COLS {
             let v = bars[c].min(SPEC_MAX_LEVEL);
@@ -547,7 +551,7 @@ pub fn poll() {
 fn step() {
     let now = rt::mtime();
     let covered = screen::active();
-    let level = backlight::idle_brightness();
+    let (level, turning_off) = backlight::idle_level();
     let draw = with_state(|s| {
         let ms = ticks(1).max(1);
         let gap = now.saturating_sub(s.stepped);
@@ -586,12 +590,12 @@ fn step() {
         })
     });
     if draw == Some(true) {
-        render(level);
+        render(level, turning_off);
     }
 }
 
 #[inline(never)]
-fn render(level: u32) {
+fn render(level: u32, turning_off: bool) {
     let mut px: Pixels = [[0; 3]; PIXELS];
     let s = with_state(|s| Snapshot {
         set: s.set,
@@ -602,13 +606,14 @@ fn render(level: u32) {
         turn: s.label_turn,
         spec_active: s.spec_until != 0,
         spec_style: s.spec_style,
+        spec_theme: s.spec_theme,
         spec_bars: s.spec_bars,
         spec_peaks: s.spec_peaks,
         spec_meta: s.spec_meta,
     });
     if s.set.on && level > 0 && s.set.level > 0 {
         compose(&s, &mut px);
-        let cap = brightness_for_level(s.set.level) as u32 * level;
+        let cap = idle_cap(brightness_for_level(s.set.level), level, turning_off);
         for p in px.iter_mut() {
             *p = p.map(|c| scale_channel(c, cap));
         }
@@ -632,6 +637,7 @@ struct Snapshot {
     turn: u8,
     spec_active: bool,
     spec_style: u8,
+    spec_theme: u8,
     spec_bars: [u8; DISPLAY_COLS],
     spec_peaks: [u8; DISPLAY_COLS],
     spec_meta: spectrum_fx::Meta,
@@ -641,6 +647,7 @@ struct Snapshot {
 fn draw_spectrum(s: &Snapshot, px: &mut Pixels, fixed: [u8; 3]) {
     spectrum_fx::draw_display(
         s.spec_style,
+        s.spec_theme,
         &s.spec_bars,
         &s.spec_peaks,
         s.spec_meta,
@@ -788,17 +795,18 @@ pub async fn command(args: &str) {
                 let flags = w.next().and_then(parse_hex_u8).unwrap_or(spectrum_fx::FLAG_DISPLAY);
                 let meta = w.next().and_then(parse_hex_meta).unwrap_or([0; 4]);
                 let (clear, disp, keys) = spectrum_fx::decode_flags(flags);
+                let theme = spectrum_fx::decode_theme(flags);
                 if clear {
                     clear_spectrum();
                     backlight::clear_spectrum();
                 } else {
                     if disp {
-                        set_spectrum(style, &bars, meta);
+                        set_spectrum(style, theme, &bars, meta);
                     } else {
                         clear_spectrum();
                     }
                     if keys {
-                        backlight::set_spectrum(style, &bars, meta);
+                        backlight::set_spectrum(style, theme, &bars, meta);
                     } else {
                         backlight::clear_spectrum();
                     }

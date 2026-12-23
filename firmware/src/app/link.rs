@@ -1150,6 +1150,7 @@ pub fn poll_step(test: &mut SelfTest) {
                 }
             } else if request[1] == 0xC1 {
                 let (clear, disp, keys) = super::spectrum_fx::decode_flags(request[3]);
+                let theme = super::spectrum_fx::decode_theme(request[3]);
                 if clear {
                     super::dotmatrix::clear_spectrum();
                     super::backlight::clear_spectrum();
@@ -1157,12 +1158,12 @@ pub fn poll_step(test: &mut SelfTest) {
                     if let Ok(bars) = request[4..20].try_into() {
                         let meta: [u8; 4] = request[20..24].try_into().unwrap_or([0; 4]);
                         if disp {
-                            super::dotmatrix::set_spectrum(request[2], &bars, meta);
+                            super::dotmatrix::set_spectrum(request[2], theme, &bars, meta);
                         } else {
                             super::dotmatrix::clear_spectrum();
                         }
                         if keys {
-                            super::backlight::set_spectrum(request[2], &bars, meta);
+                            super::backlight::set_spectrum(request[2], theme, &bars, meta);
                         } else {
                             super::backlight::clear_spectrum();
                         }

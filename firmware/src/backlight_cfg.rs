@@ -74,6 +74,17 @@ pub fn scale_channel(c: u8, cap: u32) -> u8 {
     (((c as u32 * cap + 127) / 255 + 128) >> 8) as u8
 }
 
+/// Effective channel cap (in 256ths of an output step) for hardware brightness `bri` under idle `level` (`0..=256`).
+/// During dimming (`!turning_off`), a lit surface (`bri > 0`) never drops below hardware step `1` (`256`), so
+/// dimming an already-minimum display/backlight does not extinguish it; sleep (`turning_off`) still fades to `0`.
+pub const fn idle_cap(bri: u8, level: u32, turning_off: bool) -> u32 {
+    if bri == 0 || level == 0 {
+        return 0;
+    }
+    let cap = bri as u32 * level;
+    if !turning_off && cap < 256 { 256 } else { cap }
+}
+
 /// Channel brightness (`1..=0x10`) for automatic status popups and the crash alert pixel, following display level.
 pub const fn popup_brightness(display_level: u8) -> u8 {
     let b = brightness_for_level(display_level);
@@ -247,5 +258,22 @@ mod tests {
         assert_eq!(indicator_brightness(false, 29, false, 42), 0x10);
         assert_eq!(indicator_brightness(false, 4, false, 42), 4);
         assert_eq!(indicator_brightness(false, 0, false, 0), 1);
+    }
+
+    #[test]
+    fn idle_dimming_never_extinguishes_minimum_brightness() {
+        // Level 1 (`bri = 1`) dimmed to 25% (`level = 64`) stays at hardware step 1 (`cap = 256`), not 0.
+        let dim_level = 64;
+        assert_eq!(idle_cap(1, dim_level, false), 256);
+        assert_eq!(scale_channel(255, idle_cap(1, dim_level, false)), 1);
+        // Level 2 (`bri = 2`) dimmed to 25% (`2 * 64 = 128`) also clamps to step 1 instead of dark.
+        assert_eq!(idle_cap(2, dim_level, false), 256);
+        // Higher levels dim proportionally (`80 * 64 = 5120`).
+        assert_eq!(idle_cap(80, dim_level, false), 5120);
+        // Sleep fade (`turning_off = true`) still fades all the way to 0.
+        assert_eq!(idle_cap(1, dim_level, true), 64);
+        assert_eq!(scale_channel(255, idle_cap(1, dim_level, true)), 0);
+        assert_eq!(idle_cap(80, 0, true), 0);
+        assert_eq!(idle_cap(0, 256, false), 0);
     }
 }

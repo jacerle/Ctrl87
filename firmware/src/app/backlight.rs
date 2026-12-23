@@ -51,8 +51,8 @@ use crate::{flash, rt};
 use super::{alert, battery, screen};
 
 use crate::backlight_cfg::{
-    BRIGHTNESS_LEVELS, IDLE_DEFAULT, IdleConfig, brightness_for_level, indicator_brightness, legacy_zone_level,
-    level_for_brightness, scale_channel, valid_dim_percent, valid_idle_s,
+    BRIGHTNESS_LEVELS, IDLE_DEFAULT, IdleConfig, brightness_for_level, idle_cap, indicator_brightness,
+    legacy_zone_level, level_for_brightness, scale_channel, valid_dim_percent, valid_idle_s,
 };
 #[cfg(feature = "rmk")]
 use crate::backlight_cfg::{DIM_PCT_MAX, DIM_PCT_MIN, parse_idle_s, parse_rgb_hex, set_dim_after, set_off_after};
@@ -244,6 +244,7 @@ struct State {
     /// Live host-streamed 16-band audio spectrum overlay (`spec_until == 0` when inactive).
     spec_until: u64,
     spec_style: u8,
+    spec_theme: u8,
     spec_bars: [u8; led::DISPLAY_COLS],
     spec_peaks: [u8; led::DISPLAY_COLS],
     spec_peak_ms: u8,
@@ -279,6 +280,7 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     paint_suppressed: [0; matrix::ROWS],
     spec_until: 0,
     spec_style: 0,
+    spec_theme: 0,
     spec_bars: [0; led::DISPLAY_COLS],
     spec_peaks: [0; led::DISPLAY_COLS],
     spec_peak_ms: 0,
@@ -379,6 +381,12 @@ impl State {
         }
     }
 
+    /// Whether the idle shutoff (`off_after_s`) fade/dark phase has begun.
+    fn turning_off(&self, now: u64) -> bool {
+        let off_s = self.idle_cfg.off_after_s as u64;
+        off_s > 0 && now.saturating_sub(self.activity) >= ticks(off_s * 1000)
+    }
+
     /// Inside an idle fade, or its end not shown yet.
     fn fading(&self, now: u64) -> bool {
         let quiet = now.saturating_sub(self.activity);
@@ -446,12 +454,14 @@ impl State {
         if level == 0 {
             return out;
         }
+        let off = self.turning_off(now);
         if self.spec_until != 0 {
             let mut keys_rgb = [[0u8; 3]; KEYS];
             let mut logo_rgb = [[0u8; 3]; LOGO_LEDS];
             let fixed = self.keys.look().colour;
             super::spectrum_fx::draw_keys(
                 self.spec_style,
+                self.spec_theme,
                 &self.spec_bars,
                 &self.spec_peaks,
                 self.spec_meta,
@@ -461,20 +471,20 @@ impl State {
                 &mut logo_rgb,
             );
             let key_bri = if self.keys.brightness > 0 { self.keys.brightness } else { led::MAX_LEVEL / 2 };
-            let key_cap = key_bri.min(led::MAX_LEVEL) as u32 * level;
+            let key_cap = idle_cap(key_bri.min(led::MAX_LEVEL), level, off);
             for k in 0..KEYS {
                 let i = led::FIRST_KEY + k;
                 out[i] = if fading { dither(keys_rgb[k], key_cap, &mut self.rest[i]) } else { scale(keys_rgb[k], key_cap) };
             }
             let logo_bri = if self.logo.brightness > 0 { self.logo.brightness } else { key_bri };
-            let logo_cap = logo_bri.min(led::MAX_LEVEL) as u32 * level;
+            let logo_cap = idle_cap(logo_bri.min(led::MAX_LEVEL), level, off);
             for i in 0..LOGO_LEDS {
                 out[i] = if fading { dither(logo_rgb[i], logo_cap, &mut self.rest[i]) } else { scale(logo_rgb[i], logo_cap) };
             }
         } else {
             // In 256ths of an output step.
             if self.keys.on && self.keys.brightness > 0 {
-                let cap = self.keys.brightness.min(led::MAX_LEVEL) as u32 * level;
+                let cap = idle_cap(self.keys.brightness.min(led::MAX_LEVEL), level, off);
                 for k in 0..KEYS {
                     let c = self.key_colour(k);
                     let i = led::FIRST_KEY + k;
@@ -482,7 +492,7 @@ impl State {
                 }
             }
             if self.logo.on && self.logo.brightness > 0 {
-                let cap = self.logo.brightness.min(led::MAX_LEVEL) as u32 * level;
+                let cap = idle_cap(self.logo.brightness.min(led::MAX_LEVEL), level, off);
                 let dithered = fading || self.logo_dithered();
                 for i in 0..LOGO_LEDS {
                     let c = if self.logo.mode == LOGO_FOLLOW {
@@ -509,7 +519,7 @@ impl State {
     fn spec_animated(&self) -> bool {
         self.spec_until != 0
             && (super::spectrum_fx::is_self_animated(self.spec_style)
-                || (self.spec_style == super::spectrum_fx::STYLE_THEME && self.keys.rainbow)
+                || (super::spectrum_fx::uses_keyboard_theme(self.spec_style, self.spec_theme) && self.keys.rainbow)
                 || self.spec_peaks.iter().zip(self.spec_bars.iter()).any(|(&p, &b)| p > b.saturating_add(7) / 8))
     }
 }
@@ -797,9 +807,10 @@ pub fn save_soon() {
     with_state(|s| s.save_due = Some(rt::mtime() + ticks(SAVE_AFTER_MS)));
 }
 
-/// The idle dimming now, in 256ths of full: the display follows the keys' dim and dark.
-pub fn idle_brightness() -> u32 {
-    with_state(|s| s.brightness(rt::mtime()))
+/// The idle dimming now (`0..=256`) and whether the shutoff (`off_after_s`) phase has begun.
+pub fn idle_level() -> (u32, bool) {
+    let now = rt::mtime();
+    with_state(|s| (s.brightness(now), s.turning_off(now)))
 }
 
 /// When a consumer following `idle_brightness()` must wake next (`u64::MAX` once idle-dark).
@@ -1092,12 +1103,14 @@ pub fn paint_key(e: &Event) -> bool {
 /// Update the live 16-band audio spectrum overlay on the 84 keys and 5 Esc logo LEDs.
 /// Automatically times out back to normal key lighting after `SPEC_TIMEOUT_MS` without updates.
 #[inline(never)]
-pub fn set_spectrum(style: u8, bars: &[u8; led::DISPLAY_COLS], meta: [u8; 4]) {
+pub fn set_spectrum(style: u8, theme: u8, bars: &[u8; led::DISPLAY_COLS], meta: [u8; 4]) {
     let until = rt::mtime() + ticks(super::spectrum_fx::SPEC_TIMEOUT_MS);
+    let (style, theme) = super::spectrum_fx::normalize_style_theme(style, theme);
     let meta = super::spectrum_fx::Meta::from_bytes_or_bars(meta, bars);
     with_state(|s| {
         s.spec_until = until;
         s.spec_style = style.min(super::spectrum_fx::MAX_STYLE);
+        s.spec_theme = theme;
         s.spec_meta = meta;
         for c in 0..led::DISPLAY_COLS {
             let v = bars[c].min(super::spectrum_fx::MAX_LEVEL);
