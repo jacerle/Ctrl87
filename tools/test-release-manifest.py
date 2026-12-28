@@ -172,6 +172,23 @@ def main():
         res = run_cli("verify-tag", "--tag", "v999.0.0")
         assert res.returncode != 0, "mismatched tag against real main.rs must fail"
 
+        # 6. Guard CI and Release workflows against local-only emulator groups and Bank A XIP diag-logs drift.
+        import re
+        local_only = {"radio", "kscan", "flash-clock", "fullspeed", "led", "display", "bankb"}
+        for wf_name in ("ci.yml", "release.yml"):
+            wf_text = (ROOT / ".github" / "workflows" / wf_name).read_text()
+            for m in re.finditer(r"^\s*groups:\s*([A-Za-z0-9_,-]+)\s*$", wf_text, re.MULTILINE):
+                groups = {g.strip() for g in m.group(1).split(",") if g.strip()}
+                bad = groups & local_only
+                assert not bad, f"{wf_name} schedules local-only emu group(s) requiring flash-1.bin: {sorted(bad)}"
+        release_wf = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+        assert 'CTRL87_DIAG_FEATURES: "none"' in release_wf, (
+            "release.yml must build the published firmware with CTRL87_DIAG_FEATURES: \"none\" to fit Bank A XIP"
+        )
+        assert "release-firmware-bin" in release_wf and "release-emu-inputs" in release_wf, (
+            "release.yml must separate emulator inputs (diag-logs) from the published full-feature firmware binary"
+        )
+
     print("test-release-manifest: OK")
 
 
