@@ -94,11 +94,32 @@ jobs:
           work/venv/bin/pip install --upgrade pip
           work/venv/bin/pip install -r tools/requirements-emu.txt
 
-      - name: Build ctrl87-rmk and run smoke test
+      - name: Build ctrl87-rmk (diag-logs, spectrum disabled) and run smoke test
         env:
           CTRL87_USE_HOST_RUST: "1"
           CTRL87_REQUIRE_EMU: "1"
+          CTRL87_DISABLE_FEATURES: "spectrum"
           CTRL87_EMU_GROUPS: "smoke"
+        run: tools/build-firmware.sh rmk
+
+      - name: Upload emulator test inputs
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-emu-inputs
+          path: |
+            work/fwbuild/ctrl87-rmk-abin.bin
+            work/fwbuild/ctrl87-rmk.trap
+            work/fwbuild/ctrl87-rmk.bss_end
+            work/fwbuild/ctrl87-rmk.nm
+            work/fwbuild/emu-rmk.txt
+            work/fwbuild/emu-flash.bin
+          retention-days: 1
+
+      - name: Build full-feature release binary (no diag-logs)
+        env:
+          CTRL87_USE_HOST_RUST: "1"
+          CTRL87_DIAG_FEATURES: "none"
+          CTRL87_EMU_GROUPS: "none"
         run: tools/build-firmware.sh rmk
 
       - name: Deny compiler warnings on ctrl87-rmk
@@ -111,17 +132,11 @@ jobs:
           CTRL87_USE_HOST_RUST: "1"
         run: CARGO_ENCODED_RUSTFLAGS=$'-C\x1flink-arg=--no-relax\x1f-D\x1fwarnings' tools/rust-env.sh cargo check --release --bin ctrl87-rmk --no-default-features --features rmk
 
-      - name: Upload emulator test inputs
+      - name: Upload release firmware binary
         uses: actions/upload-artifact@v7
         with:
-          name: release-build-inputs
-          path: |
-            work/fwbuild/ctrl87-rmk-abin.bin
-            work/fwbuild/ctrl87-rmk.trap
-            work/fwbuild/ctrl87-rmk.bss_end
-            work/fwbuild/ctrl87-rmk.nm
-            work/fwbuild/emu-rmk.txt
-            work/fwbuild/emu-flash.bin
+          name: release-firmware-bin
+          path: work/fwbuild/ctrl87-rmk-abin.bin
           retention-days: 1
 
   emu:
@@ -169,7 +184,7 @@ jobs:
       - name: Download build inputs
         uses: actions/download-artifact@v8
         with:
-          name: release-build-inputs
+          name: release-emu-inputs
           path: work/fwbuild
 
       - name: Run Unicorn emulator group(s)
@@ -192,10 +207,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Download build inputs
+      - name: Download release firmware binary
         uses: actions/download-artifact@v8
         with:
-          name: release-build-inputs
+          name: release-firmware-bin
           path: work/fwbuild
 
       - name: Package release artifacts
