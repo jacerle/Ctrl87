@@ -2,7 +2,7 @@
 """Generate procedural 16 x 12 APNG animations for the CTRL87 dot-matrix display.
 
 Stdlib-only (no external packages). Writes native 16 x 12 lossless 24-bit RGB
-APNG files (`.png` extension) ready to import and preview in `ctrl87-flasher`
+APNG files (`.png` extension) ready to import and preview in `ctrl87-companion`
 (with optional `REACTIVE_SPEED` typing reactivity).
 
 Examples:

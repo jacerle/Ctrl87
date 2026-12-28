@@ -213,6 +213,52 @@ pub const fn diag_summary() -> &'static str {
     }
 }
 
+/// Active compile-time `feat-*` user features reported by `info`.
+/// Computed at compile time so only the single active string literal is emitted in `.xip.rodata`.
+#[cfg(feature = "rmk")]
+const FEAT_SUMMARY: &str = {
+    const BUF: ([u8; 40], usize) = {
+        let mut b = [0u8; 40];
+        let mut n = 0;
+        let parts: &[(&str, bool)] = &[
+            ("ble", cfg!(feature = "feat-ble")),
+            ("radio", cfg!(feature = "feat-radio")),
+            ("display", cfg!(feature = "feat-display")),
+            ("backlight", cfg!(feature = "feat-backlight")),
+            ("spectrum", cfg!(feature = "feat-spectrum")),
+        ];
+        let mut i = 0;
+        while i < parts.len() {
+            if parts[i].1 {
+                if n > 0 {
+                    b[n] = b',';
+                    n += 1;
+                }
+                let s = parts[i].0.as_bytes();
+                let mut j = 0;
+                while j < s.len() {
+                    b[n] = s[j];
+                    n += 1;
+                    j += 1;
+                }
+            }
+            i += 1;
+        }
+        if n == 0 {
+            b[0] = b'n';
+            b[1] = b'o';
+            b[2] = b'n';
+            b[3] = b'e';
+            n = 4;
+        }
+        (b, n)
+    };
+    match core::str::from_utf8(BUF.0.split_at(BUF.1).0) {
+        Ok(s) => s,
+        Err(_) => unreachable!(),
+    }
+};
+
 /// `AA C0` console tunnel over the 2.4 GHz dongle's interface-1 vendor channel (32-byte HID reports).
 ///
 /// Frame layout: `[0xAA, 0xC0, seq, flags_len, payload[0..28]]`
@@ -557,7 +603,7 @@ async fn cmd_info(app: &impl App) {
     {
         let (unused, stack) = rt::stack_unused();
         outln!("{}; stack {unused}/{stack} free", app.version());
-        outln!("diag: {}", diag_summary());
+        outln!("diag: {}\r\nfeat: {FEAT_SUMMARY}", diag_summary());
         app.info().await;
     }
     #[cfg(not(feature = "rmk"))]

@@ -1,17 +1,31 @@
 //! 2.4 GHz SmartRF wireless link, AFH controller integration, host battery replies, and `radio` console commands,
 //! shared between `ctrl87-m3` and `ctrl87-rmk`.
 
+#[cfg(any(feature = "feat-radio", feature = "feat-ble"))]
 use core::cell::RefCell;
+#[cfg(feature = "feat-radio")]
 use core::fmt::Write;
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+#[cfg(feature = "feat-radio")]
+use core::sync::atomic::AtomicU8;
+use core::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(any(feature = "feat-radio", feature = "feat-ble"))]
 use critical_section::Mutex;
+#[cfg(any(feature = "feat-radio", feature = "feat-ble"))]
 use embassy_futures::yield_now;
 
+#[cfg(feature = "feat-radio")]
 use super::{SRF_SELFTEST, battery, power};
+#[cfg(feature = "feat-radio")]
 use crate::console::{self, Line};
+#[cfg(all(not(feature = "feat-radio"), feature = "feat-ble", feature = "rmk"))]
+use crate::console;
+#[cfg(any(feature = "feat-radio", feature = "feat-ble"))]
 use crate::radio::{self, Board};
-use crate::{afh, ble_ll, rt, srf, xip};
+#[cfg(feature = "feat-ble")]
+use crate::ble_ll;
+#[cfg(feature = "feat-radio")]
+use crate::{afh, rt, srf, xip};
 
 /// The radio is running (engine on, link polled): from `radio_on` until `radio_off`, which may come after the output
 /// went back to USB (closing: the releases and the disconnect request still go out).
@@ -25,6 +39,7 @@ pub static RADIO_OUTPUT: AtomicBool = AtomicBool::new(false);
 /// At least one key or consumer button is currently held in radio mode (prevents AFH switching mid-hold).
 pub static RADIO_KEYS_HELD: AtomicBool = AtomicBool::new(false);
 /// Why the key output is what it is (`Why`).
+#[cfg(feature = "feat-radio")]
 static OUTPUT_WHY: AtomicU8 = AtomicU8::new(Why::Startup as u8);
 
 /// What switched the key output.
@@ -38,9 +53,11 @@ pub enum Why {
     SelfTest,
 }
 
+#[cfg(feature = "feat-radio")]
 const WHY: [&str; 5] = ["start-up", "Fn+4", "Fn+5", "console", "self-test"];
 
 /// The radio and the SmartRF device link. Only the polling loop's tasks use it, one at a time (no interrupts).
+#[cfg(feature = "feat-radio")]
 pub(super) struct Link {
     pub(super) radio: radio::Radio,
     pub(super) device: srf::Device,
@@ -55,18 +72,29 @@ pub(super) struct Link {
     vendor_last: [u8; 10],
 }
 
+#[cfg(feature = "feat-ble")]
 struct BlePair {
     ble: ble_ll::BleLl,
     hci: ble_ll::HciBridge,
+    #[cfg(not(feature = "feat-radio"))]
+    radio: radio::Radio,
+    #[cfg(not(feature = "feat-radio"))]
+    early_done: bool,
 }
 
 // Placed in `.bss` (zeroed by `_start` before `main`, `RefCell` borrow flag `0` = unused, `Mode::Off` = `0`,
 // `Option` discriminant `0` = `None`), saving 9.6 KiB of flash LMA in bank A!
+#[cfg(feature = "feat-ble")]
 static BLE: Mutex<RefCell<BlePair>> = Mutex::new(RefCell::new(BlePair {
     ble: ble_ll::BleLl::new(),
     hci: ble_ll::HciBridge::new(),
+    #[cfg(not(feature = "feat-radio"))]
+    radio: radio::Radio::zeroed(),
+    #[cfg(not(feature = "feat-radio"))]
+    early_done: false,
 }));
 
+#[cfg(feature = "feat-radio")]
 static LINK: Mutex<RefCell<Link>> = Mutex::new(RefCell::new(Link {
     radio: radio::Radio::zeroed(),
     device: srf::Device::zeroed(),
@@ -78,6 +106,7 @@ static LINK: Mutex<RefCell<Link>> = Mutex::new(RefCell::new(Link {
     vendor_last: [0; 10],
 }));
 
+#[cfg(feature = "feat-radio")]
 #[inline(never)]
 fn init_link(l: &mut Link) {
     l.radio.init_defaults(true, true);
@@ -86,6 +115,7 @@ fn init_link(l: &mut Link) {
     l.inited = true;
 }
 
+#[cfg(feature = "feat-radio")]
 pub(super) fn with_link<R>(f: impl FnOnce(&mut Link) -> R) -> R {
     critical_section::with(|cs| {
         let mut l = LINK.borrow_ref_mut(cs);
@@ -96,6 +126,7 @@ pub(super) fn with_link<R>(f: impl FnOnce(&mut Link) -> R) -> R {
     })
 }
 
+#[cfg(feature = "feat-ble")]
 fn with_ble<R>(f: impl FnOnce(&mut BlePair) -> R) -> R {
     critical_section::with(|cs| f(&mut BLE.borrow_ref_mut(cs)))
 }
@@ -108,7 +139,10 @@ pub fn radio_on_flag() -> bool {
 }
 
 pub fn host_leds() -> Option<u8> {
-    with_link(|l| l.device.host_leds())
+    #[cfg(feature = "feat-radio")]
+    { with_link(|l| l.device.host_leds()) }
+    #[cfg(not(feature = "feat-radio"))]
+    { None }
 }
 
 pub fn set_keys_held(held: bool) {
@@ -116,9 +150,11 @@ pub fn set_keys_held(held: bool) {
 }
 
 pub fn wake() {
+    #[cfg(feature = "feat-radio")]
     with_link(|l| l.device.wake(&l.radio));
 }
 
+#[cfg(feature = "feat-radio")]
 pub fn wake_and_queue(pressed: bool, kbd: Option<[u8; 8]>, consumer: Option<u16>) {
     with_link(|l| {
         if pressed {
@@ -133,6 +169,7 @@ pub fn wake_and_queue(pressed: bool, kbd: Option<[u8; 8]>, consumer: Option<u16>
     });
 }
 
+#[cfg(feature = "feat-radio")]
 pub fn queue_report(report: srf::Report) {
     with_link(|l| l.device.queue(report));
 }
@@ -140,15 +177,21 @@ pub fn queue_report(report: srf::Report) {
 /// Vendor commands on the dongle's interface 1 (docs/hardware.md, "Battery status to the host"): `AA`, the command,
 /// then data; a reply repeats the request with the status in byte 7 (`VENDOR_DONE`, or `VENDOR_REFUSED` as fw 1.13
 /// for a command outside a session or one we do not have).
+#[cfg(feature = "feat-radio")]
 const VENDOR_START: u8 = 0x10;
+#[cfg(feature = "feat-radio")]
 const VENDOR_STOP: u8 = 0x11;
+#[cfg(feature = "feat-radio")]
 const VENDOR_BATTERY: u8 = 0x30;
+#[cfg(feature = "feat-radio")]
 const VENDOR_DONE: u8 = 0x55;
+#[cfg(feature = "feat-radio")]
 const VENDOR_REFUSED: u8 = 15;
 
 /// The reply to a vendor request, as fw 1.13 gives it (`0x1302564C`): `0x10` starts a session, `0x11` ends it, and
 /// within one `0x30` gives the charge (%) in byte 8 and the charger state (0 on battery, 1 charging, 2 full) in byte 9
 /// (`charge`, from `battery::status`; refused before the first reading).
+#[cfg(feature = "feat-radio")]
 fn vendor_reply(l: &mut Link, request: [u8; srf::VENDOR_LEN], charge: Option<(u8, u8)>) -> [u8; srf::VENDOR_LEN] {
     let mut reply = request;
     reply[7] = VENDOR_REFUSED;
@@ -179,6 +222,7 @@ fn vendor_reply(l: &mut Link, request: [u8; srf::VENDOR_LEN], charge: Option<(u8
 /// 2 Mbit/s and at 4 Mbit/s, both on channel 24 in the transmit direction), then connect requests with the pairing
 /// record from the vendor's KV store. Blocks for the two starts (the calibrations). Without a valid record nothing is
 /// started.
+#[cfg(feature = "feat-radio")]
 #[inline(never)]
 fn radio_on() -> Result<srf::PairInfo, srf::KvError> {
     if BLE_ON.load(Ordering::Relaxed) {
@@ -202,6 +246,7 @@ fn radio_on() -> Result<srf::PairInfo, srf::KvError> {
 }
 
 /// Start 2.4 GHz dongle pairing on pipe 6 (`PAIR_BASE` / `0xF4`), switching key output to 2.4 GHz.
+#[cfg(feature = "feat-radio")]
 #[inline(never)]
 pub fn start_pairing(why: Why) -> Line {
     let mut l = Line::new();
@@ -234,32 +279,50 @@ pub fn start_pairing(why: Why) -> Line {
     l
 }
 
+#[cfg(feature = "feat-ble")]
 #[inline(never)]
 pub fn ble_on() {
     BLE_CLOSING.store(false, Ordering::Relaxed);
     if BLE_ON.load(Ordering::Relaxed) {
         return;
     }
+    #[cfg(feature = "feat-radio")]
     if RADIO_ON.load(Ordering::Relaxed) || RADIO_OUTPUT.load(Ordering::Relaxed) {
         RADIO_OUTPUT.store(false, Ordering::Relaxed);
         radio_off();
     }
     critical_section::with(|cs| {
-        let mut l = LINK.borrow_ref_mut(cs);
         let b = &mut *BLE.borrow_ref_mut(cs);
-        if !l.early_done {
-            radio::early_setup(Board::Keyboard);
-            l.early_done = true;
+        #[cfg(feature = "feat-radio")]
+        {
+            let mut l = LINK.borrow_ref_mut(cs);
+            if !l.early_done {
+                radio::early_setup(Board::Keyboard);
+                l.early_done = true;
+            }
+            b.ble.start_baseband(&mut l.radio);
         }
-        b.ble.start_baseband(&mut l.radio);
+        #[cfg(not(feature = "feat-radio"))]
+        {
+            if !b.early_done {
+                b.radio.init_defaults(true, true);
+                radio::early_setup(Board::Keyboard);
+                b.early_done = true;
+            }
+            b.ble.start_baseband(&mut b.radio);
+        }
         b.hci.drain_ll_events(&mut b.ble);
     });
     BLE_ON.store(true, Ordering::Relaxed);
     super::power::ble_activity();
 }
 
+#[cfg(not(feature = "feat-ble"))]
+pub fn ble_on() {}
+
 /// Request a graceful BLE shutdown: if connected, queue `LL_TERMINATE_IND(0x13)` so the host sees an immediate
 /// clean disconnect on the next connection event (`poll_step` finishes `ble_off()` once `Mode::Connected` exits).
+#[cfg(feature = "feat-ble")]
 #[inline(never)]
 pub fn ble_close() {
     if !BLE_ON.load(Ordering::Relaxed) {
@@ -279,6 +342,10 @@ pub fn ble_close() {
     }
 }
 
+#[cfg(not(feature = "feat-ble"))]
+pub fn ble_close() {}
+
+#[cfg(feature = "feat-ble")]
 #[inline(never)]
 pub fn ble_off() {
     BLE_CLOSING.store(false, Ordering::Relaxed);
@@ -291,10 +358,14 @@ pub fn ble_off() {
     });
 }
 
+#[cfg(not(feature = "feat-ble"))]
+pub fn ble_off() {}
+
 pub fn ble_on_flag() -> bool {
     BLE_ON.load(Ordering::Relaxed)
 }
 
+#[cfg(feature = "feat-ble")]
 pub fn set_ble_slot_addr(slot: u8) -> [u8; 6] {
     let addr = ble_ll::addr_for_slot(slot.min(2));
     with_ble(|b| b.ble.set_random_addr(addr));
@@ -302,10 +373,15 @@ pub fn set_ble_slot_addr(slot: u8) -> [u8; 6] {
 }
 
 pub fn ble_next_deadline_us() -> Option<i32> {
-    if !BLE_ON.load(Ordering::Relaxed) {
-        return None;
+    #[cfg(feature = "feat-ble")]
+    {
+        if !BLE_ON.load(Ordering::Relaxed) {
+            return None;
+        }
+        with_ble(|b| b.ble.next_deadline_us())
     }
-    with_ble(|b| b.ble.next_deadline_us())
+    #[cfg(not(feature = "feat-ble"))]
+    { None }
 }
 
 /// Snapshot of BLE baseband & HCI state for `power::idle`.
@@ -320,20 +396,28 @@ pub struct BleSleepState {
 }
 
 pub fn ble_sleep_state() -> BleSleepState {
-    if !BLE_ON.load(Ordering::Relaxed) {
-        return BleSleepState { active: false, busy: false, deadline_us: None };
+    #[cfg(feature = "feat-ble")]
+    {
+        if !BLE_ON.load(Ordering::Relaxed) {
+            return BleSleepState { active: false, busy: false, deadline_us: None };
+        }
+        if BLE_CLOSING.load(Ordering::Relaxed) {
+            return BleSleepState { active: true, busy: true, deadline_us: None };
+        }
+        with_ble(|b| {
+            let active = matches!(b.ble.mode, ble_ll::Mode::Advertising | ble_ll::Mode::Connected);
+            let has_work = b.hci.has_c2h() || b.ble.has_pending_c2h();
+            let busy = has_work || (active && !b.ble.is_et_armed());
+            let deadline_us = if active && !busy { b.ble.next_deadline_us() } else { None };
+            BleSleepState { active, busy, deadline_us }
+        })
     }
-    if BLE_CLOSING.load(Ordering::Relaxed) {
-        return BleSleepState { active: true, busy: true, deadline_us: None };
+    #[cfg(not(feature = "feat-ble"))]
+    {
+        BleSleepState { active: false, busy: false, deadline_us: None }
     }
-    with_ble(|b| {
-        let active = matches!(b.ble.mode, ble_ll::Mode::Advertising | ble_ll::Mode::Connected);
-        let has_work = b.hci.has_c2h() || b.ble.has_pending_c2h();
-        let busy = has_work || (active && !b.ble.is_et_armed());
-        let deadline_us = if active && !busy { b.ble.next_deadline_us() } else { None };
-        BleSleepState { active, busy, deadline_us }
-    })
 }
+#[cfg(feature = "feat-radio")]
 #[inline(never)]
 fn radio_off() {
     RADIO_ON.store(false, Ordering::Relaxed);
@@ -347,6 +431,7 @@ fn radio_off() {
     });
 }
 
+#[cfg(feature = "feat-radio")]
 pub fn set_initial_afh_map(map: [u8; 5]) {
     with_link(|l| {
         l.afh.set_initial_map(map);
@@ -355,10 +440,14 @@ pub fn set_initial_afh_map(map: [u8; 5]) {
 }
 
 pub fn afh_active_map() -> [u8; 5] {
-    with_link(|l| l.afh.active_map())
+    #[cfg(feature = "feat-radio")]
+    { with_link(|l| l.afh.active_map()) }
+    #[cfg(not(feature = "feat-radio"))]
+    { [0; 5] }
 }
 
 /// Make the radio the key output (a no-op if it is): `radio_on`, restarted if the radio is still closing.
+#[cfg(feature = "feat-radio")]
 fn output_radio(why: Why) -> Result<srf::PairInfo, srf::KvError> {
     if RADIO_OUTPUT.load(Ordering::Relaxed) {
         return Ok(with_link(|l| l.device.pair()));
@@ -374,6 +463,7 @@ fn output_radio(why: Why) -> Result<srf::PairInfo, srf::KvError> {
 
 /// Make USB the key output (a no-op if it is). The radio queues the releases (keyboard and consumer), sends them and
 /// the disconnect request, and goes off (`srf::Event::Closed`); from now on new key states go only over USB.
+#[cfg(feature = "feat-radio")]
 fn output_usb(why: Why) {
     if !RADIO_OUTPUT.swap(false, Ordering::Relaxed) {
         return;
@@ -388,6 +478,7 @@ fn output_usb(why: Why) {
 
 /// Switch the key output (Fn+4/Fn+5, the console, start-up, self-test); the line to show, if anything changed. Like
 /// fw 1.13 (`0x13029DFC`), a request for the current output does nothing.
+#[cfg(feature = "feat-radio")]
 #[inline(never)]
 pub fn switch_output(radio: bool, why: Why) -> Option<Line> {
     if radio == RADIO_OUTPUT.load(Ordering::Relaxed) {
@@ -411,6 +502,7 @@ pub fn switch_output(radio: bool, why: Why) -> Option<Line> {
     Some(l)
 }
 
+#[cfg(feature = "feat-radio")]
 fn kv_error(e: srf::KvError) -> &'static str {
     match e {
         srf::KvError::Flash => "the flash could not be read",
@@ -420,6 +512,7 @@ fn kv_error(e: srf::KvError) -> &'static str {
 }
 
 #[inline(never)]
+#[cfg(feature = "feat-radio")]
 fn write_stats(l: &mut Line, s: &srf::Stats) {
     let mean = s.latency_sum_us / s.reports().max(1) as u64;
     let _ = write!(
@@ -446,7 +539,7 @@ fn write_stats(l: &mut Line, s: &srf::Stats) {
     );
 }
 
-#[cfg(feature = "diag-logs")]
+#[cfg(all(feature = "feat-radio", feature = "diag-logs"))]
 fn log_radio_event(e: srf::Event, s: &srf::Stats) {
     let mut l = Line::new();
     let _ = write!(
@@ -468,10 +561,11 @@ fn log_radio_event(e: srf::Event, s: &srf::Stats) {
     console::log_line(&l);
 }
 
-#[cfg(not(feature = "diag-logs"))]
+#[cfg(all(feature = "feat-radio", not(feature = "diag-logs")))]
 #[inline]
 fn log_radio_event(_e: srf::Event, _s: &srf::Stats) {}
 
+#[cfg(feature = "feat-radio")]
 #[inline(never)]
 fn write_map_channels(l: &mut Line, map: [u8; 5]) {
     let mut last = 0u8;
@@ -486,7 +580,7 @@ fn write_map_channels(l: &mut Line, map: [u8; 5]) {
     }
 }
 
-#[cfg(feature = "diag-logs")]
+#[cfg(all(feature = "feat-radio", feature = "diag-logs"))]
 #[inline(never)]
 fn log_afh_action(a: &afh::Action) {
     let mut l = Line::new();
@@ -516,11 +610,11 @@ fn log_afh_action(a: &afh::Action) {
     console::log_line(&l);
 }
 
-#[cfg(not(feature = "diag-logs"))]
+#[cfg(all(feature = "feat-radio", not(feature = "diag-logs")))]
 #[inline]
 fn log_afh_action(_a: &afh::Action) {}
 
-#[cfg(feature = "diag-logs")]
+#[cfg(all(feature = "feat-radio", feature = "diag-logs"))]
 #[inline(never)]
 fn log_afh_event(e: afh::LogEvent) {
     let mut l = Line::new();
@@ -540,10 +634,11 @@ fn log_afh_event(e: afh::LogEvent) {
     console::log_line(&l);
 }
 
-#[cfg(not(feature = "diag-logs"))]
+#[cfg(all(feature = "feat-radio", not(feature = "diag-logs")))]
 #[inline]
 fn log_afh_event(_e: afh::LogEvent) {}
 
+#[cfg(feature = "feat-radio")]
 #[inline(never)]
 fn afh_step(event: Option<srf::Event>) {
     let now_ms = rt::mtime() / ((rt::mtime_hz() / 1000).max(1) as u64);
@@ -585,6 +680,7 @@ fn afh_step(event: Option<srf::Event>) {
 }
 
 /// [M3 only] The radio's state and counters on the console (`radio`, `info`); RMK uses `radio_status_rmk`.
+#[cfg(feature = "feat-radio")]
 pub async fn radio_status() {
     let output = if RADIO_OUTPUT.load(Ordering::Relaxed) { "radio" } else { "USB" };
     outln!("output: {output} (since {})", WHY[OUTPUT_WHY.load(Ordering::Relaxed) as usize]);
@@ -670,6 +766,7 @@ pub async fn radio_status() {
 }
 
 /// `radio log`: the last connection events, oldest first (`srf::LogEntry`).
+#[cfg(feature = "feat-radio")]
 async fn radio_log() {
     let (n, log) = with_link(|l| {
         let (n, log) = l.device.log();
@@ -706,6 +803,7 @@ async fn radio_log() {
 }
 
 /// `radio timer`: the engine's µs timer (`0xA0200090`) and `mtime` against USB (micro)frames over ~1 s, in ppm.
+#[cfg(feature = "feat-radio")]
 async fn radio_timer() {
     if !RADIO_ON.load(Ordering::Relaxed) {
         return outln!("radio timer: the radio is off (the engine's timer runs while it is on)");
@@ -753,6 +851,7 @@ async fn radio_timer() {
 }
 
 /// `radio delay [US]`: show or set the event delay (`srf::Device::set_event_delay`).
+#[cfg(feature = "feat-radio")]
 async fn radio_delay(arg: Option<&str>) {
     if let Some(a) = arg {
         let set = a.parse::<u32>().ok().is_some_and(|us| with_link(|l| l.device.set_event_delay(us)));
@@ -765,6 +864,7 @@ async fn radio_delay(arg: Option<&str>) {
 }
 
 /// `radio tune [on|off]`: show or set tuning ahead (`srf::Device::set_tune_ahead`).
+#[cfg(feature = "feat-radio")]
 async fn radio_tune(arg: Option<&str>) {
     match arg {
         Some("on") => with_link(|l| l.device.set_tune_ahead(true)),
@@ -778,6 +878,7 @@ async fn radio_tune(arg: Option<&str>) {
 
 /// `radio gate [on|off]`: show or set the PHY clock gating between transfers (`radio::Radio::gate`); not stored, on
 /// after a reset.
+#[cfg(feature = "feat-radio")]
 async fn radio_gate(arg: Option<&str>) {
     match arg {
         Some(w @ ("on" | "off")) => with_link(|l| l.radio.set_gate(w == "on")),
@@ -789,6 +890,7 @@ async fn radio_gate(arg: Option<&str>) {
 }
 
 /// `radio lead [off|US]`: show or set the lead (`srf::Device::set_lead`).
+#[cfg(feature = "feat-radio")]
 async fn radio_lead(arg: Option<&str>) {
     if let Some(a) = arg {
         let gap = if a == "off" { Some(None) } else { a.parse::<u16>().ok().map(Some) };
@@ -808,6 +910,7 @@ async fn radio_lead(arg: Option<&str>) {
 }
 
 /// `radio map [vendor|wide|CH CH...]`: show or change the SmartRF 5-byte channel map.
+#[cfg(feature = "feat-radio")]
 async fn radio_map(rest: &str) {
     let mut words = rest.split_ascii_whitespace();
     let parsed = match words.next() {
@@ -857,6 +960,7 @@ async fn radio_map(rest: &str) {
 }
 
 /// [M3 only] `radio afh [on|off|probe]`: automatic Adaptive Frequency Hopping status and control.
+#[cfg(feature = "feat-radio")]
 async fn radio_afh(arg: Option<&str>) {
     let now_ms = rt::mtime() / ((rt::mtime_hz() / 1000).max(1) as u64);
     match arg {
@@ -937,6 +1041,7 @@ async fn radio_afh(arg: Option<&str>) {
 }
 
 /// [M3 only] Full `radio` console command handler; RMK uses `radio_command_rmk`.
+#[cfg(feature = "feat-radio")]
 pub async fn radio_command(args: &str) {
     let trimmed = args.trim_start();
     if let Some(rest) = trimmed.strip_prefix("map").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)) {
@@ -966,9 +1071,15 @@ pub async fn radio_command(args: &str) {
     xip::cold(radio_status()).await;
 }
 
+#[cfg(not(feature = "feat-radio"))]
+pub async fn radio_command(_args: &str) {
+    outln!("radio: disabled");
+}
+
 /// Compact radio status for `ctrl87-rmk`.
 /// Immediately stop the SmartRF radio hardware (used before `AON +0x00 = 2` deep power-down).
 pub fn stop_radio() {
+    #[cfg(feature = "feat-radio")]
     with_link(|l| l.radio.stop());
 }
 
@@ -980,22 +1091,28 @@ pub async fn radio_status_rmk() {
     } else {
         "USB"
     };
-    let (ch, s) = with_link(|l| (l.device.channel(), l.device.stats));
-    let mut l = Line::new();
-    let _ = write!(l, "output: {out}; radio: ");
-    if RADIO_ON.load(Ordering::Relaxed) {
-        let _ = write!(l, "ch {ch} ok={} loss={}", s.events_ok, s.link_losses);
-    } else {
-        let _ = l.write_str("off");
+    #[cfg(feature = "feat-radio")]
+    {
+        let (ch, s) = with_link(|l| (l.device.channel(), l.device.stats));
+        let mut l = Line::new();
+        let _ = write!(l, "output: {out}; radio: ");
+        if RADIO_ON.load(Ordering::Relaxed) {
+            let _ = write!(l, "ch {ch} ok={} loss={}", s.events_ok, s.link_losses);
+        } else {
+            let _ = l.write_str("off");
+        }
+        if s.connects > 0 || s.requests > 0 {
+            let _ = l.write_str("\r\nradio: stats; ");
+            write_stats(&mut l, &s);
+        }
+        console::out_line(&l).await;
     }
-    if s.connects > 0 || s.requests > 0 {
-        let _ = l.write_str("\r\nradio: stats; ");
-        write_stats(&mut l, &s);
-    }
-    console::out_line(&l).await;
+    #[cfg(not(feature = "feat-radio"))]
+    outln!("output: {out}; radio: disabled");
 }
 
 /// Compact `radio [on|off|pair|synth [on|off|US]|reset]` handler for `ctrl87-rmk`.
+#[cfg(feature = "feat-radio")]
 pub async fn radio_command_rmk(args: &str) {
     let mut words = args.split_ascii_whitespace();
     match (words.next(), words.next(), words.next()) {
@@ -1028,23 +1145,47 @@ pub async fn radio_command_rmk(args: &str) {
     radio_status_rmk().await;
 }
 
+#[cfg(not(feature = "feat-radio"))]
+pub async fn radio_command_rmk(_args: &str) {
+    outln!("radio: disabled");
+}
+
 /// The emulator's self-test (`SRF_SELFTEST`): test reports on a fixed schedule from each connection.
 pub struct SelfTest {
     pub active: bool,
+    #[cfg(feature = "feat-radio")]
     connects: u32,
+    #[cfg(feature = "feat-radio")]
     next: u32,
+    #[cfg(feature = "feat-radio")]
     release: bool,
+    #[cfg(feature = "feat-radio")]
     consumer: bool,
+    #[cfg(feature = "feat-radio")]
     presses: u32,
 }
 
 impl SelfTest {
+    #[cfg(feature = "feat-radio")]
     const CONSUMER: u16 = 0xE9;
 
     pub const fn new() -> Self {
-        Self { active: false, connects: 0, next: 0, release: false, consumer: false, presses: 0 }
+        Self {
+            active: false,
+            #[cfg(feature = "feat-radio")]
+            connects: 0,
+            #[cfg(feature = "feat-radio")]
+            next: 0,
+            #[cfg(feature = "feat-radio")]
+            release: false,
+            #[cfg(feature = "feat-radio")]
+            consumer: false,
+            #[cfg(feature = "feat-radio")]
+            presses: 0,
+        }
     }
 
+    #[cfg(feature = "feat-radio")]
     fn step(&mut self, d: &mut srf::Device) -> bool {
         if !self.active || d.state() != srf::State::Connected {
             return false;
@@ -1079,6 +1220,10 @@ impl SelfTest {
 /// One pass of the radio task: handles `SRF_SELFTEST`, polls the SmartRF link, steps AFH, and answers host vendor
 /// battery requests.
 pub fn poll_step(test: &mut SelfTest) {
+    #[cfg(not(feature = "feat-radio"))]
+    let _ = test;
+    #[cfg(feature = "feat-radio")]
+    {
     match SRF_SELFTEST.load(Ordering::Relaxed) {
         1 => {
             let mut l = Line::new();
@@ -1175,6 +1320,8 @@ pub fn poll_step(test: &mut SelfTest) {
             console::log_line(&l);
         }
     }
+    }
+    #[cfg(feature = "feat-ble")]
     if BLE_ON.load(Ordering::Relaxed) {
         let done_closing = with_ble(|b| {
             let c2h_busy = b.hci.is_nearly_full();
@@ -1199,7 +1346,7 @@ pub fn poll_step(test: &mut SelfTest) {
     }
 }
 
-#[cfg(feature = "rmk")]
+#[cfg(all(feature = "rmk", any(feature = "feat-radio", feature = "feat-ble")))]
 #[inline(never)]
 fn handle_rmk_vendor_frame(request: &[u8; 32]) -> Option<Option<[u8; 32]>> {
     if request[0] != 0xAA {
@@ -1208,23 +1355,26 @@ fn handle_rmk_vendor_frame(request: &[u8; 32]) -> Option<Option<[u8; 32]>> {
     if request[1] == console::RF_CMD_TUNNEL {
         Some(console::on_rf_vendor_request(*request))
     } else if request[1] == 0xC1 {
-        let (clear, disp, keys) = super::spectrum_fx::decode_flags(request[3]);
-        let theme = super::spectrum_fx::decode_theme(request[3]);
-        if clear {
-            super::dotmatrix::clear_spectrum();
-            super::backlight::clear_spectrum();
-        } else if request[2] <= super::spectrum_fx::MAX_STYLE {
-            if let Ok(bars) = request[4..20].try_into() {
-                let meta: [u8; 4] = request[20..24].try_into().unwrap_or([0; 4]);
-                if disp {
-                    super::dotmatrix::set_spectrum(request[2], theme, &bars, meta);
-                } else {
-                    super::dotmatrix::clear_spectrum();
-                }
-                if keys {
-                    super::backlight::set_spectrum(request[2], theme, &bars, meta);
-                } else {
-                    super::backlight::clear_spectrum();
+        #[cfg(feature = "feat-spectrum")]
+        {
+            let (clear, disp, keys) = super::spectrum_fx::decode_flags(request[3]);
+            let theme = super::spectrum_fx::decode_theme(request[3]);
+            if clear {
+                super::dotmatrix::clear_spectrum();
+                super::backlight::clear_spectrum();
+            } else if request[2] <= super::spectrum_fx::MAX_STYLE {
+                if let Ok(bars) = request[4..20].try_into() {
+                    let meta: [u8; 4] = request[20..24].try_into().unwrap_or([0; 4]);
+                    if disp {
+                        super::dotmatrix::set_spectrum(request[2], theme, &bars, meta);
+                    } else {
+                        super::dotmatrix::clear_spectrum();
+                    }
+                    if keys {
+                        super::backlight::set_spectrum(request[2], theme, &bars, meta);
+                    } else {
+                        super::backlight::clear_spectrum();
+                    }
                 }
             }
         }
@@ -1235,43 +1385,43 @@ fn handle_rmk_vendor_frame(request: &[u8; 32]) -> Option<Option<[u8; 32]>> {
 }
 
 /// `bt-hci` `Transport` bridging `trouble-host` / `ExternalController` to `ble_ll::HciBridge` + `ble_ll::BleLl`.
-#[cfg(feature = "rmk")]
+#[cfg(all(feature = "rmk", feature = "feat-ble"))]
 pub struct RivieraTransport;
 
-#[cfg(feature = "rmk")]
+#[cfg(all(feature = "rmk", feature = "feat-ble"))]
 #[derive(Debug)]
 pub struct RivieraHciError;
 
-#[cfg(feature = "rmk")]
+#[cfg(all(feature = "rmk", feature = "feat-ble"))]
 impl core::fmt::Display for RivieraHciError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("riviera-hci")
     }
 }
 
-#[cfg(feature = "rmk")]
+#[cfg(all(feature = "rmk", feature = "feat-ble"))]
 impl core::error::Error for RivieraHciError {}
 
-#[cfg(feature = "rmk")]
+#[cfg(all(feature = "rmk", feature = "feat-ble"))]
 impl embedded_io::Error for RivieraHciError {
     fn kind(&self) -> embedded_io::ErrorKind {
         embedded_io::ErrorKind::Other
     }
 }
 
-#[cfg(feature = "rmk")]
+#[cfg(all(feature = "rmk", feature = "feat-ble"))]
 impl From<bt_hci::ReadHciError<core::convert::Infallible>> for RivieraHciError {
     fn from(_: bt_hci::ReadHciError<core::convert::Infallible>) -> Self {
         RivieraHciError
     }
 }
 
-#[cfg(feature = "rmk")]
+#[cfg(all(feature = "rmk", feature = "feat-ble"))]
 impl embedded_io::ErrorType for RivieraTransport {
     type Error = RivieraHciError;
 }
 
-#[cfg(feature = "rmk")]
+#[cfg(all(feature = "rmk", feature = "feat-ble"))]
 impl bt_hci::transport::Transport for RivieraTransport {
     async fn read<'a, P: bt_hci::transport::PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> Result<P, Self::Error> {
         let mut pkt = [0u8; 260];
@@ -1334,6 +1484,7 @@ impl bt_hci::transport::Transport for RivieraTransport {
 }
 
 /// Handle `ble [probe|adv [NAME]|off]` console commands (RivieraWaves BLE bring-up).
+#[cfg(feature = "feat-ble")]
 pub async fn ble_command(args: &str) {
     let mut parts = args.split_ascii_whitespace();
     match parts.next() {
@@ -1394,20 +1545,35 @@ pub async fn ble_command(args: &str) {
             );
         }
         Some("adv") => {
+            #[cfg(feature = "feat-radio")]
             if RADIO_ON.load(Ordering::Relaxed) || RADIO_OUTPUT.load(Ordering::Relaxed) {
                 RADIO_OUTPUT.store(false, Ordering::Relaxed);
                 radio_off();
             }
             let name = parts.next().unwrap_or("CTRL87-BLE");
             let (addr, synth_to, iq_to, slot) = critical_section::with(|cs| {
-                let mut l = LINK.borrow_ref_mut(cs);
                 let mut b = BLE.borrow_ref_mut(cs);
-                if !l.early_done {
-                    radio::early_setup(Board::Keyboard);
-                    l.early_done = true;
+                #[cfg(feature = "feat-radio")]
+                {
+                    let mut l = LINK.borrow_ref_mut(cs);
+                    if !l.early_done {
+                        radio::early_setup(Board::Keyboard);
+                        l.early_done = true;
+                    }
+                    b.ble.start_console_adv(&mut l.radio, name.as_bytes());
+                    (b.ble.addr, l.radio.synth.timeouts, l.radio.iq_timeouts, b.ble.next_slot)
                 }
-                b.ble.start_console_adv(&mut l.radio, name.as_bytes());
-                (b.ble.addr, l.radio.synth.timeouts, l.radio.iq_timeouts, b.ble.next_slot)
+                #[cfg(not(feature = "feat-radio"))]
+                {
+                    let b = &mut *b;
+                    if !b.early_done {
+                        b.radio.init_defaults(true, true);
+                        radio::early_setup(Board::Keyboard);
+                        b.early_done = true;
+                    }
+                    b.ble.start_console_adv(&mut b.radio, name.as_bytes());
+                    (b.ble.addr, b.radio.synth.timeouts, b.radio.iq_timeouts, b.ble.next_slot)
+                }
             });
             BLE_ON.store(true, Ordering::Relaxed);
             outln!(
@@ -1428,7 +1594,13 @@ pub async fn ble_command(args: &str) {
     }
 }
 
+#[cfg(not(feature = "feat-ble"))]
+pub async fn ble_command(_args: &str) {
+    outln!("ble: disabled");
+}
+
 /// Compact `ble [off]` status/control handler for `ctrl87-rmk` (`on|slot|pair` handled in `rmk/main.rs`).
+#[cfg(all(feature = "rmk", feature = "feat-ble"))]
 pub async fn ble_command_rmk(args: &str) {
     match args.split_ascii_whitespace().next() {
         None => {
@@ -1454,4 +1626,9 @@ pub async fn ble_command_rmk(args: &str) {
         }
         Some(_) => outln!("usage: ble [on|off|slot 1-3|pair [1-3]]"),
     }
+}
+
+#[cfg(all(feature = "rmk", not(feature = "feat-ble")))]
+pub async fn ble_command_rmk(_args: &str) {
+    outln!("ble: disabled");
 }

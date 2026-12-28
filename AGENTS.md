@@ -40,11 +40,11 @@ The keyboard is the user's daily driver, and recovery paths are not yet proven.
 - `docs/` – everything we have learned. Start with [docs/README.md](docs/README.md).
 - `firmware/` – open-source firmware (`firmware/src/`: `srf.rs`, `afh.rs`, `assets.rs`, `app/link.rs`, `app/dotmatrix.rs`,
   `bin/rmk/main.rs`). **Active target is M4 (RMK)**; use `CTRL87_DIAG_FEATURES=none CTRL87_EMU_GROUPS=none tools/build-firmware.sh rmk` (~12 s,
-  host unit tests + release build + XIP/manifest checks; `diag-logs` and emulator groups currently exceed Bank A XIP with Spectrum v2).
-  When `diag-logs` fits, `CTRL87_EMU_GROUPS=smoke` (~25 s) or full `tools/build-firmware.sh rmk` (~5–6 min,
-  pass timeout ≥ 600 s) runs Unicorn checks (`CTRL87_SKIP_BUILD=1` reuses the last build). Rust runs in a
-  container via `tools/rust-env.sh <cmd>` (not on host `PATH`). Bank A XIP is near its `0x1306E000` ceiling: prefer
-  small `const` tables and single `outln!` sites over extra format/division code (see `docs/firmware-plan.md`). Do not
+  host unit tests + release build + XIP/manifest checks; full-feature + `diag-logs` exceeds Bank A XIP).
+  To fit `diag-logs` and Unicorn tests, disable a feature with `CTRL87_DISABLE_FEATURES=spectrum` (valid: `ble,radio,display,backlight,spectrum`),
+  then run `CTRL87_EMU_GROUPS=smoke` (~25 s) or full `tools/build-firmware.sh rmk` (~5–6 min, pass timeout ≥ 600 s; `CTRL87_SKIP_BUILD=1` reuses the last build).
+  Rust runs in a container via `tools/rust-env.sh <cmd>` (not on host `PATH`; defaults `CARGO_TARGET_DIR` to `/tmp/ctrl87-firmware-target-$UID` on `tmpfs`).
+  Bank A XIP is near its `0x1306E000` ceiling: prefer small `const` tables and single `outln!` sites over extra format/division code (see `docs/firmware-plan.md`). Do not
   build or update M3 (`ctrl87-m3`) unless explicitly requested.
 - **RMK BLE GATT:** Edit `work/rmk-0.9.0/` and run `tools/update-rmk-patch.sh` to update `firmware/patches/rmk-0.9.0.patch`. Append new services at the end of `ble_server::Server` (preserves bonded hosts' cached GATT handles) and route notifications through `ble_server::notify_bytes` to avoid per-length `Characteristic::notify` XIP monomorphization bloat.
 - `tools/` – scripts for flashing (`xloader.py`, `c87-console.py loader`), vendor fetch, and Ghidra →
@@ -53,9 +53,9 @@ The keyboard is the user's daily driver, and recovery paths are not yet proven.
 - `work/` – git-ignored scratch: decompiled vendor C/asm (`work/out/`), Ghidra projects, and host tooling →
   [docs/work-files.md](docs/work-files.md). Host Python is stdlib-only (`work/venv` holds pinned `unicorn` from
   `tools/requirements-emu.txt`).
-- **Companion flasher (`../../ctrl87-flasher`, read its `AGENTS.md` first):** changing CDC-ACM console output, Bank B
-  Asset Partition, or release manifest? Update `crates/ctrl87-core/src/config.rs` and
-  `crates/ctrl87-gtk/src/config_view.rs`, then verify with `./scripts/check.sh` and `./scripts/screenshot.sh`.
+- **Companion app (`ctrl87-companion`, local checkout `../../ctrl87-companion`, read its `AGENTS.md` first):** changing CDC-ACM console output, Bank B
+  Asset Partition, or release manifest? Update `crates/ctrl87-core/src/config.rs`, `crates/ctrl87-gtk/src/{logic.rs,config_view.rs}`, and
+  `android/app/src/main/java/io/github/jacerle/ctrl87/{protocol,ui}/`, then verify with `./scripts/check.sh` and `./scripts/screenshot.sh`.
 
 ## Documentation rules
 

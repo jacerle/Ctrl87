@@ -238,7 +238,7 @@ jobs:
             --notes "$(cat <<EOF
           **Firmware:** \`${FW_VERSION}\` (Bank A ABIN image)
 
-          > **Before flashing:** make sure you have a verified **Stock Backup** of your keyboard's flash and a secure USB-C connection. Flash with \`ctrl87-flasher\` (which verifies \`manifest.json\` and \`SHA256SUMS\` automatically).
+          > **Before flashing:** make sure you have a verified **Stock Backup** of your keyboard's flash and a secure USB-C connection. Flash with \`ctrl87-companion\` (which verifies \`manifest.json\` and \`SHA256SUMS\` automatically).
 
           ### Checksums (\`SHA256SUMS\`)
           \`\`\`

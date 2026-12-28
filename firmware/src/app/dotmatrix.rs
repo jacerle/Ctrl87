@@ -10,6 +10,8 @@
 //! - **Persistence:** stored in the lighting settings record (`0x6F000`, format 3) with an 8-bit slot index (up to 255
 //!   slots) and backward-compatible decoding of format 2's 3-bit mode field.
 
+#[cfg(feature = "feat-display")]
+mod imp {
 use core::cell::RefCell;
 use core::fmt::Write;
 
@@ -31,7 +33,9 @@ use crate::led::{self, DISPLAY_COLS, DISPLAY_ROWS};
 use crate::matrix::Event;
 use crate::rt;
 
-use super::{alert, backlight, screen, spectrum_fx};
+#[cfg(feature = "feat-spectrum")]
+use super::super::spectrum_fx;
+use super::super::{alert, backlight, screen};
 
 const PIXELS: usize = DISPLAY_ROWS * DISPLAY_COLS;
 type Pixels = [[u8; 3]; PIXELS];
@@ -54,8 +58,11 @@ const MAX_CATCH_UP_MS: u64 = 100;
 /// Fallback delay (ms) for multi-frame slots whose per-step and default delays are both 0.
 const MIN_STEP_DELAY_MS: u16 = 16;
 /// Live audio spectrum: max bar level (`12 rows * 8 sub-levels`), idle timeout, and peak decay period (ms).
+#[cfg(feature = "feat-spectrum")]
 const SPEC_MAX_LEVEL: u8 = (DISPLAY_ROWS * 8) as u8;
+#[cfg(feature = "feat-spectrum")]
 const SPEC_TIMEOUT_MS: u64 = 2000;
+#[cfg(feature = "feat-spectrum")]
 const SPEC_PEAK_DECAY_MS: u8 = 120;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -93,12 +100,19 @@ struct State {
     label: Option<(u8, u64)>,
     label_turn: u8,
     /// Live host-streamed 16-band audio spectrum overlay (`spec_until == 0` when inactive).
+    #[cfg(feature = "feat-spectrum")]
     spec_until: u64,
+    #[cfg(feature = "feat-spectrum")]
     spec_style: u8,
+    #[cfg(feature = "feat-spectrum")]
     spec_theme: u8,
+    #[cfg(feature = "feat-spectrum")]
     spec_bars: [u8; DISPLAY_COLS],
+    #[cfg(feature = "feat-spectrum")]
     spec_peaks: [u8; DISPLAY_COLS],
+    #[cfg(feature = "feat-spectrum")]
     spec_peak_ms: u8,
+    #[cfg(feature = "feat-spectrum")]
     spec_meta: spectrum_fx::Meta,
     /// Render bookkeeping.
     dirty: bool,
@@ -123,12 +137,19 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     held: 0,
     label: None,
     label_turn: 0,
+    #[cfg(feature = "feat-spectrum")]
     spec_until: 0,
+    #[cfg(feature = "feat-spectrum")]
     spec_style: 0,
+    #[cfg(feature = "feat-spectrum")]
     spec_theme: 0,
+    #[cfg(feature = "feat-spectrum")]
     spec_bars: [0; DISPLAY_COLS],
+    #[cfg(feature = "feat-spectrum")]
     spec_peaks: [0; DISPLAY_COLS],
+    #[cfg(feature = "feat-spectrum")]
     spec_peak_ms: 0,
+    #[cfg(feature = "feat-spectrum")]
     spec_meta: spectrum_fx::Meta::ZERO,
     dirty: true,
     last_frame: 0,
@@ -194,6 +215,7 @@ impl State {
 
     /// Advance animation timers by 1 ms.
     fn step_ms(&mut self) {
+        #[cfg(feature = "feat-spectrum")]
         if self.spec_until != 0 {
             self.spec_peak_ms = self.spec_peak_ms.saturating_add(1);
             if self.spec_peak_ms >= SPEC_PEAK_DECAY_MS {
@@ -269,6 +291,7 @@ impl State {
         if !self.set.on || self.set.level == 0 {
             return false;
         }
+        #[cfg(feature = "feat-spectrum")]
         if self.spec_until != 0 {
             return (spectrum_fx::uses_keyboard_theme(self.spec_style, self.spec_theme) && self.set.rainbow)
                 || spectrum_fx::is_self_animated(self.spec_style)
@@ -465,6 +488,7 @@ pub fn vendor_key(func: u8, down: bool) {
 
 /// Update the live 16-band audio spectrum overlay (`bars[c]` in `0..=96`, 8 sub-levels per row).
 /// Automatically times out back to the active Bank B slot after `SPEC_TIMEOUT_MS` without updates.
+#[cfg(feature = "feat-spectrum")]
 #[inline(never)]
 pub fn set_spectrum(style: u8, theme: u8, bars: &[u8; DISPLAY_COLS], meta: [u8; 4]) {
     let until = rt::mtime() + ticks(SPEC_TIMEOUT_MS);
@@ -487,7 +511,11 @@ pub fn set_spectrum(style: u8, theme: u8, bars: &[u8; DISPLAY_COLS], meta: [u8; 
     });
 }
 
+#[cfg(not(feature = "feat-spectrum"))]
+pub fn set_spectrum(_style: u8, _theme: u8, _bars: &[u8; DISPLAY_COLS], _meta: [u8; 4]) {}
+
 /// Immediately end the live audio spectrum overlay and return to the active Bank B slot.
+#[cfg(feature = "feat-spectrum")]
 #[inline(never)]
 pub fn clear_spectrum() {
     with_state(|s| {
@@ -499,6 +527,9 @@ pub fn clear_spectrum() {
     });
 }
 
+#[cfg(not(feature = "feat-spectrum"))]
+pub fn clear_spectrum() {}
+
 /// When the polling loop must run again for the next frame (`u64::MAX`: nothing to do).
 #[inline(never)]
 pub fn wake_at() -> u64 {
@@ -506,11 +537,15 @@ pub fn wake_at() -> u64 {
         if !s.set.on && !s.lit {
             return None;
         }
+        #[cfg(feature = "feat-spectrum")]
+        let spec_until = (s.spec_until != 0).then_some(s.spec_until);
+        #[cfg(not(feature = "feat-spectrum"))]
+        let spec_until: Option<u64> = None;
         Some((
             s.dirty,
             s.last_frame,
             s.label.map(|(_, u)| u),
-            (s.spec_until != 0).then_some(s.spec_until),
+            spec_until,
             s.lit && s.animated(),
             s.lit,
             s.shown_level,
@@ -566,6 +601,7 @@ fn step() {
             s.label = None;
             s.dirty = true;
         }
+        #[cfg(feature = "feat-spectrum")]
         if s.spec_until != 0 && now >= s.spec_until {
             s.spec_until = 0;
             s.spec_peaks = [0; DISPLAY_COLS];
@@ -580,6 +616,7 @@ fn step() {
         }
         let want = s.dirty && !covered && now.saturating_sub(s.last_frame) >= ticks(FRAME_MS);
         (want && led::ready()).then(|| {
+            #[cfg(feature = "feat-spectrum")]
             if s.spec_until != 0 {
                 spectrum_fx::step_fx(s.spec_style, &s.spec_bars, s.spec_meta);
             }
@@ -604,11 +641,17 @@ fn render(level: u32, turning_off: bool) {
         step: s.step,
         label: s.label.map(|(n, _)| n),
         turn: s.label_turn,
+        #[cfg(feature = "feat-spectrum")]
         spec_active: s.spec_until != 0,
+        #[cfg(feature = "feat-spectrum")]
         spec_style: s.spec_style,
+        #[cfg(feature = "feat-spectrum")]
         spec_theme: s.spec_theme,
+        #[cfg(feature = "feat-spectrum")]
         spec_bars: s.spec_bars,
+        #[cfg(feature = "feat-spectrum")]
         spec_peaks: s.spec_peaks,
+        #[cfg(feature = "feat-spectrum")]
         spec_meta: s.spec_meta,
     });
     if s.set.on && level > 0 && s.set.level > 0 {
@@ -635,14 +678,21 @@ struct Snapshot {
     step: u16,
     label: Option<u8>,
     turn: u8,
+    #[cfg(feature = "feat-spectrum")]
     spec_active: bool,
+    #[cfg(feature = "feat-spectrum")]
     spec_style: u8,
+    #[cfg(feature = "feat-spectrum")]
     spec_theme: u8,
+    #[cfg(feature = "feat-spectrum")]
     spec_bars: [u8; DISPLAY_COLS],
+    #[cfg(feature = "feat-spectrum")]
     spec_peaks: [u8; DISPLAY_COLS],
+    #[cfg(feature = "feat-spectrum")]
     spec_meta: spectrum_fx::Meta,
 }
 
+#[cfg(feature = "feat-spectrum")]
 #[inline(never)]
 fn draw_spectrum(s: &Snapshot, px: &mut Pixels, fixed: [u8; 3]) {
     spectrum_fx::draw_display(
@@ -660,6 +710,7 @@ fn draw_spectrum(s: &Snapshot, px: &mut Pixels, fixed: [u8; 3]) {
 
 fn compose(s: &Snapshot, px: &mut Pixels) {
     let fixed = COLOURS[s.set.colour as usize % 8];
+    #[cfg(feature = "feat-spectrum")]
     if s.spec_active {
         draw_spectrum(s, px, fixed);
         return;
@@ -738,6 +789,7 @@ impl core::fmt::Display for Text<'_> {
 
 const USAGE: &str = "usage: display [on|off|slot 0-N|level 0-10|speed 0-4|colour 0-7|colour rainbow|labels on|off|spec off|<0-9> <32hex> [flags] [meta8hex]]";
 
+#[cfg(feature = "feat-spectrum")]
 fn parse_hex_u8(hex: &str) -> Option<u8> {
     let b = hex.as_bytes();
     match b.len() {
@@ -747,6 +799,7 @@ fn parse_hex_u8(hex: &str) -> Option<u8> {
     }
 }
 
+#[cfg(feature = "feat-spectrum")]
 fn parse_hex_meta(hex: &str) -> Option<[u8; 4]> {
     let b = hex.as_bytes();
     if b.len() != 8 {
@@ -759,6 +812,7 @@ fn parse_hex_meta(hex: &str) -> Option<[u8; 4]> {
     Some(out)
 }
 
+#[cfg(feature = "feat-spectrum")]
 fn hex_nibble(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -768,6 +822,7 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
+#[cfg(feature = "feat-spectrum")]
 fn parse_hex_bars(hex: &str) -> Option<[u8; DISPLAY_COLS]> {
     let b = hex.as_bytes();
     if b.len() != DISPLAY_COLS * 2 {
@@ -785,36 +840,44 @@ pub async fn command(args: &str) {
     let mut w = args.split_ascii_whitespace();
     let (a, b) = (w.next(), w.next());
     if a == Some("spec") {
-        if b == Some("off") {
-            clear_spectrum();
-            backlight::clear_spectrum();
-            return outln!("display: spectrum off");
-        }
-        if let (Some(style), Some(bars)) = (b.and_then(|v| v.parse::<u8>().ok()), w.next().and_then(parse_hex_bars)) {
-            if style <= spectrum_fx::MAX_STYLE {
-                let flags = w.next().and_then(parse_hex_u8).unwrap_or(spectrum_fx::FLAG_DISPLAY);
-                let meta = w.next().and_then(parse_hex_meta).unwrap_or([0; 4]);
-                let (clear, disp, keys) = spectrum_fx::decode_flags(flags);
-                let theme = spectrum_fx::decode_theme(flags);
-                if clear {
-                    clear_spectrum();
-                    backlight::clear_spectrum();
-                } else {
-                    if disp {
-                        set_spectrum(style, theme, &bars, meta);
-                    } else {
-                        clear_spectrum();
-                    }
-                    if keys {
-                        backlight::set_spectrum(style, theme, &bars, meta);
-                    } else {
-                        backlight::clear_spectrum();
-                    }
-                }
-                return;
+        #[cfg(feature = "feat-spectrum")]
+        {
+            if b == Some("off") {
+                clear_spectrum();
+                backlight::clear_spectrum();
+                return outln!("display: spectrum off");
             }
+            if let (Some(style), Some(bars)) = (b.and_then(|v| v.parse::<u8>().ok()), w.next().and_then(parse_hex_bars)) {
+                if style <= spectrum_fx::MAX_STYLE {
+                    let flags = w.next().and_then(parse_hex_u8).unwrap_or(spectrum_fx::FLAG_DISPLAY);
+                    let meta = w.next().and_then(parse_hex_meta).unwrap_or([0; 4]);
+                    let (clear, disp, keys) = spectrum_fx::decode_flags(flags);
+                    let theme = spectrum_fx::decode_theme(flags);
+                    if clear {
+                        clear_spectrum();
+                        backlight::clear_spectrum();
+                    } else {
+                        if disp {
+                            set_spectrum(style, theme, &bars, meta);
+                        } else {
+                            clear_spectrum();
+                        }
+                        if keys {
+                            backlight::set_spectrum(style, theme, &bars, meta);
+                        } else {
+                            backlight::clear_spectrum();
+                        }
+                    }
+                    return;
+                }
+            }
+            return outln!("{USAGE}");
         }
-        return outln!("{USAGE}");
+        #[cfg(not(feature = "feat-spectrum"))]
+        {
+            let _ = (&mut w, b);
+            return outln!("display: spectrum disabled");
+        }
     }
     let n = b.and_then(|v| v.parse::<u8>().ok());
     let ok = with_state(|s| {
@@ -847,4 +910,87 @@ pub async fn command(args: &str) {
     let (set, slots) = with_state(|s| (s.set, s.slot_count));
     outln!("display: {} ({slots} slot(s) in bank B)", Text(&set));
 }
+} // mod imp
+
+#[cfg(feature = "feat-display")]
+pub use imp::*;
+
+#[cfg(not(feature = "feat-display"))]
+mod stub {
+    use crate::led::DISPLAY_COLS;
+    use crate::matrix::Event;
+
+    pub fn packed() -> (u16, u8, u8) { (0x8000, 0, 0) }
+    pub fn popup_brightness() -> u8 { 0x20 }
+    pub fn restore(_stored: Option<(u16, Option<u8>, Option<u8>)>) {}
+    pub fn selftest(_slot: u8) {}
+    pub fn lit() -> bool { false }
+    pub fn key_event(_e: &Event) {}
+    pub fn vendor_key(_func: u8, _down: bool) {}
+    pub fn set_spectrum(_style: u8, _theme: u8, _bars: &[u8; DISPLAY_COLS], _meta: [u8; 4]) {}
+    pub fn clear_spectrum() {}
+    pub fn wake_at() -> u64 { u64::MAX }
+    pub fn poll() {}
+
+    pub async fn command(args: &str) {
+        #[cfg(feature = "feat-spectrum")]
+        {
+            let mut w = args.split_ascii_whitespace();
+            if w.next() == Some("spec") {
+                let b = w.next();
+                if b == Some("off") {
+                    super::super::backlight::clear_spectrum();
+                    return outln!("display: spectrum off");
+                }
+                let hex_nibble = |c: u8| match c {
+                    b'0'..=b'9' => Some(c - b'0'),
+                    b'a'..=b'f' => Some(c - b'a' + 10),
+                    b'A'..=b'F' => Some(c - b'A' + 10),
+                    _ => None,
+                };
+                let parse_hex_u8 = |s: &str| {
+                    let x = s.as_bytes();
+                    (x.len() == 2).then(|| Some((hex_nibble(x[0])? << 4) | hex_nibble(x[1])?)).flatten()
+                };
+                let parse_bars = |s: &str| {
+                    let x = s.as_bytes();
+                    if x.len() != DISPLAY_COLS * 2 { return None; }
+                    let mut out = [0u8; DISPLAY_COLS];
+                    for i in 0..DISPLAY_COLS {
+                        out[i] = (hex_nibble(x[i * 2])? << 4) | hex_nibble(x[i * 2 + 1])?;
+                    }
+                    Some(out)
+                };
+                let parse_meta = |s: &str| {
+                    let x = s.as_bytes();
+                    if x.len() != 8 { return None; }
+                    let mut out = [0u8; 4];
+                    for i in 0..4 {
+                        out[i] = (hex_nibble(x[i * 2])? << 4) | hex_nibble(x[i * 2 + 1])?;
+                    }
+                    Some(out)
+                };
+                if let (Some(style), Some(bars)) = (b.and_then(|v| v.parse::<u8>().ok()), w.next().and_then(parse_bars)) {
+                    if style <= super::super::spectrum_fx::MAX_STYLE {
+                        let flags = w.next().and_then(parse_hex_u8).unwrap_or(super::super::spectrum_fx::FLAG_DISPLAY);
+                        let meta = w.next().and_then(parse_meta).unwrap_or([0; 4]);
+                        let (clear, _, keys) = super::super::spectrum_fx::decode_flags(flags);
+                        let theme = super::super::spectrum_fx::decode_theme(flags);
+                        if !clear && keys {
+                            super::super::backlight::set_spectrum(style, theme, &bars, meta);
+                        } else {
+                            super::super::backlight::clear_spectrum();
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        let _ = args;
+        outln!("display: disabled");
+    }
+}
+
+#[cfg(not(feature = "feat-display"))]
+pub use stub::*;
 

@@ -29,5 +29,5 @@ The local folder on the user's computer managed by the flasher, holding the extr
 _Avoid_: Asset cache, media folder, workspace
 
 **Release Manifest**:
-The versioned JSON metadata file published on each GitHub Release alongside the firmware image and checksums, declaring the image hash, firmware version, and **Asset Partition** format version for `ctrl87-flasher`.
+The versioned JSON metadata file published on each GitHub Release alongside the firmware image and checksums, declaring the image hash, firmware version, and **Asset Partition** format version for `ctrl87-companion`.
 _Avoid_: Release metadata, update json, firmware index

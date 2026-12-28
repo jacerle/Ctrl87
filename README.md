@@ -12,12 +12,12 @@ Open-source firmware for the **Focus Lab CTRL87** keyboard, written in Rust and 
 - **Long battery life with deep sleep.** When idle on wireless, the keyboard steps down its power use and enters deep sleep after 10 minutes. Press any key or plug in the USB cable and it wakes right back up into the wireless mode you were using.
 - **Per-key RGB lighting and the 16 × 12 dot-matrix display.** Supports the keyboard's per-key lighting effects, custom painted per-key colours, smooth idle dimming, the five logo LEDs next to `Esc`, key labels, battery gauge, and display animations.
 - **Tilt-motor protection.** The motorized tilt leg has no physical stop switch, so holding the tilt button on stock firmware stalls the motor. Our firmware tracks the estimated position and stops the motor safely at each end.
-- **More space for animations.** Instead of keeping a copy of the old stock firmware sitting unused on the keyboard, the companion flasher saves your backup to your computer and uses the second half of the keyboard's flash memory for lighting tables and display animations.
+- **More space for animations.** Instead of keeping a copy of the old stock firmware sitting unused on the keyboard, the companion app saves your backup to your computer and uses the second half of the keyboard's flash memory for lighting tables and display animations.
 - **Linux battery reporting.** Includes a Linux kernel driver (`kernel/hid-rdmctmzt.c`, submitted upstream) so your desktop shows the keyboard's battery level over the 2.4 GHz dongle, plus a `systemd` rule (already merged upstream).
 
 ## Installing
 
-Use the companion flasher, [ctrl87-flasher](https://github.com/jacerle/ctrl87-flasher), to back up and flash your keyboard safely over USB:
+Use the companion app, [ctrl87-companion](https://github.com/jacerle/ctrl87-companion), to back up and flash your keyboard safely over USB:
 
 1. Back up your keyboard's original firmware to your computer so you always have a clean restore image.
 2. Extract your keyboard's lighting tables and display assets locally (we do not redistribute copyrighted vendor files).

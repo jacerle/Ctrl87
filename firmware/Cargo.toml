@@ -34,16 +34,28 @@ test = false
 bench = false
 
 [features]
-# Standard builds include `diag-logs` (keeps boot/status logs required by the emulator suite and hardware trap capture
-# in `.noinit` while leaving Bank A XIP headroom). Override via `--no-default-features --features rmk,...` or
-# `CTRL87_DIAG_FEATURES=none|diag-crash|diag-all|... tools/build-firmware.sh rmk`.
-default = ["diag-logs"]
-rmk = ["dep:rmk", "dep:bt-hci", "dep:embedded-io", "dep:postcard", "dep:static_cell", "dep:xz2", "dep:embedded-storage-async"]
+# Standard builds include `diag-logs` and `feat-all`. Override via `--no-default-features --features rmk,...` or
+# `CTRL87_DIAG_FEATURES=... CTRL87_DISABLE_FEATURES=... tools/build-firmware.sh rmk`.
+default = ["diag-logs", "feat-all"]
+rmk = ["dep:rmk", "dep:embedded-io", "dep:postcard", "dep:static_cell", "dep:xz2", "dep:embedded-storage-async"]
+
+# Toggleable user features for `ctrl87-rmk` (all enabled by default; disable selectively to free Bank A XIP for `diag-*`):
+# - feat-ble:       Bluetooth LE stack (RMK `_ble` + `trouble-host` + RivieraWaves `ble_ll`, ~145 KB XIP).
+# - feat-radio:     2.4 GHz SmartRF dongle wireless link + AFH (~17–20 KB XIP).
+# - feat-display:   16x12 dot-matrix display animations, Bank B slots & `display` command (~10–12 KB XIP).
+# - feat-backlight: Key backlight effects, VialRGB, Esc logo LEDs & `backlight`/`logo` commands (~20 KB XIP).
+# - feat-spectrum:  Live audio spectrum visualizer on display & keys (~5–6 KB XIP).
+feat-ble = ["rmk?/_ble", "dep:bt-hci"]
+feat-radio = []
+feat-display = []
+feat-backlight = []
+feat-spectrum = []
+feat-all = ["feat-ble", "feat-radio", "feat-display", "feat-backlight", "feat-spectrum"]
 
 # Toggleable diagnostic features (single source of truth for what can be disabled for Bank A XIP headroom):
 # - diag-crash:   `crash [clear|test ...]` console command & watchdog status dump (hardware trap capture in .noinit stays on).
 # - diag-logs:    verbose boot/battery/storage/backlight `console::log` / `log_line` messages (command replies stay on).
-# - diag-console: bring-up subcommands (`power test`, `radio synth`, `radio reset`; ctrl87-flasher commands stay on).
+# - diag-console: bring-up subcommands (`power test`, `radio synth`, `radio reset`; ctrl87-companion commands stay on).
 diag-crash = []
 diag-logs = []
 diag-console = []
@@ -58,7 +70,7 @@ embassy-usb-synopsys-otg = "0.4.0"
 usbd-hid = "0.10.2"
 bt-hci = { version = "0.10", optional = true }
 embedded-io = { version = "0.7", optional = true }
-rmk = { version = "0.9.0", default-features = false, features = ["vial", "host_lock", "storage", "_ble"], optional = true }
+rmk = { version = "0.9.0", default-features = false, features = ["vial", "host_lock", "storage"], optional = true }
 embedded-storage-async = { version = "0.4", optional = true }
 postcard = { version = "1", default-features = false, features = ["experimental-derive"], optional = true }
 static_cell = { version = "2", optional = true }

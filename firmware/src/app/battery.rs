@@ -22,11 +22,15 @@ use core::sync::atomic::Ordering;
 use critical_section::Mutex;
 use crate::battery::{self, Adc, Error, Reading};
 use crate::console::{self, Line};
-use crate::{flash, radio, rt};
+#[cfg(feature = "feat-radio")]
+use crate::radio;
+use crate::{flash, rt};
 use embassy_futures::yield_now;
 
 use super::backlight::crc32;
-use super::link::{RADIO_ON, RADIO_OUTPUT, with_link};
+#[cfg(feature = "feat-radio")]
+use super::link::{RADIO_ON, with_link};
+use super::link::RADIO_OUTPUT;
 use super::{SUSPENDED, USB_RESET, power};
 
 /// Seconds between history entries.
@@ -158,8 +162,11 @@ fn radio_clear() -> bool {
 /// The radio is off, has nothing timed, or its next deadline is at least `guard_us` away: work that blocks the polling
 /// loop for up to about that long (a reading, a flash write) fits in before it.
 pub fn radio_clear_for(guard_us: i32) -> bool {
+    #[cfg(feature = "feat-radio")]
     let srf_ok = !RADIO_ON.load(Ordering::Relaxed)
         || with_link(|l| l.device.next_deadline().is_none_or(|t| t.wrapping_sub(radio::timer()) as i32 >= guard_us));
+    #[cfg(not(feature = "feat-radio"))]
+    let srf_ok = true;
     let ble_ok = super::link::ble_next_deadline_us().is_none_or(|us| us >= guard_us);
     srf_ok && ble_ok
 }
@@ -189,6 +196,7 @@ impl State {
             Ok(r) => {
                 self.last_us = r.us;
                 self.max_us = self.max_us.max(r.us);
+                #[cfg(feature = "feat-ble")]
                 crate::ble_ll::hw::mix_entropy(
                     (r.samples[0] as u32) ^ ((r.samples[1] as u32) << 12) ^ ((r.samples[2] as u32) << 20),
                 );

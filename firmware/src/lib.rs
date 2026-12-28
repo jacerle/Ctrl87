@@ -12,6 +12,7 @@ pub mod afh;
 pub mod app;
 pub mod assets;
 pub mod battery;
+#[cfg(feature = "feat-ble")]
 pub mod ble_ll;
 pub mod clock;
 pub mod crash;

@@ -1,6 +1,6 @@
 # Release Manifest (v1)
 
-Machine-readable contract for GitHub Releases published by `.github/workflows/release.yml`, consumed by `ctrl87-flasher` and manual downloaders.
+Machine-readable contract for GitHub Releases published by `.github/workflows/release.yml`, consumed by `ctrl87-companion` and manual downloaders.
 
 ## Published assets
 
@@ -38,7 +38,7 @@ GitHub Artifact Attestation (`actions/attest-build-provenance`) is also attached
 - `tag` (`string`): Exact Git tag (`v<major>.<minor>.<patch>[-<prerelease>]`).
 - `commit` (`string`): Full 40-character lowercase Git commit SHA built by CI.
 - `firmware_version` (`string`): Embedded `VERSION` string from `firmware/src/bin/rmk/main.rs`. CI verifies that `<major>.<minor>.<patch>` in `tag` matches `M4 <major>.<minor>.<patch>` in `VERSION`.
-- `asset_partition_format_version` (`integer`): Value of `FORMAT_VERSION` in `firmware/src/assets.rs` (see [asset-partition.md](asset-partition.md)). `ctrl87-flasher` uses this to verify **Asset Partition** compatibility before flashing.
+- `asset_partition_format_version` (`integer`): Value of `FORMAT_VERSION` in `firmware/src/assets.rs` (see [asset-partition.md](asset-partition.md)). `ctrl87-companion` uses this to verify **Asset Partition** compatibility before flashing.
 - `bank_a_max_bytes` (`integer`): Bank A usable ceiling (`442368` = `0x6C000`, flash `0x02000`–`0x6E000`).
 - `artifact.filename` (`string`): Exact asset filename on the GitHub Release (`ctrl87-rmk-<tag>-abin.bin`).
 - `artifact.size` (`integer`): Byte length of the ABIN image (`<= bank_a_max_bytes`).

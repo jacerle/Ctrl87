@@ -9,6 +9,7 @@
 #                                        # tilt,radio,kscan,flash-clock,fullspeed,led,display,bankb (default: all)
 #   CTRL87_SKIP_BUILD=1                  # reuse work/fwbuild/ctrl87-<app>.* and run emulator checks only
 #   CTRL87_DIAG_FEATURES=none|diag-...   # override default diag-logs (e.g. none, diag-crash, or diag-all)
+#   CTRL87_DISABLE_FEATURES=ble,radio,...# disable user features to free Bank A XIP (valid: ble, radio, display, backlight, spectrum)
 # Runs cargo and objcopy in the podman container of tools/rust-env.sh, then tools/check-xip.py (the code and data that
 # must stay in SRAM do not reach the XIP part) and tools/abin.py on the host. If the flash
 # backup work/xloader/flash-1.bin exists, it also checks that the bootloader would boot the image from bank A, and with
@@ -23,15 +24,31 @@ app="${1:-rmk}"
 case "$app" in
   m3) features=""; profile=release ;;
   rmk)
-    if [[ -n "${CTRL87_DIAG_FEATURES:-}" ]]; then
-      if [[ "$CTRL87_DIAG_FEATURES" == "none" ]]; then
-        features="--no-default-features --features rmk"
-      else
-        features="--no-default-features --features rmk,$CTRL87_DIAG_FEATURES"
-      fi
-    else
-      features="--features rmk"
+    _user_feats=(ble radio display backlight spectrum)
+    declare -A _disabled=()
+    if [[ -n "${CTRL87_DISABLE_FEATURES:-}" ]]; then
+      IFS=',' read -ra _dis_list <<< "${CTRL87_DISABLE_FEATURES}"
+      for _f in "${_dis_list[@]}"; do
+        _f="${_f#feat-}"
+        case "$_f" in
+          ble|radio|display|backlight|spectrum) _disabled["$_f"]=1 ;;
+          *)
+            echo "unknown CTRL87_DISABLE_FEATURES entry: $_f (valid: ble, radio, display, backlight, spectrum)" >&2
+            exit 2 ;;
+        esac
+      done
     fi
+    _feat_list="rmk"
+    for _f in "${_user_feats[@]}"; do
+      if [[ -z "${_disabled[$_f]:-}" ]]; then
+        _feat_list+=",feat-$_f"
+      fi
+    done
+    _diag="${CTRL87_DIAG_FEATURES-diag-logs}"
+    if [[ -n "$_diag" && "$_diag" != "none" ]]; then
+      _feat_list+=",$_diag"
+    fi
+    features="--no-default-features --features $_feat_list"
     profile=release
     ;;
   probe) features=""; profile=release ;;
@@ -83,7 +100,6 @@ unpack_patched() {
 }
 bin="ctrl87-$app"
 name="$bin"
-elf=target/riscv32imafc-unknown-none-elf/$profile/$bin
 
 if [[ "${CTRL87_SKIP_BUILD:-0}" != "1" ]]; then
   unpack_patched rmk-0.9.0 b6e673c9d3f508dfed96a3eba93de67b7b5ad3de8b48068fdeb73334b4de06ec
@@ -92,6 +108,7 @@ if [[ "${CTRL87_SKIP_BUILD:-0}" != "1" ]]; then
   rm -f "$out/$name.map"
   if ! "$root/tools/rust-env.sh" bash -ec "
     set -euo pipefail
+    elf=\"\${CARGO_TARGET_DIR:-target}/riscv32imafc-unknown-none-elf/$profile/$bin\"
     rustc --edition 2024 --test src/vialrgb.rs -o /tmp/test_vialrgb
     /tmp/test_vialrgb
     rustc --edition 2024 --test src/backlight_cfg.rs -o /tmp/test_backlight_cfg
@@ -102,20 +119,22 @@ if [[ "${CTRL87_SKIP_BUILD:-0}" != "1" ]]; then
     /tmp/test_srf --test-threads=1
     CARGO_ENCODED_RUSTFLAGS=\$' -C\x1flink-arg=--no-relax\x1f-C\x1flink-arg=--Map=../work/fwbuild/$name.map\x1f-D\x1fwarnings'
     CARGO_ENCODED_RUSTFLAGS=\"\${CARGO_ENCODED_RUSTFLAGS# }\" cargo build --profile $profile --bin $bin $features
-  llvm-objcopy -O binary -j .text -j .rodata -j .data -j .xip -j .xip.rodata $elf ../work/fwbuild/$name.bin
-  llvm-nm $elf | awk '\$3 == \"_image_end_load\" { print \$1 }' > ../work/fwbuild/$name.copy_end
-  llvm-nm -S -C -n --defined-only $elf > ../work/fwbuild/$name.nm
-  llvm-nm $elf | awk '\$3 == \"_entry\" { print \$1 }' > ../work/fwbuild/$name.entry
-  llvm-nm $elf | awk '\$3 == \"_trap\" { print \$1 }' > ../work/fwbuild/$name.trap
-  llvm-nm $elf | awk '\$3 == \"__bss_end\" { print \$1 }' > ../work/fwbuild/$name.bss_end
-  llvm-size -A $elf | awk '\$1 ~ /^\\.(xip(\\.rodata)?|text|rodata|data|bss)\$/ { printf \"%s %d  \", \$1, \$2 } END { print \"\" }'
-  xip_end=\$(llvm-nm $elf | awk '\$3 == \"__xip_end\" { print \$1 }')
+  llvm-objcopy -O binary -j .text -j .rodata -j .data -j .xip -j .xip.rodata \"\$elf\" ../work/fwbuild/$name.bin
+  llvm-nm \"\$elf\" | awk '\$3 == \"_image_end_load\" { print \$1 }' > ../work/fwbuild/$name.copy_end
+  llvm-nm -S -C -n --defined-only \"\$elf\" > ../work/fwbuild/$name.nm
+  llvm-nm \"\$elf\" | awk '\$3 == \"_entry\" { print \$1 }' > ../work/fwbuild/$name.entry
+  llvm-nm \"\$elf\" | awk '\$3 == \"_trap\" { print \$1 }' > ../work/fwbuild/$name.trap
+  llvm-nm \"\$elf\" | awk '\$3 == \"__bss_end\" { print \$1 }' > ../work/fwbuild/$name.bss_end
+  llvm-size -A \"\$elf\" | awk '\$1 ~ /^\\.(xip(\\.rodata)?|text|rodata|data|bss)\$/ { printf \"%s %d  \", \$1, \$2 } END { print \"\" }'
+  xip_end=\$(llvm-nm \"\$elf\" | awk '\$3 == \"__xip_end\" { print \$1 }')
   if [[ -n \"\$xip_end\" ]]; then
     free=\$(( 0x1306E000 - 0x\$xip_end ))
     printf 'bank A XIP: end 0x%s (%d bytes free before 0x1306e000)\n' \"\$xip_end\" \"\$free\"
   fi
-  llvm-objdump -d --no-show-raw-insn $elf > ../work/fwbuild/$name.asm
-  cp -f ../work/fwbuild/$name.map ../work/fwbuild/$name.map.prev
+  llvm-objdump -d --no-show-raw-insn \"\$elf\" > ../work/fwbuild/$name.asm
+  if [[ -f ../work/fwbuild/$name.map ]]; then
+    cp -f ../work/fwbuild/$name.map ../work/fwbuild/$name.map.prev
+  fi
 "; then
     if [[ -s "$out/$name.map" ]]; then
       python3 - "$out/$name.map" "$out/$name.map.prev" <<'PY' >&2 || true

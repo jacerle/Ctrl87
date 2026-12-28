@@ -22,35 +22,53 @@ use core::cell::Cell;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU8, Ordering};
 
+#[cfg(feature = "feat-ble")]
 use bt_hci::controller::ExternalController;
-use ctrl87_fw::app::link::{self, SelfTest, Why};
+use ctrl87_fw::app::link::{self, SelfTest};
+#[cfg(feature = "feat-radio")]
+use ctrl87_fw::app::link::Why;
 use ctrl87_fw::app::{
-    self, BLE_LEDS, BLE_PAIRING, BLE_SLOT, SRF_SELFTEST, USB_CONFIGURED, USB_LEDS, WATCHDOG_MS, alert, backlight,
+    self, SRF_SELFTEST, USB_CONFIGURED, USB_LEDS, WATCHDOG_MS, alert, backlight,
     battery, dotmatrix, power, screen, tilt,
 };
+#[cfg(feature = "feat-ble")]
+use ctrl87_fw::app::{BLE_LEDS, BLE_PAIRING, BLE_SLOT};
 use ctrl87_fw::console::{self, App, Line, Request};
 use ctrl87_fw::keymap::{self as vendor, Action as VendorAction};
-use ctrl87_fw::{USB_ENDPOINTS, ble_ll, clock, crash, kscan, matrix, outln, rt, soc, srf, usb, wdt, xip};
+#[cfg(feature = "feat-ble")]
+use ctrl87_fw::ble_ll;
+#[cfg(feature = "feat-radio")]
+use ctrl87_fw::srf;
+use ctrl87_fw::{USB_ENDPOINTS, clock, crash, kscan, matrix, outln, rt, soc, usb, wdt, xip};
 use embassy_futures::block_on;
 use embassy_futures::join::join5;
 use embassy_futures::select::{Either, select};
 use embassy_futures::yield_now;
 use embassy_usb::class::cdc_acm::{self, CdcAcmClass};
 use embassy_usb_synopsys_otg::StateStorage;
+#[cfg(feature = "feat-ble")]
 use rmk::ble::{BLE_LED_STATES, BleTransport};
+#[cfg(feature = "feat-ble")]
+use rmk::config::BleBatteryConfig;
 use rmk::config::{
-    BehaviorConfig, BleBatteryConfig, DeviceConfig, Hand, PositionalConfig, RmkConfig, StorageConfig, VialConfig,
+    BehaviorConfig, DeviceConfig, Hand, PositionalConfig, RmkConfig, StorageConfig, VialConfig,
 };
 use rmk::core_traits::Runnable;
 use rmk::event::{KeyboardEvent, publish_event_async};
 use rmk::heapless::Vec;
-use rmk::hid::{Report, USB_LED_STATES};
+use rmk::hid::USB_LED_STATES;
+#[cfg(feature = "feat-radio")]
+use rmk::hid::Report;
 use rmk::host::HostService;
 use rmk::keyboard::Keyboard;
 use rmk::types::action::{Action, KeyAction};
+#[cfg(feature = "feat-ble")]
 use rmk::types::battery::{BatteryStatus, ChargeState};
+#[cfg(feature = "feat-ble")]
 use rmk::types::ble::BleState;
-use rmk::types::connection::{ConnectionType, UsbState};
+#[cfg(feature = "feat-ble")]
+use rmk::types::connection::ConnectionType;
+use rmk::types::connection::UsbState;
 use rmk::types::keycode::{ConsumerKey, HidKeyCode, KeyCode};
 use rmk::usb::UsbTransport;
 use rmk::{KeymapData, initialize_keymap_and_storage, run_all};
@@ -202,6 +220,7 @@ impl App for M4 {
     }
 
     async fn command_args(&self, cmd: &str, args: &str) -> bool {
+        #[cfg(feature = "feat-ble")]
         if cmd == "ble" {
             let mut parts = args.split_ascii_whitespace();
             let slot_arg = |p: Option<&str>| match p {
@@ -356,6 +375,7 @@ impl Runnable for Scanner<'_> {
                 backlight::key_event(&e);
                 power::key_event();
                 dotmatrix::key_event(&e);
+                #[cfg(feature = "feat-ble")]
                 ble_ll::hw::mix_entropy(((e.row as u32) << 8) | (e.col as u32) | ((e.down as u32) << 16));
                 if backlight::paint_key(&e) {
                     return;
@@ -434,6 +454,7 @@ async fn run(high_speed: bool) -> Request {
         vial_config: VialConfig::new(VIAL_KEYBOARD_ID, VIAL_KEYBOARD_DEF, VIAL_UNLOCK_KEYS),
         // The whole partition (flash::PARTITION_SIZE): start address 0 means "the last num_sectors sectors".
         storage_config: StorageConfig { start_addr: 0, num_sectors: 8, clear_storage: false, clear_layout: false },
+        #[cfg(feature = "feat-ble")]
         ble_battery_config: BleBatteryConfig::default(),
     });
 
@@ -490,16 +511,19 @@ async fn run(high_speed: bool) -> Request {
     let cdc = CdcAcmClass::new(builder.usb_builder(), CDC_STATE.init(cdc_acm::State::new()), if high_speed { 512 } else { 64 });
     let host_service = HostService::new(&keymap, rmk_config);
     let mut usb_transport = builder.build().with_host_service(&host_service);
-    let ble_ctrl: ExternalController<link::RivieraTransport, 4> = ExternalController::new(link::RivieraTransport);
-    let mut ble_transport = BleTransport::new(
-        ble_ctrl,
-        ble_ll::default_addr(),
-        RmkConfig {
-            device_config: rmk_config.device_config,
-            ble_battery_config: BleBatteryConfig { enabled: true, ..Default::default() },
-            ..Default::default()
-        },
-    );
+    #[cfg(feature = "feat-ble")]
+    let mut ble_transport = {
+        let ble_ctrl: ExternalController<link::RivieraTransport, 4> = ExternalController::new(link::RivieraTransport);
+        BleTransport::new(
+            ble_ctrl,
+            ble_ll::default_addr(),
+            RmkConfig {
+                device_config: rmk_config.device_config,
+                ble_battery_config: BleBatteryConfig { enabled: true, ..Default::default() },
+                ..Default::default()
+            },
+        )
+    };
 
     let next_scan = Cell::new(0u64);
     let mut scanner = Scanner { next_scan: &next_scan };
@@ -509,16 +533,29 @@ async fn run(high_speed: bool) -> Request {
     let radio_link = async {
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum Wireless {
+            #[cfg(feature = "feat-radio")]
             SmartRf,
+            #[cfg(feature = "feat-ble")]
             Ble(u8),
+            #[cfg(not(any(feature = "feat-radio", feature = "feat-ble")))]
+            None,
         }
         let mut test = SelfTest::new();
+        #[cfg(feature = "feat-radio")]
         let mut prev_output = link::radio_output();
+        #[cfg(feature = "feat-radio")]
         let mut last_wireless = Wireless::SmartRf;
+        #[cfg(all(not(feature = "feat-radio"), feature = "feat-ble"))]
+        let mut last_wireless = Wireless::Ble(0);
+        #[cfg(not(any(feature = "feat-radio", feature = "feat-ble")))]
+        let last_wireless = Wireless::None;
         let mut prev_usb_cfg = false;
         let mut prev_vbus: Option<bool> = None;
+        #[cfg(feature = "feat-ble")]
         let mut pending_ble_start: Option<(u8, bool)> = None;
+        #[cfg(feature = "feat-radio")]
         let mut last_kbd = [0u8; 8];
+        #[cfg(feature = "feat-radio")]
         let mut last_consumer = 0u16;
         loop {
             // Check 3-second hold on Fn+1/2/3 (BLE clear-bond & pair) or Fn+4 (2.4G dongle pair).
@@ -542,8 +579,12 @@ async fn run(high_speed: bool) -> Request {
                 if let Some((vbus, _)) = battery::pins() {
                     if prev_vbus == Some(true) && !vbus {
                         match last_wireless {
+                            #[cfg(feature = "feat-radio")]
                             Wireless::SmartRf => PENDING_OUTPUT.store(2, Ordering::Relaxed),
+                            #[cfg(feature = "feat-ble")]
                             Wireless::Ble(slot) => PENDING_OUTPUT.store(3 + slot, Ordering::Relaxed),
+                            #[cfg(not(any(feature = "feat-radio", feature = "feat-ble")))]
+                            Wireless::None => {}
                         }
                     }
                     prev_vbus = Some(vbus);
@@ -551,12 +592,16 @@ async fn run(high_speed: bool) -> Request {
             }
 
             match PENDING_OUTPUT.swap(0, Ordering::Relaxed) {
+                #[cfg(feature = "feat-radio")]
                 req @ (2 | 9) => {
-                    pending_ble_start = None;
+                    #[cfg(feature = "feat-ble")]
+                    {
+                        pending_ble_start = None;
+                        BLE_LEDS.store(0, Ordering::Relaxed);
+                        BLE_LED_STATES.store(0, Ordering::Relaxed);
+                    }
                     last_wireless = Wireless::SmartRf;
                     backlight::save_wireless_mode(0);
-                    BLE_LEDS.store(0, Ordering::Relaxed);
-                    BLE_LED_STATES.store(0, Ordering::Relaxed);
                     link::ble_off();
                     if req == 9 {
                         let l = link::start_pairing(Why::Fn4);
@@ -568,17 +613,23 @@ async fn run(high_speed: bool) -> Request {
                     screen::output();
                 }
                 1 => {
-                    pending_ble_start = None;
-                    BLE_LEDS.store(0, Ordering::Relaxed);
-                    BLE_LED_STATES.store(0, Ordering::Relaxed);
+                    #[cfg(feature = "feat-ble")]
+                    {
+                        pending_ble_start = None;
+                        BLE_LEDS.store(0, Ordering::Relaxed);
+                        BLE_LED_STATES.store(0, Ordering::Relaxed);
+                    }
                     link::ble_close();
+                    #[cfg(feature = "feat-radio")]
                     if let Some(l) = link::switch_output(false, Why::Fn5) {
                         console::log_line(&l);
                     }
                     rmk::channel::set_ext_output(false);
+                    #[cfg(feature = "feat-ble")]
                     rmk::state::set_preferred_connection(ConnectionType::Usb);
                     screen::output();
                 }
+                #[cfg(feature = "feat-ble")]
                 req @ 3..=8 => {
                     let pair = req >= 6;
                     let slot = if pair { req - 6 } else { req - 3 };
@@ -588,6 +639,7 @@ async fn run(high_speed: bool) -> Request {
                     BLE_PAIRING.store(pair, Ordering::Relaxed);
                     BLE_LEDS.store(0, Ordering::Relaxed);
                     BLE_LED_STATES.store(0, Ordering::Relaxed);
+                    #[cfg(feature = "feat-radio")]
                     if let Some(l) = link::switch_output(false, Why::Console) {
                         console::log_line(&l);
                     }
@@ -615,6 +667,7 @@ async fn run(high_speed: bool) -> Request {
                 }
                 _ => {}
             }
+            #[cfg(feature = "feat-ble")]
             if let Some((slot, pair)) = pending_ble_start {
                 if !link::radio_on_flag() {
                     pending_ble_start = None;
@@ -628,40 +681,43 @@ async fn run(high_speed: bool) -> Request {
                 }
             }
             link::poll_step(&mut test);
-            let cur_output = link::radio_output();
-            if cur_output != prev_output {
-                rmk::channel::set_ext_output(cur_output);
-                if !cur_output {
-                    last_kbd = [0; 8];
-                    last_consumer = 0;
-                    link::set_keys_held(false);
-                }
-                prev_output = cur_output;
-            }
-            while let Ok(report) = rmk::channel::EXT_REPORT_CHANNEL.try_receive() {
-                if !cur_output || SRF_SELFTEST.load(Ordering::Relaxed) != 0 {
-                    continue;
-                }
-                // Only changes are queued: the link keeps the newest keyboard and consumer state queued until the
-                // dongle answers it, even when full (`srf::Device::queue`), so a state skipped here is never lost.
-                match report {
-                    Report::KeyboardReport(r) => {
-                        let mut buf = [r.modifier, 0, 0, 0, 0, 0, 0, 0];
-                        buf[2..8].copy_from_slice(&r.keycodes);
-                        if buf != last_kbd {
-                            last_kbd = buf;
-                            link::queue_report(srf::Report::Keyboard(buf));
-                        }
+            #[cfg(feature = "feat-radio")]
+            {
+                let cur_output = link::radio_output();
+                if cur_output != prev_output {
+                    rmk::channel::set_ext_output(cur_output);
+                    if !cur_output {
+                        last_kbd = [0; 8];
+                        last_consumer = 0;
+                        link::set_keys_held(false);
                     }
-                    Report::MediaKeyboardReport(r) => {
-                        if r.usage_id != last_consumer {
-                            last_consumer = r.usage_id;
-                            link::queue_report(srf::Report::Consumer(r.usage_id));
-                        }
-                    }
-                    _ => {}
+                    prev_output = cur_output;
                 }
-                link::set_keys_held(last_kbd != [0; 8] || last_consumer != 0);
+                while let Ok(report) = rmk::channel::EXT_REPORT_CHANNEL.try_receive() {
+                    if !cur_output || SRF_SELFTEST.load(Ordering::Relaxed) != 0 {
+                        continue;
+                    }
+                    // Only changes are queued: the link keeps the newest keyboard and consumer state queued until the
+                    // dongle answers it, even when full (`srf::Device::queue`), so a state skipped here is never lost.
+                    match report {
+                        Report::KeyboardReport(r) => {
+                            let mut buf = [r.modifier, 0, 0, 0, 0, 0, 0, 0];
+                            buf[2..8].copy_from_slice(&r.keycodes);
+                            if buf != last_kbd {
+                                last_kbd = buf;
+                                link::queue_report(srf::Report::Keyboard(buf));
+                            }
+                        }
+                        Report::MediaKeyboardReport(r) => {
+                            if r.usage_id != last_consumer {
+                                last_consumer = r.usage_id;
+                                link::queue_report(srf::Report::Consumer(r.usage_id));
+                            }
+                        }
+                        _ => {}
+                    }
+                    link::set_keys_held(last_kbd != [0; 8] || last_consumer != 0);
+                }
             }
             yield_now().await;
         }
@@ -670,27 +726,32 @@ async fn run(high_speed: bool) -> Request {
     let idle = async {
         let mut next_beat = 0u64;
         let mut tilt_test = false;
+        #[cfg(feature = "feat-ble")]
         let mut last_batt: Option<(u8, u8)> = None;
+        #[cfg(feature = "feat-ble")]
         let mut prev_ble_conn = false;
         loop {
             USB_CONFIGURED.store(rmk::state::current_usb_state() == UsbState::Configured, Ordering::Relaxed);
             USB_LEDS.store(USB_LED_STATES.load(Ordering::Relaxed), Ordering::Relaxed);
-            BLE_LEDS.store(BLE_LED_STATES.load(Ordering::Relaxed), Ordering::Relaxed);
-            let ble_conn = rmk::state::current_ble_status().state == BleState::Connected;
-            let ble_just_connected = ble_conn && !prev_ble_conn;
-            prev_ble_conn = ble_conn;
-            let cur_batt = battery::status();
-            if cur_batt != last_batt || ble_just_connected {
-                last_batt = cur_batt;
-                if let Some((pct, state)) = cur_batt {
-                    let charge_state = match state {
-                        1 | 2 => ChargeState::Charging,
-                        _ => ChargeState::Discharging,
-                    };
-                    rmk::input_device::battery::set_battery_status(BatteryStatus::Available {
-                        charge_state,
-                        level: Some(pct),
-                    });
+            #[cfg(feature = "feat-ble")]
+            {
+                BLE_LEDS.store(BLE_LED_STATES.load(Ordering::Relaxed), Ordering::Relaxed);
+                let ble_conn = rmk::state::current_ble_status().state == BleState::Connected;
+                let ble_just_connected = ble_conn && !prev_ble_conn;
+                prev_ble_conn = ble_conn;
+                let cur_batt = battery::status();
+                if cur_batt != last_batt || ble_just_connected {
+                    last_batt = cur_batt;
+                    if let Some((pct, state)) = cur_batt {
+                        let charge_state = match state {
+                            1 | 2 => ChargeState::Charging,
+                            _ => ChargeState::Discharging,
+                        };
+                        rmk::input_device::battery::set_battery_status(BatteryStatus::Available {
+                            charge_state,
+                            level: Some(pct),
+                        });
+                    }
                 }
             }
             app::poll_idle(next_scan.get(), rt::take_embassy_wake(), &mut next_beat, &mut tilt_test);
@@ -700,6 +761,7 @@ async fn run(high_speed: bool) -> Request {
 
     // Start `ble_transport` lazily on first BLE activation so `trouble-host`'s one-time P-256 keygen does not stall
     // 2.4 GHz / USB start-up or kscan when BLE is off.
+    #[cfg(feature = "feat-ble")]
     let ble_task = async {
         while !link::ble_on_flag() {
             yield_now().await;
@@ -708,10 +770,13 @@ async fn run(high_speed: bool) -> Request {
     };
     // RMK's tasks (keyboard, USB, BLE, Vial, storage) run from XIP; BLE is wrapped separately in xip::cold so it stays
     // out of Join5 (which sram-sections.x places in SRAM for `session`) and does not bloat the join's stack frame.
+    #[cfg(feature = "feat-ble")]
     let rmk = xip::cold(embassy_futures::join::join(
         ble_task,
         run_all!(scanner, usb_transport, keyboard, storage),
     ));
+    #[cfg(not(feature = "feat-ble"))]
+    let rmk = xip::cold(run_all!(scanner, usb_transport, keyboard, storage));
     let session = join5(rmk, radio_link, console::serve(cdc, &M4), usb::poll_interrupts(&OTG_STATE), idle);
     // The session is polled on every pass: its state machine goes into xip::Hot's poll in SRAM, not into `run`'s in XIP.
     match xip::hot(select(session, console::wait_request())).await {
@@ -737,6 +802,7 @@ fn ctrl87_rmk_reboot() -> ! {
 }
 
 /// Per-slot BLE Static Random Address callback invoked by RMK's `ProfileManager::sync_slot_address`.
+#[cfg(feature = "feat-ble")]
 #[unsafe(no_mangle)]
 fn ctrl87_ble_slot_addr(slot: u8) -> [u8; 6] {
     link::set_ble_slot_addr(slot)
@@ -767,13 +833,20 @@ fn main_xip() -> ! {
     }
     console::log_line(&l);
 
+    #[cfg(feature = "feat-radio")]
     if let Some(map) = backlight::saved_afh_map() {
         link::set_initial_afh_map(map);
     }
     if let Some(m @ 1..=3) = backlight::saved_wireless_mode() {
+        #[cfg(feature = "feat-ble")]
         PENDING_OUTPUT.store(3 + (m - 1), Ordering::Relaxed);
-    } else if let Some(l) = link::switch_output(true, Why::Startup) {
-        console::log_line(&l);
+        #[cfg(not(feature = "feat-ble"))]
+        let _ = m;
+    } else {
+        #[cfg(feature = "feat-radio")]
+        if let Some(l) = link::switch_output(true, Why::Startup) {
+            console::log_line(&l);
+        }
     }
 
     matrix::request_mode(Some(kscan::Pads::Vendor), None);

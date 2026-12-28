@@ -78,22 +78,35 @@ jobs:
           work/venv/bin/pip install --upgrade pip
           work/venv/bin/pip install -r tools/requirements-emu.txt
 
-      - name: Build ctrl87-rmk and run smoke test
+      - name: Build ctrl87-rmk (diag-logs, spectrum disabled) and run smoke test
         env:
           CTRL87_USE_HOST_RUST: "1"
           CTRL87_REQUIRE_EMU: "1"
+          CTRL87_DISABLE_FEATURES: "spectrum"
           CTRL87_EMU_GROUPS: "smoke"
         run: tools/build-firmware.sh rmk
 
-      - name: Deny compiler warnings on ctrl87-rmk
+      - name: Verify full-feature release build fits Bank A XIP
         env:
           CTRL87_USE_HOST_RUST: "1"
-        run: CARGO_ENCODED_RUSTFLAGS=$'-C\x1flink-arg=--no-relax\x1f-D\x1fwarnings' tools/rust-env.sh cargo check --release --bin ctrl87-rmk --features rmk
+          CTRL87_DIAG_FEATURES: "none"
+          CTRL87_EMU_GROUPS: "none"
+        run: tools/build-firmware.sh rmk
 
-      - name: Verify stripped diagnostic profile compiles (no diag-*)
+      - name: Deny compiler warnings across feature profiles
         env:
           CTRL87_USE_HOST_RUST: "1"
-        run: CARGO_ENCODED_RUSTFLAGS=$'-C\x1flink-arg=--no-relax\x1f-D\x1fwarnings' tools/rust-env.sh cargo check --release --bin ctrl87-rmk --no-default-features --features rmk
+        run: |
+          flags=$'-C\x1flink-arg=--no-relax\x1f-D\x1fwarnings'
+          CARGO_ENCODED_RUSTFLAGS="$flags" tools/rust-env.sh cargo check --release --bin ctrl87-rmk --features rmk
+          CARGO_ENCODED_RUSTFLAGS="$flags" tools/rust-env.sh cargo check --release --bin ctrl87-rmk --no-default-features --features rmk
+          for disable in ble radio display backlight spectrum; do
+            feats="rmk"
+            for f in ble radio display backlight spectrum; do
+              [[ "$f" == "$disable" ]] || feats+=",feat-$f"
+            done
+            CARGO_ENCODED_RUSTFLAGS="$flags" tools/rust-env.sh cargo check --release --bin ctrl87-rmk --no-default-features --features "$feats"
+          done
 
       - name: Upload emulator test inputs
         uses: actions/upload-artifact@v7

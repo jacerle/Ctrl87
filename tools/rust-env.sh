@@ -5,9 +5,18 @@
 #   tools/rust-env.sh bash                              # interactive shell
 #   CTRL87_USE_HOST_RUST=1 tools/rust-env.sh cargo ...  # use host rustup/llvm-tools instead of podman (CI)
 # The repo is mounted at /src; the cargo registry cache lives in work/cargo (git-ignored).
+# Locally, when /tmp is a tmpfs and CI is unset, CARGO_TARGET_DIR defaults to /tmp/ctrl87-firmware-target-$UID
+# to avoid SSD wear (set CTRL87_TMPFS_TARGET=0 or an explicit CARGO_TARGET_DIR to override).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+tmpfs_target=""
+if [[ -z "${CI:-}" && -z "${CARGO_TARGET_DIR:-}" && "${CTRL87_TMPFS_TARGET:-1}" != "0" ]] &&
+   [[ "$(df -T /tmp 2>/dev/null | awk 'NR==2 { print $2 }')" == "tmpfs" ]]; then
+  tmpfs_target="/tmp/ctrl87-firmware-target-${UID}"
+  mkdir -p "$tmpfs_target"
+fi
 
 if [[ "${CTRL87_USE_HOST_RUST:-0}" == "1" ]]; then
   cd "$root/firmware"
@@ -16,6 +25,9 @@ if [[ "${CTRL87_USE_HOST_RUST:-0}" == "1" ]]; then
   llvm_bin="$sysroot/lib/rustlib/$host/bin"
   [[ -x "$llvm_bin/llvm-objcopy" ]] || { echo "llvm-tools not found under $llvm_bin" >&2; exit 1; }
   export PATH="$llvm_bin:$PATH"
+  if [[ -n "$tmpfs_target" ]]; then
+    export CARGO_TARGET_DIR="$tmpfs_target"
+  fi
   exec "$@"
 fi
 
@@ -34,5 +46,9 @@ fi
 mkdir -p "$root/work/cargo"
 tty=()
 [[ -t 0 && -t 1 ]] && tty=(-it)
-exec podman run --rm "${tty[@]}" -v "$root:/src:z" -v "$root/work/cargo:/usr/local/cargo/registry:z" \
+extra_args=()
+if [[ -n "$tmpfs_target" ]]; then
+  extra_args+=(-v "$tmpfs_target:/tmp/cargo-target:z" -e CARGO_TARGET_DIR=/tmp/cargo-target)
+fi
+exec podman run --rm "${tty[@]}" "${extra_args[@]}" -v "$root:/src:z" -v "$root/work/cargo:/usr/local/cargo/registry:z" \
   -w /src/firmware "$image" "$@"

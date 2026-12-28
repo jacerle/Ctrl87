@@ -9,6 +9,7 @@ pub mod dotmatrix;
 pub mod link;
 pub mod power;
 pub mod screen;
+#[cfg(feature = "feat-spectrum")]
 pub mod spectrum_fx;
 pub mod tilt;
 

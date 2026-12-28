@@ -35,14 +35,21 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use critical_section::Mutex;
 use crate::console::{self, Line};
 use crate::clock::{self, Slow};
-use crate::{ble_ll, kscan, radio, rt};
+#[cfg(feature = "feat-ble")]
+use crate::ble_ll;
+#[cfg(feature = "feat-radio")]
+use crate::radio;
+use crate::{kscan, rt};
 
-use super::link::{BLE_ON, BleSleepState, RADIO_ON, RADIO_OUTPUT, ble_sleep_state, with_link};
+#[cfg(feature = "feat-radio")]
+use super::link::with_link;
+use super::link::{BLE_ON, BleSleepState, RADIO_ON, RADIO_OUTPUT, ble_sleep_state};
 use super::{SCAN_SELFTEST, SRF_SELFTEST, SUSPENDED, USB_CONFIGURED, USB_RESET};
 
 /// `auto` waits this long after start-up before the first sleep (µs).
 const START_WAIT_US: u64 = 3_000_000;
 /// The radio timer's rate against `mtime` is measured over this many µs after each radio start.
+#[cfg(feature = "feat-radio")]
 const RATE_BASE_US: u32 = 10_000;
 /// Shorter sleeps are not worth it (µs).
 const MIN_SLEEP_US: u64 = 20;
@@ -271,7 +278,11 @@ impl Power {
         match decision {
             Ok(at) => {
                 let before = rt::mtime();
-                let wake = [keys.then_some(kscan::IRQ), ble.active.then_some(ble_ll::hw::IRQ)];
+                #[cfg(feature = "feat-ble")]
+                let ble_irq = ble.active.then_some(ble_ll::hw::IRQ);
+                #[cfg(not(feature = "feat-ble"))]
+                let ble_irq: Option<usize> = None;
+                let wake = [keys.then_some(kscan::IRQ), ble_irq];
                 let slow_at = if ble.active {
                     ble.deadline_us
                         .filter(|&us| us >= SLOW_MIN_US as i32 + BLE_SLOW_GUARD_US)
@@ -313,6 +324,7 @@ impl Power {
                 if keys && rt::clic_ip(kscan::IRQ) & 1 != 0 {
                     self.key_wakes = self.key_wakes.wrapping_add(1);
                 }
+                #[cfg(feature = "feat-ble")]
                 if ble.active && rt::clic_ip(ble_ll::hw::IRQ) & 1 != 0 {
                     self.ble_wakes = self.ble_wakes.wrapping_add(1);
                 }
@@ -354,12 +366,16 @@ impl Power {
 
     /// One sleep through `clock::slow_sleep`, counted; the radio timer read around it if the radio runs.
     fn slow_sleep(&mut self, at: u64, wake: [Option<usize>; 2], how: Slow) {
-        let radio = RADIO_ON.load(Ordering::Relaxed);
-        let (m0, r0) = (rt::mtime(), if radio { radio::timer() } else { 0 });
+        #[cfg(feature = "feat-radio")]
+        let (radio, m0, r0) = {
+            let radio = RADIO_ON.load(Ordering::Relaxed);
+            (radio, rt::mtime(), if radio { radio::timer() } else { 0 })
+        };
         let Some(r) = clock::slow_sleep(at, wake, how) else {
             return rt::sleep_until(at, wake);
         };
         let s = &mut self.slow_stats;
+        #[cfg(feature = "feat-radio")]
         if radio {
             s.radio_ticks += rt::mtime() - m0;
             s.radio_us += radio::timer().wrapping_sub(r0) as u64;
@@ -377,6 +393,7 @@ impl Power {
 
     /// The radio timer's rate against `mtime`, from a reference pair to one `RATE_BASE_US` later. If the timer does
     /// not run, the rate stays unmeasured and the radio's deadlines keep the loop awake.
+    #[cfg(feature = "feat-radio")]
     fn measure(&mut self, now: u64) {
         let t = radio::timer();
         match self.rate_ref {
@@ -389,6 +406,9 @@ impl Power {
             }
         }
     }
+
+    #[cfg(not(feature = "feat-radio"))]
+    fn measure(&mut self, _now: u64) {}
 
     /// When to wake up (`mtime`), or why not to sleep. `keys`: `kscan` scans, so its interrupt may end the sleep.
     fn wake_time(&mut self, now: u64, start: u64, next_scan: u64, keys: bool, ble: BleSleepState) -> Result<u64, Why> {
@@ -427,6 +447,7 @@ impl Power {
                 at = at.min(now + (us.max(0) as u64 + BLE_WATCHDOG_MARGIN_US) * ticks_per_us());
             }
         }
+        #[cfg(feature = "feat-radio")]
         if RADIO_ON.load(Ordering::Relaxed) {
             if let Some(us) = with_link(|l| l.device.next_deadline().map(|t| t.wrapping_sub(radio::timer()) as i32)) {
                 if us <= 0 || self.ticks_per_ms == 0 {
@@ -446,6 +467,7 @@ impl Power {
                 return Err(Why::Keys);
             }
         }
+        #[cfg(feature = "feat-ble")]
         if ble.active {
             // Same race-free check for RivieraWaves BLE IRQ 53.
             rt::clic_clear_pending(ble_ll::hw::IRQ);

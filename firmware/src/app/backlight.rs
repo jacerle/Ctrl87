@@ -33,6 +33,24 @@
 //! - **The chain:** shared with the display's pictures (`screen.rs`) and the crash alert's pixel (`alert.rs`). Each
 //!   draws only its own LEDs; whoever finishes last turns the chain off (`release`).
 
+/// Streaming IEEE 802.3 CRC-32 update (`!crc32_update(!0, data)` = zlib CRC-32).
+pub fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { crc >> 1 ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    crc
+}
+
+/// zlib's CRC-32 (also the battery sector's records, `battery.rs`).
+pub(crate) fn crc32(data: &[u8]) -> u32 {
+    !crc32_update(!0, data)
+}
+
+#[cfg(feature = "feat-backlight")]
+mod imp {
 use core::cell::RefCell;
 use core::fmt::Write;
 
@@ -48,7 +66,8 @@ use crate::led::{self, BACKLIGHT_LEDS as N};
 use crate::matrix::{self, Event};
 use crate::{flash, rt};
 
-use super::{alert, battery, screen};
+use super::super::{alert, battery, screen};
+use super::crc32;
 
 use crate::backlight_cfg::{
     BRIGHTNESS_LEVELS, IDLE_DEFAULT, IdleConfig, brightness_for_level, idle_cap, indicator_brightness,
@@ -242,13 +261,20 @@ struct State {
     /// Bitmask of keys whose press was consumed by paint mode, so their matching release is suppressed too.
     paint_suppressed: [u16; matrix::ROWS],
     /// Live host-streamed 16-band audio spectrum overlay (`spec_until == 0` when inactive).
+    #[cfg(feature = "feat-spectrum")]
     spec_until: u64,
+    #[cfg(feature = "feat-spectrum")]
     spec_style: u8,
+    #[cfg(feature = "feat-spectrum")]
     spec_theme: u8,
+    #[cfg(feature = "feat-spectrum")]
     spec_bars: [u8; led::DISPLAY_COLS],
+    #[cfg(feature = "feat-spectrum")]
     spec_peaks: [u8; led::DISPLAY_COLS],
+    #[cfg(feature = "feat-spectrum")]
     spec_peak_ms: u8,
-    spec_meta: super::spectrum_fx::Meta,
+    #[cfg(feature = "feat-spectrum")]
+    spec_meta: super::super::spectrum_fx::Meta,
     saves: u32,
     erases: u32,
     last_save_us: u32,
@@ -278,13 +304,20 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     next_slot: None,
     paint: None,
     paint_suppressed: [0; matrix::ROWS],
+    #[cfg(feature = "feat-spectrum")]
     spec_until: 0,
+    #[cfg(feature = "feat-spectrum")]
     spec_style: 0,
+    #[cfg(feature = "feat-spectrum")]
     spec_theme: 0,
+    #[cfg(feature = "feat-spectrum")]
     spec_bars: [0; led::DISPLAY_COLS],
+    #[cfg(feature = "feat-spectrum")]
     spec_peaks: [0; led::DISPLAY_COLS],
+    #[cfg(feature = "feat-spectrum")]
     spec_peak_ms: 0,
-    spec_meta: super::spectrum_fx::Meta::ZERO,
+    #[cfg(feature = "feat-spectrum")]
+    spec_meta: super::super::spectrum_fx::Meta::ZERO,
     saves: 0,
     erases: 0,
     last_save_us: 0,
@@ -455,31 +488,38 @@ impl State {
             return out;
         }
         let off = self.turning_off(now);
-        if self.spec_until != 0 {
-            let mut keys_rgb = [[0u8; 3]; KEYS];
-            let mut logo_rgb = [[0u8; 3]; LOGO_LEDS];
-            let fixed = self.keys.look().colour;
-            super::spectrum_fx::draw_keys(
-                self.spec_style,
-                self.spec_theme,
-                &self.spec_bars,
-                &self.spec_peaks,
-                self.spec_meta,
-                self.keys.rainbow,
-                fixed,
-                &mut keys_rgb,
-                &mut logo_rgb,
-            );
-            let key_bri = if self.keys.brightness > 0 { self.keys.brightness } else { led::MAX_LEVEL / 2 };
-            let key_cap = idle_cap(key_bri.min(led::MAX_LEVEL), level, off);
-            for k in 0..KEYS {
-                let i = led::FIRST_KEY + k;
-                out[i] = if fading { dither(keys_rgb[k], key_cap, &mut self.rest[i]) } else { scale(keys_rgb[k], key_cap) };
-            }
-            let logo_bri = if self.logo.brightness > 0 { self.logo.brightness } else { key_bri };
-            let logo_cap = idle_cap(logo_bri.min(led::MAX_LEVEL), level, off);
-            for i in 0..LOGO_LEDS {
-                out[i] = if fading { dither(logo_rgb[i], logo_cap, &mut self.rest[i]) } else { scale(logo_rgb[i], logo_cap) };
+        #[cfg(feature = "feat-spectrum")]
+        let spec_active = self.spec_until != 0;
+        #[cfg(not(feature = "feat-spectrum"))]
+        let spec_active = false;
+        if spec_active {
+            #[cfg(feature = "feat-spectrum")]
+            {
+                let mut keys_rgb = [[0u8; 3]; KEYS];
+                let mut logo_rgb = [[0u8; 3]; LOGO_LEDS];
+                let fixed = self.keys.look().colour;
+                super::super::spectrum_fx::draw_keys(
+                    self.spec_style,
+                    self.spec_theme,
+                    &self.spec_bars,
+                    &self.spec_peaks,
+                    self.spec_meta,
+                    self.keys.rainbow,
+                    fixed,
+                    &mut keys_rgb,
+                    &mut logo_rgb,
+                );
+                let key_bri = if self.keys.brightness > 0 { self.keys.brightness } else { led::MAX_LEVEL / 2 };
+                let key_cap = idle_cap(key_bri.min(led::MAX_LEVEL), level, off);
+                for k in 0..KEYS {
+                    let i = led::FIRST_KEY + k;
+                    out[i] = if fading { dither(keys_rgb[k], key_cap, &mut self.rest[i]) } else { scale(keys_rgb[k], key_cap) };
+                }
+                let logo_bri = if self.logo.brightness > 0 { self.logo.brightness } else { key_bri };
+                let logo_cap = idle_cap(logo_bri.min(led::MAX_LEVEL), level, off);
+                for i in 0..LOGO_LEDS {
+                    out[i] = if fading { dither(logo_rgb[i], logo_cap, &mut self.rest[i]) } else { scale(logo_rgb[i], logo_cap) };
+                }
             }
         } else {
             // In 256ths of an output step.
@@ -516,11 +556,17 @@ impl State {
         out
     }
 
+    #[cfg(feature = "feat-spectrum")]
     fn spec_animated(&self) -> bool {
         self.spec_until != 0
-            && (super::spectrum_fx::is_self_animated(self.spec_style)
-                || (super::spectrum_fx::uses_keyboard_theme(self.spec_style, self.spec_theme) && self.keys.rainbow)
+            && (super::super::spectrum_fx::is_self_animated(self.spec_style)
+                || (super::super::spectrum_fx::uses_keyboard_theme(self.spec_style, self.spec_theme) && self.keys.rainbow)
                 || self.spec_peaks.iter().zip(self.spec_bars.iter()).any(|(&p, &b)| p > b.saturating_add(7) / 8))
+    }
+
+    #[cfg(not(feature = "feat-spectrum"))]
+    fn spec_animated(&self) -> bool {
+        false
     }
 }
 
@@ -540,22 +586,6 @@ fn dither(rgb: [u8; 3], cap: u32, rest: &mut [u8; 3]) -> [u8; 3] {
     })
 }
 
-/// Streaming IEEE 802.3 CRC-32 update (`!crc32_update(!0, data)` = zlib CRC-32).
-pub fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
-    for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 { crc >> 1 ^ 0xEDB8_8320 } else { crc >> 1 };
-        }
-    }
-    crc
-}
-
-/// zlib's CRC-32 (also the battery sector's records, `battery.rs`).
-pub(crate) fn crc32(data: &[u8]) -> u32 {
-    !crc32_update(!0, data)
-}
-
 fn encode(s: &State) -> [u8; RECORD] {
     let mut r = [0u8; RECORD];
     r[..4].copy_from_slice(&MAGIC);
@@ -564,7 +594,7 @@ fn encode(s: &State) -> [u8; RECORD] {
     for (i, z) in [s.keys, s.logo].iter().enumerate() {
         r[6 + 4 * i..10 + 4 * i].copy_from_slice(&[z.level, z.mode, z.speed, z.colour]);
     }
-    let (d_flags, d_slot, d_level) = super::dotmatrix::packed();
+    let (d_flags, d_slot, d_level) = super::super::dotmatrix::packed();
     r[14..16].copy_from_slice(&d_flags.to_le_bytes());
     r[16] = d_slot;
     r[17] = d_level;
@@ -577,9 +607,9 @@ fn encode(s: &State) -> [u8; RECORD] {
     r[26] = s.idle_cfg.dim_percent;
     r[27] = 0;
     #[cfg(feature = "rmk")]
-    let deep_idle_s = super::power::DEEP_IDLE_S.load(core::sync::atomic::Ordering::Relaxed);
+    let deep_idle_s = super::super::power::DEEP_IDLE_S.load(core::sync::atomic::Ordering::Relaxed);
     #[cfg(not(feature = "rmk"))]
-    let deep_idle_s = super::power::DEFAULT_DEEP_IDLE_S;
+    let deep_idle_s = super::super::power::DEFAULT_DEEP_IDLE_S;
     r[28..30].copy_from_slice(&deep_idle_s.to_le_bytes());
     for (i, c) in s.custom.iter().enumerate() {
         r[HEADER + 3 * i..HEADER + 3 * i + 3].copy_from_slice(c);
@@ -722,7 +752,7 @@ pub fn load() {
     });
     let Some(sector) = flash::settings_sector() else {
         console::log(b"backlight: no settings sector (unknown boot bank): defaults, changes not saved\r\n");
-        super::dotmatrix::restore(None);
+        super::super::dotmatrix::restore(None);
         return;
     };
     let mut buf = [0u8; MAX_RECORD];
@@ -746,7 +776,7 @@ pub fn load() {
             s.idle_cfg = idle_cfg;
             #[cfg(feature = "rmk")]
             if let Some(deep) = deep_idle {
-                super::power::DEEP_IDLE_S.store(deep, core::sync::atomic::Ordering::Relaxed);
+                super::super::power::DEEP_IDLE_S.store(deep, core::sync::atomic::Ordering::Relaxed);
             }
             #[cfg(not(feature = "rmk"))]
             let _ = deep_idle;
@@ -771,7 +801,7 @@ pub fn load() {
         };
         console::log_line(&l);
     }
-    super::dotmatrix::restore(found.map(|(_, _, (_, _, _, display, _, _))| display));
+    super::super::dotmatrix::restore(found.map(|(_, _, (_, _, _, display, _, _))| display));
 }
 
 /// A zone for the log and the console: `off` or `mode M level L speed S colour C|rainbow`.
@@ -799,7 +829,7 @@ pub fn shown() -> bool {
 /// A picture or the alert pixel was taken away (its LEDs already dark in the frame): send the frame if anything is
 /// still lit, else turn the chain off.
 pub fn release() {
-    if shown() || screen::active() || alert::shown() || super::dotmatrix::lit() { led::show() } else { led::off() }
+    if shown() || screen::active() || alert::shown() || super::super::dotmatrix::lit() { led::show() } else { led::off() }
 }
 
 /// The display's settings changed (`dotmatrix.rs`): save the record `SAVE_AFTER_MS` later, like a lighting change.
@@ -1102,18 +1132,19 @@ pub fn paint_key(e: &Event) -> bool {
 
 /// Update the live 16-band audio spectrum overlay on the 84 keys and 5 Esc logo LEDs.
 /// Automatically times out back to normal key lighting after `SPEC_TIMEOUT_MS` without updates.
+#[cfg(feature = "feat-spectrum")]
 #[inline(never)]
 pub fn set_spectrum(style: u8, theme: u8, bars: &[u8; led::DISPLAY_COLS], meta: [u8; 4]) {
-    let until = rt::mtime() + ticks(super::spectrum_fx::SPEC_TIMEOUT_MS);
-    let (style, theme) = super::spectrum_fx::normalize_style_theme(style, theme);
-    let meta = super::spectrum_fx::Meta::from_bytes_or_bars(meta, bars);
+    let until = rt::mtime() + ticks(super::super::spectrum_fx::SPEC_TIMEOUT_MS);
+    let (style, theme) = super::super::spectrum_fx::normalize_style_theme(style, theme);
+    let meta = super::super::spectrum_fx::Meta::from_bytes_or_bars(meta, bars);
     with_state(|s| {
         s.spec_until = until;
-        s.spec_style = style.min(super::spectrum_fx::MAX_STYLE);
+        s.spec_style = style.min(super::super::spectrum_fx::MAX_STYLE);
         s.spec_theme = theme;
         s.spec_meta = meta;
         for c in 0..led::DISPLAY_COLS {
-            let v = bars[c].min(super::spectrum_fx::MAX_LEVEL);
+            let v = bars[c].min(super::super::spectrum_fx::MAX_LEVEL);
             s.spec_bars[c] = v;
             let rows = v.saturating_add(7) / 8;
             if rows > s.spec_peaks[c] {
@@ -1124,7 +1155,11 @@ pub fn set_spectrum(style: u8, theme: u8, bars: &[u8; led::DISPLAY_COLS], meta: 
     });
 }
 
+#[cfg(not(feature = "feat-spectrum"))]
+pub fn set_spectrum(_style: u8, _theme: u8, _bars: &[u8; led::DISPLAY_COLS], _meta: [u8; 4]) {}
+
 /// Immediately end the live audio spectrum overlay on the keys and return to normal key lighting.
+#[cfg(feature = "feat-spectrum")]
 #[inline(never)]
 pub fn clear_spectrum() {
     with_state(|s| {
@@ -1135,6 +1170,9 @@ pub fn clear_spectrum() {
         }
     });
 }
+
+#[cfg(not(feature = "feat-spectrum"))]
+pub fn clear_spectrum() {}
 
 /// The `mtime` by which the polling loop must run again for the lighting (the idle sleep's limit): the next frame
 /// while something moves or fades, the next idle step while something is lit, else never.
@@ -1148,7 +1186,11 @@ pub fn wake_at() -> u64 {
         if s.dirty {
             return Need::Dirty;
         }
-        if !s.lit && s.spec_until == 0 {
+        #[cfg(feature = "feat-spectrum")]
+        let spec_until = s.spec_until;
+        #[cfg(not(feature = "feat-spectrum"))]
+        let spec_until = 0u64;
+        if !s.lit && spec_until == 0 {
             return Need::At(u64::MAX);
         }
         let now = rt::mtime();
@@ -1156,11 +1198,11 @@ pub fn wake_at() -> u64 {
         let fading = s.lit && s.fading(now);
         if fading || s.spec_animated() || s.keys_animated() || s.logo_animated() || s.blink.is_some() {
             let next = s.last_frame + ticks(s.frame_ms(s.shown_caps, fading));
-            let at = if s.spec_until != 0 { next.min(s.spec_until) } else { next };
+            let at = if spec_until != 0 { next.min(spec_until) } else { next };
             Need::Frame(at)
         } else {
             let idle_at = if s.lit { s.next_idle_at(now) } else { u64::MAX };
-            let at = if s.spec_until != 0 { idle_at.min(s.spec_until) } else { idle_at };
+            let at = if spec_until != 0 { idle_at.min(spec_until) } else { idle_at };
             Need::At(at)
         }
     });
@@ -1178,13 +1220,14 @@ pub fn poll() {
     if with_state(|s| s.paint.take_if(|(_, until)| now >= *until).is_some()) {
         console::log(b"backlight: painting ended (no key for 60 s)\r\n");
     }
-    let caps = super::host_leds() & 2 != 0;
+    let caps = super::super::host_leds() & 2 != 0;
     let frame = with_state(|s| {
         // Usually less than a millisecond since the last pass: no 64-bit division then.
         let ms = ticks(1).max(1);
         let gap = now.saturating_sub(s.stepped);
         let n = if gap < ms { 0 } else { gap / ms };
         s.stepped = if n > MAX_CATCH_UP_MS { now } else { s.stepped + n * ms };
+        #[cfg(feature = "feat-spectrum")]
         if s.spec_until != 0 && now >= s.spec_until {
             s.spec_until = 0;
             s.spec_peaks = [0; led::DISPLAY_COLS];
@@ -1192,10 +1235,15 @@ pub fn poll() {
         }
         let idle = s.idle(now);
         let steps = if idle == Idle::Dark { 0 } else { n.min(MAX_CATCH_UP_MS) };
-        if s.spec_until != 0 {
+        #[cfg(feature = "feat-spectrum")]
+        let spec_active = s.spec_until != 0;
+        #[cfg(not(feature = "feat-spectrum"))]
+        let spec_active = false;
+        if spec_active {
+            #[cfg(feature = "feat-spectrum")]
             for _ in 0..steps {
                 s.spec_peak_ms = s.spec_peak_ms.saturating_add(1);
-                if s.spec_peak_ms >= super::spectrum_fx::SPEC_PEAK_DECAY_MS {
+                if s.spec_peak_ms >= super::super::spectrum_fx::SPEC_PEAK_DECAY_MS {
                     s.spec_peak_ms = 0;
                     for c in 0..led::DISPLAY_COLS {
                         let bar_rows = s.spec_bars[c].saturating_add(7) / 8;
@@ -1230,8 +1278,9 @@ pub fn poll() {
             s.dirty = true;
             return None;
         }
+        #[cfg(feature = "feat-spectrum")]
         if s.spec_until != 0 {
-            super::spectrum_fx::step_fx(s.spec_style, &s.spec_bars, s.spec_meta);
+            super::super::spectrum_fx::step_fx(s.spec_style, &s.spec_bars, s.spec_meta);
         }
         let level = s.brightness(now);
         let out = s.compose(now, caps, level, fading);
@@ -1625,7 +1674,7 @@ pub async fn command(args: &str) {
         idle_cfg.dim_after_s,
         idle_cfg.dim_percent,
         idle_cfg.off_after_s,
-        if super::host_leds() & 2 != 0 { "on" } else { "off" },
+        if super::super::host_leds() & 2 != 0 { "on" } else { "off" },
         if tables { "loaded" } else { "missing" },
         shown()
     );
@@ -1819,3 +1868,129 @@ pub async fn command_rmk(args: &str) {
         _ => outln!("usage: backlight [on|off | level 0-10 | idle [dim|off|pct V] | custom [get|set IDX HEX|fill RRGGBB|mode]]"),
     }
 }
+} // mod imp
+
+#[cfg(feature = "feat-backlight")]
+pub use imp::*;
+
+#[cfg(not(feature = "feat-backlight"))]
+mod stub {
+    use crate::flash;
+    use crate::led;
+    use crate::matrix::Event;
+    use super::super::{alert, screen};
+
+    pub const LEVELS: u8 = crate::backlight_cfg::BRIGHTNESS_LEVELS;
+    const SLOT: u32 = 512;
+    const MODE_LOG: u32 = 0x180;
+    const MODE_LOG_LEN: usize = 128;
+    const AFH_LOG: u32 = SLOT + 0x180;
+    const AFH_LOG_ENTRIES: usize = 32;
+
+    fn mode_tag(mode: u8) -> u8 { 0xF0 | (mode & 3) }
+
+    fn mode_log() -> Option<(u32, usize, u8)> {
+        let sector = flash::settings_sector()?;
+        let mut log = [0xFF; MODE_LOG_LEN];
+        flash::read_raw(sector + MODE_LOG, &mut log).ok()?;
+        let next = log.iter().position(|&b| b == 0xFF).unwrap_or(MODE_LOG_LEN);
+        Some((sector, next, if next > 0 { log[next - 1] } else { 0xFF }))
+    }
+
+    fn afh_log() -> Option<(u32, usize, u32)> {
+        let sector = flash::settings_sector()?;
+        let mut log = [0xFFu8; AFH_LOG_ENTRIES * 4];
+        flash::read_raw(sector + AFH_LOG, &mut log).ok()?;
+        let (mut next, mut last) = (0usize, u32::MAX);
+        for c in log.chunks_exact(4) {
+            let w = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+            if w == u32::MAX { break; }
+            last = w;
+            next += 1;
+        }
+        Some((sector, next, last))
+    }
+
+    pub(crate) fn rewrite_sector(
+        pair: Option<crate::srf::PairInfo>,
+        mode: Option<u8>,
+        afh_word: Option<u32>,
+    ) -> Result<(), flash::Error> {
+        let Some(sector) = flash::settings_sector() else {
+            return Err(flash::Error::OutOfBounds);
+        };
+        let pair = pair.or_else(crate::srf::PairInfo::from_store);
+        let mode = mode.or_else(saved_wireless_mode);
+        let afh_word = afh_word.or_else(|| afh_log().map(|(_, _, w)| w).filter(|&w| w >> 24 == 0xA5));
+        flash::erase_sector(sector)?;
+        if let Some(p) = pair { p.write_at_slot0(sector)?; }
+        if let Some(m) = mode { flash::program(sector + MODE_LOG, &[mode_tag(m)])?; }
+        if let Some(w) = afh_word { flash::program(sector + AFH_LOG, &w.to_le_bytes())?; }
+        Ok(())
+    }
+
+    pub fn saved_wireless_mode() -> Option<u8> {
+        let (_, _, last) = mode_log()?;
+        (last & 0xFC == 0xF0).then_some(last & 3)
+    }
+
+    pub fn save_wireless_mode(mode: u8) {
+        let Some((sector, next, last)) = mode_log() else { return };
+        let tag = mode_tag(mode);
+        if last == tag { return; }
+        let _ = if next < MODE_LOG_LEN {
+            flash::program(sector + MODE_LOG + next as u32, &[tag])
+        } else {
+            rewrite_sector(None, Some(mode), None)
+        };
+    }
+
+    pub fn saved_afh_map() -> Option<[u8; 5]> {
+        let (_, _, last) = afh_log()?;
+        let mask = last & 0x3_FFFF;
+        (last >> 24 == 0xA5 && mask.count_ones() >= 2).then(|| crate::afh::slots_to_map(mask))
+    }
+
+    pub fn save_afh_map(map: [u8; 5]) {
+        let mask = crate::afh::map_to_slots(map);
+        if map == crate::srf::CHANNEL_MAP_WIDE || mask.count_ones() < 2 { return; }
+        let Some((sector, next, last)) = afh_log() else { return };
+        let word = 0xA500_0000 | mask;
+        if last == word { return; }
+        let _ = if next < AFH_LOG_ENTRIES {
+            flash::program(sector + AFH_LOG + (next * 4) as u32, &word.to_le_bytes())
+        } else {
+            rewrite_sector(None, None, Some(word))
+        };
+    }
+
+    pub fn load() {
+        super::super::dotmatrix::restore(None);
+    }
+    pub fn shown() -> bool { false }
+    pub fn release() {
+        if screen::active() || alert::shown() || super::super::dotmatrix::lit() { led::show() } else { led::off() }
+    }
+    pub fn save_soon() {}
+    pub fn idle_level() -> (u32, bool) { (256, false) }
+    pub fn idle_wake_at(_shown_level: u32, _last_frame: u64, _frame_ms: u64) -> u64 { u64::MAX }
+    pub fn painting() -> bool { false }
+    pub fn key_event(_e: &Event) {}
+    pub fn vialrgb_packet(_data: &mut [u8; 32]) -> bool { false }
+    pub fn vendor_key(_func: u8, _down: bool) {}
+    pub fn mode_label(_logo: bool, _mode: u8, _buf: &mut [u8; 3]) -> (Option<&str>, &'static str) { (None, "") }
+    pub fn paint_key(_e: &Event) -> bool { false }
+    pub fn set_spectrum(_style: u8, _theme: u8, _bars: &[u8; led::DISPLAY_COLS], _meta: [u8; 4]) {}
+    pub fn clear_spectrum() {}
+    pub fn wake_at() -> u64 { u64::MAX }
+    pub fn poll() {}
+    pub fn selftest() -> bool { true }
+    pub async fn command(_args: &str) { outln!("backlight: disabled"); }
+    #[cfg(feature = "rmk")]
+    pub async fn logo_command_rmk(_args: &str) { outln!("logo: disabled"); }
+    #[cfg(feature = "rmk")]
+    pub async fn command_rmk(_args: &str) { outln!("backlight: disabled"); }
+}
+
+#[cfg(not(feature = "feat-backlight"))]
+pub use stub::*;
