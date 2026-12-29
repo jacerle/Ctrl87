@@ -69,5 +69,5 @@ The keyboard is the user's daily driver, and recovery paths are not yet proven.
 - **Filing, querying, or updating GitHub issues** on `jacerle/Ctrl87` (`gh` CLI) → `docs/agents/issue-tracker.md`.
 - **Triaging or labelling issues** (canonical five labels) → `docs/agents/triage-labels.md`.
 - **Adding or checking domain terms / ADRs** (`GLOSSARY.md`, `docs/adr/`) → `docs/agents/domain.md`.
-- **Tagging a firmware release or flashing** → `docs/agents/release.md`.
+- **Tagging a firmware release or flashing** (must add end-user release notes to `CHANGELOG.md` before tagging) → `docs/agents/release.md`.
 - **Ending a session** (`"wrap up"` / `"avslutt nå"`, or after a finished milestone) → `docs/agents/wrap-up.md`.

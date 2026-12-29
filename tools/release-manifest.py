@@ -16,6 +16,7 @@ import abin  # noqa: E402
 
 DEFAULT_MAIN_RS = ROOT / "firmware" / "src" / "bin" / "rmk" / "main.rs"
 DEFAULT_ASSETS_RS = ROOT / "firmware" / "src" / "assets.rs"
+DEFAULT_CHANGELOG = ROOT / "CHANGELOG.md"
 
 # Bank A usable span: 0x02000..0x6E000 (docs/flash-map.md, firmware/link.x).
 BANK_A_MAX_BYTES = 0x6C000
@@ -62,15 +63,50 @@ def verify_tag(tag: str, main_rs: pathlib.Path) -> tuple[str, bool]:
     return full_version, prerelease is not None
 
 
+def extract_changelog_section(tag: str, changelog_path: pathlib.Path) -> str:
+    if not changelog_path.is_file():
+        raise ValueError(f"changelog file not found: {changelog_path}")
+    text = changelog_path.read_text(encoding="utf-8")
+    heading_re = re.compile(
+        rf"^##\s+\[?{re.escape(tag)}\]?(?:\s|\(|$)",
+        re.MULTILINE,
+    )
+    m = heading_re.search(text)
+    if not m:
+        raise ValueError(
+            f"no `## {tag}` release notes section found in {changelog_path}; "
+            f"add end-user release notes before tagging"
+        )
+    line_end = text.find("\n", m.end())
+    body_start = len(text) if line_end == -1 else line_end + 1
+    next_h2 = re.search(r"^##\s+", text[body_start:], re.MULTILINE)
+    body = text[body_start : body_start + next_h2.start()] if next_h2 else text[body_start:]
+    body = body.strip()
+    if not body:
+        raise ValueError(f"`## {tag}` section in {changelog_path} is empty")
+    return body
+
+
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
 def cmd_verify_tag(args: argparse.Namespace) -> int:
     full_version, is_prerelease = verify_tag(args.tag, pathlib.Path(args.main_rs))
+    if args.require_changelog:
+        extract_changelog_section(args.tag, pathlib.Path(args.changelog))
     print(f"tag={args.tag}")
     print(f"firmware_version={full_version}")
     print(f"prerelease={'true' if is_prerelease else 'false'}")
+    return 0
+
+
+def cmd_release_notes(args: argparse.Namespace) -> int:
+    notes = extract_changelog_section(args.tag, pathlib.Path(args.changelog))
+    if args.output:
+        pathlib.Path(args.output).write_text(notes + "\n", encoding="utf-8")
+    else:
+        print(notes)
     return 0
 
 
@@ -156,7 +192,15 @@ def main() -> int:
     p_verify = sub.add_parser("verify-tag", help="Check that a git tag matches firmware VERSION")
     p_verify.add_argument("--tag", required=True)
     p_verify.add_argument("--main-rs", default=str(DEFAULT_MAIN_RS))
+    p_verify.add_argument("--changelog", default=str(DEFAULT_CHANGELOG))
+    p_verify.add_argument("--require-changelog", action="store_true")
     p_verify.set_defaults(func=cmd_verify_tag)
+
+    p_notes = sub.add_parser("release-notes", help="Extract the CHANGELOG.md section for a release tag")
+    p_notes.add_argument("--tag", required=True)
+    p_notes.add_argument("--changelog", default=str(DEFAULT_CHANGELOG))
+    p_notes.add_argument("--output", default="")
+    p_notes.set_defaults(func=cmd_release_notes)
 
     p_build = sub.add_parser("build", help="Package firmware image, manifest.json, and SHA256SUMS")
     p_build.add_argument("--tag", required=True)

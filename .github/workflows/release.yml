@@ -48,13 +48,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Verify tag matches firmware VERSION
+      - name: Verify tag matches firmware VERSION and CHANGELOG.md
         id: meta
         env:
           RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
         run: |
           set -euo pipefail
-          out="$(python3 tools/release-manifest.py verify-tag --tag "$RELEASE_TAG")"
+          out="$(python3 tools/release-manifest.py verify-tag --tag "$RELEASE_TAG" --require-changelog)"
           printf '%s\n' "$out"
           printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
 
@@ -241,6 +241,8 @@ jobs:
           FW_VERSION: ${{ needs.build.outputs.firmware_version }}
           IS_PRERELEASE: ${{ needs.build.outputs.prerelease }}
         run: |
+          set -euo pipefail
+          release_notes="$(python3 tools/release-manifest.py release-notes --tag "$TAG")"
           args=(
             release create "$TAG"
             "dist/ctrl87-rmk-${TAG}-abin.bin"
@@ -250,6 +252,8 @@ jobs:
             --generate-notes
             --notes "$(cat <<EOF
           **Firmware:** \`${FW_VERSION}\` (Bank A ABIN image)
+
+          ${release_notes}
 
           > **Before flashing:** make sure you have a verified **Stock Backup** of your keyboard's flash and a secure USB-C connection. Flash with \`ctrl87-companion\` (which verifies \`manifest.json\` and \`SHA256SUMS\` automatically).
 

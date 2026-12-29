@@ -167,10 +167,51 @@ def main():
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         _, repo_semver = mod.parse_firmware_version(mod.DEFAULT_MAIN_RS)
-        res = run_cli("verify-tag", "--tag", f"v{repo_semver}")
+        res = run_cli("verify-tag", "--tag", f"v{repo_semver}", "--require-changelog")
         assert res.returncode == 0, res.stderr
         res = run_cli("verify-tag", "--tag", "v999.0.0")
         assert res.returncode != 0, "mismatched tag against real main.rs must fail"
+
+        # 5b. Changelog release-notes extraction and validation.
+        changelog = tmp / "CHANGELOG.md"
+        changelog.write_text(
+            "# Changelog\n\n"
+            "## v0.55.0 (2026-12-09)\n\n"
+            "### Added\n\n"
+            "- First release.\n\n"
+            "## v0.54.0 (2026-12-01)\n\n",
+            encoding="utf-8",
+        )
+        res = run_cli(
+            "verify-tag", "--tag", "v0.55.0",
+            "--main-rs", str(main_rs),
+            "--changelog", str(changelog),
+            "--require-changelog",
+        )
+        assert res.returncode == 0, res.stderr
+        res = run_cli("release-notes", "--tag", "v0.55.0", "--changelog", str(changelog))
+        assert res.returncode == 0, res.stderr
+        assert res.stdout.strip() == "### Added\n\n- First release.", repr(res.stdout)
+
+        empty_rs = tmp / "empty_main.rs"
+        empty_rs.write_text('const VERSION: &str = "0.54.0";\n')
+        res = run_cli(
+            "verify-tag", "--tag", "v0.54.0",
+            "--main-rs", str(empty_rs),
+            "--changelog", str(changelog),
+            "--require-changelog",
+        )
+        assert res.returncode != 0, "empty CHANGELOG section must fail"
+
+        missing_rs = tmp / "missing_main.rs"
+        missing_rs.write_text('const VERSION: &str = "0.53.0";\n')
+        res = run_cli(
+            "verify-tag", "--tag", "v0.53.0",
+            "--main-rs", str(missing_rs),
+            "--changelog", str(changelog),
+            "--require-changelog",
+        )
+        assert res.returncode != 0, "missing CHANGELOG section must fail"
 
         # 6. Guard CI and Release workflows against local-only emulator groups and Bank A XIP diag-logs drift.
         import re
@@ -187,6 +228,9 @@ def main():
         )
         assert "release-firmware-bin" in release_wf and "release-emu-inputs" in release_wf, (
             "release.yml must separate emulator inputs (diag-logs) from the published full-feature firmware binary"
+        )
+        assert "--require-changelog" in release_wf and "release-notes" in release_wf, (
+            "release.yml must require and embed CHANGELOG.md release notes"
         )
 
     print("test-release-manifest: OK")
